@@ -56,10 +56,11 @@ use crate::sync_primitives::KeyedAsyncLocks;
 #[derive(Debug)]
 pub(super) struct SessionAuthority {
     facts: serde_json::Value,
-    current: tokio::sync::RwLock<bool>,
+    has_identity: bool,
+    current: Arc<tokio::sync::RwLock<bool>>,
 }
 
-pub(super) type SessionSlot = Option<Arc<SessionAuthority>>;
+pub(super) type SessionSlot = Option<SessionAuthority>;
 
 // Transcript writes share the metadata mutex. Only an authority change needs
 // to wait for a synchronous Panel submission, before starting the rename.
@@ -76,14 +77,14 @@ type Permit = tokio::sync::OwnedMutexGuard<SessionSlot>;
 #[doc(hidden)]
 pub struct ChannelShellSession {
     slot: Arc<tokio::sync::Mutex<SessionSlot>>,
-    original: Arc<SessionAuthority>,
+    current: Arc<tokio::sync::RwLock<bool>>,
     owner: Option<String>,
     scope: Option<String>,
 }
 
 impl ChannelShellSession {
     pub(crate) fn try_pin_for_panel(&self, user: &str) -> Option<impl Sized + '_> {
-        let session = self.original.current.try_read().ok()?;
+        let session = self.current.try_read().ok()?;
         if !*session {
             return None;
         }
@@ -106,7 +107,7 @@ impl ChannelShellSession {
 
     pub(crate) fn try_pin(&self) -> Option<impl Sized + '_> {
         let held = self.slot.try_lock().ok()?;
-        Arc::ptr_eq(held.as_ref()?, &self.original).then_some(held)
+        Arc::ptr_eq(&held.as_ref()?.current, &self.current).then_some(held)
     }
 }
 
@@ -165,20 +166,21 @@ impl MetaLocks {
             return None;
         }
         let facts = shell_scope(&meta)?;
+        let has_identity = meta.identity_meta.is_some();
         if permit
             .as_ref()
-            .is_none_or(|original| original.facts != facts)
+            .is_none_or(|original| original.facts != facts || original.has_identity != has_identity)
         {
             retire(&mut permit).await;
-            *permit = Some(Arc::new(SessionAuthority {
+            *permit = Some(SessionAuthority {
                 facts,
-                current: tokio::sync::RwLock::new(true),
-            }));
+                has_identity,
+                current: Arc::new(tokio::sync::RwLock::new(true)),
+            });
         }
-        let original = permit.as_ref()?.clone();
         let session = ChannelShellSession {
             slot,
-            original,
+            current: permit.as_ref()?.current.clone(),
             owner: meta.owner_user_id.clone(),
             scope: meta.scope_id.clone(),
         };
@@ -384,12 +386,29 @@ async fn write(
     })?;
     // The blocking rename may complete after its caller is cancelled. Retire
     // the old observation first. Never restore it on an ambiguous write.
-    if let Some(original) = permit.as_ref().as_deref() {
-        if shell_scope(meta).as_ref() != Some(&original.facts) {
+    if let Some(original) = permit.as_ref().as_ref() {
+        let has_identity = meta.identity_meta.is_some();
+        let changed = shell_scope(meta).as_ref() != Some(&original.facts);
+        if changed || has_identity != original.has_identity {
             let exclusive = Arc::get_mut(permit).ok_or_else(|| {
                 SessionStoreError::DatabaseError("previous metadata write still running".into())
             })?;
-            retire(exclusive).await;
+            // Only a first mode preference may materialize the default identity.
+            // Clearing it or restoring it after revocation never revives a lease.
+            if !changed
+                && meta.identity_meta.as_ref().is_some_and(|id| {
+                    id.custom.len() == 1
+                        && id
+                            .custom
+                            .contains_key(crate::config::types::policies::MODE_SESSION_KEY)
+                })
+            {
+                if let Some(active) = exclusive.as_mut() {
+                    active.has_identity = true;
+                }
+            } else {
+                retire(exclusive).await;
+            }
         }
     }
     crate::utils::atomic_write::atomic_write_bytes_with_rename_guard(
@@ -509,19 +528,31 @@ mod tests {
         assert!(next.try_pin_for_panel("u-owner").is_none());
     }
 
-    #[test]
-    fn first_mode_stamp_preserves_shell_authority_but_identity_changes_revoke_it() {
-        let mut meta = meta_with_title("new");
-        meta.identity_meta = None;
-        let initial = super::shell_scope(&meta).unwrap();
-        let identity = meta.identity_meta.get_or_insert_default();
-        identity.custom.insert(
-            crate::config::types::policies::MODE_SESSION_KEY.into(),
-            serde_json::json!("work"),
-        );
-        assert_eq!(super::shell_scope(&meta).unwrap(), initial);
-        meta.identity_meta.as_mut().unwrap().identity_id.push('x');
-        assert_ne!(super::shell_scope(&meta).unwrap(), initial);
+    #[tokio::test]
+    async fn first_mode_stamp_preserves_shell_authority_but_identity_changes_revoke_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.json");
+        let locks = MetaLocks::new();
+        let key = "agent:main:main";
+        let mut initial = locks.lock(key, path.clone()).await.unwrap();
+        initial.insert(meta_with_title("new")).identity_meta = None;
+        initial.commit().await.unwrap();
+        let (_, live) = locks.channel_session(key, path.clone()).await.unwrap();
+        let mut writer = locks.lock(key, path.clone()).await.unwrap();
+        super::super::with_identity_meta(writer.existing_mut().unwrap(), |identity| {
+            identity.custom.insert(
+                crate::config::types::policies::MODE_SESSION_KEY.into(),
+                serde_json::json!("work"),
+            );
+        });
+        let stamped = writer.commit().await.unwrap();
+        assert!(live.try_pin().is_some());
+        let mut clear = locks.lock(key, path.clone()).await.unwrap();
+        clear.existing_mut().unwrap().identity_meta = None;
+        clear.write_back().await.unwrap();
+        clear.insert(stamped);
+        clear.commit().await.unwrap();
+        assert!(live.try_pin().is_none());
     }
 
     #[tokio::test]
@@ -537,6 +568,8 @@ mod tests {
         initial.commit().await.unwrap();
         for field in [
             "title",
+            "source",
+            "identity",
             "exec_tier",
             "project_root",
             "scope",
@@ -550,6 +583,8 @@ mod tests {
             let row = writer.existing_mut().unwrap();
             match field {
                 "title" => row.derived_title = None,
+                "source" => row.identity_meta.as_mut().unwrap().source_channel.push('x'),
+                "identity" => row.identity_meta.as_mut().unwrap().identity_id.push('x'),
                 "scope" => row.scope_id = Some("other".into()),
                 "owner" => row.owner_user_id = Some("other".into()),
                 "agent" => row.agent_id.push('x'),
