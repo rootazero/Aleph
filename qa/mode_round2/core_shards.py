@@ -168,7 +168,7 @@ def expected_additions(platform):
             }
         )
     if platform == "win32":
-        additions.add("unsupported_dual_releases_address")
+        additions.add("windows_dual_requires_tcp_but_desktop_only_authenticates_without_it")
     return additions
 
 
