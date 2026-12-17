@@ -36,7 +36,8 @@ type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
-type Read = { revision: number | string; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[] };
+type ViewData = { canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
+type Read = ViewData & { revision: number | string };
 type Context = {
   sdk: PanelSdk;
   session(): string | null;
@@ -82,7 +83,7 @@ export function createWorkbench(ctx: Context) {
   const hint = signal<Resource | null>(null);
   const error = signal<string | null>(null);
   const retry = signal<ResourceKey | null>(null);
-  const loaded = signal<Read | null>(null);
+  const loaded = signal<ViewData | null>(null);
   const resource = signal<Resource | null>(null);
   const openers = new Map<ViewId, ViewRef>();
   let opener: ViewId | null = null;
@@ -158,14 +159,18 @@ export function createWorkbench(ctx: Context) {
     ctx.onShow();
   }
   const remembered = new Map<ViewId, ResourceKey>();
-  function directory(view: ViewId) {
+  function directory(view: ViewId, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }) {
     if (!scope || !available(view)) return;
     save();
     const result = dispatch({ type: "directory", scope, view });
     if (result.effect !== "show_directory") return;
-    clear();
-    remembered.delete(result.view);
-    show(result.view);
+    batch(() => {
+      clear();
+      remembered.delete(result.view);
+      if (browser) loaded.set(browser);
+      show(result.view);
+    });
+    return true;
   }
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read) {
     const origin = scope;
@@ -206,6 +211,7 @@ export function createWorkbench(ctx: Context) {
       resource.set(result.resource);
       show(result.resource.view);
     });
+    return true;
   }
   function rememberBrowser(id: string | null) {
     if (!scope?.session || current() !== "browser") return;
@@ -215,7 +221,9 @@ export function createWorkbench(ctx: Context) {
   function openBrowser(origin: Scope | null, id: string, tabs: BrowserWorkspaceTab[]) {
     if (!origin || origin !== scope) return;
     const tab = tabs.find(row => row.id === id);
-    if (tab) void resolve({ session: origin.session, kind: "webpage", id }, "browser", undefined, { revision: tab.generation, tabs });
+    if (!tab || !Number.isSafeInteger(tab.generation) || tab.generation < 0) return;
+    if (!origin.session) return directory("browser", { tabs, selectedTab: id });
+    return resolve({ session: origin.session, kind: "webpage", id }, "browser", undefined, { revision: tab.generation, tabs, selectedTab: id });
   }
   function openResource(key: ResourceKey, preferred?: ViewId): void { void resolve(key, preferred); }
   function offerResource(key: ResourceKey, runId: string): void { void resolve(key, undefined, runId); }

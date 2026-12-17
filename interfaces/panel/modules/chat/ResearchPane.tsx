@@ -12,6 +12,8 @@ type ResearchPaneProps = {
   chinese: () => boolean;
   run: () => string | null;
   selected: ResearchIdentity | null;
+  historyOnly: boolean;
+  openHistory(explicit: boolean): void;
   openStudy: (identity: ResearchIdentity) => void;
   viewport: Viewport | null;
   capture(fn: () => Viewport): void;
@@ -45,7 +47,7 @@ export function ResearchPane(props: ResearchPaneProps) {
   const inputBusy = () => busy() && updating() !== "pause";
   let alive = true;
   let request = 0;
-  let manual = !!props.selected && props.selected.run_id !== props.run();
+  const manual = props.selected ? props.selected.run_id !== props.run() : props.historyOnly;
   // Notifications carry a minimum revision, but no run identity.
   let notified: string | null = null;
   let selected = props.selected?.generation === sdk.generation && props.selected.session_key === sessionKey ? props.selected : null;
@@ -75,9 +77,9 @@ export function ResearchPane(props: ResearchPaneProps) {
         if (!current() || id !== request) return;
         const match = !manual && items.find(item => item.run_id === props.run());
         if (!match) { history.set(items); return; }
-        selected = match;
+        props.openStudy(match);
+        return;
       }
-      if (!selected) return;
       const item = await sdk.invoke("research.get", { session_key: sessionKey, study_id: selected.study_id }) as ResearchSnapshot;
       if (!current() || id !== request) return;
       if (!apply(item)) throw new Error(t("Research changed. Refresh to review it.", "研究已变化，请刷新复核。"));
@@ -89,16 +91,6 @@ export function ResearchPane(props: ResearchPaneProps) {
     } finally {
       if (current() && id === request) loading.set(false);
     }
-  }
-
-  function open(item: ResearchIdentity | null, explicit = true) {
-    manual = explicit;
-    notified = null;
-    status.set("");
-    snapshot.set(null);
-    history.set([]);
-    selected = item;
-    void read();
   }
 
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
@@ -115,8 +107,8 @@ export function ResearchPane(props: ResearchPaneProps) {
   }));
   effect(() => {
     const run = props.run();
-    if (!manual && run && run !== selected?.run_id) open(null, false);
-    else if (request === 0) void read();
+    if (!manual && selected && run && run !== selected.run_id) props.openHistory(false);
+    else if (request === 0 || (!selected && !manual)) void read();
   });
 
   async function update(action: ResearchAction, draftPause = false) {
@@ -182,7 +174,7 @@ export function ResearchPane(props: ResearchPaneProps) {
 
   return <View class="flex-1 min-h-0 min-w-0 p-3 gap-2">
     <View class="flex-row flex-wrap gap-1">
-      <PanelAction disabled={busy()} onPress={() => open(null)} label={t("Research history", "研究历史")} />
+      <PanelAction disabled={busy()} onPress={() => props.openHistory(true)} label={t("Research history", "研究历史")} />
       <PanelAction tone="quiet" disabled={busy()} onPress={() => void read()} label={t("Refresh research", "刷新研究")} />
     </View>
     <If when={loading()}><PanelStatus message={t("Loading research…", "正在读取研究…")} /></If>

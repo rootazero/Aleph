@@ -12,7 +12,11 @@ type CanvasRow = {
   shape_count: number;
 };
 
+export type CanvasTitleDraft = { row: CanvasRow | null; title: string };
+
 export function CanvasLibrary(props: {
+  draft(): CanvasTitleDraft | null;
+  setDraft(value: CanvasTitleDraft | null): void;
   sdk: PanelSdk;
   onSelect(id: string | null): void;
   initial?: unknown;
@@ -24,8 +28,7 @@ export function CanvasLibrary(props: {
 }) {
   const rows = signal<CanvasRow[]>([]);
   const opened = () => props.requestedCanvas ?? null;
-  const editor = signal<{ row: CanvasRow | null } | null>(null);
-  const title = signal("");
+  const editor = signal<CanvasTitleDraft | null>(null);
   const busy = signal(false);
   const loaded = signal(false);
   const notice = signal<string | null>(null);
@@ -39,6 +42,17 @@ export function CanvasLibrary(props: {
     if (!Array.isArray(reply?.canvases)) throw new Error("Invalid canvas list");
     rows.set(reply.canvases);
     loaded.set(true);
+    const draft = props.draft();
+    if (!draft || opened()) return;
+    const row = draft.row && reply.canvases.find(item => item.id === draft.row?.id);
+    if (draft.row && !row) {
+      props.setDraft(null);
+      return;
+    }
+    editor.set(draft);
+    if (row && row.revision !== draft.row?.revision) {
+      notice.set("This canvas changed. Review the current title before renaming it.");
+    }
   }
 
   async function reload() {
@@ -54,18 +68,20 @@ export function CanvasLibrary(props: {
     }
   }
 
-  function edit(row: CanvasRow | null) {
-    editor.set({ row });
-    title.set(row?.title ?? "");
+  function edit(row: CanvasRow | null, title = row?.title ?? "") {
+    const draft = { row, title };
+    editor.set(draft);
+    props.setDraft(draft);
     notice.set(null);
   }
 
   async function save() {
     const draft = editor();
-    const value = title().trim();
+    const value = draft?.title.trim();
     if (!active() || busy() || !draft || !value) return;
     busy.set(true);
     notice.set(null);
+    props.setDraft(null);
     const idempotency_key = newIdempotencyKey();
     try {
       if (draft.row) {
@@ -116,10 +132,11 @@ export function CanvasLibrary(props: {
       <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
       <If when={editor()}>
         <PanelSection>
-          <PanelInput accessibilityLabel="Canvas title" value={title()} onChange={({ value }) => title.set(value)} />
+          <PanelInput accessibilityLabel="Canvas title" value={editor()?.title ?? ""} disabled={busy()}
+            onChange={({ value }) => edit(editor()?.row ?? null, value)} />
           <View class="flex-row gap-2">
-            <PanelAction disabled={busy() || !title().trim()} onPress={() => void save()} label="Save canvas title" />
-            <PanelAction disabled={busy()} onPress={() => editor.set(null)} label="Cancel" />
+            <PanelAction disabled={busy() || !editor()?.title.trim()} onPress={() => void save()} label="Save canvas title" />
+            <PanelAction disabled={busy()} onPress={() => { props.setDraft(null); editor.set(null); }} label="Cancel" />
           </View>
         </PanelSection>
       </If>

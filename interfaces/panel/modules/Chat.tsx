@@ -33,7 +33,7 @@ import { ContextSheet } from "./chat/ContextSheet";
 import { ContextVial } from "./chat/ContextVial";
 import { VoiceOrb } from "./chat/VoiceOrb";
 import { vialLevel, vialShort, vialState, vialStatus } from "./chat/vialLevel";
-import { CanvasLibrary } from "./chat/CanvasLibrary";
+import { CanvasLibrary, type CanvasTitleDraft } from "./chat/CanvasLibrary";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
@@ -218,6 +218,8 @@ export function Chat(props: {
   const routeCanvas = () => props.canvasRoute?.() ?? null;
   const inspectTool = signal<{ key: string } | null>(null);
   const browserTab = signal<string | null>(null);
+  let canvasTitle: CanvasTitleDraft | null = null;
+  let researchHistory = false;
   const unreadFiles = signal(0);
   type CanvasReveal = { run: string; session?: string; seq: number; id: string };
   let lastCanvasEvent: CanvasReveal | null = null;
@@ -230,6 +232,8 @@ export function Chat(props: {
       view === "activity" || view === "files" ? showHistoryTools() : true,
     onShow: () => unreadFiles.set(0),
     onReset: () => {
+      canvasTitle = null;
+      researchHistory = false;
       browserTab.set(null);
       unreadFiles.set(0);
       lastCanvasEvent = null;
@@ -1959,9 +1963,9 @@ export function Chat(props: {
           const result = browserAvailable() ? await sdk.invokeOnConnection("browser.workspace", { action: "list" }) as { type: string; tabs?: BrowserWorkspaceTab[] } : null;
           if (!unchanged() || origin !== workbench.scope()) return;
           if (result?.type === "tabs" && result.tabs?.some(tab => tab.id === id)) {
-            browserTab.set(id);
-            workbench.openBrowser(origin, id, result.tabs);
-            draft.set("");
+            const opened = await workbench.openBrowser(origin, id, result.tabs);
+            if (!opened) throw new Error("Browser resource unavailable.");
+            if (unchanged()) draft.set("");
             return;
           } else {
             await openPublishedBrowser(sdk, id, unchanged);
@@ -2453,6 +2457,10 @@ export function Chat(props: {
 
   const sessionReady = () => !!sessionKey() && historyReady() && !waitingForAdmission();
   workbench.activate();
+  effect(() => {
+    if (!workbench.available("canvas")) canvasTitle = null;
+    if (!workbench.available("research")) researchHistory = false;
+  });
   const filesAvailable = () => workbench.available("files");
   const conversationFiles = createConversationFiles(sdk, () => filesAvailable() ? sessionKey() : null, (count) => {
     if (!workspaceOpen()) unreadFiles.update((prior) => Math.min(10, prior + count));
@@ -2901,14 +2909,22 @@ export function Chat(props: {
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} chinese={chinese} run={researchRun}
           selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} capture={workbench.capture}
-          openStudy={item => workbench.openResource({ kind: "research", session: item.session_key, id: item.study_id })} />,
+          historyOnly={researchHistory} openHistory={explicit => {
+            researchHistory = explicit;
+            workbench.directory("research");
+          }} openStudy={item => {
+            researchHistory = false;
+            workbench.openResource({ kind: "research", session: item.session_key, id: item.study_id });
+          }} />,
         tray: () => <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
           attach={attachments.addEncoded} attached={closeWorkspace} />,
         canvas: () => <CanvasLibrary sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
+          draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
           initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
-        browser: () => <BrowserWorkspace sdk={sdk} selectedTab={browserTab()} initialTabs={workbench.loaded()?.tabs}
+        browser: () => <BrowserWorkspace sdk={sdk} selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}
+          initialTabs={workbench.loaded()?.tabs}
           onSelectTab={id => { browserTab.set(id); workbench.rememberBrowser(id); }} onBinding={(available) => { if (!available) browserTab.set(null); }} />,
         activity: () =>
           <Scroll class="flex-1 min-h-0" scrollbar>

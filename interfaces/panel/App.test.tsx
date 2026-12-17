@@ -13893,6 +13893,96 @@ for (const transition of ["different subject", "revoked snapshot", "new session"
   });
 }
 
+for (const rename of [false, true]) test(`workbench regression Canvas ${rename ? "rename" : "create"} draft survives tab changes`, async () => {
+  const row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  const app = await openChat(chatGateway({ "canvas.list": () => ({ canvases: [row] }) }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press(rename ? "label:Rename canvas Original" : "New canvas");
+  await app.type("label:Canvas title", " draft");
+  await app.press("label:Workspace views >> Files");
+  await app.press("label:Workspace views >> Canvas");
+  await app.waitFor("label:Canvas title");
+  expect(app.value("label:Canvas title")).toBe(rename ? "Original draft" : " draft");
+  expect(rpcCalls(app, "canvas.list")).toBe(2);
+  expect(rpcCalls(app, "canvas.apply") + rpcCalls(app, "canvas.create")).toBe(0);
+});
+
+test("workbench regression Canvas does not restore a rename after access is lost", async () => {
+  const row = { id: "private", title: "Original", shape_count: 0, revision: 3 };
+  let allowed = true;
+  const app = await openChat(chatGateway({ "canvas.list": () => ({ canvases: allowed ? [row] : [] }) }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " private");
+  await app.press("label:Workspace views >> Files");
+  allowed = false;
+  await app.press("label:Workspace views >> Canvas");
+  await app.waitFor("No canvases");
+  expect(app.shows("label:Canvas title")).toBe(false);
+  allowed = true;
+  await app.press("Refresh canvases");
+  await app.waitFor("label:Rename canvas Original");
+  expect(app.shows("label:Canvas title")).toBe(false);
+});
+
+test("workbench regression denied Canvas offer preserves Files", async () => {
+  const app = await openChat(chatGateway({ "canvas.get": () => new FixtureRefusal("Denied", -32008) }).handlers);
+  await app.type("label:Message", "Draw");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.press("label:Open conversation files");
+  await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", session_key: "s-1", seq: 2,
+    event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
+      result: { Success: { output: JSON.stringify({ canvas_id: "private" }) } } } } });
+  await app.waitUntil(() => rpcCalls(app, "canvas.get") === 1);
+  await app.wait(100);
+  expect(app.shows("label:Close conversation files")).toBe(true);
+});
+
+test("workbench regression Research restores each live study and its history independently", async () => {
+  const first = researchSnapshot();
+  for (let index = 0; index < 12; index++) {
+    first.findings.push({ ...first.findings[0], id: `finding-${index}`, text: `Finding ${index}` });
+    first.sources.push({ ...first.sources[0], id: `source-${index}`, title: `Source ${index}` });
+  }
+  const next = { ...first, study_id: "second", run_id: "r-2", brief: "Second research" };
+  let active = first;
+  const app = await openChat(researchGateway("research", {
+    "chat.history": () => ({ session_key: first.session_key, active_run: active.run_id, session: { mode: "research" },
+      messages: [{ role: "assistant", content: "Earlier answer", run_id: active === first ? "old" : first.run_id }] }),
+    "research.list": () => ({ items: [next, first] }),
+    "research.get": params => (params as { study_id: string }).study_id === first.study_id ? first : next,
+  }));
+  await app.waitFor(first.brief);
+  await app.press("label:Research sections >> Findings");
+  const scrollStudy = async (brief: string, distance: number) => {
+    const top = app.layout(brief)!.y;
+    await app.scroll(brief, distance);
+    const y = app.layout(brief)!.y;
+    expect(y).toBeLessThan(top);
+    return y;
+  };
+  const firstY = await scrollStudy(first.brief, 70);
+  active = next;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitFor(next.brief);
+  await app.press("label:Research sections >> Sources");
+  const nextY = await scrollStudy(next.brief, 125);
+  await app.press("Research history");
+  await app.press(first.brief);
+  await app.waitFor("Small difference");
+  expect(app.layout(first.brief)!.y).toBe(firstY);
+  await app.press("Research history");
+  await app.press(next.brief);
+  await app.waitFor("label:Filter sources");
+  expect(app.layout(next.brief)!.y).toBe(nextY);
+  await app.press("Research history");
+  await app.press("label:Workspace views >> Files");
+  await app.press("label:Workspace views >> Research");
+  await app.waitFor(first.brief);
+  expect(app.shows("label:Filter sources")).toBe(false);
+});
+
 test("workspace empty directory keeps focus and a Canvas hint rechecks only its target", async () => {
   const reads: string[] = [];
   const { handlers } = chatGateway({

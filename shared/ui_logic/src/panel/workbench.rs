@@ -480,7 +480,7 @@ impl WorkbenchModel {
                 };
                 self.manual.take_if(same_resource);
                 self.automatic.take_if(same_resource);
-                if self.active.as_ref().is_some_and(|a| a.key != *key) {
+                if self.directory.is_some() || self.active.as_ref().is_some_and(|a| a.key != *key) {
                     return Explain {
                         reason: "access_denied",
                     };
@@ -689,6 +689,37 @@ mod tests {
             m.reduce(reply(&s, &k, pending, 3, Activity::default())),
             keep()
         );
+    }
+
+    #[test]
+    fn denied_canvas_offer_preserves_files_directory() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("s", "run", 1);
+        activate(&mut m, &s);
+        m.reduce(Directory {
+            scope: s.clone(),
+            view: Some(ViewId::Files),
+        });
+        let k = key(&s, "private");
+        let request = begin(&mut m, &s, &k, true);
+        let denied = Resolve {
+            scope: s.clone(),
+            key: k,
+            request,
+            result: ReadResult::Denied,
+            activity: Activity::default(),
+        };
+        assert_eq!(
+            m.reduce(denied),
+            Explain {
+                reason: "access_denied"
+            }
+        );
+        assert_eq!(m.directory, Some(ViewId::Files));
+        assert!(matches!(
+            read(&mut m, &s, &key(&s, "other"), true, 2),
+            Hint { .. }
+        ));
     }
 
     #[test]
