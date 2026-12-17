@@ -260,6 +260,11 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
             "no @aleph-workflow block and no `meta.name` found; cannot import",
         )
     })?;
+    let binding = match meta_field("binding") {
+        Some(value) => serde_json::from_value(serde_json::Value::String(value))
+            .map_err(|err| AlephError::invalid_input(format!("invalid workflow binding: {err}")))?,
+        None => Default::default(),
+    };
     let description = meta_field("description").unwrap_or_default();
     let when_to_use = meta_field("whenToUse").unwrap_or_default();
 
@@ -492,6 +497,7 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
 
     Ok(ImportOutcome {
         manifest: WorkflowManifest {
+            binding,
             name,
             description,
             when_to_use,
@@ -647,6 +653,7 @@ await agent('deploy to prod', { "phase": "Ship", review: true, timeoutSecs: 900 
 
     fn sample_manifest() -> WorkflowManifest {
         WorkflowManifest {
+            binding: Default::default(),
             name: "rep".into(),
             description: "demo".into(),
             when_to_use: "use it".into(),
@@ -775,6 +782,7 @@ const r = await pipeline(items, s1, s2)
         // A prompt containing ` */` (glob/regex/C-comment) must NOT truncate the
         // embed block; export escapes it as `*\/`, import parses it back.
         let original = WorkflowManifest {
+            binding: Default::default(),
             name: "scan".into(),
             description: "look in src/**/*.rs */ etc".into(),
             when_to_use: String::new(),
@@ -1027,6 +1035,7 @@ await agent('fix more')
         // `[...].join("\n")` array — export and import are symmetric even
         // without the header.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "ml".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1126,6 +1135,7 @@ await agent('fix more')
         // a prompt-only skeleton — the persisted manifest silently lost label /
         // model / phase / schema / isolation / agentType.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "sym".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1429,6 +1439,7 @@ await agent('fix more')
         // prove the bounded data parser reads Aleph's own JSON output back on the
         // bare path (JSON is a subset of the accepted grammar) — no regression.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "js".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1475,6 +1486,7 @@ await agent('fix more')
         // `schema: "…"` and must survive a header-stripped re-import via the
         // string arm rather than vanishing (the residual P7 hole, now closed).
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "ss".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1602,6 +1614,7 @@ await agent('fix more')
         // *shape*, not just the prompts. Before this, the bare path collapsed the
         // diamond into a 4-step linear chain, silently serialising the workflow.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "dia".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1742,6 +1755,7 @@ await agent('fix more')
         // Before this, the bare path silently dropped the clarify step, so a
         // header-stripped export re-imported as a different (gate-less) workflow.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "deploy".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1860,6 +1874,7 @@ await agent('write it up')
         // End to end over the two faces: render, drop the header line, re-scan.
         use crate::workflow::interop::export::render_workflow_js;
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "wf".into(),
             description: "d".into(),
             when_to_use: "always".into(),

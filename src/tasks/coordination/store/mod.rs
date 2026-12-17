@@ -20,6 +20,7 @@
 mod comments;
 mod crud;
 pub(super) use crud::claim_with_admission;
+pub(crate) use crud::workflow_task_id;
 mod deps;
 mod helpers;
 mod journal;

@@ -9,13 +9,35 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::workflow::WorkflowDef;
+use crate::workflow::{def::WorkflowBinding, WorkflowDef, WorkflowStepDef};
+
+/// On update an omitted binding inherits the stored value, unlike an explicit `members`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct WorkflowSaveDefinition {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<WorkflowBinding>,
+    pub steps: Vec<WorkflowStepDef>,
+}
+
+impl From<WorkflowDef> for WorkflowSaveDefinition {
+    fn from(def: WorkflowDef) -> Self {
+        Self {
+            name: def.name,
+            description: def.description,
+            binding: Some(def.binding),
+            steps: def.steps,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum WorkflowArgs {
     /// Save (create or overwrite) a reusable workflow template to disk.
-    Save { definition: WorkflowDef },
+    Save { definition: WorkflowSaveDefinition },
     /// List every saved workflow template with its description, `whenToUse`
     /// guidance and step count — enough to pick one without a `describe` per
     /// candidate. Files that will not parse are named in `problems` and still
@@ -43,6 +65,9 @@ pub enum WorkflowArgs {
         /// the placeholder left in the prompt.
         #[serde(default)]
         args: std::collections::HashMap<String, String>,
+        /// Explicit team member IDs by role. Unmapped roles require an exact member ID.
+        #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+        role_mapping: std::collections::HashMap<String, String>,
     },
     /// Report the live status of a workflow run: one row per step with the
     /// backing task id, status, and owner. Defaults to the most recently

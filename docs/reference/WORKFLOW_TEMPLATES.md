@@ -83,15 +83,21 @@ workflow(action='run', name='...', team_id='...', input='...', args={...})
 
 ### 步骤与运行限制
 
-`workflow(action='run', …)` 要求 `team_id`。装配团队存储后，[工作流工具](../../src/builtin_tools/workflow_tool.rs)在创建任务前检查成员。调度器派发时再次查找名册，决定交给注册 Agent 还是外部执行器。只保存模板不会启动运行。
+`workflow(action='run', …)` 要求 `team_id`。只保存模板不会启动运行。装配团队存储后，[工作流工具](../../src/builtin_tools/workflow_tool.rs)在写入任务前核对所有 `Agent` 步骤的成员，缺少成员时不会创建任何任务。调度器派发时再次查找名册，决定交给注册 Agent 还是外部执行器。
+
+- 旧文件、旧客户端新建的定义和外部导入缺少 `binding` 时，按 `members` 读取。每个 `agent` 都是成员标识，传入非空 `role_mapping` 会被拒绝。
+- 角色模板显式写 `binding: "roles"`。团队运行时，`role_mapping` 可以把角色映射到成员标识。未映射的角色只匹配同名成员。映射仅对本次运行生效。
+- 同名保存省略 `binding` 时保留原值。保存、导入或接受提案均不能覆盖为另一种绑定。用户明确选择转换时，使用新名称和明确的绑定重新校验并保存，原模板不变。新生成的技能链提案使用 `roles`，旧提案转正保留原绑定。
 
 | 步骤 | 模板要求 | 实际执行路径 |
 | --- | --- | --- |
 | `Agent` | 填写 `agent` 和 `prompt` | [调度器](../../src/teams/dispatcher/schedule/mod.rs)按团队成员执行 |
 | `Clarify` | 在 `prompt` 中填写问题，可省略执行者 | 跳过成员预检，调度器投递问题并等待回答 |
-| `Collect` | `agent` 和 `prompt` 留空，`collect_from` 指定来源 | [编译器](../../src/workflow/compile.rs)写入 `__collect__` 和汇总参数。当前成员预检仅跳过 `Clarify`，会用空标识查找成员。调度器也没有处理 `__collect__` 的汇总分支 |
+| `Collect` | `agent` 和 `prompt` 留空，`collect_from` 指定来源 | [调度器](../../src/teams/dispatcher/schedule/mod.rs)直接汇总同一运行中的产出。与澄清步骤一样，无需成员，也不占代理名额 |
 
-**当前限制**　普通团队工作流需要汇总时，可用显式依赖上游任务的 `Agent` 步骤。`Collect` 目前只在[定义校验](../../src/workflow/def.rs)、导入导出和任务生成等环节有支持。`collect_from` 单独不会生成 `blocked_by` 依赖。[有序工作流](../../src/looping/workflow.rs)新建流程时执行 `validate_ordered()`，明确拒绝 `Collect`。
+**汇总顺序**　`collect_from` 与 `depends_on` 一起参与环路检查、拓扑排序和任务依赖。依赖边去重，汇总保留 `collect_from` 的声明顺序和重复项，与来源完成顺序无关。`reduce` 默认为 `concat`，用两个换行符连接原文。`json_array` 返回原文组成的 JSON 字符串数组。`first` 取首个去掉首尾空白后非空的原文，全部为空时返回空字符串。
+
+**失败与恢复**　默认情况下，失败或取消的来源会阻止汇总。汇总步骤设置 `tolerate_failed_deps: true` 后，跳过这些来源。已完成的来源缺少结果时汇总失败，空字符串仍算有效结果。调度器仅在任务仍符合条件时写入终态，重启后不会重复结算。[有序工作流](../../src/looping/workflow.rs)仍通过 `validate_ordered()` 拒绝 `Collect`。
 
 **模板往返**　[导出器](../../src/workflow/interop/export.rs)在脚本头部嵌入完整清单。[导入器](../../src/workflow/interop/import/mod.rs)优先读取清单。仅修改脚本正文不会覆盖嵌入的清单。无清单时仅识别受支持的语法，应检查 `dropped` 和重建后的依赖。某个步骤只依赖上一层的部分任务时，只靠正文可能引入额外依赖。
 

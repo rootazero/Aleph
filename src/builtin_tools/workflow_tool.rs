@@ -221,7 +221,7 @@ impl WorkflowTool {
         let mut missing: Vec<&str> = def
             .steps
             .iter()
-            .filter(|s| !s.is_clarify())
+            .filter(|s| s.kind.is_agent())
             .map(|s| s.agent.as_str())
             .filter(|a| !covered.contains(a))
             .collect();
@@ -712,8 +712,7 @@ impl AlephTool for WorkflowTool {
                                 "refusing to overwrite workflow '{}': {} exists but could not be \
                                  read ({e}). Saving now would delete whatever model / effort / \
                                  schema / phase / whenToUse it still holds. Repair the file, or \
-                                 discard it with action='delete' first, or re-author it with \
-                                 action='import' (save=true).",
+                                 discard it with action='delete' first, or import under a new name.",
                                 definition.name,
                                 stored_path.display()
                             )));
@@ -721,6 +720,15 @@ impl AlephTool for WorkflowTool {
                     }
                 } else {
                     None
+                };
+                let definition = WorkflowDef {
+                    binding: definition
+                        .binding
+                        .or_else(|| existing.as_ref().map(|prev| prev.binding))
+                        .unwrap_or_default(),
+                    name: definition.name,
+                    description: definition.description,
+                    steps: definition.steps,
                 };
                 let manifest = match &existing {
                     Some(prev) => prev.with_core_from(&definition),
@@ -844,6 +852,7 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 input,
                 args,
+                role_mapping,
             } => {
                 debug!(name = %name, team_id = %team_id, "workflow: run");
                 // Load the full manifest: the executable core (`to_def`) drives
@@ -852,7 +861,27 @@ impl AlephTool for WorkflowTool {
                 // `StepPins`. `label` / `agentType` / `phase.model` remain
                 // interchange-only (R10).
                 let manifest = workflow::store::load(&name)?;
-                let def = manifest.to_def();
+                let mut def = manifest.to_def();
+                match def.binding {
+                    workflow::def::WorkflowBinding::Members if !role_mapping.is_empty() => {
+                        return Err(AlephError::invalid_input(
+                            "role_mapping requires a roles workflow",
+                        ));
+                    }
+                    workflow::def::WorkflowBinding::Roles => {
+                        if self.team_store.is_none() {
+                            return Err(AlephError::invalid_input(
+                                "roles workflow requires a team roster",
+                            ));
+                        }
+                        for step in def.steps.iter_mut().filter(|step| step.kind.is_agent()) {
+                            if let Some(member) = role_mapping.get(&step.agent) {
+                                step.agent.clone_from(member);
+                            }
+                        }
+                    }
+                    workflow::def::WorkflowBinding::Members => {}
+                }
                 // Fail closed on a missing named arg (P7). An unsupplied
                 // `{{region}}` renders as the literal `{{region}}`, which the
                 // step's agent then reads as part of its instruction — a run
@@ -1703,6 +1732,7 @@ mod tests {
     }
     fn linear_def() -> WorkflowDef {
         WorkflowDef {
+            binding: Default::default(),
             name: "pipeline".into(),
             description: "research then write".into(),
             steps: vec![
@@ -1785,11 +1815,13 @@ mod tests {
                 team_id,
                 input,
                 args,
+                role_mapping,
             } => {
                 assert_eq!(name, "p");
                 assert_eq!(team_id, "t");
                 assert_eq!(input, "", "missing input defaults to empty string");
                 assert!(args.is_empty(), "missing args defaults to no named vars");
+                assert!(role_mapping.is_empty());
             }
             other => panic!("expected Run, got {other:?}"),
         }
@@ -1864,6 +1896,7 @@ mod tests {
                 .expect("save under temp ALEPH_HOME");
             let r = t
                 .call(WorkflowArgs::Run {
+                    role_mapping: Default::default(),
                     name: "pipeline".into(),
                     team_id: "team-7".into(),
                     input: "quantum".into(),
@@ -1923,6 +1956,7 @@ mod tests {
         workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
         let run = t
             .call(WorkflowArgs::Run {
+                role_mapping: Default::default(),
                 name: "pipeline".into(),
                 team_id: "team-7".into(),
                 input: "x".into(),
@@ -1960,6 +1994,7 @@ mod tests {
         workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
         let out = t
             .call(WorkflowArgs::Run {
+                role_mapping: Default::default(),
                 name: "pipeline".into(),
                 team_id: "team-7".into(),
                 input: String::new(),
@@ -1991,6 +2026,7 @@ mod tests {
         }
         let res = t
             .call(WorkflowArgs::Run {
+                role_mapping: Default::default(),
                 name: "does-not-exist".into(),
                 team_id: "team-7".into(),
                 input: String::new(),
@@ -2623,6 +2659,7 @@ mod tests {
         // (empty) agent must NOT be required. A team covering only the agent
         // step passes even though the clarify step's agent is unset.
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "deploy".into(),
             description: String::new(),
             steps: vec![
@@ -2682,6 +2719,256 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn binding_round_trip_preserves_members_and_role_updates() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let t = tool(setup_store().await, None);
+        let save = |definition| {
+            serde_json::from_value::<WorkflowArgs>(
+                serde_json::json!({"action":"save", "definition":definition}),
+            )
+            .unwrap()
+        };
+        let mut legacy = serde_json::to_value(linear_def()).unwrap();
+        legacy.as_object_mut().unwrap().remove("binding");
+        t.call(save(legacy.clone())).await.unwrap();
+        let binding = |name| {
+            serde_json::to_value(workflow::store::load(name).unwrap()).unwrap()["binding"].clone()
+        };
+        assert_eq!(binding("pipeline"), "members");
+        let mut roles = legacy.clone();
+        roles["binding"] = "roles".into();
+        assert!(t.call(save(roles.clone())).await.is_err());
+        roles["name"] = "new-role-template".into();
+        t.call(save(roles.clone())).await.unwrap();
+        legacy["name"] = roles["name"].clone();
+        t.call(save(legacy.clone())).await.unwrap();
+        assert_eq!(binding("new-role-template"), "roles");
+        legacy["binding"] = "members".into();
+        assert!(t.call(save(legacy)).await.is_err());
+        let manifest = workflow::store::load("new-role-template").unwrap();
+        let js = workflow::render_workflow_js(&manifest);
+        let imported = workflow::parse_workflow_js(&js).unwrap().manifest;
+        assert_eq!(
+            serde_json::to_value(imported.to_def()).unwrap()["binding"],
+            "roles"
+        );
+        let bare = &js[js.find("export const meta").unwrap()..];
+        let imported = workflow::parse_workflow_js(bare).unwrap().manifest;
+        assert_eq!(serde_json::to_value(imported).unwrap()["binding"], "roles");
+        let mut conflicting = manifest;
+        conflicting.name = "pipeline".into();
+        assert!(t
+            .call(WorkflowArgs::Import {
+                source: workflow::render_workflow_js(&conflicting),
+                save: true
+            })
+            .await
+            .is_err());
+        assert_eq!(binding("pipeline"), "members");
+        workflow::proposal::save_proposal(&conflicting.to_def()).unwrap();
+        assert!(workflow::proposal::accept("pipeline").is_err());
+        assert_eq!(binding("pipeline"), "members");
+        let mut old = serde_json::to_value(WorkflowManifest::from_def(&linear_def())).unwrap();
+        old.as_object_mut().unwrap().remove("binding");
+        old["name"] = "old-proposal".into();
+        let path =
+            workflow::store::resolve_path_at(&workflow::proposal::proposals_dir(), "old-proposal");
+        std::fs::write(path, old.to_string()).unwrap();
+        workflow::proposal::accept("old-proposal").unwrap();
+        assert_eq!(binding("old-proposal"), "members");
+        let proposal =
+            workflow::proposal::skeleton_from_chain(&["one".into(), "two".into()], 2).unwrap();
+        workflow::proposal::save_proposal(&proposal).unwrap();
+        workflow::proposal::accept(&proposal.name).unwrap();
+        assert_eq!(binding(&proposal.name), "roles");
+    }
+
+    #[tokio::test]
+    async fn team_collect_runs_without_member_mapping_only_for_roles() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let (team_store, team_id) = team_with(&["researcher", "writer", "alternate"]).await;
+        let t = tool(setup_store().await, None).with_team_store(Some(team_store));
+        let mut def = serde_json::to_value(linear_def()).unwrap();
+        let run = |name, member| {
+            serde_json::from_value::<WorkflowArgs>(serde_json::json!({"action":"run","name":name,"team_id":team_id,"role_mapping":{"researcher":member}})).unwrap()
+        };
+        workflow::store::save(&WorkflowManifest::from_def(&linear_def())).unwrap();
+        assert!(t.call(run("pipeline", "alternate")).await.is_err());
+        def["name"] = "roles".into();
+        def["binding"] = "roles".into();
+        t.call(
+            serde_json::from_value(serde_json::json!({"action":"save", "definition":def})).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(t.call(run("roles", "absent")).await.is_err());
+        assert!(t
+            .coord_store
+            .list_tasks(Default::default())
+            .await
+            .unwrap()
+            .is_empty());
+        let ids = t
+            .call(run("roles", "alternate"))
+            .await
+            .unwrap()
+            .task_ids
+            .unwrap();
+        for (id, owner) in ids.iter().zip(["alternate", "writer"]) {
+            assert_eq!(
+                t.coord_store
+                    .get_task(id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .owner
+                    .as_deref(),
+                Some(owner)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn team_collect_runs_without_member_respects_failed_and_missing_outputs() {
+        use CoordTaskStatus::{Completed, Failed, Unsatisfiable};
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(setup_store().await);
+        let (team_store, team_id) = team_with(&["researcher"]).await;
+        let t = WorkflowTool::new(store.clone(), None).with_team_store(Some(team_store.clone()));
+        let (mut dispatcher, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
+        Arc::get_mut(&mut dispatcher).unwrap().team_store = team_store;
+        for (tolerate, status, result, expected) in [
+            (false, Failed, Some("failure"), Unsatisfiable),
+            (true, Failed, Some("failure"), Completed),
+            (true, Completed, None, Failed),
+            (false, Completed, Some(""), Completed),
+        ] {
+            let mut def = linear_def();
+            let mut second = def.steps[0].clone();
+            second.id = "second".into();
+            def.steps.insert(1, second);
+            let collect = &mut def.steps[2];
+            collect.agent.clear();
+            collect.prompt.clear();
+            collect.depends_on.clear();
+            collect.kind = workflow::WorkflowStepKind::Collect;
+            collect.collect_from = vec!["gather".into(), "second".into(), "second".into()];
+            collect.reduce = Some(workflow::CollectReduce::JsonArray);
+            collect.tolerate_failed_deps = tolerate;
+            let (_, ids) = materialize_run(&t, &def, &team_id).await;
+            for (i, status, result) in [(0, status, result), (1, Completed, Some("ok"))] {
+                store
+                    .update_task(
+                        &ids[i],
+                        CoordTaskUpdate {
+                            status: Some(status),
+                            result: result.map(str::to_owned),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            dispatcher.dispatch_once().await;
+            let summary = store.get_task(&ids[2]).await.unwrap().unwrap();
+            assert_eq!(summary.status, expected);
+            if expected == Completed {
+                let json = if status == Failed {
+                    r#"["ok","ok"]"#
+                } else {
+                    r#"["","ok","ok"]"#
+                };
+                assert_eq!(summary.result.as_deref(), Some(json));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn team_collect_runs_without_member() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let tmp = TempDir::new().unwrap();
+        let (team_store, team_id) = team_with(&["researcher"]).await;
+        let db = tmp.path().join("tasks.db");
+        let store = Arc::new(SqliteCoordTaskStore::new(Connection::open(&db).unwrap()));
+        store.migrate().await.unwrap();
+        let t = WorkflowTool::new(store.clone(), None).with_team_store(Some(team_store.clone()));
+        let mut def = linear_def();
+        let collect = &mut def.steps[1];
+        collect.kind = crate::workflow::WorkflowStepKind::Collect;
+        collect.agent.clear();
+        collect.prompt.clear();
+        collect.collect_from = std::mem::take(&mut collect.depends_on);
+        let mut second = def.steps[0].clone();
+        second.id = "second".into();
+        def.steps[1].collect_from.push(second.id.clone());
+        def.steps.insert(1, second);
+        workflow::store::save(&WorkflowManifest::from_def(&def)).unwrap();
+        let ids = t
+            .call(WorkflowArgs::Run {
+                role_mapping: Default::default(),
+                name: "pipeline".into(),
+                team_id,
+                input: "x".into(),
+                args: Default::default(),
+            })
+            .await
+            .expect("collect needs no team member")
+            .task_ids
+            .unwrap();
+        for (i, result) in [(1, "甲"), (0, "乙")] {
+            store
+                .update_task(
+                    &ids[i],
+                    CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::Completed),
+                        result: Some(result.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        drop(t);
+        drop(store);
+        let audit = Connection::open(&db).unwrap();
+        audit.execute_batch("CREATE TABLE settled(task_id TEXT); CREATE TRIGGER record_collect AFTER UPDATE OF status ON coord_tasks WHEN NEW.status='completed' BEGIN INSERT INTO settled VALUES(NEW.id); END;").unwrap();
+        let store = Arc::new(SqliteCoordTaskStore::new(Connection::open(&db).unwrap()));
+        store.migrate().await.unwrap();
+        let (mut dispatcher, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
+        Arc::get_mut(&mut dispatcher).unwrap().team_store = team_store.clone();
+        let _permits = dispatcher
+            .semaphore
+            .acquire_many(dispatcher.semaphore.available_permits() as u32)
+            .await
+            .unwrap();
+        tokio::join!(dispatcher.dispatch_once(), dispatcher.dispatch_once());
+        drop(_permits);
+        drop(dispatcher);
+        drop(store);
+        let store = Arc::new(SqliteCoordTaskStore::new(Connection::open(&db).unwrap()));
+        store.migrate().await.unwrap();
+        let (mut restarted, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
+        Arc::get_mut(&mut restarted).unwrap().team_store = team_store;
+        restarted.dispatch_once().await;
+        let settlements: i64 = audit
+            .query_row(
+                "SELECT COUNT(*) FROM settled WHERE task_id=?1",
+                [&ids[2]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(settlements, 1);
+        let summary = store.get_task(&ids[2]).await.unwrap().unwrap();
+        assert_eq!(summary.status, CoordTaskStatus::Completed);
+        let concat = summary.result.unwrap();
+        assert_eq!(concat, "乙\n\n甲");
+        assert!(store.list_task_runs(&ids[2]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn run_via_call_rejected_by_preflight_creates_zero_tasks() {
         // End-to-end ordering guarantee through call(): preflight runs BEFORE
         // materialize, so a rejected run leaves the coord store empty instead
@@ -2701,6 +2988,7 @@ mod tests {
             workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
             let r = t
                 .call(WorkflowArgs::Run {
+                    role_mapping: Default::default(),
                     name: "pipeline".into(),
                     team_id,
                     input: "x".into(),
@@ -2752,6 +3040,7 @@ mod tests {
             workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
             let r = t
                 .call(WorkflowArgs::Run {
+                    role_mapping: Default::default(),
                     name: "pipeline".into(),
                     team_id,
                     input: "x".into(),
@@ -3104,7 +3393,7 @@ mod tests {
         // save → only the message is shaped (no optionals).
         let saved = t
             .call(WorkflowArgs::Save {
-                definition: linear_def(),
+                definition: linear_def().into(),
             })
             .await
             .expect("save");
@@ -3414,6 +3703,7 @@ mod tests {
             workflow::store::save(&m).expect("save effort-pinned template");
             let r = t
                 .call(WorkflowArgs::Run {
+                    role_mapping: Default::default(),
                     name: "pipeline".into(),
                     team_id: "team-7".into(),
                     input: "x".into(),
@@ -4034,6 +4324,7 @@ mod tests {
             workflow::store::save(&WorkflowManifest::from_def(&var_def())).expect("save");
             let refused = t
                 .call(WorkflowArgs::Run {
+                    role_mapping: Default::default(),
                     name: "varflow".into(),
                     team_id: "team-vars".into(),
                     input: String::new(),
@@ -4043,6 +4334,7 @@ mod tests {
             args.insert("region".to_string(), "the Arctic".to_string());
             let accepted = t
                 .call(WorkflowArgs::Run {
+                    role_mapping: Default::default(),
                     name: "varflow".into(),
                     team_id: "team-vars".into(),
                     input: String::new(),
@@ -4440,7 +4732,9 @@ await agent('fix what scan found', { label: 'fix' })
                 step.agent = "worker".into();
             }
             let saved = t
-                .call(WorkflowArgs::Save { definition: def })
+                .call(WorkflowArgs::Save {
+                    definition: def.into(),
+                })
                 .await
                 .expect("save");
             for extra in ["phases", "phase", "label"] {
@@ -4452,6 +4746,7 @@ await agent('fix what scan found', { label: 'fix' })
             }
             let run_out = t
                 .call(WorkflowArgs::Run {
+                    role_mapping: Default::default(),
                     name: "audit".into(),
                     team_id: "team-e2e".into(),
                     input: String::new(),
@@ -4526,14 +4821,18 @@ await agent('fix what scan found', { label: 'fix' })
 
         let refused = t
             .call(WorkflowArgs::Save {
-                definition: linear_def(),
+                definition: linear_def().into(),
             })
             .await;
         // A name with nothing on disk is unaffected — absent still means
         // "author it fresh".
         let mut fresh = linear_def();
         fresh.name = "fresh".into();
-        let saved_fresh = t.call(WorkflowArgs::Save { definition: fresh }).await;
+        let saved_fresh = t
+            .call(WorkflowArgs::Save {
+                definition: fresh.into(),
+            })
+            .await;
         let on_disk = std::fs::read_to_string(dir.join("pipeline.json")).expect("file still there");
         // SAFETY: same guarded invariant; restore prior value.
         unsafe {

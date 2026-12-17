@@ -241,7 +241,7 @@ fn workflow_task_ids(run_id: &str, inputs: &[NewCoordTask]) -> Result<Vec<String
     Ok(ids)
 }
 
-pub(super) fn workflow_task_id(run_id: &str, step: &str) -> String {
+pub(crate) fn workflow_task_id(run_id: &str, step: &str) -> String {
     let digest = Sha256::digest(json!(["aleph.workflow.task.v1", run_id, step]).to_string());
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);

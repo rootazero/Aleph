@@ -108,9 +108,6 @@ impl TeamDispatcher {
         // 3. List schedulable pending tasks. `derive_status` already excludes
         //    tasks with unsatisfied dependencies (those report as Blocked).
         let available = self.semaphore.available_permits();
-        if available == 0 {
-            return;
-        }
         let pending = match self
             .coord_store
             .list_tasks(CoordTaskFilter {
@@ -132,10 +129,17 @@ impl TeamDispatcher {
         // failure can clear before the next attempt. Tasks that never failed have
         // no deadline and pass through untouched.
         let now = Self::now_epoch();
-        let eligible: Vec<CoordTask> = pending
+        let is_collect = |task: &CoordTask| {
+            task.owner.as_deref() == Some(crate::workflow::COLLECT_OWNER)
+                && task
+                    .metadata
+                    .get(crate::workflow::COLLECT_META_KEY)
+                    .is_some()
+        };
+        let (internal, agents): (Vec<_>, Vec<_>) = pending
             .into_iter()
             .filter(|t| is_retry_eligible(&t.metadata, now))
-            .collect();
+            .partition(|task| crate::workflow::clarify::is_clarify_task(task) || is_collect(task));
 
         let running_snapshot: HashMap<String, String> = self
             .running
@@ -144,12 +148,15 @@ impl TeamDispatcher {
             .iter()
             .map(|(id, (owner, _))| (id.clone(), owner.clone()))
             .collect();
-        let selected = select_schedulable(
-            &eligible,
+        // Internal steps still pass the scheduling and authority gates, even at capacity.
+        let mut selected =
+            select_schedulable(&internal, &running_snapshot, internal.len(), usize::MAX);
+        selected.extend(select_schedulable(
+            &agents,
             &running_snapshot,
             available,
             self.config.max_per_owner,
-        );
+        ));
 
         // 4. Claim + launch each selected task.
         for task in selected {
@@ -186,6 +193,11 @@ impl TeamDispatcher {
             // not a team member). See [`super::clarify`].
             if crate::workflow::clarify::is_clarify_task(&task) {
                 self.handle_clarify_task(&task).await;
+                continue;
+            }
+
+            if is_collect(&task) {
+                self.collect_workflow(&task).await;
                 continue;
             }
 
@@ -255,6 +267,89 @@ impl TeamDispatcher {
                 dispatcher.signal();
             }));
             self.track(workflow, Some(attempt), completion, child);
+        }
+    }
+
+    async fn collect_workflow(&self, task: &CoordTask) {
+        use crate::tasks::coordination::acceptance::tolerate_failed_deps;
+        use crate::workflow::{WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY};
+        let Some(mut meta) = crate::workflow::collect::collect_task_meta(&task.metadata) else {
+            self.fail_task(task, "invalid collect metadata").await;
+            return;
+        };
+        let Some(run) = task.metadata[WORKFLOW_RUN_ID_KEY]
+            .as_str()
+            .filter(|id| !id.is_empty())
+        else {
+            self.fail_task(task, "missing collect workflow run").await;
+            return;
+        };
+        // The same deterministic IDs are used by the atomic graph commit.
+        fn bound_step<'a>(row: &'a CoordTask, run: &str) -> Option<&'a str> {
+            row.metadata[WORKFLOW_STEP_KEY].as_str().filter(|step| {
+                !step.is_empty()
+                    && crate::tasks::coordination::store::workflow_task_id(run, step) == row.id
+            })
+        }
+        if bound_step(task, run).is_none() || meta.collect_from.is_empty() {
+            self.fail_task(task, "invalid collect workflow step").await;
+            return;
+        }
+        let mut outputs = std::collections::BTreeMap::new();
+        for id in &task.dependencies {
+            let source = match self.coord_store.get_task(id).await {
+                Ok(Some(source)) => source,
+                Ok(None) => {
+                    self.fail_task(task, "missing collect source").await;
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, task_id=%task.id, "collect source unreadable; left pending");
+                    return;
+                }
+            };
+            if source.team_id != task.team_id
+                || source.metadata[WORKFLOW_RUN_ID_KEY].as_str() != Some(run)
+            {
+                self.fail_task(task, "collect source outside workflow run")
+                    .await;
+                return;
+            }
+            let Some(step) = bound_step(&source, run).map(str::to_owned) else {
+                self.fail_task(task, "invalid collect source step").await;
+                return;
+            };
+            match source.status {
+                CoordTaskStatus::Completed => {
+                    if let Some(output) = source.result {
+                        outputs.insert(step, output);
+                    }
+                }
+                CoordTaskStatus::Failed | CoordTaskStatus::Cancelled
+                    if tolerate_failed_deps(&task.metadata) =>
+                {
+                    meta.collect_from.retain(|id| id != &step);
+                }
+                CoordTaskStatus::Skipped => {}
+                _ => return,
+            }
+        }
+        let result = match meta.reduce_outputs(&outputs) {
+            Ok(result) => result,
+            Err(error) => {
+                self.fail_task(task, &error.to_string()).await;
+                return;
+            }
+        };
+        let update = CoordTaskUpdate {
+            status: Some(select::completion_status(task)),
+            result: Some(result),
+            ..Default::default()
+        };
+        match self.coord_store.update_task_if_current(task, update).await {
+            Ok(Some(_)) => self.signal(),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, task_id=%task.id, "collect settlement failed"),
         }
     }
 

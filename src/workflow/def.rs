@@ -17,16 +17,27 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use crate::config::types::policies::SessionMode;
 use crate::error::{AlephError, Result};
 
+/// How agent names in the template are resolved at launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowBinding {
+    #[default]
+    Members,
+    Roles,
+}
+
 /// A reusable multi-step workflow template.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkflowDef {
+    #[serde(default)]
+    pub binding: WorkflowBinding,
     /// Logical name. Used as the storage key and as the `coord_task` subject
     /// prefix at materialisation time. Sanitised on save.
     pub name: String,
     /// Human-facing summary of what the workflow does.
     #[serde(default)]
     pub description: String,
-    /// Ordered list of steps. Execution order is derived from `depends_on`
+    /// Ordered list of steps. Execution order is derived from dependency
     /// edges, not list position — list order is only a human convenience.
     pub steps: Vec<WorkflowStepDef>,
 }
@@ -89,10 +100,7 @@ impl WorkflowStepKind {
 }
 
 /// How a [`Collect`](WorkflowStepKind::Collect) step folds its upstream
-/// outputs into the single deliverable it stamps onto the DAG. The
-/// `SkipIfMissing` family handles a partial-failure fan-in — a step that
-/// was tolerate-failed-deps upstream, or a step that was deliberately
-/// disabled — without aborting the whole reduction.
+/// outputs into the single deliverable it stamps onto the DAG.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectReduce {
@@ -246,6 +254,17 @@ const fn is_false(v: &bool) -> bool {
 }
 
 impl WorkflowStepDef {
+    /// Scheduling edges are unique, while the reducer keeps repeated sources.
+    pub fn dependencies(&self) -> Vec<&str> {
+        let mut seen = HashSet::new();
+        self.depends_on
+            .iter()
+            .chain(self.collect_from.iter().filter(|_| self.kind.is_collect()))
+            .map(String::as_str)
+            .filter(|id| seen.insert(*id))
+            .collect()
+    }
+
     /// Whether this step pauses the run to ask the user a question.
     #[must_use]
     pub const fn is_clarify(&self) -> bool {
@@ -363,34 +382,15 @@ impl WorkflowDef {
                             step.id
                         )));
                     }
-                    // collect_from must reference existing steps AND must not
-                    // include the step itself (self-collect has no defined
-                    // reduction — the step's only "output" is its own empty
-                    // prompt, and the reduce would produce an empty
-                    // deliverable, which is not what the author meant).
-                    for dep in &step.collect_from {
-                        if dep == &step.id {
-                            return Err(AlephError::invalid_input(format!(
-                                "collect step '{}' cannot collect from itself",
-                                step.id
-                            )));
-                        }
-                        if !ids.contains(dep.as_str()) {
-                            return Err(AlephError::invalid_input(format!(
-                                "collect step '{}' references unknown step '{dep}'",
-                                step.id
-                            )));
-                        }
+                    if step.collect_from.contains(&step.id) {
+                        return Err(AlephError::invalid_input(format!(
+                            "collect step '{}' cannot collect from itself",
+                            step.id
+                        )));
                     }
                     if step.review || step.require_grounding {
                         return Err(AlephError::invalid_input(format!(
                             "collect step '{}' cannot require review/grounding — there is no agent run to review",
-                            step.id
-                        )));
-                    }
-                    if step.tolerate_failed_deps {
-                        return Err(AlephError::invalid_input(format!(
-                            "collect step '{}' cannot set tolerate_failed_deps — there is no agent run whose readiness the flag affects",
                             step.id
                         )));
                     }
@@ -430,14 +430,14 @@ impl WorkflowDef {
         }
 
         for step in &self.steps {
-            for dep in &step.depends_on {
-                if dep == &step.id {
+            for dep in step.dependencies() {
+                if dep == step.id {
                     return Err(AlephError::invalid_input(format!(
                         "step '{}' depends on itself",
                         step.id
                     )));
                 }
-                if !ids.contains(dep.as_str()) {
+                if !ids.contains(dep) {
                     return Err(AlephError::invalid_input(format!(
                         "step '{}' depends on unknown step '{dep}'",
                         step.id
@@ -547,8 +547,8 @@ impl WorkflowDef {
         // dependents[i] = steps that wait for step i.
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); self.steps.len()];
         for (i, step) in self.steps.iter().enumerate() {
-            for dep in &step.depends_on {
-                let Some(&j) = index_of.get(dep.as_str()) else {
+            for dep in step.dependencies() {
+                let Some(&j) = index_of.get(dep) else {
                     return Err(AlephError::invalid_input(format!(
                         "step '{}' depends on unknown step '{dep}'",
                         step.id
@@ -754,6 +754,7 @@ mod tests {
 
     fn def(steps: Vec<WorkflowStepDef>) -> WorkflowDef {
         WorkflowDef {
+            binding: Default::default(),
             name: "wf".into(),
             description: String::new(),
             steps,
@@ -1407,5 +1408,34 @@ mod tests {
         // either direction).
         let back: WorkflowDef = serde_json::from_str(&json).unwrap();
         assert_eq!(back, legacy);
+    }
+    #[test]
+    fn binding_round_trip_preserves_members() {
+        let legacy = serde_json::json!({"name":"legacy","steps":[]});
+        let template: WorkflowDef = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            serde_json::to_value(template).unwrap()["binding"],
+            "members"
+        );
+    }
+
+    #[test]
+    fn collect_edges_are_real_dependencies_cycle() {
+        let cycle = def(vec![
+            collect_step("a", &["b"], None),
+            collect_step("b", &["a"], None),
+        ]);
+        assert!(cycle.validate().unwrap_err().to_string().contains("cycle"));
+    }
+
+    #[test]
+    fn collect_edges_are_real_dependencies_even_with_forward_sources() {
+        let d = def(vec![
+            collect_step("summary", &["b", "b"], None),
+            step("b", &[]),
+        ]);
+        d.validate().unwrap();
+        assert_eq!(d.topo_order().unwrap(), vec![1, 0]);
+        assert!(d.validate_ordered().is_err());
     }
 }
