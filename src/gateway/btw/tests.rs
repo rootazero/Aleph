@@ -414,7 +414,12 @@ mod seeding {
                 session,
                 &main,
                 "cut",
-                archived(&parent, "cut", "hidden tail", "limited excerpt"),
+                archived(
+                    &parent,
+                    "cut",
+                    "hidden prefix limited excerpt hidden tail",
+                    "limited excerpt",
+                ),
             )
             .await;
             let mut linked = archived(&parent, "linked", "public text", "public text");
@@ -424,6 +429,12 @@ mod seeding {
                     .unwrap(),
             );
             interaction(session, &main, "linked", linked).await;
+            let parent_request = request(session, &main).await;
+            assert!(parent_request.contains("hidden prefix limited excerpt hidden tail"));
+            assert!(
+                parent_request.contains("public text")
+                    && parent_request.contains("offloaded secret")
+            );
             ensure_seeded(
                 session,
                 store.as_ref(),
@@ -447,7 +458,9 @@ mod seeding {
                 assert!(projected.contains(visible), "{projected}");
             }
             assert_eq!(projected.matches("Fork preview only").count(), 2);
-            assert!(!projected.contains("hidden tail") && !projected.contains("offloaded secret"));
+            for hidden in ["hidden prefix", "hidden tail", "offloaded secret"] {
+                assert!(!projected.contains(hidden));
+            }
             let raw = session.raw_snapshot(&side).await.unwrap();
             for row in &raw.events {
                 let SessionEvent::ToolResult {
@@ -471,6 +484,61 @@ mod seeding {
                     );
                 }
             }
+        }
+
+        #[tokio::test]
+        async fn fork_rejects_empty_unrelated_and_spliced_previews_in_child_events_and_requests() {
+            let service = in_memory_session_service();
+            let session = service.as_ref();
+            let main = SessionId::main(uuid::Uuid::new_v4().to_string());
+            let child = SessionId::main(uuid::Uuid::new_v4().to_string());
+            let parent = blobs(&main);
+            let original = "first part omitted last part";
+            let cases = [
+                ("empty", ""),
+                ("unrelated", "limited excerpt"),
+                ("spliced", "first part last part"),
+            ];
+            for (call, display) in cases {
+                interaction(
+                    session,
+                    &main,
+                    call,
+                    archived(&parent, call, original, display),
+                )
+                .await;
+            }
+            let parent_request = request(session, &main).await;
+            assert_eq!(parent_request.matches(original).count(), cases.len());
+            let snapshot = fork::snapshot(session, &main).await.unwrap();
+            fork::seed(session, &main, &child, &snapshot, &budget())
+                .await
+                .unwrap();
+            let projected = request(session, &child).await;
+            let stored = transcript_text(session, &child).await;
+            for (_, display) in cases.iter().filter(|(_, text)| !text.is_empty()) {
+                assert!(!parent_request.contains(*display));
+                assert!(!projected.contains(*display) && !stored.contains(*display));
+            }
+            assert!(!projected.contains(original) && !stored.contains(original));
+            assert!(!projected.contains("Fork preview only"));
+            assert_eq!(
+                projected.matches("Original unavailable").count(),
+                cases.len()
+            );
+            let rows = session.get_events(&child, None, None).await.unwrap();
+            let mut rejected = 0;
+            for row in rows {
+                if let SessionEvent::ToolResult { output, .. } = row.event {
+                    assert!(output.value.is_null());
+                    assert_eq!(
+                        output.metadata.source,
+                        Some(ToolResultSource::Gap(ToolSourceGap::Unavailable))
+                    );
+                    rejected += 1;
+                }
+            }
+            assert_eq!(rejected, cases.len());
         }
 
         #[tokio::test]

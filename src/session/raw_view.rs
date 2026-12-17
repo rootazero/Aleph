@@ -136,6 +136,11 @@ pub(crate) fn fork_source(
             .ok()
             .map(ToolResultSource::Archived);
     }
+    // A display value can include generated text absent from the parent model's
+    // input. Only an exact, nonblank span of the verified primary may cross.
+    if visible.trim().is_empty() || !body.contains(visible.as_ref()) {
+        return None;
+    }
     for (_, link) in group.linked {
         parent.read_raw(link).ok()?;
     }
