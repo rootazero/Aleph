@@ -1,6 +1,6 @@
 # 对话右栏统一工作台设计
 
-本文待审阅，依据 [右栏研究指南](../../research/2026-12-16-right-pane-workbench-foundation.md) 和 Aleph `dac5ae9c90` 编写。下文的“现状”指这个提交。除明确标为用户选择的内容外，具体交互、数据结构和验收细节都是本次设计提案。
+本设计于 2026 年 12 月 17 日获批。依据 [右栏研究指南](../../research/2026-12-16-right-pane-workbench-foundation.md) 和 Aleph `dac5ae9c90` 编写。下文的“现状”指这个提交。[实施计划](../plans/2026-12-17-workbench-01-foundation.md) 单独跟踪任务和验收，设计获批不代表功能已上线。
 
 ## 用户能在对话里继续完成工作
 
