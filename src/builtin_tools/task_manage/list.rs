@@ -148,27 +148,9 @@ impl AlephTool for TaskListTool {
             status: parsed_status,
         };
 
-        let listed = self.store.list_tasks(filter).await?;
-
-        // Both filter fields are optional, so `task_list {}` returned every
-        // coord task in the process — team ids, task ids, owners, and the
-        // SUBJECT of each, i.e. the text another principal asked their team to
-        // do. The addressed siblings (`task_update`, `task_review`,
-        // `task_comment`) all refuse those ids, which is exactly what made this
-        // look already covered.
-        //
-        // A retain rather than a refusal: a list surface answers "here is what
-        // you may see", and shrinking it is the honest answer. `total` counts
-        // the retained set — a filtered list with an unfiltered total is its
-        // own existence oracle.
-        let mut tasks = Vec::with_capacity(listed.len());
-        for task in listed {
-            if crate::teams::task_team_reachable(self.team_store.as_ref(), task.team_id.as_deref())
-                .await
-            {
-                tasks.push(task);
-            }
-        }
+        let tasks =
+            crate::teams::visible_tasks(self.store.as_ref(), self.team_store.as_deref(), filter)
+                .await?;
 
         let summary = format_task_board(&tasks);
         let total = tasks.len();

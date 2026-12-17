@@ -102,6 +102,19 @@ pub(super) async fn create_task(
     {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
 
+        for dependency in &input.blocked_by {
+            let same_scope: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coord_tasks t WHERE t.id=?1 AND t.team_id IS ?2
+                    AND NOT EXISTS (SELECT 1 FROM coord_run_steps s WHERE s.task_id=t.id))",
+                    params![dependency, input.team_id],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if !same_scope {
+                return Err(not_found_err(dependency));
+            }
+        }
         insert_task(&tx, &id, &input, now)?;
         tx.commit().map_err(db_err)?;
     }
@@ -528,6 +541,15 @@ pub(super) async fn update_task(
                 "Cannot retry an in-progress task",
             ));
         }
+        if boundary
+            && (super::runs_graph::task_run(&tx, id)?.is_some()
+                || update
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|edit| super::super::run::reserves_run_fields(&edit.0)))
+        {
+            return Err(AlephError::invalid_input("Use the run's task operations"));
+        }
         if let Some(TaskMetadataUpdate(patch)) = &update.metadata {
             // A null value deletes the declaration under merge-patch semantics.
             if !patch[EXECUTION_MODE_KEY].is_null() {
@@ -857,9 +879,18 @@ pub(super) fn list_workflow_tasks_at(
     .map(|(tasks, _)| tasks)
 }
 
+pub(super) fn select_tasks(
+    conn: &Connection,
+    filter: CoordTaskFilter,
+    selection: &crate::tasks::coordination::run::TaskSelection,
+) -> Result<Vec<CoordTask>> {
+    list_tasks_in_window(conn, filter, TaskListWindow::Selected(selection)).map(|(tasks, _)| tasks)
+}
+
 #[derive(Clone, Copy)]
 enum TaskListWindow<'a> {
     General(usize),
+    Selected(&'a crate::tasks::coordination::run::TaskSelection),
     Workflow(&'a str),
 }
 
@@ -898,6 +929,53 @@ fn list_tasks_in_window(
 
     let row_cap = match window {
         TaskListWindow::General(cap) => cap as i64,
+        TaskListWindow::Selected(selection) => {
+            use crate::tasks::coordination::run::{RunSpec, TaskSelection};
+            let legacy = "NOT EXISTS (SELECT 1 FROM coord_run_steps s WHERE s.task_id=t.id)";
+            match selection {
+                TaskSelection::Scheduler => {
+                    where_clauses.push(format!("(t.team_id IS NOT NULL OR {legacy})"))
+                }
+                TaskSelection::Visible {
+                    teams,
+                    legacy_unowned,
+                } => {
+                    let mut allowed = Vec::new();
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT run_id, spec FROM coord_runs WHERE principal=?1 AND session=?2",
+                        )
+                        .map_err(db_err)?;
+                    let mut rows = stmt
+                        .query(params![
+                            crate::gateway::visibility::ambient_principal(),
+                            crate::tools::turn_context::current_session_key()
+                        ])
+                        .map_err(db_err)?;
+                    while let Some(row) = rows.next().map_err(db_err)? {
+                        let spec: RunSpec =
+                            serde_json::from_str(&row.get::<_, String>(1).map_err(db_err)?)
+                                .map_err(db_err)?;
+                        if spec.personal_access() {
+                            allowed.push(row.get::<_, String>(0).map_err(db_err)?);
+                        }
+                    }
+                    let team = if let Some(ids) = teams {
+                        values.push(Box::new(serde_json::to_string(ids).map_err(db_err)?));
+                        idx += 1;
+                        format!("t.team_id IN (SELECT value FROM json_each(?{}))", idx - 1)
+                    } else {
+                        format!("t.team_id IS NOT NULL AND {legacy}")
+                    };
+                    let unowned = if *legacy_unowned { legacy } else { "0" };
+                    where_clauses.push(format!("(({team}) OR (t.team_id IS NULL AND ({unowned} OR t.id IN
+                        (SELECT task_id FROM coord_run_steps WHERE run_id IN (SELECT value FROM json_each(?{idx}))))))"));
+                    values.push(Box::new(serde_json::to_string(&allowed).map_err(db_err)?));
+                    idx += 1;
+                }
+            }
+            TASK_LIST_ROW_CAP as i64
+        }
         TaskListWindow::Workflow(run_id) => {
             let run_id_sql = super::workflow_settlement::run_id_sql("t.metadata");
             where_clauses.push(format!("({run_id_sql}) = ?{idx}"));
@@ -976,7 +1054,7 @@ fn list_tasks_in_window(
             -- order that changed every time the same template was
             -- re-materialised. (`GROUP_CONCAT(x ORDER BY y)` needs SQLite
             -- >= 3.44; rusqlite is `bundled`, so the version is ours.)
-            GROUP_CONCAT(d.depends_on ORDER BY d.rowid) AS dep_ids
+            GROUP_CONCAT(d.depends_on ORDER BY d.rowid) FILTER (WHERE dep.team_id IS t.team_id) AS dep_ids
         FROM coord_tasks t
         LEFT JOIN coord_task_dependencies d ON d.task_id = t.id
         LEFT JOIN coord_tasks dep ON dep.id = d.depends_on

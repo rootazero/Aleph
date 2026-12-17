@@ -123,12 +123,20 @@ pub(super) async fn commit_run(
     spec: &RunSpec,
     mut steps: Vec<StepDraft>,
 ) -> Result<RunReceipt> {
-    let RunTarget::Team { team_id, .. } = &spec.target else {
-        return Err(AlephError::invalid_input(
-            "personal runs require isolated task access",
-        ));
+    let team_id = match &spec.target {
+        RunTarget::Team { team_id, .. } => Some(team_id.as_str()),
+        RunTarget::Personal { parent_agent }
+            if spec.kind == RunKind::Workflow
+                && !parent_agent.trim().is_empty()
+                && !spec.origin.user.trim().is_empty()
+                && !spec.origin.session.trim().is_empty()
+                && spec.snapshot["launch_version"] != 1 =>
+        {
+            None
+        }
+        _ => return Err(AlephError::invalid_input("Unsupported run target")),
     };
-    if team_id.trim().is_empty()
+    if team_id.is_some_and(|id| id.trim().is_empty())
         || spec.request_id.trim().is_empty()
         || (steps.is_empty() && spec.kind == RunKind::Workflow)
     {
@@ -215,7 +223,7 @@ pub(super) async fn commit_run(
             let task = load_task(&tx, id)
                 .map_err(db_err)?
                 .ok_or_else(|| db_err(format!("run '{run_id}' is missing task '{id}'")))?;
-            if bound != *id || task.team_id.as_ref() != Some(team_id) {
+            if bound != *id || task.team_id.as_deref() != team_id {
                 return Err(db_err("inconsistent run binding"));
             }
             if fresh {
@@ -273,12 +281,16 @@ fn bind_request(tx: &Connection, spec: &RunSpec, digest: &[u8]) -> Result<(Strin
 
 // Resolve forward references as well as backward ones. Insert dependencies first
 // to satisfy immediate foreign keys without changing the receipt's order.
-fn resolve_graph(steps: &mut [StepDraft], ids: &[String], team_id: &str) -> Result<Vec<usize>> {
+fn resolve_graph(
+    steps: &mut [StepDraft],
+    ids: &[String],
+    team_id: Option<&str>,
+) -> Result<Vec<usize>> {
     let mut indices = HashMap::new();
     for (i, step) in steps.iter().enumerate() {
         if step.step_id.trim().is_empty()
             || indices.insert(step.step_id.clone(), i).is_some()
-            || step.task.team_id.as_deref() != Some(team_id)
+            || step.task.team_id.as_deref() != team_id
             || !step.task.blocked_by.is_empty()
             || !(step.task.metadata.is_object() || step.task.metadata.is_null())
         {
@@ -322,4 +334,12 @@ fn resolve_graph(steps: &mut [StepDraft], ids: &[String], team_id: &str) -> Resu
         return Err(AlephError::invalid_input("cyclic run dependencies"));
     }
     Ok(order)
+}
+
+pub(super) fn task_run(conn: &Connection, id: &str) -> Result<Option<RunSpec>> {
+    let spec: Option<String> = conn.query_row(
+        "SELECT r.spec FROM coord_run_steps s LEFT JOIN coord_runs r USING(run_id) WHERE s.task_id=?1",
+        [id], |row| row.get(0)).optional().map_err(db_err)?;
+    spec.map(|json| serde_json::from_str(&json).map_err(db_err))
+        .transpose()
 }

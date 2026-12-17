@@ -247,21 +247,26 @@ impl AlephTool for WorkflowStepReviewTool {
         // writing a verdict onto ANOTHER USER's task. Matches the contract its
         // RPC twin `teams.workflow.approve_step` now enforces.
         {
-            let task_id = match &args {
+            let (task_id, action) = match &args {
                 WorkflowStepReviewArgs::Approve { task_id, .. }
-                | WorkflowStepReviewArgs::Reject { task_id, .. }
-                | WorkflowStepReviewArgs::Retry { task_id }
-                | WorkflowStepReviewArgs::Skip { task_id, .. } => task_id,
+                | WorkflowStepReviewArgs::Reject { task_id, .. } => {
+                    (task_id, crate::teams::TaskAccess::Review)
+                }
+                WorkflowStepReviewArgs::Retry { task_id }
+                | WorkflowStepReviewArgs::Skip { task_id, .. } => {
+                    (task_id, crate::teams::TaskAccess::Control)
+                }
             };
             let reachable = match task_snapshot.as_ref() {
                 None => false,
-                Some(t) => {
-                    crate::teams::task_team_reachable(
-                        self.team_store.as_ref(),
-                        t.team_id.as_deref(),
-                    )
-                    .await
-                }
+                Some(t) => crate::teams::task_access(
+                    self.coord_store.as_ref(),
+                    self.team_store.as_deref(),
+                    t,
+                    action,
+                )
+                .await
+                .is_ok(),
             };
             if !reachable {
                 return Err(AlephError::invalid_input(format!(

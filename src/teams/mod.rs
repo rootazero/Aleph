@@ -32,6 +32,7 @@ pub use broadcast::BroadcastConfig;
 pub use dispatcher::{DispatcherConfig, TeamDispatcher};
 pub use events::{EventLogStore, SqliteEventLogStore, TeamEventLogger};
 pub use notifier::TeamNotifier;
+pub(crate) use scoped::{task_access, visible_tasks, TaskAccess};
 pub use scoped::{task_team_reachable, team_visible, ScopedTeamStore};
 pub mod usage;
 pub(crate) mod usage_run;

@@ -196,7 +196,18 @@ mod tests {
         store.migrate().await.unwrap();
         store.migrate().await.unwrap();
         let parent = create(&store, "parent-team", vec![]).await;
-        let child = create(&store, "child-team", vec![parent.id.clone()]).await;
+        let child = create(&store, "child-team", vec![]).await;
+        // Older databases may contain cross-team edges. Preserve invalidation
+        // without exposing the parent ID on the child's board.
+        store
+            .connection_handle()
+            .lock()
+            .await
+            .execute(
+                "INSERT INTO coord_task_dependencies(task_id, depends_on) VALUES (?1, ?2)",
+                [&child.id, &parent.id],
+            )
+            .unwrap();
         let TaskObservation::Snapshot { cut, tasks, .. } = store
             .read_task_observation("child-team", None)
             .await
@@ -206,6 +217,7 @@ mod tests {
         };
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].status, CoordTaskStatus::Blocked);
+        assert!(tasks[0].dependencies.is_empty());
 
         create(&store, "separate-team", vec![]).await;
         assert!(matches!(

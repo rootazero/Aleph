@@ -170,6 +170,15 @@ impl AlephTool for TaskCreateTool {
             })?,
         };
 
+        if args
+            .metadata
+            .as_ref()
+            .is_some_and(crate::tasks::coordination::run::reserves_run_fields)
+        {
+            return Err(crate::error::AlephError::invalid_input(
+                "Workflow fields are reserved",
+            ));
+        }
         // Compose the metadata channel: dispatcher marker first, then fold in
         // the acceptance-criteria contract (a no-op when none were supplied, so
         // the row stays byte-identical to the legacy shape). Finally stamp the
@@ -194,7 +203,7 @@ impl AlephTool for TaskCreateTool {
         // that does not exist — the same not-found the `ScopedTeamStore`
         // decorator produces for a foreign id, so this opens no existence
         // oracle the rest of the surface does not already close.
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), args.team_id.as_deref())
+        if !crate::teams::task_team_reachable(self.team_store.as_deref(), args.team_id.as_deref())
             .await
         {
             let named = args.team_id.as_deref().unwrap_or("<none>");

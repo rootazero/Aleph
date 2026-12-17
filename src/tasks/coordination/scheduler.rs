@@ -464,10 +464,13 @@ impl TaskScheduler {
         let available = self.semaphore.available_permits();
         let pending = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::Pending),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::Pending),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,

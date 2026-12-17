@@ -22,7 +22,12 @@ pub(super) async fn get_dependents(
 ) -> crate::error::Result<Vec<CoordTaskId>> {
     let conn = store.conn.lock().await;
     let mut stmt = conn
-        .prepare_cached("SELECT task_id FROM coord_task_dependencies WHERE depends_on = ?1")
+        .prepare_cached(
+            "SELECT d.task_id FROM coord_task_dependencies d
+            JOIN coord_tasks child ON child.id=d.task_id
+            JOIN coord_tasks parent ON parent.id=d.depends_on AND parent.team_id IS child.team_id
+            WHERE d.depends_on = ?1",
+        )
         .map_err(db_err)?;
     let rows = stmt
         .query_map(params![id], |row| row.get(0))
@@ -56,7 +61,7 @@ pub(super) async fn get_newly_unblocked(
                  WHERE d3.task_id = t.id AND dep2.status IN ('failed', 'cancelled')) AS dead
             FROM coord_tasks t
             JOIN coord_task_dependencies d ON d.task_id = t.id
-            WHERE d.depends_on = ?1
+            WHERE d.depends_on = ?1 AND t.team_id IS (SELECT team_id FROM coord_tasks WHERE id=?1)
               AND t.status = 'pending'
             "#,
         )

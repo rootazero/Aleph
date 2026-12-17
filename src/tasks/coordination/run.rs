@@ -62,3 +62,44 @@ pub struct RunReceipt {
     /// In draft order, independent of insertion order.
     pub task_ids: Vec<CoordTaskId>,
 }
+
+/// The scheduler must leave personal runs untouched until its executor is wired.
+pub enum TaskSelection {
+    Scheduler,
+    Visible {
+        teams: Option<Vec<String>>,
+        legacy_unowned: bool,
+    },
+}
+
+impl RunSpec {
+    pub(crate) fn personal_access(&self) -> bool {
+        use crate::scope::{current_scope, ScopeId};
+        use crate::tools::turn_context::{current_agent_id, current_session_key};
+        let RunTarget::Personal { parent_agent } = &self.target else {
+            return false;
+        };
+        let Some(scope) = current_scope() else {
+            return false;
+        };
+        crate::gateway::visibility::ambient_principal().as_ref() == Some(&self.origin.user)
+            && current_session_key().as_ref() == Some(&self.origin.session)
+            && current_agent_id().as_ref() == Some(parent_agent)
+            && match (&scope.scope, &self.origin.project) {
+                (ScopeId::Project(id), Some(project)) => {
+                    id == project && crate::projects::roster::is_member(id, &self.origin.user)
+                }
+                (ScopeId::Personal(id), None) => id == &self.origin.user,
+                _ => false,
+            }
+    }
+}
+
+/// Only graph materialization can supply workflow identity and routing.
+pub(crate) fn reserves_run_fields(metadata: &serde_json::Value) -> bool {
+    metadata.as_object().is_some_and(|object| {
+        object
+            .keys()
+            .any(|key| key == "workflow" || key.starts_with("workflow_"))
+    })
+}

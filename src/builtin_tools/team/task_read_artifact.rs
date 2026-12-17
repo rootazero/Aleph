@@ -93,41 +93,28 @@ impl AlephTool for TaskReadArtifactTool {
     type Output = TaskReadArtifactOutput;
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
-        // BT-D-R4-23: gate before any read. A coord task has a
-        // `team_id`; without this check, an agent that knew (or
-        // guessed) a foreign task_id could dump the full content of
-        // every artifact filed under it, including deliverable text,
-        // file paths, URLs, and reviewer feedback. Mirrors the
-        // ownership check `task_submit` / `task_comment` /
-        // `task_control` / `workflow_step_review` already do.
-        let caller = self.actor();
-        if !task_team_reachable(self.team_store.as_ref(), None).await {
-            return Err(AlephError::invalid_input(format!(
-                "task '{}' not found",
-                args.task_id
-            )));
-        }
-        if let (Some(coord_store), Some(team_store)) =
-            (self.coord_store.as_ref(), self.team_store.as_ref())
-        {
-            // Fail closed on a store error: the gate used to live in the body
-            // of `if let Ok(Some(task)) = …`, so a locked database skipped
-            // BOTH gates and the foreign artifact body was returned anyway.
-            let task = coord_store.get_task(&args.task_id).await?;
-            if let Some(task) = task {
-                if !task_team_reachable(Some(team_store), task.team_id.as_deref()).await {
-                    return Err(AlephError::invalid_input(format!(
-                        "task '{}' not found",
-                        args.task_id
-                    )));
-                }
-                // Caller must be a member of the owning team (or its
-                // leader). Mirrors `require_team_auth` for the
-                // `team_id` from the task metadata.
-                if let Some(tid) = task.team_id.as_deref() {
-                    super::require_team_auth(&**team_store, tid, &caller).await?;
-                }
+        let unavailable =
+            || AlephError::invalid_input(format!("task '{}' not found", args.task_id));
+        let task = match &self.coord_store {
+            Some(store) => store.get_task(&args.task_id).await?,
+            None => None,
+        };
+        if let (Some(store), Some(task)) = (&self.coord_store, task) {
+            crate::teams::task_access(
+                store.as_ref(),
+                self.team_store.as_deref(),
+                &task,
+                crate::teams::TaskAccess::Read,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+            if let (Some(teams), Some(id)) = (&self.team_store, task.team_id.as_deref()) {
+                super::require_team_auth(teams.as_ref(), id, &self.actor())
+                    .await
+                    .map_err(|_| unavailable())?;
             }
+        } else if !task_team_reachable(self.team_store.as_deref(), None).await {
+            return Err(unavailable());
         }
 
         if let Some(ref artifact_id) = args.artifact_id {

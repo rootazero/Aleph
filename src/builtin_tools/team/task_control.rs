@@ -89,8 +89,14 @@ impl TeamTaskControlTool {
             .ok_or_else(not_found)?;
         // Same error a genuinely absent task produces — a foreign task must
         // not be distinguishable from one that never existed.
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), task.team_id.as_deref())
-            .await
+        if crate::teams::task_access(
+            self.coord_store.as_ref(),
+            self.team_store.as_deref(),
+            &task,
+            crate::teams::TaskAccess::Control,
+        )
+        .await
+        .is_err()
         {
             return Err(not_found());
         }

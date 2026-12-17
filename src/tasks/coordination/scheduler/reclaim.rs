@@ -39,10 +39,13 @@ impl TaskScheduler {
 
         let in_progress = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::InProgress),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::InProgress),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -105,10 +108,13 @@ impl TaskScheduler {
     pub(super) async fn reclaim_orphaned(self: &Arc<Self>) {
         let in_progress = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::InProgress),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::InProgress),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -286,10 +292,13 @@ impl TaskScheduler {
 
         let waiting = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::WaitingReview),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::WaitingReview),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -430,10 +439,13 @@ impl TaskScheduler {
 
         let paused = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::Paused),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::Paused),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -513,10 +525,13 @@ impl TaskScheduler {
 
         let paused = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::Paused),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::Paused),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,

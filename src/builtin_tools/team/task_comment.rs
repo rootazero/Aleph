@@ -125,8 +125,14 @@ impl AlephTool for TaskCommentTool {
             .get_task(&args.task_id)
             .await?
             .ok_or_else(not_found)?;
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), task.team_id.as_deref())
-            .await
+        if crate::teams::task_access(
+            self.store.as_ref(),
+            self.team_store.as_deref(),
+            &task,
+            crate::teams::TaskAccess::Edit,
+        )
+        .await
+        .is_err()
         {
             return Err(not_found());
         }

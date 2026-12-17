@@ -14,7 +14,7 @@ use crate::tasks::coordination::{
 use crate::teams::{NewTeamMember, TeamMemberKind, TeamStore};
 
 use crate::gateway::handlers::parse_params;
-use crate::gateway::handlers::teams::visibility::{gate_task, gate_team};
+use crate::gateway::handlers::teams::visibility::gate_team;
 use crate::gateway::protocol::{
     JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS, RESOURCE_NOT_FOUND,
 };
@@ -295,13 +295,26 @@ async fn handle_workflow_review(
         Ok(params) => params,
         Err(response) => return response,
     };
-    let reviewer_kind = match parse_reviewer_kind(&params.reviewer_kind) {
-        Ok(kind) => kind,
-        Err(message) => {
-            return JsonRpcResponse::error(request.id, INVALID_PARAMS, message.to_owned())
+    let principal = crate::gateway::visibility::ambient_principal();
+    let reviewer_kind = if principal.is_some() {
+        ReviewerKind::User
+    } else {
+        match parse_reviewer_kind(&params.reviewer_kind) {
+            Ok(kind) => kind,
+            Err(message) => {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, message.to_owned())
+            }
         }
     };
-    let task = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+    let task = match super::visibility::gate_task_action(
+        request.id.clone(),
+        &store,
+        &coord_store,
+        &params.task_id,
+        crate::teams::TaskAccess::Review,
+    )
+    .await
+    {
         Ok(task) => task,
         Err(response) => return response,
     };
@@ -353,7 +366,7 @@ async fn handle_workflow_review(
     let decision = TaskReviewDecision {
         verdict,
         reviewer_kind,
-        reviewer_id: params.reviewer_id.clone(),
+        reviewer_id: principal.clone().or_else(|| params.reviewer_id.clone()),
     };
     match coord_store.submit_review(&task, decision).await {
         Ok(ReviewDisposition::Applied) => {}
@@ -375,8 +388,8 @@ async fn handle_workflow_review(
             )
         }
     }
-    let author = params
-        .reviewer_id
+    let author = principal
+        .or(params.reviewer_id)
         .unwrap_or_else(|| format!("review:{}", reviewer_kind.as_str()));
     for comment in [params.comment, evidence]
         .into_iter()
@@ -446,7 +459,15 @@ async fn handle_task_control(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    if let Err(resp) = gate_task(request.id.clone(), store, coord_store, &params.task_id).await {
+    if let Err(resp) = super::visibility::gate_task_action(
+        request.id.clone(),
+        store,
+        coord_store,
+        &params.task_id,
+        crate::teams::TaskAccess::Control,
+    )
+    .await
+    {
         return resp;
     }
     match coord_store.control_task(&params.task_id, control).await {
@@ -480,7 +501,15 @@ pub async fn handle_task_retry(
     // Resolve + gate in one step: `gate_task` performs the same lookup the
     // handler used to do itself, so a foreign task is indistinguishable from
     // an absent one and a store error fails closed.
-    let current = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+    let current = match super::visibility::gate_task_action(
+        request.id.clone(),
+        &store,
+        &coord_store,
+        &params.task_id,
+        crate::teams::TaskAccess::Control,
+    )
+    .await
+    {
         Ok(t) => t,
         Err(resp) => return resp,
     };
@@ -523,7 +552,15 @@ pub async fn handle_task_skip(
     // Unlike its siblings, skip never read the task first — it wrote blind. So
     // the gate is the ONLY lookup here, and without it this is the one task
     // verb a foreign caller could still land.
-    if let Err(resp) = gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+    if let Err(resp) = super::visibility::gate_task_action(
+        request.id.clone(),
+        &store,
+        &coord_store,
+        &params.task_id,
+        crate::teams::TaskAccess::Control,
+    )
+    .await
+    {
         return resp;
     }
     if let Err(e) = coord_store

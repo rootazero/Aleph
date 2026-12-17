@@ -346,6 +346,19 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::settle_scheduled_run(self, claim, outcome).await
     }
 
+    async fn task_run(&self, id: &str) -> crate::error::Result<Option<super::run::RunSpec>> {
+        let conn = self.conn.lock().await;
+        runs_graph::task_run(&conn, id)
+    }
+    async fn select_tasks(
+        &self,
+        filter: CoordTaskFilter,
+        selection: super::run::TaskSelection,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        let conn = self.conn.lock().await;
+        crud::select_tasks(&conn, filter, &selection)
+    }
+
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>> {
         crud::list_tasks(self, filter).await
     }

@@ -120,9 +120,15 @@ impl AlephTool for TaskSubmitTool {
             Some(coord_store) => coord_store.get_task(&args.task_id).await?,
             None => None,
         };
-        if let Some(task) = &coord_task {
-            if !crate::teams::task_team_reachable(self.team_store.as_ref(), task.team_id.as_deref())
-                .await
+        if let (Some(coord_store), Some(task)) = (&self.coord_store, &coord_task) {
+            if crate::teams::task_access(
+                coord_store.as_ref(),
+                self.team_store.as_deref(),
+                task,
+                crate::teams::TaskAccess::Edit,
+            )
+            .await
+            .is_err()
             {
                 return Err(AlephError::invalid_input(format!(
                     "task '{}' not found",

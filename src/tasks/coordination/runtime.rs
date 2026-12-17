@@ -624,6 +624,8 @@ task_operations! {
     read_review_target(observed: &CoordTask) -> Option<ReviewTarget>;
     review_task_attempt(target: ReviewTarget, decision: TaskReviewDecision) -> ReviewDisposition => wake;
     submit_review(observed: &CoordTask, decision: TaskReviewDecision) -> ReviewDisposition => wake;
+    task_run(id: &str) -> Option<run::RunSpec>;
+    select_tasks(filter: CoordTaskFilter, selection: run::TaskSelection) -> Vec<CoordTask>;
     list_tasks(filter: CoordTaskFilter) -> Vec<CoordTask>;
     list_workflow_settlement_run_ids(after: Option<&str>, limit: std::num::NonZeroUsize) -> Vec<String>;
     load_workflow_settlement_run(run_id: &str) -> Option<WorkflowSettlementSnapshot>;

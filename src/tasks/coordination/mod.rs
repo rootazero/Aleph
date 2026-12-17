@@ -972,6 +972,13 @@ pub trait CoordTaskStore: Send + Sync {
         }
     }
 
+    async fn task_run(&self, id: &str) -> crate::error::Result<Option<run::RunSpec>>;
+    async fn select_tasks(
+        &self,
+        filter: CoordTaskFilter,
+        selection: run::TaskSelection,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>>;
 
     /// Page settlement run IDs in ascending order after an exclusive cursor.

@@ -60,7 +60,7 @@ impl TaskEvents {
 
     pub(super) async fn require_team(&self, id: &str) -> Result<()> {
         if self.teams.is_some()
-            && crate::teams::task_team_reachable(self.teams.as_ref(), Some(id)).await
+            && crate::teams::task_team_reachable(self.teams.as_deref(), Some(id)).await
         {
             return Ok(());
         }
@@ -102,11 +102,15 @@ impl TaskEvents {
         if task.team_id.is_some() && self.teams.is_none() {
             return Ok(None);
         }
-        Ok(
-            crate::teams::task_team_reachable(self.teams.as_ref(), task.team_id.as_deref())
-                .await
-                .then_some((task, evidence)),
+        Ok(crate::teams::task_access(
+            self.tasks.as_ref(),
+            self.teams.as_deref(),
+            &task,
+            crate::teams::TaskAccess::Read,
         )
+        .await
+        .is_ok()
+        .then_some((task, evidence)))
     }
 
     pub(crate) async fn subscribe(&self, selector: TaskSettlementSelector) -> Result<TaskWatch> {
@@ -331,6 +335,46 @@ mod tests {
             .unwrap()
             .deferred_wake
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn run_access_is_scoped_on_every_surface_rechecks_existing_watch_and_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_tasks(&dir.path().join("tasks.db")).await;
+        let teams = SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let teams: Arc<dyn TeamStore> = Arc::new(teams);
+        with_scope(Some(ScopeAttribution::personal("alice")), async {
+            let team = teams
+                .create_team(NewTeam {
+                    name: "Team".into(),
+                    description: String::new(),
+                    leader_id: "leader".into(),
+                })
+                .await
+                .unwrap();
+            let task = create_task(&store, Some(team.id.clone())).await;
+            let source = TaskEvents::new(store.clone(), Some(teams.clone()));
+            let watch = source
+                .subscribe(completed_selector(&task.id))
+                .await
+                .unwrap();
+            update_status(&store, &task.id, CoordTaskStatus::Completed).await;
+            use crate::gateway::handlers::teams::visibility::{gate_task, snapshot_team_visible};
+            assert!(source.observe(&watch).await.unwrap().is_some());
+            assert!(snapshot_team_visible(&teams, &team.id).await);
+            assert!(gate_task(None, &teams, &source.tasks, &task.id)
+                .await
+                .is_ok());
+            teams.disband_team(&team.id).await.unwrap();
+            teams.delete_team(&team.id).await.unwrap();
+            assert!(source.observe(&watch).await.unwrap().is_none());
+            assert!(!snapshot_team_visible(&teams, &team.id).await);
+            assert!(gate_task(None, &teams, &source.tasks, &task.id)
+                .await
+                .is_err());
+        })
+        .await;
     }
 
     #[tokio::test]

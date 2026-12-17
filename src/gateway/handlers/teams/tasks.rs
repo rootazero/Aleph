@@ -58,6 +58,9 @@ pub async fn handle_list_tasks(
             observation,
         )
         .await;
+        if let Err(response) = gate_team(request.id.clone(), &store, &params.team_id).await {
+            return response;
+        }
         return JsonRpcResponse::success(request.id, json!({ "observation": observation }));
     }
 
@@ -134,8 +137,14 @@ pub async fn handle_update_task(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    if let Err(response) =
-        gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await
+    if let Err(response) = super::visibility::gate_task_action(
+        request.id.clone(),
+        &store,
+        &coord_store,
+        &params.task_id,
+        crate::teams::TaskAccess::Edit,
+    )
+    .await
     {
         return response;
     }
@@ -214,6 +223,13 @@ pub async fn handle_create_task(
     };
     if let Err(resp) = gate_team(request.id.clone(), &store, &params.team_id).await {
         return resp;
+    }
+    if params
+        .metadata
+        .as_ref()
+        .is_some_and(crate::tasks::coordination::run::reserves_run_fields)
+    {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Workflow fields are reserved");
     }
     let subject = params.subject.trim();
     if subject.is_empty() {
@@ -379,11 +395,20 @@ pub async fn handle_add_task_comment(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    if let Err(resp) = gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+    if let Err(resp) = super::visibility::gate_task_action(
+        request.id.clone(),
+        &store,
+        &coord_store,
+        &params.task_id,
+        crate::teams::TaskAccess::Edit,
+    )
+    .await
+    {
         return resp;
     }
 
-    let author = params.author.trim();
+    let principal = crate::gateway::visibility::ambient_principal();
+    let author = principal.as_deref().unwrap_or(&params.author).trim();
     let body = params.body.trim();
     if author.is_empty() {
         return JsonRpcResponse::error(
@@ -399,12 +424,7 @@ pub async fn handle_add_task_comment(
             "body must not be empty".to_string(),
         );
     }
-    // Defence-in-depth: the RPC currently trusts `author` from the caller
-    // (no per-RPC identity context is plumbed to JSON-RPC handlers yet —
-    // adding it is a larger architectural change tracked separately). Until
-    // the server can stamp author from the authenticated session, we at
-    // least bound the field so a caller cannot impersonate system roles or
-    // smuggle control characters into the rendered comment list.
+    // Legacy local calls may have no principal. Validate the display name too.
     const MAX_AUTHOR_LEN: usize = 128;
     if author.len() > MAX_AUTHOR_LEN {
         return JsonRpcResponse::error(

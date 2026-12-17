@@ -130,7 +130,8 @@ impl AlephTool for TeamWorkflowCanvasTool {
         // enumerates every task in the team — the one shape here that hands
         // out ids for the other task tools, so it has to be gated even though
         // it only reads.
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), Some(&args.team_id)).await {
+        if !crate::teams::task_team_reachable(self.team_store.as_deref(), Some(&args.team_id)).await
+        {
             return Err(AlephError::invalid_input(format!(
                 "team '{}' not found",
                 args.team_id
@@ -142,11 +143,13 @@ impl AlephTool for TeamWorkflowCanvasTool {
                     team_id: Some(args.team_id.clone()),
                     status: Self::parse_status(args.status.as_deref())?,
                 };
-                let tasks = self
-                    .coord_store
-                    .list_tasks(filter)
-                    .await
-                    .map_err(|e| AlephError::other(format!("list_tasks failed: {e}")))?;
+                let tasks = crate::teams::visible_tasks(
+                    self.coord_store.as_ref(),
+                    self.team_store.as_deref(),
+                    filter,
+                )
+                .await
+                .map_err(|e| AlephError::other(format!("list_tasks failed: {e}")))?;
                 let doc = tasks_to_canvas(&tasks);
                 let node_count = doc.nodes.len();
                 let edge_count = doc.edges.len();

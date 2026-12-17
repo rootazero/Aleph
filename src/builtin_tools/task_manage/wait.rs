@@ -191,12 +191,20 @@ async fn fetch_tasks(
             team_id: team_id.clone(),
             ..Default::default()
         };
-        store.list_tasks(filter).await?
+        return crate::teams::visible_tasks(store, teams.map(AsRef::as_ref), filter).await;
     };
 
     let mut visible = Vec::with_capacity(candidates.len());
     for task in candidates {
-        if crate::teams::task_team_reachable(teams, task.team_id.as_deref()).await {
+        if crate::teams::task_access(
+            store,
+            teams.map(AsRef::as_ref),
+            &task,
+            crate::teams::TaskAccess::Read,
+        )
+        .await
+        .is_ok()
+        {
             visible.push(task);
         }
     }

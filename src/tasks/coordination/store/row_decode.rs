@@ -77,7 +77,10 @@ pub(super) fn load_dependencies(
     // ORDER BY d.rowid)` in `crud.rs`, so both paths agree AND both are the
     // declared order rather than uuid order.
     let mut stmt = conn.prepare_cached(
-        "SELECT depends_on FROM coord_task_dependencies WHERE task_id = ?1 ORDER BY rowid",
+        "SELECT d.depends_on FROM coord_task_dependencies d
+         JOIN coord_tasks child ON child.id=d.task_id
+         JOIN coord_tasks parent ON parent.id=d.depends_on AND parent.team_id IS child.team_id
+         WHERE d.task_id = ?1 ORDER BY d.rowid",
     )?;
     let rows = stmt.query_map(params![task_id], |row| row.get(0))?;
     rows.collect()
