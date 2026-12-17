@@ -108,6 +108,17 @@ where
     f()
 }
 
+/// Stop must leave a successor's publication untouched, even when the
+/// holder cannot be identified. Keep the returned guard through cleanup.
+pub fn try_lock_stopped_gateway(data_dir: &Path) -> std::io::Result<Option<InstanceLock>> {
+    match instance_lock::try_acquire(data_dir)? {
+        AcquireOutcome::Acquired(lock) => Ok(Some(lock)),
+        AcquireOutcome::HeldByLive { .. }
+        | AcquireOutcome::HeldByOrphaned { .. }
+        | AcquireOutcome::HeldByUnknown { .. } => Ok(None),
+    }
+}
+
 /// Attempt to acquire the lock and, if held, build a typed `LockHeldError`
 /// instead of a plain string so callers can distinguish lock contention
 /// from other failures.

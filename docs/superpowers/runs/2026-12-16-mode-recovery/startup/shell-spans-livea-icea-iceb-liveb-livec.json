@@ -1,0 +1,3394 @@
+{
+ "livea/demote": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.6768989999999917,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    134.974454
+   ],
+   "runner": [
+    280.517707
+   ],
+   "process": [
+    289.942591
+   ],
+   "run": [
+    296.140113
+   ],
+   "first": [
+    296.22195
+   ],
+   "approval_wait": [
+    296.235987,
+    405.450025
+   ],
+   "provider_drop_writer": [
+    380.618495
+   ],
+   "writer_transferred": [
+    380.697146
+   ],
+   "supervise": [
+    380.894651
+   ],
+   "running": [
+    386.567314
+   ],
+   "pre_session": [
+    386.884089,
+    407.322116,
+    444.045124
+   ],
+   "session_ready": [
+    387.560988,
+    407.90224,
+    444.557924
+   ],
+   "approval_begin": [
+    404.879193,
+    446.936355
+   ],
+   "approval": [
+    405.327133,
+    447.165807
+   ],
+   "second": [
+    405.437094
+   ],
+   "approval_done": [
+    405.692718,
+    447.9477
+   ],
+   "prefix_ok": [
+    408.165038
+   ],
+   "jq": [
+    443.739525
+   ],
+   "output_ok": [
+    443.774465
+   ],
+   "pending": [
+    444.12829
+   ],
+   "drive": [
+    444.146331
+   ],
+   "published": [
+    447.19103
+   ],
+   "parked": [
+    447.3287
+   ],
+   "mutate": [
+    447.401361
+   ],
+   "mutation_done": [
+    447.654285
+   ],
+   "result_wait": [
+    447.70823
+   ],
+   "unblocked": [
+    447.772576
+   ],
+   "denial_ok": [
+    449.185633
+   ],
+   "kill": [
+    449.258715
+   ],
+   "kill_received": [
+    449.271279
+   ],
+   "cancel_token_start": [
+    449.275827
+   ],
+   "cancel_token_set": [
+    449.285472
+   ],
+   "discard": [
+    449.289362,
+    451.367897,
+    452.99576
+   ],
+   "discarded": [
+    449.309802,
+    451.372379,
+    452.999353
+   ],
+   "discard_return": [
+    449.312663
+   ],
+   "wait": [
+    449.315702
+   ],
+   "queue_cancel": [
+    449.460723
+   ],
+   "cancel_queued": [
+    449.484347
+   ],
+   "cancel_in": [
+    449.93229
+   ],
+   "provider_cancelled": [
+    449.968577
+   ],
+   "select": [
+    450.07287
+   ],
+   "retire_start": [
+    450.083319
+   ],
+   "input_retired": [
+    451.348031
+   ],
+   "input_closed_ack": [
+    451.375396
+   ],
+   "closed_in": [
+    451.736352
+   ],
+   "retire_return": [
+    451.796726
+   ],
+   "group_kill": [
+    451.8066
+   ],
+   "group_sent": [
+    451.870166
+   ],
+   "forced_child": [
+    451.934745
+   ],
+   "reap_return": [
+    452.021657
+   ],
+   "reaped": [
+    452.028002
+   ],
+   "completion": [
+    452.059708
+   ],
+   "finished": [
+    452.968949
+   ],
+   "complete_call": [
+    602.821816
+   ],
+   "registry_killed": [
+    602.896069
+   ],
+   "notify_killed": [
+    602.903292
+   ],
+   "confirmed_killed": [
+    603.641822
+   ],
+   "stable": [
+    603.783096
+   ],
+   "killed": [
+    603.796897
+   ],
+   "complete": [
+    603.834348
+   ],
+   "result": [
+    603.96855
+   ],
+   "host_close": [
+    604.298069
+   ],
+   "provider_close": [
+    604.802036
+   ],
+   "end": [
+    807.531575
+   ]
+  },
+  "provider_choice": "select None",
+  "signal": "forced_child Ok(Some(ExitStatus(unix_wait_status(0))))",
+  "result": "killed",
+  "close_ms": 449.309802,
+  "cancel_in_minus_close_ms": 0.6224880000000326
+ },
+ "livea/eof-demote": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.7702850000000012,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    122.90971
+   ],
+   "runner": [
+    245.063092
+   ],
+   "process": [
+    248.724391
+   ],
+   "run": [
+    265.551653
+   ],
+   "first": [
+    265.608731
+   ],
+   "approval_wait": [
+    265.622229,
+    347.345868
+   ],
+   "provider_drop_writer": [
+    326.918537
+   ],
+   "writer_transferred": [
+    326.954221
+   ],
+   "supervise": [
+    327.151292
+   ],
+   "running": [
+    332.677369
+   ],
+   "pre_session": [
+    332.973837,
+    349.192352,
+    382.916473
+   ],
+   "session_ready": [
+    333.744122,
+    349.858178,
+    383.41047
+   ],
+   "approval_begin": [
+    346.767425,
+    383.940472
+   ],
+   "approval": [
+    347.266334,
+    384.106899
+   ],
+   "second": [
+    347.332513
+   ],
+   "approval_done": [
+    347.574459,
+    385.037242
+   ],
+   "prefix_ok": [
+    350.138804
+   ],
+   "jq": [
+    382.635739
+   ],
+   "output_ok": [
+    382.668694
+   ],
+   "pending": [
+    382.99574
+   ],
+   "drive": [
+    383.012054
+   ],
+   "published": [
+    384.130317
+   ],
+   "parked": [
+    384.252804
+   ],
+   "mutate": [
+    384.352313
+   ],
+   "mutation_done": [
+    384.760894
+   ],
+   "result_wait": [
+    384.818016
+   ],
+   "unblocked": [
+    384.911887
+   ],
+   "denial_ok": [
+    386.182746
+   ],
+   "kill": [
+    386.234204
+   ],
+   "kill_received": [
+    386.24678
+   ],
+   "cancel_token_start": [
+    386.251178
+   ],
+   "cancel_token_set": [
+    386.259964
+   ],
+   "discard": [
+    386.264249,
+    387.492518,
+    389.144935
+   ],
+   "discarded": [
+    386.278619,
+    387.49663,
+    389.148705
+   ],
+   "discard_return": [
+    386.281377
+   ],
+   "wait": [
+    386.284406
+   ],
+   "queue_cancel": [
+    386.41403
+   ],
+   "cancel_queued": [
+    386.436077
+   ],
+   "cancel_in": [
+    386.892314
+   ],
+   "provider_cancelled": [
+    386.932543
+   ],
+   "select": [
+    387.017643
+   ],
+   "retire_start": [
+    387.027922
+   ],
+   "input_retired": [
+    387.47602
+   ],
+   "input_closed_ack": [
+    387.500045
+   ],
+   "closed_in": [
+    387.966202
+   ],
+   "retire_return": [
+    388.06445
+   ],
+   "group_kill": [
+    388.08484
+   ],
+   "group_sent": [
+    388.118573
+   ],
+   "forced_child": [
+    388.177964
+   ],
+   "reap_return": [
+    388.262527
+   ],
+   "reaped": [
+    388.269152
+   ],
+   "completion": [
+    388.299502
+   ],
+   "finished": [
+    389.128585
+   ],
+   "complete_call": [
+    522.224842
+   ],
+   "registry_killed": [
+    522.269635
+   ],
+   "notify_killed": [
+    522.276211
+   ],
+   "confirmed_killed": [
+    523.00234
+   ],
+   "stable": [
+    523.142245
+   ],
+   "killed": [
+    523.15618
+   ],
+   "complete": [
+    523.196802
+   ],
+   "result": [
+    523.303498
+   ],
+   "host_close": [
+    523.615979
+   ],
+   "provider_close": [
+    524.190036
+   ],
+   "end": [
+    727.017812
+   ]
+  },
+  "provider_choice": "select None",
+  "signal": "forced_child Ok(Some(ExitStatus(unix_wait_status(0))))",
+  "result": "killed",
+  "close_ms": 386.278619,
+  "cancel_in_minus_close_ms": 0.613695000000007
+ },
+ "livea/stop": {
+  "pass": 0,
+  "rc": 101,
+  "pid_count": 2,
+  "max_session_ms": 0.9865440000000376,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    172.748985
+   ],
+   "run": [
+    334.99594
+   ],
+   "first": [
+    335.058104
+   ],
+   "approval_wait": [
+    335.071569,
+    438.129266
+   ],
+   "runner": [
+    347.425715
+   ],
+   "process": [
+    350.877309
+   ],
+   "provider_drop_writer": [
+    426.242154
+   ],
+   "writer_transferred": [
+    426.284656
+   ],
+   "supervise": [
+    426.553176
+   ],
+   "running": [
+    428.795953
+   ],
+   "pre_session": [
+    429.143958,
+    439.964932,
+    473.781545
+   ],
+   "session_ready": [
+    429.867156,
+    440.951476,
+    474.321957
+   ],
+   "approval_begin": [
+    437.689715,
+    475.558712
+   ],
+   "approval": [
+    438.045665,
+    475.795268
+   ],
+   "second": [
+    438.117203
+   ],
+   "approval_done": [
+    438.369372,
+    476.392841
+   ],
+   "prefix_ok": [
+    441.201325
+   ],
+   "jq": [
+    473.44172
+   ],
+   "output_ok": [
+    473.516326
+   ],
+   "pending": [
+    473.857
+   ],
+   "drive": [
+    473.871821
+   ],
+   "published": [
+    475.833443
+   ],
+   "parked": [
+    475.941407
+   ],
+   "mutate": [
+    476.055308
+   ],
+   "mutation_done": [
+    476.087001
+   ],
+   "result_wait": [
+    476.116231
+   ],
+   "unblocked": [
+    476.17722
+   ],
+   "kill_stop": [
+    476.198719
+   ],
+   "kill_received": [
+    476.217899
+   ],
+   "cancel_token_start": [
+    476.222396
+   ],
+   "cancel_token_set": [
+    476.232082
+   ],
+   "discard": [
+    476.236384,
+    478.076017,
+    481.45632
+   ],
+   "discarded": [
+    476.251142,
+    478.080006,
+    481.460283
+   ],
+   "discard_return": [
+    476.253896
+   ],
+   "queue_cancel": [
+    476.580111
+   ],
+   "cancel_queued": [
+    476.610582
+   ],
+   "select": [
+    477.41977
+   ],
+   "retire_start": [
+    477.433676
+   ],
+   "cancel_in": [
+    477.723471
+   ],
+   "provider_cancelled": [
+    477.747853
+   ],
+   "denial_ok": [
+    477.838045
+   ],
+   "wait": [
+    477.862397
+   ],
+   "input_retired": [
+    478.061573
+   ],
+   "input_closed_ack": [
+    478.08317
+   ],
+   "closed_in": [
+    478.47518
+   ],
+   "retire_return": [
+    478.766891
+   ],
+   "reap_return": [
+    478.889306
+   ],
+   "reaped": [
+    478.89633
+   ],
+   "completion": [
+    478.926854
+   ],
+   "finished": [
+    481.431885
+   ],
+   "complete_call": [
+    606.580612
+   ],
+   "registry_done": [
+    606.629688
+   ],
+   "notify_done": [
+    606.635316
+   ],
+   "broadcast_start": [
+    606.655597
+   ],
+   "broadcast_return": [
+    606.819851
+   ],
+   "done": [
+    607.008003
+   ],
+   "stable": [
+    607.189081
+   ]
+  },
+  "provider_choice": "select Some(Ok(Ok(ExitStatus(unix_wait_status(0)))))",
+  "signal": null,
+  "result": "done 0 27 0",
+  "close_ms": 476.251142,
+  "cancel_in_minus_close_ms": 1.472329000000002
+ },
+ "livea/child-exit": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.7650489999999763,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    106.962481
+   ],
+   "run": [
+    227.092479
+   ],
+   "first": [
+    227.149408
+   ],
+   "approval_wait": [
+    227.16314,
+    350.760116
+   ],
+   "runner": [
+    238.911528
+   ],
+   "process": [
+    242.151805
+   ],
+   "provider_drop_writer": [
+    334.860312
+   ],
+   "writer_transferred": [
+    334.893009
+   ],
+   "supervise": [
+    335.09934
+   ],
+   "running": [
+    336.488051
+   ],
+   "pre_session": [
+    336.794824,
+    352.637024,
+    386.38227
+   ],
+   "session_ready": [
+    337.559873,
+    353.183227,
+    386.942613
+   ],
+   "approval_begin": [
+    350.269354,
+    388.188311
+   ],
+   "approval": [
+    350.666252,
+    388.464613
+   ],
+   "second": [
+    350.745397
+   ],
+   "approval_done": [
+    350.995721,
+    512.757046
+   ],
+   "prefix_ok": [
+    353.414332
+   ],
+   "jq": [
+    386.039208
+   ],
+   "output_ok": [
+    386.076286
+   ],
+   "pending": [
+    386.484408
+   ],
+   "drive": [
+    386.503198
+   ],
+   "published": [
+    388.4992
+   ],
+   "parked": [
+    388.569125
+   ],
+   "mutate": [
+    388.677414
+   ],
+   "mutation_done": [
+    388.696077
+   ],
+   "result_wait": [
+    388.725607
+   ],
+   "unblocked": [
+    388.764137
+   ],
+   "child_exit_requested": [
+    388.788161
+   ],
+   "select": [
+    389.353402
+   ],
+   "retire_start": [
+    389.369123
+   ],
+   "input_retired": [
+    390.076554
+   ],
+   "discard": [
+    390.114621,
+    392.811543
+   ],
+   "discarded": [
+    390.213344,
+    392.815503
+   ],
+   "input_closed_ack": [
+    390.218129
+   ],
+   "closed_in": [
+    390.768373
+   ],
+   "retire_return": [
+    391.008193
+   ],
+   "reap_return": [
+    391.11306
+   ],
+   "reaped": [
+    391.120294
+   ],
+   "completion": [
+    391.175504
+   ],
+   "finished": [
+    392.789722
+   ],
+   "complete_call": [
+    512.084063
+   ],
+   "registry_done": [
+    512.131563
+   ],
+   "notify_done": [
+    512.137861
+   ],
+   "broadcast_start": [
+    512.158359
+   ],
+   "broadcast_return": [
+    512.337181
+   ],
+   "done": [
+    512.481995
+   ],
+   "stable": [
+    512.616693
+   ],
+   "denial_ok": [
+    514.080298
+   ],
+   "complete": [
+    514.119156
+   ],
+   "result": [
+    514.227242
+   ],
+   "host_close": [
+    514.523594
+   ],
+   "provider_close": [
+    514.883444
+   ],
+   "end": [
+    717.675978
+   ]
+  },
+  "provider_choice": "select Some(Ok(Ok(ExitStatus(unix_wait_status(9)))))",
+  "signal": null,
+  "result": "done 137 27 178",
+  "close_ms": 390.213344
+ },
+ "icea/demote": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.8143150000000219,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    103.566409
+   ],
+   "runner": [
+    229.543799
+   ],
+   "process": [
+    232.542089
+   ],
+   "run": [
+    249.556732
+   ],
+   "first": [
+    249.609249
+   ],
+   "approval_wait": [
+    249.62335,
+    334.507857
+   ],
+   "provider_drop_writer": [
+    315.664592
+   ],
+   "writer_transferred": [
+    315.709091
+   ],
+   "supervise": [
+    315.921531
+   ],
+   "running": [
+    320.45925
+   ],
+   "pre_session": [
+    320.779931,
+    336.175196,
+    366.854371
+   ],
+   "session_ready": [
+    321.594246,
+    336.753342,
+    367.471206
+   ],
+   "approval_begin": [
+    334.044857,
+    368.853285
+   ],
+   "approval": [
+    334.424987,
+    369.043451
+   ],
+   "second": [
+    334.493684
+   ],
+   "approval_done": [
+    334.714014,
+    369.758643
+   ],
+   "prefix_ok": [
+    336.975689
+   ],
+   "jq": [
+    366.495385
+   ],
+   "output_ok": [
+    366.542674
+   ],
+   "pending": [
+    366.932898
+   ],
+   "drive": [
+    366.949269
+   ],
+   "published": [
+    369.069626
+   ],
+   "parked": [
+    369.156692
+   ],
+   "mutate": [
+    369.231342
+   ],
+   "mutation_done": [
+    369.492765
+   ],
+   "result_wait": [
+    369.538273
+   ],
+   "unblocked": [
+    369.632445
+   ],
+   "denial_ok": [
+    370.898393
+   ],
+   "child_frozen": [
+    371.158978
+   ],
+   "kill": [
+    371.188922
+   ],
+   "kill_received": [
+    371.216461
+   ],
+   "cancel_token_start": [
+    371.221261
+   ],
+   "cancel_token_set": [
+    371.232208
+   ],
+   "discard": [
+    371.244793,
+    372.746401,
+    386.896054
+   ],
+   "discarded": [
+    371.252654,
+    372.750258,
+    386.900337
+   ],
+   "discard_return": [
+    371.255037
+   ],
+   "wait": [
+    371.257726
+   ],
+   "queue_cancel": [
+    371.36753
+   ],
+   "cancel_queued": [
+    371.400046
+   ],
+   "cancel_in": [
+    372.019241
+   ],
+   "provider_cancelled": [
+    372.047408
+   ],
+   "select": [
+    372.121251
+   ],
+   "retire_start": [
+    372.131693
+   ],
+   "input_retired": [
+    372.73259
+   ],
+   "input_closed_ack": [
+    372.753094
+   ],
+   "closed_in": [
+    373.144268
+   ],
+   "retire_return": [
+    373.372905
+   ],
+   "group_kill": [
+    373.385337
+   ],
+   "group_sent": [
+    373.441476
+   ],
+   "forced_child": [
+    373.79403
+   ],
+   "reap_return": [
+    385.45738
+   ],
+   "reaped": [
+    385.48451
+   ],
+   "completion": [
+    385.53006
+   ],
+   "finished": [
+    386.864959
+   ],
+   "complete_call": [
+    502.084777
+   ],
+   "registry_killed": [
+    502.164006
+   ],
+   "notify_killed": [
+    502.171347
+   ],
+   "confirmed_killed": [
+    502.772294
+   ],
+   "stable": [
+    502.909479
+   ],
+   "killed": [
+    502.92391
+   ],
+   "complete": [
+    502.959926
+   ],
+   "result": [
+    503.079572
+   ],
+   "host_close": [
+    503.397907
+   ],
+   "provider_close": [
+    503.821259
+   ],
+   "end": [
+    706.52532
+   ]
+  },
+  "provider_choice": "select None",
+  "signal": "forced_child Ok(Some(ExitStatus(unix_wait_status(9))))",
+  "result": "killed",
+  "close_ms": 371.252654,
+  "cancel_in_minus_close_ms": 0.7665870000000155
+ },
+ "icea/eof-demote": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.7901059999999802,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    109.176158
+   ],
+   "runner": [
+    236.079678
+   ],
+   "process": [
+    239.169653
+   ],
+   "run": [
+    261.14262
+   ],
+   "first": [
+    261.195071
+   ],
+   "approval_wait": [
+    261.208218,
+    340.10126
+   ],
+   "provider_drop_writer": [
+    319.243475
+   ],
+   "writer_transferred": [
+    319.288489
+   ],
+   "supervise": [
+    319.500689
+   ],
+   "running": [
+    326.096774
+   ],
+   "pre_session": [
+    326.409713,
+    341.777511,
+    373.735677
+   ],
+   "session_ready": [
+    327.199819,
+    342.248689,
+    374.300344
+   ],
+   "approval_begin": [
+    339.566983,
+    374.806283
+   ],
+   "approval": [
+    340.008038,
+    374.992157
+   ],
+   "second": [
+    340.087284
+   ],
+   "approval_done": [
+    340.313587,
+    375.897881
+   ],
+   "prefix_ok": [
+    342.474139
+   ],
+   "jq": [
+    373.419722
+   ],
+   "output_ok": [
+    373.450833
+   ],
+   "pending": [
+    373.823437
+   ],
+   "drive": [
+    373.839539
+   ],
+   "published": [
+    375.018369
+   ],
+   "parked": [
+    375.180059
+   ],
+   "mutate": [
+    375.323385
+   ],
+   "mutation_done": [
+    375.575492
+   ],
+   "result_wait": [
+    375.616829
+   ],
+   "unblocked": [
+    375.768529
+   ],
+   "denial_ok": [
+    377.270256
+   ],
+   "child_frozen": [
+    377.537173
+   ],
+   "kill": [
+    377.552539
+   ],
+   "kill_received": [
+    377.566663
+   ],
+   "cancel_token_start": [
+    377.571212
+   ],
+   "cancel_token_set": [
+    377.582219
+   ],
+   "discard": [
+    377.586533,
+    379.065959,
+    393.210247
+   ],
+   "discarded": [
+    377.594593,
+    379.069547,
+    393.214865
+   ],
+   "discard_return": [
+    377.597144
+   ],
+   "wait": [
+    377.599997
+   ],
+   "queue_cancel": [
+    377.707491
+   ],
+   "cancel_queued": [
+    377.754861
+   ],
+   "cancel_in": [
+    378.439676
+   ],
+   "provider_cancelled": [
+    378.468813
+   ],
+   "select": [
+    378.514817
+   ],
+   "retire_start": [
+    378.535711
+   ],
+   "input_retired": [
+    379.05196
+   ],
+   "input_closed_ack": [
+    379.072244
+   ],
+   "closed_in": [
+    379.558606
+   ],
+   "retire_return": [
+    379.621769
+   ],
+   "group_kill": [
+    379.631735
+   ],
+   "group_sent": [
+    379.673861
+   ],
+   "forced_child": [
+    379.90852
+   ],
+   "reap_return": [
+    391.458553
+   ],
+   "reaped": [
+    391.484147
+   ],
+   "completion": [
+    391.524581
+   ],
+   "finished": [
+    393.187142
+   ],
+   "complete_call": [
+    509.322676
+   ],
+   "registry_killed": [
+    509.367709
+   ],
+   "notify_killed": [
+    509.374545
+   ],
+   "confirmed_killed": [
+    510.062569
+   ],
+   "stable": [
+    510.199555
+   ],
+   "killed": [
+    510.213188
+   ],
+   "complete": [
+    510.25132
+   ],
+   "result": [
+    510.379713
+   ],
+   "host_close": [
+    510.693617
+   ],
+   "provider_close": [
+    511.179465
+   ],
+   "end": [
+    714.026907
+   ]
+  },
+  "provider_choice": "select None",
+  "signal": "forced_child Ok(Some(ExitStatus(unix_wait_status(9))))",
+  "result": "killed",
+  "close_ms": 377.594593,
+  "cancel_in_minus_close_ms": 0.8450830000000451
+ },
+ "icea/stop": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 4.771406000000013,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    104.38274
+   ],
+   "run": [
+    218.390362
+   ],
+   "first": [
+    218.437634
+   ],
+   "approval_wait": [
+    218.449704,
+    346.675974
+   ],
+   "runner": [
+    231.654129
+   ],
+   "process": [
+    234.715142
+   ],
+   "provider_drop_writer": [
+    335.088504
+   ],
+   "writer_transferred": [
+    335.121477
+   ],
+   "supervise": [
+    335.279345
+   ],
+   "running": [
+    338.616278
+   ],
+   "pre_session": [
+    338.916777,
+    348.342178,
+    379.663115
+   ],
+   "session_ready": [
+    339.495717,
+    353.113584,
+    380.26993
+   ],
+   "approval_begin": [
+    346.230306,
+    381.465373
+   ],
+   "approval": [
+    346.595184,
+    381.650463
+   ],
+   "second": [
+    346.66296
+   ],
+   "approval_done": [
+    346.911081,
+    382.380824
+   ],
+   "prefix_ok": [
+    353.348618
+   ],
+   "jq": [
+    379.311904
+   ],
+   "output_ok": [
+    379.343831
+   ],
+   "pending": [
+    379.74862
+   ],
+   "drive": [
+    379.764326
+   ],
+   "published": [
+    381.676338
+   ],
+   "parked": [
+    381.74719
+   ],
+   "mutate": [
+    381.829462
+   ],
+   "mutation_done": [
+    381.869223
+   ],
+   "result_wait": [
+    381.91908
+   ],
+   "unblocked": [
+    381.960808
+   ],
+   "child_frozen": [
+    382.202289
+   ],
+   "kill_stop": [
+    382.217182
+   ],
+   "kill_received": [
+    382.262718
+   ],
+   "cancel_token_start": [
+    382.266732
+   ],
+   "cancel_token_set": [
+    382.277129
+   ],
+   "discard": [
+    382.281366,
+    383.711527,
+    397.937915
+   ],
+   "discarded": [
+    382.289387,
+    383.71538,
+    397.941845
+   ],
+   "discard_return": [
+    382.291955
+   ],
+   "queue_cancel": [
+    382.50576
+   ],
+   "cancel_queued": [
+    382.525114
+   ],
+   "cancel_in": [
+    383.00045
+   ],
+   "provider_cancelled": [
+    383.040764
+   ],
+   "select": [
+    383.12997
+   ],
+   "retire_start": [
+    383.13924
+   ],
+   "input_retired": [
+    383.694376
+   ],
+   "input_closed_ack": [
+    383.718362
+   ],
+   "denial_ok": [
+    383.784313
+   ],
+   "wait": [
+    383.806674
+   ],
+   "closed_in": [
+    384.112506
+   ],
+   "retire_return": [
+    384.225167
+   ],
+   "group_kill": [
+    384.234465
+   ],
+   "group_sent": [
+    384.300444
+   ],
+   "forced_child": [
+    384.553025
+   ],
+   "reap_return": [
+    396.210984
+   ],
+   "reaped": [
+    396.236103
+   ],
+   "completion": [
+    396.283036
+   ],
+   "finished": [
+    397.912868
+   ],
+   "complete_call": [
+    514.467635
+   ],
+   "registry_killed": [
+    514.509702
+   ],
+   "notify_killed": [
+    514.515918
+   ],
+   "confirmed_killed": [
+    515.199925
+   ],
+   "stable": [
+    515.333344
+   ],
+   "killed": [
+    515.346693
+   ],
+   "complete": [
+    515.384475
+   ],
+   "result": [
+    515.497286
+   ],
+   "host_close": [
+    515.801163
+   ],
+   "provider_close": [
+    516.24603
+   ],
+   "end": [
+    718.747749
+   ]
+  },
+  "provider_choice": "select None",
+  "signal": "forced_child Ok(Some(ExitStatus(unix_wait_status(9))))",
+  "result": "killed",
+  "close_ms": 382.289387,
+  "cancel_in_minus_close_ms": 0.7110630000000242
+ },
+ "icea/child-exit": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.8258410000000254,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    104.055214
+   ],
+   "run": [
+    217.196079
+   ],
+   "first": [
+    217.242805
+   ],
+   "approval_wait": [
+    217.254918,
+    348.797804
+   ],
+   "runner": [
+    228.750948
+   ],
+   "process": [
+    231.783614
+   ],
+   "provider_drop_writer": [
+    326.705522
+   ],
+   "writer_transferred": [
+    326.740489
+   ],
+   "supervise": [
+    326.908497
+   ],
+   "running": [
+    334.664577
+   ],
+   "pre_session": [
+    335.077069,
+    350.473888,
+    381.64074
+   ],
+   "session_ready": [
+    335.90291,
+    351.003628,
+    382.146799
+   ],
+   "approval_begin": [
+    348.324182,
+    383.309282
+   ],
+   "approval": [
+    348.70843,
+    383.521391
+   ],
+   "second": [
+    348.785155
+   ],
+   "approval_done": [
+    349.012856,
+    506.168546
+   ],
+   "prefix_ok": [
+    351.249176
+   ],
+   "jq": [
+    381.303874
+   ],
+   "output_ok": [
+    381.337949
+   ],
+   "pending": [
+    381.71774
+   ],
+   "drive": [
+    381.734991
+   ],
+   "published": [
+    383.544403
+   ],
+   "parked": [
+    383.619464
+   ],
+   "mutate": [
+    383.775764
+   ],
+   "mutation_done": [
+    383.795399
+   ],
+   "result_wait": [
+    383.823142
+   ],
+   "unblocked": [
+    383.842253
+   ],
+   "child_exit_requested": [
+    383.862372
+   ],
+   "select": [
+    384.42538
+   ],
+   "retire_start": [
+    384.450001
+   ],
+   "input_retired": [
+    384.99878
+   ],
+   "discard": [
+    385.015273,
+    386.842662
+   ],
+   "discarded": [
+    385.057215,
+    386.846516
+   ],
+   "input_closed_ack": [
+    385.061318
+   ],
+   "closed_in": [
+    385.531691
+   ],
+   "retire_return": [
+    385.768526
+   ],
+   "reap_return": [
+    385.869113
+   ],
+   "reaped": [
+    385.875615
+   ],
+   "completion": [
+    385.924454
+   ],
+   "finished": [
+    386.829366
+   ],
+   "complete_call": [
+    505.312006
+   ],
+   "registry_done": [
+    505.357568
+   ],
+   "notify_done": [
+    505.364215
+   ],
+   "broadcast_start": [
+    505.385177
+   ],
+   "broadcast_return": [
+    505.734932
+   ],
+   "done": [
+    505.886435
+   ],
+   "stable": [
+    506.018418
+   ],
+   "denial_ok": [
+    507.566207
+   ],
+   "complete": [
+    507.609367
+   ],
+   "result": [
+    507.707775
+   ],
+   "host_close": [
+    507.999818
+   ],
+   "provider_close": [
+    508.431468
+   ],
+   "end": [
+    710.795787
+   ]
+  },
+  "provider_choice": "select Some(Ok(Ok(ExitStatus(unix_wait_status(9)))))",
+  "signal": null,
+  "result": "done 137 27 178",
+  "close_ms": 385.057215
+ },
+ "iceb/demote": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 5.535183000000018,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    115.702454
+   ],
+   "runner": [
+    260.19308
+   ],
+   "process": [
+    263.571744
+   ],
+   "run": [
+    281.335211
+   ],
+   "first": [
+    281.601944
+   ],
+   "approval_wait": [
+    281.636986,
+    358.234321
+   ],
+   "provider_drop_writer": [
+    343.614931
+   ],
+   "writer_transferred": [
+    343.652663
+   ],
+   "supervise": [
+    343.855308
+   ],
+   "running": [
+    349.609186
+   ],
+   "pre_session": [
+    349.926728,
+    359.81685,
+    394.843862
+   ],
+   "session_ready": [
+    350.437658,
+    365.352033,
+    395.453676
+   ],
+   "approval_begin": [
+    357.492253,
+    396.696057
+   ],
+   "approval": [
+    358.031312,
+    397.081265
+   ],
+   "second": [
+    358.215796
+   ],
+   "approval_done": [
+    358.38266,
+    397.849546
+   ],
+   "prefix_ok": [
+    365.61613
+   ],
+   "jq": [
+    394.555143
+   ],
+   "output_ok": [
+    394.588032
+   ],
+   "pending": [
+    394.946811
+   ],
+   "drive": [
+    394.964608
+   ],
+   "published": [
+    397.111647
+   ],
+   "parked": [
+    397.214472
+   ],
+   "mutate": [
+    397.322767
+   ],
+   "mutation_done": [
+    397.578852
+   ],
+   "result_wait": [
+    397.614874
+   ],
+   "unblocked": [
+    397.706458
+   ],
+   "denial_ok": [
+    398.847876
+   ],
+   "child_frozen": [
+    399.357974
+   ],
+   "kill": [
+    399.379531
+   ],
+   "kill_received": [
+    399.399195
+   ],
+   "cancel_token_start": [
+    399.404287
+   ],
+   "cancel_token_set": [
+    399.41564
+   ],
+   "discard": [
+    399.420238,
+    400.770488,
+    414.400689
+   ],
+   "discarded": [
+    399.429691,
+    400.774625,
+    414.404491
+   ],
+   "discard_return": [
+    399.432308
+   ],
+   "wait": [
+    399.435648
+   ],
+   "queue_cancel": [
+    399.605282
+   ],
+   "cancel_queued": [
+    399.62884
+   ],
+   "cancel_in": [
+    400.056853
+   ],
+   "provider_cancelled": [
+    400.086589
+   ],
+   "select": [
+    400.305139
+   ],
+   "retire_start": [
+    400.314937
+   ],
+   "input_retired": [
+    400.752338
+   ],
+   "input_closed_ack": [
+    400.778255
+   ],
+   "closed_in": [
+    401.065197
+   ],
+   "retire_return": [
+    401.135083
+   ],
+   "group_kill": [
+    401.155652
+   ],
+   "group_sent": [
+    401.41283
+   ],
+   "forced_child": [
+    401.479785
+   ],
+   "reap_return": [
+    413.652844
+   ],
+   "reaped": [
+    413.678646
+   ],
+   "completion": [
+    413.715469
+   ],
+   "finished": [
+    414.382049
+   ],
+   "complete_call": [
+    541.640311
+   ],
+   "registry_killed": [
+    541.68525
+   ],
+   "notify_killed": [
+    541.692776
+   ],
+   "confirmed_killed": [
+    542.371504
+   ],
+   "stable": [
+    542.522288
+   ],
+   "killed": [
+    542.538535
+   ],
+   "complete": [
+    542.580223
+   ],
+   "result": [
+    542.640808
+   ],
+   "host_close": [
+    543.405734
+   ],
+   "provider_close": [
+    543.874536
+   ],
+   "end": [
+    747.37749
+   ]
+  },
+  "provider_choice": "select None",
+  "signal": "forced_child Ok(Some(ExitStatus(unix_wait_status(9))))",
+  "result": "killed",
+  "close_ms": 399.429691,
+  "cancel_in_minus_close_ms": 0.6271619999999984
+ },
+ "iceb/eof-demote": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 3.7952459999999633,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    117.605036
+   ],
+   "runner": [
+    330.840167
+   ],
+   "process": [
+    337.943462
+   ],
+   "run": [
+    342.639466
+   ],
+   "first": [
+    342.693821
+   ],
+   "approval_wait": [
+    342.706802,
+    442.012517
+   ],
+   "provider_drop_writer": [
+    429.220351
+   ],
+   "writer_transferred": [
+    429.253206
+   ],
+   "supervise": [
+    429.436456
+   ],
+   "running": [
+    433.678024
+   ],
+   "pre_session": [
+    433.96273,
+    443.331185,
+    477.960254
+   ],
+   "session_ready": [
+    434.612267,
+    443.603149,
+    481.7555
+   ],
+   "approval_begin": [
+    441.522659,
+    482.279626
+   ],
+   "approval": [
+    441.903674,
+    482.618362
+   ],
+   "second": [
+    441.998798
+   ],
+   "approval_done": [
+    442.221709,
+    483.373949
+   ],
+   "prefix_ok": [
+    443.842871
+   ],
+   "jq": [
+    477.702017
+   ],
+   "output_ok": [
+    477.731517
+   ],
+   "pending": [
+    478.974588
+   ],
+   "drive": [
+    479.004183
+   ],
+   "published": [
+    482.644893
+   ],
+   "parked": [
+    482.75028
+   ],
+   "mutate": [
+    482.843487
+   ],
+   "mutation_done": [
+    483.097311
+   ],
+   "result_wait": [
+    483.129315
+   ],
+   "unblocked": [
+    483.218852
+   ],
+   "denial_ok": [
+    484.15748
+   ],
+   "child_frozen": [
+    484.427185
+   ],
+   "kill": [
+    484.443226
+   ],
+   "kill_received": [
+    484.45829
+   ],
+   "cancel_token_start": [
+    484.463063
+   ],
+   "cancel_token_set": [
+    484.476025
+   ],
+   "discard": [
+    484.480714,
+    485.482126,
+    488.008241
+   ],
+   "discarded": [
+    484.488923,
+    485.485689,
+    488.012112
+   ],
+   "discard_return": [
+    484.491558
+   ],
+   "wait": [
+    484.494691
+   ],
+   "queue_cancel": [
+    484.656283
+   ],
+   "cancel_queued": [
+    484.693909
+   ],
+   "cancel_in": [
+    485.021457
+   ],
+   "provider_cancelled": [
+    485.042691
+   ],
+   "select": [
+    485.105517
+   ],
+   "retire_start": [
+    485.111846
+   ],
+   "input_retired": [
+    485.469524
+   ],
+   "input_closed_ack": [
+    485.488853
+   ],
+   "closed_in": [
+    485.78964
+   ],
+   "retire_return": [
+    485.83712
+   ],
+   "group_kill": [
+    485.842769
+   ],
+   "group_sent": [
+    486.108649
+   ],
+   "forced_child": [
+    486.898395
+   ],
+   "reap_return": [
+    486.998751
+   ],
+   "reaped": [
+    487.00582
+   ],
+   "completion": [
+    487.050394
+   ],
+   "finished": [
+    487.99291
+   ],
+   "complete_call": [
+    615.8739
+   ],
+   "registry_killed": [
+    615.911606
+   ],
+   "notify_killed": [
+    615.918113
+   ],
+   "confirmed_killed": [
+    616.58707
+   ],
+   "stable": [
+    616.72938
+   ],
+   "killed": [
+    616.743768
+   ],
+   "complete": [
+    616.784126
+   ],
+   "result": [
+    616.840231
+   ],
+   "host_close": [
+    617.554157
+   ],
+   "provider_close": [
+    621.030481
+   ],
+   "end": [
+    823.592934
+   ]
+  },
+  "provider_choice": "select None",
+  "signal": "forced_child Ok(Some(ExitStatus(unix_wait_status(9))))",
+  "result": "killed",
+  "close_ms": 484.488923,
+  "cancel_in_minus_close_ms": 0.5325339999999983
+ },
+ "iceb/stop": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.6609019999999646,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    105.637254
+   ],
+   "run": [
+    214.426033
+   ],
+   "first": [
+    214.475906
+   ],
+   "approval_wait": [
+    214.489085,
+    320.498755
+   ],
+   "runner": [
+    225.660512
+   ],
+   "process": [
+    229.556226
+   ],
+   "provider_drop_writer": [
+    305.106448
+   ],
+   "writer_transferred": [
+    305.139275
+   ],
+   "supervise": [
+    305.332598
+   ],
+   "running": [
+    306.555988
+   ],
+   "pre_session": [
+    306.821664,
+    322.22561,
+    354.85384
+   ],
+   "session_ready": [
+    307.457773,
+    322.886512,
+    355.42002
+   ],
+   "approval_begin": [
+    319.985529,
+    356.578345
+   ],
+   "approval": [
+    320.383254,
+    356.761118
+   ],
+   "second": [
+    320.484926
+   ],
+   "approval_done": [
+    320.725058,
+    357.497043
+   ],
+   "prefix_ok": [
+    323.352786
+   ],
+   "jq": [
+    354.580318
+   ],
+   "output_ok": [
+    354.627093
+   ],
+   "pending": [
+    354.924108
+   ],
+   "drive": [
+    354.938652
+   ],
+   "published": [
+    356.799237
+   ],
+   "parked": [
+    356.860279
+   ],
+   "mutate": [
+    356.946467
+   ],
+   "mutation_done": [
+    356.973786
+   ],
+   "result_wait": [
+    357.010022
+   ],
+   "unblocked": [
+    357.104845
+   ],
+   "child_frozen": [
+    357.324653
+   ],
+   "kill_stop": [
+    357.33979
+   ],
+   "kill_received": [
+    357.371914
+   ],
+   "cancel_token_start": [
+    357.375975
+   ],
+   "cancel_token_set": [
+    357.386597
+   ],
+   "discard": [
+    357.391087,
+    359.47183,
+    373.1509
+   ],
+   "discarded": [
+    357.399068,
+    359.475577,
+    373.154509
+   ],
+   "discard_return": [
+    357.401478
+   ],
+   "queue_cancel": [
+    357.610609
+   ],
+   "cancel_queued": [
+    357.630494
+   ],
+   "cancel_in": [
+    358.169916
+   ],
+   "provider_cancelled": [
+    358.198936
+   ],
+   "denial_ok": [
+    358.859673
+   ],
+   "wait": [
+    358.883764
+   ],
+   "select": [
+    358.976716
+   ],
+   "retire_start": [
+    359.002108
+   ],
+   "input_retired": [
+    359.457128
+   ],
+   "input_closed_ack": [
+    359.478395
+   ],
+   "closed_in": [
+    359.883706
+   ],
+   "retire_return": [
+    359.950619
+   ],
+   "group_kill": [
+    359.96033
+   ],
+   "group_sent": [
+    360.036174
+   ],
+   "forced_child": [
+    360.324241
+   ],
+   "reap_return": [
+    371.742695
+   ],
+   "reaped": [
+    371.75717
+   ],
+   "completion": [
+    371.787369
+   ],
+   "finished": [
+    373.135637
+   ],
+   "complete_call": [
+    490.275081
+   ],
+   "registry_killed": [
+    490.317598
+   ],
+   "notify_killed": [
+    490.323678
+   ],
+   "confirmed_killed": [
+    490.936722
+   ],
+   "stable": [
+    491.097087
+   ],
+   "killed": [
+    491.1114
+   ],
+   "complete": [
+    491.148546
+   ],
+   "result": [
+    491.260729
+   ],
+   "host_close": [
+    491.51282
+   ],
+   "provider_close": [
+    491.988459
+   ],
+   "end": [
+    694.061699
+   ]
+  },
+  "provider_choice": "select None",
+  "signal": "forced_child Ok(Some(ExitStatus(unix_wait_status(9))))",
+  "result": "killed",
+  "close_ms": 357.399068,
+  "cancel_in_minus_close_ms": 0.7708480000000009
+ },
+ "iceb/child-exit": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.9049239999999941,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    117.341767
+   ],
+   "run": [
+    247.592015
+   ],
+   "first": [
+    247.643414
+   ],
+   "approval_wait": [
+    247.655916,
+    367.256456
+   ],
+   "runner": [
+    262.661961
+   ],
+   "process": [
+    265.989493
+   ],
+   "provider_drop_writer": [
+    352.732335
+   ],
+   "writer_transferred": [
+    352.767822
+   ],
+   "supervise": [
+    352.932199
+   ],
+   "running": [
+    356.738664
+   ],
+   "pre_session": [
+    357.117111,
+    369.146967,
+    402.81387
+   ],
+   "session_ready": [
+    357.71919,
+    370.051891,
+    403.346699
+   ],
+   "approval_begin": [
+    366.642389,
+    404.494301
+   ],
+   "approval": [
+    367.086835,
+    404.636832
+   ],
+   "second": [
+    367.23824
+   ],
+   "approval_done": [
+    367.495197,
+    530.245964
+   ],
+   "prefix_ok": [
+    370.356808
+   ],
+   "jq": [
+    402.4603
+   ],
+   "output_ok": [
+    402.520585
+   ],
+   "pending": [
+    402.897186
+   ],
+   "drive": [
+    402.911586
+   ],
+   "published": [
+    404.663454
+   ],
+   "parked": [
+    404.753625
+   ],
+   "mutate": [
+    404.876588
+   ],
+   "mutation_done": [
+    404.894261
+   ],
+   "result_wait": [
+    404.923243
+   ],
+   "unblocked": [
+    404.969336
+   ],
+   "child_exit_requested": [
+    404.988853
+   ],
+   "select": [
+    405.477979
+   ],
+   "retire_start": [
+    405.497643
+   ],
+   "input_retired": [
+    406.062543
+   ],
+   "discard": [
+    406.078097,
+    408.559988
+   ],
+   "discarded": [
+    406.120203,
+    408.563706
+   ],
+   "input_closed_ack": [
+    406.124407
+   ],
+   "closed_in": [
+    406.749845
+   ],
+   "retire_return": [
+    406.850894
+   ],
+   "reap_return": [
+    406.954634
+   ],
+   "reaped": [
+    406.961526
+   ],
+   "completion": [
+    407.012038
+   ],
+   "finished": [
+    408.540763
+   ],
+   "complete_call": [
+    529.585749
+   ],
+   "registry_done": [
+    529.629679
+   ],
+   "notify_done": [
+    529.635383
+   ],
+   "broadcast_start": [
+    529.656621
+   ],
+   "broadcast_return": [
+    529.812358
+   ],
+   "done": [
+    529.936982
+   ],
+   "stable": [
+    530.065699
+   ],
+   "denial_ok": [
+    531.683842
+   ],
+   "complete": [
+    531.733909
+   ],
+   "result": [
+    531.831223
+   ],
+   "host_close": [
+    532.02433
+   ],
+   "provider_close": [
+    532.503603
+   ],
+   "end": [
+    737.275262
+   ]
+  },
+  "provider_choice": "select Some(Ok(Ok(ExitStatus(unix_wait_status(9)))))",
+  "signal": null,
+  "result": "done 137 27 178",
+  "close_ms": 406.120203
+ },
+ "liveb/demote": {
+  "pass": 0,
+  "rc": 101,
+  "pid_count": 2,
+  "max_session_ms": 0.5946159999999736,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    104.870801
+   ],
+   "runner": [
+    233.167256
+   ],
+   "process": [
+    236.300503
+   ],
+   "run": [
+    254.472981
+   ],
+   "first": [
+    254.524965
+   ],
+   "approval_wait": [
+    254.538511,
+    338.402844
+   ],
+   "provider_drop_writer": [
+    320.728981
+   ],
+   "writer_transferred": [
+    320.771784
+   ],
+   "supervise": [
+    321.028096
+   ],
+   "running": [
+    324.549374
+   ],
+   "pre_session": [
+    324.823898,
+    340.002701,
+    371.338049
+   ],
+   "session_ready": [
+    325.410926,
+    340.531267,
+    371.932665
+   ],
+   "approval_begin": [
+    337.84376,
+    373.097898
+   ],
+   "approval": [
+    338.299272,
+    373.292912
+   ],
+   "second": [
+    338.378951
+   ],
+   "approval_done": [
+    338.594028,
+    374.132492
+   ],
+   "prefix_ok": [
+    340.763446
+   ],
+   "jq": [
+    371.021695
+   ],
+   "output_ok": [
+    371.05381
+   ],
+   "pending": [
+    371.434022
+   ],
+   "drive": [
+    371.451026
+   ],
+   "published": [
+    373.334781
+   ],
+   "parked": [
+    373.418404
+   ],
+   "mutate": [
+    373.576993
+   ],
+   "mutation_done": [
+    373.826574
+   ],
+   "result_wait": [
+    373.869286
+   ],
+   "unblocked": [
+    374.006017
+   ],
+   "denial_ok": [
+    375.318453
+   ],
+   "kill": [
+    375.364009
+   ],
+   "kill_received": [
+    375.377591
+   ],
+   "cancel_token_start": [
+    375.414803
+   ],
+   "cancel_token_set": [
+    375.437425
+   ],
+   "discard": [
+    375.441699,
+    376.966367,
+    378.721293
+   ],
+   "discarded": [
+    375.454526,
+    376.970459,
+    378.725378
+   ],
+   "discard_return": [
+    375.457173
+   ],
+   "wait": [
+    375.460296
+   ],
+   "queue_cancel": [
+    375.551502
+   ],
+   "cancel_queued": [
+    375.57195
+   ],
+   "select": [
+    376.406573
+   ],
+   "retire_start": [
+    376.41835
+   ],
+   "cancel_in": [
+    376.447751
+   ],
+   "provider_cancelled": [
+    376.465006
+   ],
+   "input_retired": [
+    376.949679
+   ],
+   "input_closed_ack": [
+    376.973386
+   ],
+   "closed_in": [
+    377.358957
+   ],
+   "retire_return": [
+    377.573786
+   ],
+   "reap_return": [
+    377.675645
+   ],
+   "reaped": [
+    377.682205
+   ],
+   "completion": [
+    377.709615
+   ],
+   "finished": [
+    378.702949
+   ],
+   "complete_call": [
+    497.589175
+   ],
+   "registry_done": [
+    497.638738
+   ],
+   "notify_done": [
+    497.645554
+   ],
+   "broadcast_start": [
+    497.666468
+   ],
+   "broadcast_return": [
+    497.834337
+   ],
+   "done": [
+    498.017375
+   ],
+   "stable": [
+    498.154364
+   ]
+  },
+  "provider_choice": "select Some(Ok(Ok(ExitStatus(unix_wait_status(0)))))",
+  "signal": null,
+  "result": "done 0 27 0",
+  "close_ms": 375.454526,
+  "cancel_in_minus_close_ms": 0.9932249999999954
+ },
+ "liveb/eof-demote": {
+  "pass": 0,
+  "rc": 101,
+  "pid_count": 2,
+  "max_session_ms": 0.643017000000043,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    110.165514
+   ],
+   "runner": [
+    239.182839
+   ],
+   "process": [
+    242.507469
+   ],
+   "run": [
+    257.778934
+   ],
+   "first": [
+    257.833146
+   ],
+   "approval_wait": [
+    257.861605,
+    337.013995
+   ],
+   "provider_drop_writer": [
+    319.779224
+   ],
+   "writer_transferred": [
+    319.820502
+   ],
+   "supervise": [
+    320.05609
+   ],
+   "running": [
+    322.798931
+   ],
+   "pre_session": [
+    323.118972,
+    338.782111,
+    371.311874
+   ],
+   "session_ready": [
+    323.761989,
+    339.294436,
+    371.812221
+   ],
+   "approval_begin": [
+    336.492382,
+    372.354956
+   ],
+   "approval": [
+    336.892621,
+    372.549599
+   ],
+   "second": [
+    336.999113
+   ],
+   "approval_done": [
+    337.287829,
+    373.374859
+   ],
+   "prefix_ok": [
+    339.701456
+   ],
+   "jq": [
+    371.054651
+   ],
+   "output_ok": [
+    371.088079
+   ],
+   "pending": [
+    371.389466
+   ],
+   "drive": [
+    371.406081
+   ],
+   "published": [
+    372.592118
+   ],
+   "parked": [
+    372.661621
+   ],
+   "mutate": [
+    372.798904
+   ],
+   "mutation_done": [
+    373.090382
+   ],
+   "result_wait": [
+    373.136498
+   ],
+   "unblocked": [
+    373.244998
+   ],
+   "denial_ok": [
+    374.48717
+   ],
+   "kill": [
+    374.537086
+   ],
+   "kill_received": [
+    374.549659
+   ],
+   "cancel_token_start": [
+    374.554022
+   ],
+   "cancel_token_set": [
+    374.563491
+   ],
+   "discard": [
+    374.567576,
+    375.901892,
+    377.779601
+   ],
+   "discarded": [
+    374.581507,
+    375.90619,
+    377.783448
+   ],
+   "discard_return": [
+    374.584123
+   ],
+   "wait": [
+    374.586985
+   ],
+   "queue_cancel": [
+    374.708495
+   ],
+   "cancel_queued": [
+    374.743283
+   ],
+   "select": [
+    375.344901
+   ],
+   "retire_start": [
+    375.355771
+   ],
+   "cancel_in": [
+    375.575873
+   ],
+   "provider_cancelled": [
+    375.594387
+   ],
+   "input_retired": [
+    375.877012
+   ],
+   "input_closed_ack": [
+    375.909958
+   ],
+   "closed_in": [
+    376.420177
+   ],
+   "retire_return": [
+    376.545217
+   ],
+   "reap_return": [
+    376.664261
+   ],
+   "reaped": [
+    376.670975
+   ],
+   "completion": [
+    376.704406
+   ],
+   "finished": [
+    377.756202
+   ],
+   "complete_call": [
+    499.093183
+   ],
+   "registry_done": [
+    499.140426
+   ],
+   "notify_done": [
+    499.146166
+   ],
+   "broadcast_start": [
+    499.167106
+   ],
+   "broadcast_return": [
+    499.329887
+   ],
+   "done": [
+    499.50882
+   ],
+   "stable": [
+    499.646218
+   ]
+  },
+  "provider_choice": "select Some(Ok(Ok(ExitStatus(unix_wait_status(0)))))",
+  "signal": null,
+  "result": "done 0 27 0",
+  "close_ms": 374.581507,
+  "cancel_in_minus_close_ms": 0.9943660000000136
+ },
+ "liveb/stop": {
+  "pass": 0,
+  "rc": 101,
+  "pid_count": 2,
+  "max_session_ms": 2.6095530000000053,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    109.405697
+   ],
+   "run": [
+    220.533418
+   ],
+   "first": [
+    220.593801
+   ],
+   "approval_wait": [
+    220.608412,
+    348.272507
+   ],
+   "runner": [
+    231.164068
+   ],
+   "process": [
+    234.649768
+   ],
+   "provider_drop_writer": [
+    329.577512
+   ],
+   "writer_transferred": [
+    329.61523
+   ],
+   "supervise": [
+    329.780913
+   ],
+   "running": [
+    334.17856
+   ],
+   "pre_session": [
+    334.512504,
+    349.962485,
+    382.958722
+   ],
+   "session_ready": [
+    335.139373,
+    352.572038,
+    383.544134
+   ],
+   "approval_begin": [
+    347.763883,
+    384.782154
+   ],
+   "approval": [
+    348.161551,
+    384.984102
+   ],
+   "second": [
+    348.233938
+   ],
+   "approval_done": [
+    348.521521,
+    385.524974
+   ],
+   "prefix_ok": [
+    352.820384
+   ],
+   "jq": [
+    382.681676
+   ],
+   "output_ok": [
+    382.717157
+   ],
+   "pending": [
+    383.035698
+   ],
+   "drive": [
+    383.051652
+   ],
+   "published": [
+    385.012016
+   ],
+   "parked": [
+    385.091585
+   ],
+   "mutate": [
+    385.179553
+   ],
+   "mutation_done": [
+    385.233028
+   ],
+   "result_wait": [
+    385.290154
+   ],
+   "unblocked": [
+    385.347753
+   ],
+   "kill_stop": [
+    385.369238
+   ],
+   "kill_received": [
+    385.388442
+   ],
+   "cancel_token_start": [
+    385.393092
+   ],
+   "cancel_token_set": [
+    385.402737
+   ],
+   "discard": [
+    385.407024,
+    387.641836,
+    389.262042
+   ],
+   "discarded": [
+    385.422661,
+    387.645753,
+    389.266148
+   ],
+   "discard_return": [
+    385.425445
+   ],
+   "queue_cancel": [
+    385.650352
+   ],
+   "cancel_queued": [
+    385.670731
+   ],
+   "select": [
+    386.716999
+   ],
+   "retire_start": [
+    386.731614
+   ],
+   "denial_ok": [
+    386.795806
+   ],
+   "wait": [
+    386.817409
+   ],
+   "cancel_in": [
+    387.399262
+   ],
+   "provider_cancelled": [
+    387.422351
+   ],
+   "input_retired": [
+    387.624763
+   ],
+   "input_closed_ack": [
+    387.649023
+   ],
+   "closed_in": [
+    388.157278
+   ],
+   "retire_return": [
+    388.214441
+   ],
+   "reap_return": [
+    388.338976
+   ],
+   "reaped": [
+    388.346258
+   ],
+   "completion": [
+    388.375694
+   ],
+   "finished": [
+    389.228178
+   ],
+   "complete_call": [
+    511.154569
+   ],
+   "registry_done": [
+    511.207254
+   ],
+   "notify_done": [
+    511.213493
+   ],
+   "broadcast_start": [
+    511.234464
+   ],
+   "broadcast_return": [
+    511.4451
+   ],
+   "done": [
+    511.617096
+   ],
+   "stable": [
+    511.755571
+   ]
+  },
+  "provider_choice": "select Some(Ok(Ok(ExitStatus(unix_wait_status(0)))))",
+  "signal": null,
+  "result": "done 0 27 0",
+  "close_ms": 385.422661,
+  "cancel_in_minus_close_ms": 1.9766010000000165
+ },
+ "liveb/child-exit": {
+  "pass": 1,
+  "rc": 0,
+  "pid_count": 2,
+  "max_session_ms": 0.7414839999999572,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    110.99946
+   ],
+   "run": [
+    230.760872
+   ],
+   "first": [
+    230.834054
+   ],
+   "approval_wait": [
+    230.848536,
+    355.822328
+   ],
+   "runner": [
+    243.491613
+   ],
+   "process": [
+    246.684989
+   ],
+   "provider_drop_writer": [
+    339.862557
+   ],
+   "writer_transferred": [
+    339.902416
+   ],
+   "supervise": [
+    340.07065
+   ],
+   "running": [
+    347.508497
+   ],
+   "pre_session": [
+    347.926728,
+    357.718067,
+    396.867967
+   ],
+   "session_ready": [
+    348.570772,
+    358.459551,
+    397.493449
+   ],
+   "approval_begin": [
+    355.346607,
+    398.689406
+   ],
+   "approval": [
+    355.723521,
+    398.948304
+   ],
+   "second": [
+    355.808388
+   ],
+   "approval_done": [
+    356.055364,
+    526.574503
+   ],
+   "prefix_ok": [
+    358.710086
+   ],
+   "jq": [
+    396.547438
+   ],
+   "output_ok": [
+    396.581776
+   ],
+   "pending": [
+    396.947688
+   ],
+   "drive": [
+    396.965005
+   ],
+   "published": [
+    398.989337
+   ],
+   "parked": [
+    399.13166
+   ],
+   "mutate": [
+    399.251411
+   ],
+   "mutation_done": [
+    399.270299
+   ],
+   "result_wait": [
+    399.312227
+   ],
+   "unblocked": [
+    399.353603
+   ],
+   "child_exit_requested": [
+    399.387427
+   ],
+   "select": [
+    399.904428
+   ],
+   "retire_start": [
+    399.931024
+   ],
+   "input_retired": [
+    400.624036
+   ],
+   "discard": [
+    400.642863,
+    402.55686
+   ],
+   "discarded": [
+    400.685975,
+    402.560773
+   ],
+   "input_closed_ack": [
+    400.690369
+   ],
+   "closed_in": [
+    401.185718
+   ],
+   "retire_return": [
+    401.296375
+   ],
+   "reap_return": [
+    401.405908
+   ],
+   "reaped": [
+    401.413007
+   ],
+   "completion": [
+    401.462908
+   ],
+   "finished": [
+    402.541093
+   ],
+   "complete_call": [
+    525.888771
+   ],
+   "registry_done": [
+    525.938275
+   ],
+   "notify_done": [
+    525.943905
+   ],
+   "broadcast_start": [
+    525.965229
+   ],
+   "broadcast_return": [
+    526.134349
+   ],
+   "done": [
+    526.281475
+   ],
+   "stable": [
+    526.425553
+   ],
+   "denial_ok": [
+    528.040909
+   ],
+   "complete": [
+    528.095331
+   ],
+   "result": [
+    528.198107
+   ],
+   "host_close": [
+    528.533592
+   ],
+   "provider_close": [
+    529.096776
+   ],
+   "end": [
+    735.372935
+   ]
+  },
+  "provider_choice": "select Some(Ok(Ok(ExitStatus(unix_wait_status(9)))))",
+  "signal": null,
+  "result": "done 137 27 178",
+  "close_ms": 400.685975
+ },
+ "livec/normal": {
+  "pass": 0,
+  "rc": 101,
+  "pid_count": 2,
+  "max_session_ms": 0.6779809999999884,
+  "timeline_ms": {
+   "start": [
+    0.0
+   ],
+   "projected": [
+    119.953319
+   ],
+   "run": [
+    237.552133
+   ],
+   "op": [
+    237.605705,
+    478.805176
+   ],
+   "approval_wait": [
+    237.619149,
+    478.830773
+   ],
+   "runner": [
+    249.849814
+   ],
+   "malformed_rejected": [
+    308.812858
+   ],
+   "process": [
+    385.10037
+   ],
+   "provider_drop_writer": [
+    455.717811
+   ],
+   "writer_transferred": [
+    455.766752
+   ],
+   "supervise": [
+    456.002193
+   ],
+   "running": [
+    462.953254
+   ],
+   "pre_session": [
+    463.237657
+   ],
+   "first_pending": [
+    463.344324
+   ],
+   "drive": [
+    463.361147
+   ],
+   "session_ready": [
+    463.915638
+   ],
+   "approval_begin": [
+    476.243429
+   ],
+   "approval": [
+    476.654501
+   ],
+   "published": [
+    476.687437
+   ],
+   "parked": [
+    476.848957
+   ],
+   "suspend": [
+    477.151413
+   ],
+   "approval_done": [
+    477.474959
+   ],
+   "first_denied": [
+    478.569407
+   ],
+   "reactivated_stale": [
+    508.539068
+   ]
+  }
+ }
+}

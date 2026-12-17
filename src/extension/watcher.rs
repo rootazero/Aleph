@@ -874,4 +874,21 @@ mod tests {
 
         watcher.stop().unwrap();
     }
+
+    #[test]
+    fn missing_descendants_keep_the_existing_ancestor_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data");
+        let event = root.join("sessions/one/document.md");
+        let before = canonicalize_best_effort(&event);
+        let dirs = vec![canonicalize_best_effort(&root)];
+        assert!(ExtensionWatcher::is_runtime_data_path(&before, &dirs));
+        assert!(!ExtensionWatcher::is_runtime_data_path(
+            &canonicalize_best_effort(&dir.path().join("data-other/sessions/one/document.md")),
+            &dirs,
+        ));
+        std::fs::create_dir_all(event.parent().unwrap()).unwrap();
+        std::fs::write(&event, "hello").unwrap();
+        assert_eq!(before, event.canonicalize().unwrap());
+    }
 }

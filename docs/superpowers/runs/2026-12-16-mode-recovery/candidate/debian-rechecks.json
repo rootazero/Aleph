@@ -1,0 +1,121 @@
+{
+ "repeat13": {
+  "sha256": "a9e0d3096c6a7b7b3049b620a4477ba0c34aa0b179af2990e15e9ca1bcc5c24f",
+  "rows": [
+   "1 before 134",
+   "1 after 134",
+   "2 after 134",
+   "2 before 134",
+   "3 before 134",
+   "3 after 134",
+   "4 after 134",
+   "4 before 134",
+   "5 before 134",
+   "5 after 134",
+   "6 after 134",
+   "6 before 134",
+   "7 before 134",
+   "7 after 134",
+   "8 after 134",
+   "8 before 134"
+  ]
+ },
+ "repeat14": {
+  "sha256": "8f9dae0ad44e968590dee26d766bacf3f0b1f0e41d7300d2a0822e3ae7bab0c0",
+  "rows": [
+   "1 before 101",
+   "1 after 0",
+   "2 after 0",
+   "2 before 0",
+   "3 before 0",
+   "3 after 0",
+   "4 after 0",
+   "4 before 101",
+   "5 before 101",
+   "5 after 0",
+   "6 after 0",
+   "6 before 101",
+   "7 before 101",
+   "7 after 0",
+   "8 after 0",
+   "8 before 101"
+  ]
+ },
+ "ab15": {
+  "sha256": "9268207dd346fd76ca3aa6d55c722a90b5c93b4d42f364f07dcb227df2674d87",
+  "rows": [
+   "others-69-aleph_logging a1 101",
+   "others-69-aleph_logging b1 0",
+   "others-69-aleph_logging b2 0",
+   "others-69-aleph_logging a2 101",
+   "others-81-aleph_client a1 101",
+   "others-81-aleph_client b1 0",
+   "others-81-aleph_client b2 0",
+   "others-81-aleph_client a2 101"
+  ]
+ },
+ "vis12": {
+  "sha256": "3387f966c654098a73fbb165ca70aa489bc9d1699d8cd76c716b754d5488dc45",
+  "rows": [
+   "plugin_visibility libalephcore-9c0ed3a93084bbc2.rlib 15851f866144def929ed15968014b945f1252fe266eeb675d2e155458dd7ec50",
+   "plugin_visibility-after d2754ac2113f03c4f94909be76cac057ea2d1b3e0fef54fcc41b97dfa11e9878",
+   "plugin_visibility-after 0 0",
+   "plugin_visibility-after 1 0",
+   "session_ui_readiness libalephcore-9c0ed3a93084bbc2.rlib 15851f866144def929ed15968014b945f1252fe266eeb675d2e155458dd7ec50",
+   "session_ui_readiness-before 554e2f075d6dfe1d491d068752fed227432bef8b825c54d8d77527aab3ad7886",
+   "session_ui_readiness-before 0 101",
+   "session_ui_readiness-before 1 0",
+   "session_ui_readiness-before 2 0",
+   "session_ui_readiness-before 3 0",
+   "session_ui_readiness-before 4 0",
+   "session_ui_readiness-before 5 0",
+   "session_ui_readiness-before 6 0",
+   "session_ui_readiness-before 7 0",
+   "session_ui_readiness-before 8 0",
+   "session_ui_readiness-before 9 0",
+   "session_ui_readiness-before 10 0",
+   "session_ui_readiness-before 11 0",
+   "session_ui_readiness-before 12 0",
+   "session_ui_readiness-before 13 0",
+   "session_ui_readiness-before 14 0",
+   "session_ui_readiness-before 15 0",
+   "session_ui_readiness-before 16 0",
+   "session_ui_readiness-before 17 0",
+   "session_ui_readiness-before 18 0",
+   "session_ui_readiness-before 19 0",
+   "session_ui_readiness-before 20 0",
+   "session_ui_readiness-after c36b632d88fbe0c3f79cfd13c13e170e5d86939b48389ba819fc71b1b8c018c7",
+   "session_ui_readiness-after 0 0",
+   "session_ui_readiness-after 1 0",
+   "session_ui_readiness-after 2 0",
+   "session_ui_readiness-after 3 0",
+   "session_ui_readiness-after 4 0",
+   "session_ui_readiness-after 5 0",
+   "session_ui_readiness-after 6 0",
+   "session_ui_readiness-after 7 0",
+   "session_ui_readiness-after 8 0",
+   "session_ui_readiness-after 9 0",
+   "session_ui_readiness-after 10 0",
+   "session_ui_readiness-after 11 0",
+   "session_ui_readiness-after 12 0",
+   "session_ui_readiness-after 13 0",
+   "session_ui_readiness-after 14 0",
+   "session_ui_readiness-after 15 0",
+   "session_ui_readiness-after 16 0",
+   "session_ui_readiness-after 17 0",
+   "session_ui_readiness-after 18 0",
+   "session_ui_readiness-after 19 0",
+   "session_ui_readiness-after 20 0",
+   "panel_project_rpc libalephcore-9c0ed3a93084bbc2.rlib 15851f866144def929ed15968014b945f1252fe266eeb675d2e155458dd7ec50"
+  ]
+ },
+ "vis13": {
+  "sha256": "0b8b1ba8755a6af4893448892febcd50578e0a3b704ad940e7f6263d0eeeb5ff",
+  "rows": [
+   "panel_project_rpc libalephcore-9c0ed3a93084bbc2.rlib 15851f866144def929ed15968014b945f1252fe266eeb675d2e155458dd7ec50",
+   "panel_project_rpc-after d99bbaf753dae3dae962107f82b15ac123c23928b046a39beef95ed89ca06b6e",
+   "panel_project_rpc-after 0 0",
+   "panel_project_rpc-after 1 0"
+  ]
+ }
+}

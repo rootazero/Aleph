@@ -1,0 +1,30 @@
+[
+  {
+    "mode": "chat",
+    "count": 98,
+    "windows": "57480d885b26583931d17f2926b410f6950ad30574305e363d3e4837cca6381c",
+    "debian": "1aa84ebdcf8c0627dce5e8fa1df3fbf9d139879f10f80e43a5261a846101a2d9",
+    "without_bash_description": "607c54be48fe3378522bcb2512d54707a261d929ea5548c77e0c70c269989ab7"
+  },
+  {
+    "mode": "work",
+    "count": 164,
+    "windows": "b9979ec0ba142edeec50921b3672128211ca8f355189218112116e3f85a545f4",
+    "debian": "951fa9859aa594f297a736f1f369be539649561f32571202e2d1446fbad4728a",
+    "without_bash_description": "e39c7441d0c034896bdd9a043cd8f57a9bb2f7e910df1eb5c4bfdca9342c0e95"
+  },
+  {
+    "mode": "code",
+    "count": 157,
+    "windows": "24d192a6e9c2a06768360467865728a2f0b6208750d248267744e3b73a78e957",
+    "debian": "d5256f0747884edcb2883438a21d7dbc65bfd2d1d5f57645b59da321347a3e9a",
+    "without_bash_description": "028c23fac3b9baee4da53820a7038154c130b36a04f2db417b8dff38d098e2a6"
+  },
+  {
+    "mode": "design",
+    "count": 153,
+    "windows": "f6162685e1e1212d96c88f9d22f4984c133f3b14247902fcd78c021ef1c63d04",
+    "debian": "f3085c5e882ccac3602f2aa6a4f898ca15e8068eec4e19a92c5e0ad7030d5de3",
+    "without_bash_description": "e00f4b134e7b175dab6083348330e108b01361e9b7595bb996bd619338facecb"
+  }
+]

@@ -193,8 +193,11 @@ mod tests {
 
     #[test]
     fn test_get_log_directory() {
-        let log_dir = get_log_directory().unwrap();
-        assert!(log_dir.to_string_lossy().contains(".aleph"));
-        assert!(log_dir.to_string_lossy().contains("logs"));
+        let dir = get_log_directory().unwrap();
+        if let Some(root) = std::env::var_os("ALEPH_HOME") {
+            assert_eq!(dir, PathBuf::from(root).join("logs"));
+        } else {
+            assert!(dir.ends_with(PathBuf::from(".aleph").join("logs")));
+        }
     }
 }

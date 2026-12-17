@@ -85,6 +85,33 @@ async fn terminal_provider_cold_reload_joins_startup_during_resolution() {
     runtime.disable().await.unwrap();
 }
 
+#[tokio::test]
+async fn stale_terminal_receipt_preserves_newer_pending_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = TerminalConfig {
+        enabled: true,
+        ..TerminalConfig::default()
+    };
+    let runtime =
+        TerminalProviderRuntime::new(handle(), &config, root.path().join("missing"), |_| {})
+            .unwrap();
+    let gate = runtime.inner.reconcile_gate.lock().await;
+    let old = runtime.submit_config(&config, true).unwrap();
+    config.provider_revision = Some("26.9.2".into());
+    let newer = runtime.submit_config(&config, false).unwrap();
+    drop(gate);
+    assert_eq!(
+        old.wait().await.unwrap_err().detail,
+        "terminal configuration was superseded"
+    );
+    assert!(newer.wait().await.is_err());
+    assert!(runtime.config_pending(&config));
+    assert_eq!(
+        runtime.inner.state().desired_revision,
+        config.provider_revision
+    );
+}
+
 fn handle() -> ProviderHandle {
     ProviderHandle::new(ProviderLifecycle::new(
         ProviderId::new("terminal/provider-test").unwrap(),

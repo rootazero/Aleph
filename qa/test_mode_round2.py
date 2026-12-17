@@ -59,6 +59,17 @@ class LinuxResources(unittest.TestCase):
 
 
 class PairedRuns(unittest.TestCase):
+    def test_overlapping_spans(self):
+        from mode_round2.report import covered_us
+
+        self.assertEqual(covered_us([("core", 4, 9), ("core", 0, 6)]), 9)
+        self.assertEqual(covered_us([("core", 1, 2), ("core", 4, 7)]), 4)
+        self.assertEqual(covered_us([]), 0)
+        with self.assertRaises(ValueError):
+            covered_us([("core", 0, 6), ("client", 4, 9)])
+        with self.assertRaises(ValueError):
+            covered_us([("core", 6, 0)])
+
     def test_first_and_repeat_costs_stay_paired_within_each_workload(self):
         from mode_round2.report import report
 
@@ -126,6 +137,18 @@ class PairedRuns(unittest.TestCase):
             pair_runs([a, a])
         with self.assertRaises(ValueError):
             pair_runs([a])
+
+    def test_rejects_mixed_transports_and_partial_metadata(self):
+        samples = [
+            run(1, side, [10], transport="web-v1") for side in ("control", "candidate")
+        ]
+        for transport in ("desktop-ipc", None, "unknown"):
+            samples[1]["transport"] = transport
+            with (
+                self.subTest(transport=transport),
+                self.assertRaisesRegex(ValueError, "transport"),
+            ):
+                pair_runs(samples)
 
     def test_rejects_changed_executable_across_measurement_batches(self):
         first = [run(1, "control", [10], exe="a"), run(1, "candidate", [9], exe="b")]

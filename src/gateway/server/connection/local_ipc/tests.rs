@@ -26,7 +26,7 @@ use crate::gateway::{
     protocol::{AUTH_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND},
     router::SessionKey,
     security::store::{SecurityStore, UserStatus, OWNER_USER_ID},
-    server::{GatewayRunControl, GatewayServer},
+    server::{GatewayError, GatewayRunControl, GatewayServer},
     session_store::{
         file_backend::{FileSessionStore, FileSessionStoreConfig},
         SessionStore,
@@ -47,6 +47,23 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
         let endpoint = PathBuf::from(format!(r"\\.\pipe\aleph-s1b-{}", uuid::Uuid::new_v4()));
         (tempfile::tempdir().unwrap(), endpoint)
     }
+}
+
+fn spawn_transport(
+    gateway: GatewayServer,
+    endpoint: &Path,
+) -> (
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<(), GatewayError>>,
+) {
+    let (stop, shutdown) = oneshot::channel();
+    let endpoint = endpoint.to_owned();
+    let task = tokio::spawn(async move {
+        gateway
+            .serve_test_transport(GatewayRunControl::legacy(shutdown), &endpoint)
+            .await
+    });
+    (stop, task)
 }
 
 async fn try_connect(endpoint: &Path) -> std::io::Result<TestStream> {
@@ -198,13 +215,8 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
     let (stop, control, addr) = GatewayRunControl::channel();
     let server_endpoint = endpoint.clone();
     let task = tokio::spawn(async move {
-        #[cfg(unix)]
-        return gateway
-            .run_with_desktop_ipc_ready(control, Some(&server_endpoint))
-            .await;
-        #[cfg(windows)]
         gateway
-            .run_with_desktop_ipc_ready(control, Some(&server_endpoint))
+            .serve_test_transport(control, &server_endpoint)
             .await
     });
     timeout(Duration::from_secs(5), async {
@@ -391,11 +403,7 @@ async fn desktop_ipc_cleans_up_when_server_future_is_cancelled() {
     let mut events = gateway.event_bus.subscribe();
     let (_stop, control, addr) = GatewayRunControl::channel();
     let path = endpoint.clone();
-    let task = tokio::spawn(async move {
-        gateway
-            .run_with_desktop_ipc_ready(control, Some(&path))
-            .await
-    });
+    let task = tokio::spawn(async move { gateway.serve_test_transport(control, &path).await });
     timeout(Duration::from_secs(3), async {
         let addr = addr.await.unwrap().network_addr().unwrap();
         assert_ne!(addr.port(), 0);
@@ -440,7 +448,7 @@ async fn desktop_ipc_exit_withdraws_startup_while_serving_is_unpolled() {
     let (_stop, mut control, ready) = GatewayRunControl::channel();
     let (ipc_stop, ipc_started) = oneshot::channel();
     control.ipc_stop = Some(ipc_stop);
-    let mut serving = Box::pin(gateway.run_with_desktop_ipc_ready(control, Some(&endpoint)));
+    let mut serving = Box::pin(gateway.serve_test_transport(control, &endpoint));
 
     timeout(Duration::from_secs(5), async {
         let receipt = tokio::select! {
@@ -479,10 +487,7 @@ async fn desktop_ipc_caps_unauthenticated_pipes_and_recovers_after_disconnect() 
     let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
     gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
     let connections = gateway.connections.clone();
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let task =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, task) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(3), async {
         // These peers never send bytes. Use plain OS handles so dropping them
         // closes immediately, with no client-side overlapped read to drain.
@@ -589,10 +594,7 @@ async fn desktop_ipc_mounts_chat_and_caches_sends_by_idempotency_key() {
             crate::gateway::protocol::JsonRpcResponse::success(req.id, json!({"ok": true}))
         });
     }
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let task =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, task) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(5), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -653,10 +655,7 @@ async fn desktop_ipc_mounts_addressed_transcript_reads_but_not_raw_trace() {
     gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
     super::super::transcript_fixture::mount_addressed_reads(&mut gateway, sessions, &own, &foreign)
         .await;
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let task =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, task) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(5), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -767,10 +766,7 @@ async fn assert_desktop_ipc_design_preview(provider_enabled: Option<bool>) {
     }
     // The startup builder calls this after runtime installation or opt-out.
     gateway.register_browser_viewer_handlers();
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let task =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, task) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(5), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -833,10 +829,7 @@ async fn desktop_ipc_drops_transcript_read_completed_after_owner_revocation() {
                 )
             }
         });
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let task =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, task) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(5), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -890,10 +883,7 @@ async fn desktop_ipc_pushes_admitted_events_only_after_negotiation() {
         .handlers_mut()
         .register("health", crate::gateway::handlers::health::handle);
     let bus = gateway.event_bus.clone();
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let task =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, task) = spawn_transport(gateway, &endpoint);
     let stream_frame = |method: &str, params: Value| -> String {
         json!({"jsonrpc":"2.0","method":method,"params":params}).to_string()
     };
@@ -1036,10 +1026,7 @@ async fn voice_turn_v1_ingress_is_server_derived() {
     gateway.set_security_store(store.clone());
     provider.mount(gateway.handlers_mut());
     let tts_calls = mount_synthesis_bytes(gateway.handlers_mut(), 64_000);
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let task =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, task) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(8), async {
         let mut unauthenticated = connect(&endpoint).await;
         send(&mut unauthenticated, transcribe_request()).await;
@@ -1163,10 +1150,7 @@ async fn blocked_voice_turn_ipc(exit: BlockedPeerExit) {
     }
     let provider = BlockedSttFixture::new(gateway.handlers_mut()).await;
     let lanes = gateway.lane_manager.clone();
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let server =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, server) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(20), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -1282,10 +1266,7 @@ async fn voice_snapshot_ipc_requires_negotiated_live_events() {
                 crate::gateway::protocol::JsonRpcResponse::success(request.id, json!({}))
             });
     }
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let server =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, server) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(10), async {
         for live_events in [true, false] {
             let mut stream = connect(&endpoint).await;
@@ -1388,10 +1369,7 @@ async fn voice_capture_ipc_seals_before_reply_and_consumes_one_private_clip() {
     let stt = SttFixture::new().await;
     stt.mount(gateway.handlers_mut());
     let lanes = gateway.lane_manager.clone();
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let server =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, server) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(20), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -1496,10 +1474,7 @@ async fn voice_capture_ipc_disconnect_keeps_device_until_adapter_release() {
     gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
     let media = Arc::new(CaptureMediaFixture::default());
     media.mount(gateway.handlers_mut());
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let server =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, server) = spawn_transport(gateway, &endpoint);
     timeout(Duration::from_secs(20), async {
         let mut owner = connect(&endpoint).await;
         let mut next = connect(&endpoint).await;
@@ -1848,10 +1823,7 @@ async fn voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutd
     };
     let capacity = available();
     let clip_count = || std::fs::read_dir(scratch.path()).unwrap().count();
-    let (stop, shutdown) = oneshot::channel();
-    let path = endpoint.clone();
-    let mut server =
-        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    let (stop, mut server) = spawn_transport(gateway, &endpoint);
 
     timeout(Duration::from_secs(8), async {
         let mut stream = connect(&endpoint).await;

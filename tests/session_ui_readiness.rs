@@ -1004,6 +1004,11 @@ async fn exact_abort_during_steering_backpressure_is_not_lost_and_does_not_touch
         );
         rig.wait_visible_run_error(cancelled, owner).await;
         rig.release_steering_read();
+        // The error frame precedes delivery returning and dropping its queue ticket.
+        // Until then only this receipt may precede the untouched successor.
+        while rig.pending_run_ids(key) == [cancelled, "fixture-steering-successor"] {
+            tokio::task::yield_now().await;
+        }
         assert_eq!(rig.pending_run_ids(key), ["fixture-steering-successor"]);
         assert!(!successor.is_cancelled());
         assert_eq!(rig.active_run_id(key).as_deref(), Some(leader));

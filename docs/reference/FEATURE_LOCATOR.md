@@ -1413,6 +1413,9 @@ Panel 和 TUI 的会话模式命令使用 Core 的模式目录，入口见 §5.1
 
 
 ### 3.7 Shell/Bash 工具 (Shell Execution)
+
+- [分阶段复测、失败记录与二进制哈希 / Staged trials, failures and binary hashes](../superpowers/runs/2026-12-16-mode-recovery/README.md)
+- [配对输入撤销时序 / Paired input revocation](SANDBOX.md#配对-shell-输入撤销--paired-shell-input-revocation) · [Panel 审批与终态断言 / Panel approval and terminal assertions](../../tests/paired_shell_gateway.rs) · [正反序验证 / Forward and reverse matrix](../../qa/sandbox/paired_panel_linux.sh)
 - **Windows** — [Shell 解析](../../src/utils/shell.rs)和[终端启动](../../crates/aleph-terminal-provider/src/process/mod.rs)优先选择 PowerShell 7。通用请求保留 Windows PowerShell、cmd 回退。显式请求 PowerShell 7 时，缺失或版本不符会返回错误。 / Both paths prefer PowerShell 7. Generic requests retain Windows PowerShell and cmd fallbacks. Explicit PowerShell 7 requires a matching executable.
 - **Windows 工作目录 / Windows working directory** — `ALEPH_SANDBOX=token` 下 PowerShell 的位置偏离进程工作目录时，Shell 在进程内创建 `Aleph:` 驱动器，将相对路径解析到该目录。启动诊断仍出现在 stderr。 / If PowerShell starts in the wrong location inside the Windows sandbox, the process-local `Aleph:` drive roots relative paths at the inherited working directory. Startup diagnostics remain on stderr.
 - **口语关键词**：bash、shell、脚本执行、后台进程、限时首批返回、游标、wait/poll/read/kill、ALEPH_SESSION_ID、Windows PowerShell。
@@ -3841,6 +3844,8 @@ On the isolated branch, all 30 Act tests passed. The scoped dispatch suite passe
 - **打磨话术**：「iMessage 是**双传输纯 I/O 频道**（`src/gateway/interfaces/imessage/`）：改收发协议在 `bluebubbles/`（REST `api.rs` / webhook / poll）或 `db.rs`+`sender.rs`（本地 macOS）。**门控别写进频道层**——DM/群/mention 是 `inbound_router::permission` 单源，频道只做协议映射。'它回复了我点的爱心'＝本地 `db.rs` 漏 `associated_message_type`/`item_type` 过滤（F1）；'群里不 @ 也回 / 或配了唤醒词不生效'＝别在 bb 传输层加正则 mention 闸（已删，走中心 `require_mention`+`bot_name`，F2）；'附件塞满硬盘'＝`staging.rs` 清扫（F5）；'我点的爱心 AI 感知不到 / reaction 要成上下文'＝add tapback 经 `src/gateway/interfaces/imessage/reaction.rs` 上浮为 `Reacted with: <emoji>`（F4，remove 丢弃、零 config、对齐 Telegram）；tapback/typing/已读没反应＝先查 `server/info` 的 `private_api` 是否为真（缺失即降级）。」
 
 ### 5.16 会话模式 / Session modes
+
+- **Auto 验证 / Auto verification** — [线上桥接](../../qa/mode_round2/live.py)在完整终止事件后核对增量与最终文本，将诊断输出推迟至交付后。[固定样本](../../qa/mode_round2/corpus.py)记录路由、执行提示、消息和工具指纹。每个平台分别比较基线和候选。 / The live bridge checks deltas against final text after a complete stop and defers diagnostic output until delivery. Compare the frozen corpus fingerprints within each platform.
 
 [发送状态](../../interfaces/panel/shell/sdk.ts) 按连接代次与会话或草稿身份分开。Code 首次发送尚未返回时可以打开 Work。迟到回执只结算原发送。 / Send state belongs to one connection generation and conversation or draft. Work can start while Code awaits its first receipt. A late reply settles its own send.
 

@@ -1409,6 +1409,16 @@ workspace-only profile; granting the Homebrew prefix is a user decision.
 Why (measured denials), what is not covered, and the pins: FEATURE_LOCATOR
 appendix D.3.39.
 
+## 配对 Shell 输入撤销 / Paired Shell input revocation
+
+单次审批失效只拒绝该次操作。停止进程时，[Core 生命周期](../../src/sandbox/shell_lifecycle.rs)在同一把锁下封禁新写入和已排队的提交。此时保留固定 JSONL 管道的写端，避免读取方提前遇到 EOF。显式 EOF 仍按原操作执行。
+
+An invalid approval denies that operation. A stop fences new and queued writes under the same lock. Core retains the fixed JSONL writer until retirement so the reader cannot exit early on EOF. Explicit EOF remains a separate operation.
+
+[Provider](../../crates/aleph-sandbox-provider/src/sandbox/platforms/common.rs) 先判定子进程已退出或已接受停止，再发送 `InputRetired`。[Core 驱动](../../src/sandbox/provider/mod.rs)释放写端并应答 `InputClosed`，驱动销毁时也释放句柄。协议 5 的确认时限为 500 ms。只有确认回收后，[注册表](../../src/builtin_tools/process_registry.rs)才发布终态。先退出保留 `Done(code)` 和正常完成通知，先停止则以 `Killed` 唤醒等待者。缺少回收证明时保留槽位。
+
+The provider selects child exit or stop before sending `InputRetired`. The driver closes the writer and acknowledges `InputClosed`. Dropping the driver also releases the handle. Protocol 5 allows 500 ms for acknowledgement. The registry requires confirmed reaping. Exit first preserves `Done(code)` and normal completion notification. Stop first wakes waiters with `Killed`. Missing proof retains the slot.
+
 ## References
 
 - **Spec:** `docs/superpowers/specs/2026-04-19-sandbox-workspace-design.md`

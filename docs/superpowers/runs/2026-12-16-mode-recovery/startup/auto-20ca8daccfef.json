@@ -1,0 +1,4730 @@
+[
+ {
+  "case": "control",
+  "execution_bytes": 10123,
+  "hashes": {
+   "metrics.json": "9e3a3ca22eda79bab6d18eb80eb9014785ac60fe2cca436ea5bd68661ccef3a0"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 49305,
+   "client_send..client_content": 361730,
+   "client_send..settled": 481160,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3539,
+    "execution_received..post_end": 4368,
+    "execution_received..wire_write": 2824,
+    "post..execution_received": 2405
+   },
+   "execute_ingress": 350264,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 187,
+    "route_received..content_block_delta_sent": 7192,
+    "route_received..post_end": 8268,
+    "route_received..wire_write": 6376
+   },
+   "route_ingress": 171508
+  },
+  "reason": "model",
+  "route_ms": 19,
+  "run_id": "39d8c4d7-5179-43c3-aa8b-9c8887c4e72f",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "baseline01/0-control"
+ },
+ {
+  "case": "match",
+  "execution_bytes": 10119,
+  "hashes": {
+   "metrics.json": "335b792968cdcb3dc3776c4f58f8359f4213c7c296b068689c082be8c8ce6c00"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 29092,
+   "client_send..client_content": 2887081,
+   "client_send..settled": 3000698,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3411,
+    "execution_received..post_end": 4445,
+    "execution_received..wire_write": 2686,
+    "post..execution_received": 2384
+   },
+   "execute_ingress": 2881201,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 215,
+    "route_received..content_block_delta_sent": 2620592,
+    "route_received..post_end": 2621229,
+    "route_received..wire_write": 2619870,
+    "script_end..script_return": 22,
+    "script_start..script_end": 2618138
+   },
+   "route_ingress": 126071
+  },
+  "reason": "model",
+  "route_ms": 2632,
+  "run_id": "c8b9baeb-be9a-48fc-8022-e5d3a93fb41e",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "baseline02/0-match"
+ },
+ {
+  "case": "pre",
+  "execution_bytes": 10104,
+  "hashes": {
+   "metrics.json": "138226b0059987bf47b631a70311ce8dca21e467369703e1b8d97294fb7a031b"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 29838,
+   "client_send..client_content": 5225803,
+   "client_send..settled": 5344073,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2534,
+    "execution_received..post_end": 3457,
+    "execution_received..wire_write": 1667,
+    "post..execution_received": 1125
+   },
+   "execute_ingress": 5221004,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 188,
+    "route_received..post_end": 5170453,
+    "route_received..wire_write": 5169866,
+    "script_end..script_return": 22,
+    "script_start..script_end": 2616481
+   },
+   "route_ingress": 127798
+  },
+  "reason": "timeout",
+  "route_ms": 5004,
+  "run_id": "17303bd8-af08-4be1-8550-1b32835ca0f2",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "baseline02/1-pre"
+ },
+ {
+  "case": "post",
+  "execution_bytes": 10106,
+  "hashes": {
+   "metrics.json": "1e076aa38dc79f59471a0db74810ad0f3649fc57d7670d0c44625bbe8ef94797"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 38001,
+   "client_send..client_content": 5256861,
+   "client_send..settled": 5371944,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 6379,
+    "execution_received..post_end": 7098,
+    "execution_received..wire_write": 2551,
+    "post..execution_received": 2364
+   },
+   "execute_ingress": 5250858,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 199,
+    "route_received..post_end": 5168829,
+    "route_received..wire_write": 5168220,
+    "script_end..script_return": 2550618,
+    "script_start..script_end": 2616273
+   },
+   "route_ingress": 125513
+  },
+  "reason": "timeout",
+  "route_ms": 5017,
+  "run_id": "e18e334a-c8a9-423e-9067-b8fe733bb915",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "baseline02/2-post"
+ },
+ {
+  "case": "split",
+  "execution_bytes": 10119,
+  "hashes": {
+   "metrics.json": "c017182f59cede617675079bb0b6b0e040ea53ac4fea3a11490872447a90e043"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 41262,
+   "client_send..client_content": 411727,
+   "client_send..settled": 529196,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3116,
+    "execution_received..post_end": 3954,
+    "execution_received..wire_write": 2450,
+    "post..execution_received": 5839
+   },
+   "execute_ingress": 404051,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 81246,
+    "post..route_received": 201,
+    "route_received..content_block_delta_sent": 1848,
+    "route_received..post_end": 144060,
+    "route_received..wire_write": 1221
+   },
+   "route_ingress": 143387
+  },
+  "reason": "model",
+  "route_ms": 155,
+  "run_id": "fc567a59-fc75-468d-aedb-eedd07497f91",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "baseline02/3-split"
+ },
+ {
+  "case": "end",
+  "execution_bytes": 10104,
+  "hashes": {
+   "metrics.json": "f35ec7620a5394476e8ec0fe4e7623182bfa3b01380f491c40c3577863f907b9"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 29434,
+   "client_send..client_content": 5261583,
+   "client_send..settled": 5389308,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2273,
+    "execution_received..post_end": 3238,
+    "execution_received..wire_write": 1615,
+    "post..execution_received": 1375
+   },
+   "execute_ingress": 5256817,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 201,
+    "route_received..content_block_delta_sent": 3503,
+    "route_received..post_end": 5116335,
+    "route_received..wire_write": 2896
+   },
+   "route_ingress": 114026
+  },
+  "reason": "timeout",
+  "route_ms": 5027,
+  "run_id": "cde5dae6-31f2-4cdc-8069-dc66292b43e7",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "baseline02/4-end"
+ },
+ {
+  "case": "suffix",
+  "execution_bytes": 10110,
+  "hashes": {
+   "metrics.json": "536e7c6ef02a30093e69b5d2434b1138522316b31b7ebd3c8b1e2231ce4e0266"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 48234,
+   "client_send..client_content": 454887,
+   "client_send..settled": 578155,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2295,
+    "execution_received..post_end": 2958,
+    "execution_received..wire_write": 1685,
+    "post..execution_received": 1866
+   },
+   "execute_ingress": 450572,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 81874,
+    "post..route_received": 293,
+    "route_received..content_block_delta_sent": 2248,
+    "route_received..post_end": 145492,
+    "route_received..wire_write": 1635
+   },
+   "route_ingress": 174330
+  },
+  "reason": "invalid_output",
+  "route_ms": 157,
+  "run_id": "a8d3c4da-0a11-4e21-82da-de01379c95d8",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "baseline02/5-suffix"
+ },
+ {
+  "case": "cancel",
+  "hashes": {
+   "metrics.json": "7ede954c42123c53e7220b70eb6732a9438b22a57862192c04a3107ccea6d0e3"
+  },
+  "http_ids": {
+   "route": 1
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 30136,
+   "client_send..settled": 147472,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 176,
+    "route_received..post_end": 11582,
+    "route_received..wire_write": 10536
+   },
+   "route_ingress": 127826
+  },
+  "run_id": "e475613a-1557-4ac8-8fe3-37e1be341cc6",
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "trial": "baseline02/6-cancel"
+ },
+ {
+  "case": "hold4900",
+  "execution_bytes": 10125,
+  "hashes": {
+   "metrics.json": "45542c7c0489f8bc73d986696cae624e98d58fc17a3cdad6372c37435d41401d"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 37814,
+   "client_send..client_content": 5160438,
+   "client_send..settled": 5278109,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 4055,
+    "execution_received..post_end": 4761,
+    "execution_received..wire_write": 3324,
+    "post..execution_received": 2126
+   },
+   "execute_ingress": 5152391,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 195,
+    "route_received..content_block_delta_sent": 4903060,
+    "route_received..post_end": 4903618,
+    "route_received..wire_write": 4902421
+   },
+   "route_ingress": 130489
+  },
+  "reason": "model",
+  "route_ms": 4917,
+  "run_id": "92f672e7-65f9-48ec-a859-305a988533e6",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "baseline02/7-hold4900"
+ },
+ {
+  "case": "hold5000",
+  "execution_bytes": 10114,
+  "hashes": {
+   "metrics.json": "717beb49dc6798b5810a76c85640fc87ba8749edb33667eff8cf7786b2636bfc"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 33674,
+   "client_send..client_content": 5245096,
+   "client_send..settled": 5358906,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2160,
+    "execution_received..post_end": 2973,
+    "execution_received..wire_write": 1563,
+    "post..execution_received": 1294
+   },
+   "execute_ingress": 5240216,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 175,
+    "route_received..content_block_delta_sent": 5002479,
+    "route_received..post_end": 5003027,
+    "route_received..wire_write": 5001712
+   },
+   "route_ingress": 132046
+  },
+  "reason": "timeout",
+  "route_ms": 5011,
+  "run_id": "fbd42fcf-50e6-48c2-89ba-d9672ce91e64",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "baseline02/8-hold5000"
+ },
+ {
+  "case": "hold5100",
+  "execution_bytes": 10114,
+  "hashes": {
+   "metrics.json": "5337330003ba11153d15fc752f0dd7983ceedf728fb87f4841fe9c3ffca85b14"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 30705,
+   "client_send..client_content": 5250767,
+   "client_send..settled": 5371791,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2411,
+    "execution_received..post_end": 3097,
+    "execution_received..wire_write": 1669,
+    "post..execution_received": 2385
+   },
+   "execute_ingress": 5246595,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 181,
+    "route_received..post_end": 5103525,
+    "route_received..wire_write": 5101932
+   },
+   "route_ingress": 124176
+  },
+  "reason": "timeout",
+  "route_ms": 5012,
+  "run_id": "b6653045-53f6-4e12-87a1-bb38b761242e",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "baseline02/9-hold5100"
+ },
+ {
+  "case": "control",
+  "execution_bytes": 10125,
+  "hashes": {
+   "metrics.json": "4dd19e0a2582e3bfa3e59af05d4d51ac9154e37cba97e397db80f3a1d7428a3b"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 28223,
+   "client_send..client_content": 244776,
+   "client_send..settled": 360875,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3577,
+    "execution_received..post_end": 4487,
+    "execution_received..wire_write": 2985,
+    "post..execution_received": 2436
+   },
+   "execute_ingress": 238719,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 176,
+    "route_received..content_block_delta_sent": 1737,
+    "route_received..post_end": 2297,
+    "route_received..wire_write": 1178
+   },
+   "route_ingress": 114916
+  },
+  "reason": "model",
+  "route_ms": 9,
+  "run_id": "42d1b3b1-7a5c-4569-a9f9-609bbe8a35c8",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "baseline02/10-control"
+ },
+ {
+  "case": "control",
+  "execution_bytes": 8804,
+  "hashes": {
+   "metrics.json": "f3459230a7d3f9a3c766e7444f53ec1835356f7a2e7a6d1027ef81d5f630147a"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 17537,
+   "client_send..client_content": 266518,
+   "client_send..settled": 417254,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2200,
+    "execution_received..post_end": 2352,
+    "execution_received..wire_write": 2053,
+    "post..execution_received": 1637
+   },
+   "execute_ingress": 260714,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 142,
+    "route_received..content_block_delta_sent": 1357,
+    "route_received..post_end": 1480,
+    "route_received..wire_write": 1218
+   },
+   "route_ingress": 81329
+  },
+  "reason": "model",
+  "route_ms": 8,
+  "run_id": "f679c364-6b79-4080-8f16-eb0374d594b5",
+  "schema_bytes": 184772,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 164,
+  "trial": "linux1/0-control"
+ },
+ {
+  "case": "match",
+  "execution_bytes": 8800,
+  "hashes": {
+   "metrics.json": "1dea23ab25f804b8991f415b3b2d3f4a81ce73eda636e2c754a149c44d8900b3"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 28000,
+   "client_send..client_content": 2842899,
+   "client_send..settled": 2990945,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2246,
+    "execution_received..post_end": 2417,
+    "execution_received..wire_write": 2089,
+    "post..execution_received": 1698
+   },
+   "execute_ingress": 2837357,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 143,
+    "route_received..content_block_delta_sent": 2616738,
+    "route_received..post_end": 2616834,
+    "route_received..wire_write": 2616555,
+    "script_end..script_return": 6,
+    "script_start..script_end": 2615861
+   },
+   "route_ingress": 89929
+  },
+  "reason": "model",
+  "route_ms": 2623,
+  "run_id": "de7da14b-7ba1-4b13-965e-b6482b10a64a",
+  "schema_bytes": 184772,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 164,
+  "trial": "linux2/0-match"
+ },
+ {
+  "case": "pre",
+  "execution_bytes": 8785,
+  "hashes": {
+   "metrics.json": "0b2bfc38c0184115e7147172da6754bcb66c3c8421f90239065083fde03c6d9a"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 16014,
+   "client_send..client_content": 5193365,
+   "client_send..settled": 5340578,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 5104,
+    "execution_received..post_end": 5296,
+    "execution_received..wire_write": 2411,
+    "post..execution_received": 1079
+   },
+   "execute_ingress": 5185941,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 181,
+    "route_received..post_end": 5168944,
+    "route_received..wire_write": 5168795,
+    "script_end..script_return": 5,
+    "script_start..script_end": 2618156
+   },
+   "route_ingress": 76483
+  },
+  "reason": "timeout",
+  "route_ms": 5002,
+  "run_id": "38f93125-49a9-41db-b6a6-1a301f3013e1",
+  "schema_bytes": 107540,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 98,
+  "trial": "linux2/1-pre"
+ },
+ {
+  "case": "post",
+  "execution_bytes": 8787,
+  "hashes": {
+   "metrics.json": "a91cb1f9d49f264f1396d7a2d8dafdbc2cc7ef2efb3b62e6a9269a547a183238"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 26382,
+   "client_send..client_content": 5205783,
+   "client_send..settled": 5322228,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2477,
+    "execution_received..post_end": 2630,
+    "execution_received..wire_write": 2343,
+    "post..execution_received": 1313
+   },
+   "execute_ingress": 5200941,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 147,
+    "route_received..post_end": 5166477,
+    "route_received..wire_write": 5166364,
+    "script_end..script_return": 2550090,
+    "script_start..script_end": 2615831
+   },
+   "route_ingress": 99718
+  },
+  "reason": "timeout",
+  "route_ms": 5002,
+  "run_id": "4f75ec91-dd9b-40ee-ae03-04e9cd563293",
+  "schema_bytes": 107540,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 98,
+  "trial": "linux2/2-post"
+ },
+ {
+  "case": "split",
+  "execution_bytes": 8800,
+  "hashes": {
+   "metrics.json": "371c1131ea091679b038b8b739434bad8c5b77fe08da79d7e3d369fa5af0f78f"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 25682,
+   "client_send..client_content": 346978,
+   "client_send..settled": 495768,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2149,
+    "execution_received..post_end": 2312,
+    "execution_received..wire_write": 2003,
+    "post..execution_received": 4420
+   },
+   "execute_ingress": 341583,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 80484,
+    "post..route_received": 136,
+    "route_received..content_block_delta_sent": 494,
+    "route_received..post_end": 141388,
+    "route_received..wire_write": 367
+   },
+   "route_ingress": 87696
+  },
+  "reason": "model",
+  "route_ms": 148,
+  "run_id": "a619f073-4ea6-48cf-88e6-ecbb39980fb9",
+  "schema_bytes": 184772,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 164,
+  "trial": "linux2/3-split"
+ },
+ {
+  "case": "end",
+  "execution_bytes": 8785,
+  "hashes": {
+   "metrics.json": "cd922b0969905c6272f311b1ec40ed95de628b2d82e77c796aaea76ae80c9d39"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 25053,
+   "client_send..client_content": 5179112,
+   "client_send..settled": 5290501,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 1535,
+    "execution_received..post_end": 1661,
+    "execution_received..wire_write": 1391,
+    "post..execution_received": 874
+   },
+   "execute_ingress": 5174773,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 130,
+    "route_received..content_block_delta_sent": 445,
+    "route_received..post_end": 5111708,
+    "route_received..wire_write": 307
+   },
+   "route_ingress": 86146
+  },
+  "reason": "timeout",
+  "route_ms": 5002,
+  "run_id": "6fae79f4-6aee-4ad0-adf7-65ba4cb0482e",
+  "schema_bytes": 107540,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 98,
+  "trial": "linux2/4-end"
+ },
+ {
+  "case": "suffix",
+  "execution_bytes": 8791,
+  "hashes": {
+   "metrics.json": "cce40abf5dbf3a9d6eed0a5d6779a1bfa687a9a92bda4bd8a1810c8f91be7383"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 24467,
+   "client_send..client_content": 329128,
+   "client_send..settled": 440395,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 1357,
+    "execution_received..post_end": 1482,
+    "execution_received..wire_write": 1234,
+    "post..execution_received": 822
+   },
+   "execute_ingress": 324547,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 80463,
+    "post..route_received": 133,
+    "route_received..content_block_delta_sent": 484,
+    "route_received..post_end": 141248,
+    "route_received..wire_write": 313
+   },
+   "route_ingress": 85024
+  },
+  "reason": "invalid_output",
+  "route_ms": 146,
+  "run_id": "55140ab8-1387-4723-ad8f-5b37268f7af5",
+  "schema_bytes": 107540,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 98,
+  "trial": "linux2/5-suffix"
+ },
+ {
+  "case": "cancel",
+  "hashes": {
+   "metrics.json": "99c7160a5f7327241043126c3b211624694cbc356eb870653ee1c1bb05d315e8"
+  },
+  "http_ids": {
+   "route": 1
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 24730,
+   "client_send..settled": 92517,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 136,
+    "route_received..post_end": 3943,
+    "route_received..wire_write": 3801
+   },
+   "route_ingress": 85799
+  },
+  "run_id": "84baab5f-a5a5-404b-8684-1a70a6f8bd8b",
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "trial": "linux2/6-cancel"
+ },
+ {
+  "case": "hold4900",
+  "execution_bytes": 8806,
+  "hashes": {
+   "metrics.json": "800711c8cf089f83749f3319ac339923b3d5778f33705d9e5ca3448d8ba840a8"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 17999,
+   "client_send..client_content": 5124581,
+   "client_send..settled": 5242719,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2183,
+    "execution_received..post_end": 2337,
+    "execution_received..wire_write": 2050,
+    "post..execution_received": 2073
+   },
+   "execute_ingress": 5120581,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 348,
+    "route_received..content_block_delta_sent": 4900743,
+    "route_received..post_end": 4900826,
+    "route_received..wire_write": 4900590
+   },
+   "route_ingress": 80921
+  },
+  "reason": "model",
+  "route_ms": 4907,
+  "run_id": "7dbbd0ad-2998-4334-97ad-5f843279b40d",
+  "schema_bytes": 184772,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 164,
+  "trial": "linux2/7-hold4900"
+ },
+ {
+  "case": "hold5000",
+  "execution_bytes": 8795,
+  "hashes": {
+   "metrics.json": "72c1cc5b6cbaadc496e5638c91c83894b36944f4f9712739620f73bfbebc6a35"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 25942,
+   "client_send..client_content": 5240537,
+   "client_send..settled": 5389415,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 4296,
+    "execution_received..post_end": 4486,
+    "execution_received..wire_write": 1408,
+    "post..execution_received": 1633
+   },
+   "execute_ingress": 5233575,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 132,
+    "route_received..post_end": 5000643,
+    "route_received..wire_write": 5000517
+   },
+   "route_ingress": 89304
+  },
+  "reason": "timeout",
+  "route_ms": 5001,
+  "run_id": "e15bfd64-8572-4809-b3ea-9f900cf7ea32",
+  "schema_bytes": 107540,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 98,
+  "trial": "linux2/8-hold5000"
+ },
+ {
+  "case": "hold5100",
+  "execution_bytes": 8795,
+  "hashes": {
+   "metrics.json": "e4492664133f151319312e4edbe255595d04fa5f2c7537666aeee125204cba92"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 16853,
+   "client_send..client_content": 5202515,
+   "client_send..settled": 5329749,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 7986,
+    "execution_received..post_end": 11296,
+    "execution_received..wire_write": 1844,
+    "post..execution_received": 1196
+   },
+   "execute_ingress": 5195377,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 138,
+    "route_received..post_end": 5100723,
+    "route_received..wire_write": 5100610
+   },
+   "route_ingress": 78663
+  },
+  "reason": "timeout",
+  "route_ms": 5003,
+  "run_id": "4c607272-bbf3-4a8c-bb6b-0ea4443cfe88",
+  "schema_bytes": 107540,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 98,
+  "trial": "linux2/9-hold5100"
+ },
+ {
+  "case": "control",
+  "execution_bytes": 8806,
+  "hashes": {
+   "metrics.json": "aa4e1f88b300e13566e2c9e30c835744b0c314efc8fa3766fd6d7b1a039dc5e1"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 24176,
+   "client_send..client_content": 195346,
+   "client_send..settled": 342717,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2359,
+    "execution_received..post_end": 2529,
+    "execution_received..wire_write": 2226,
+    "post..execution_received": 1412
+   },
+   "execute_ingress": 190319,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 138,
+    "route_received..content_block_delta_sent": 443,
+    "route_received..post_end": 522,
+    "route_received..wire_write": 318
+   },
+   "route_ingress": 87199
+  },
+  "reason": "model",
+  "route_ms": 8,
+  "run_id": "af668ab8-ce02-4940-881f-f61243579f51",
+  "schema_bytes": 184772,
+  "sha256": "8afecfe24cc08bf38de9562a4c8156a4cc2ed0ada2c71b13aba0b3f405848b44",
+  "tools": 164,
+  "trial": "linux2/10-control"
+ },
+ {
+  "case": "live",
+  "checked_final": null,
+  "execution_bytes": 10102,
+  "hashes": {
+   "execute.node.jsonl": "f1f2775438ee166901caaaef3e9134afbbd9fa8958696cb1bab9f84f1cbdde7a",
+   "execute.python.json": "157db4a474b66e7fda0812a150f7adb24c90c128b3c8df9d6d64a9c615b39dad",
+   "metrics.json": "2f192573c1637d3bc054e7fd974d78a4526fe4438f8bde729a94ac54ad56192f",
+   "route.node.jsonl": "44e60082da53eae5f70c9f5c4239f1358e55e1a6f178c1627bf229c6505146bd",
+   "route.python.json": "f2e6ba36af2acb7cc3e391ac4b021f3db76a2fa92a8d312e91f460f8f1de5702"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "work",
+  "mode": "chat",
+  "node_execute_us": {
+   "bodySent..body_first": 1976272,
+   "bodySent..headers": 1975897,
+   "body_first..rpc_delta_write": 10805,
+   "body_first..trailers": 340879,
+   "create..bodySent": 5975,
+   "http_id": 2,
+   "trailers..rpc_end_write": 2105
+  },
+  "node_route_us": {
+   "bodySent..body_first": 1992311,
+   "bodySent..headers": 1991928,
+   "body_first..rpc_delta_write": 2462495,
+   "body_first..trailers": 2646675,
+   "create..bodySent": 5194,
+   "http_id": 2,
+   "trailers..rpc_end_write": 4031
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 45295,
+   "client_send..client_content": 7606209,
+   "client_send..settled": 8095475,
+   "complete..joined": 1392,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2335636,
+    "execution_received..post_end": 2668992,
+    "execution_received..wire_write": 1684,
+    "post..execution_received": 1454
+   },
+   "execute_ingress": 5268563,
+   "execute_rpc": {
+    "ingress..prompt_start": 2344,
+    "prompt_start..assistant_complete": 2665112,
+    "prompt_start..nonempty_delta": 2332892,
+    "prompt_start..prompt_flushed": 55
+   },
+   "joined..execution": -209934,
+   "route": {
+    "bridge_joined..wire_write": 661,
+    "disconnect": true,
+    "post..route_received": 288,
+    "route_received..post_end": 5314024,
+    "route_received..wire_write": 5313095
+   },
+   "route_ingress": 166063,
+   "route_rpc": {
+    "ingress..prompt_start": 1077,
+    "prompt_start..assistant_complete": 5309965,
+    "prompt_start..nonempty_delta": 5121752,
+    "prompt_start..prompt_flushed": 75
+   }
+  },
+  "reason": "timeout",
+  "route_ms": 5004,
+  "run_id": "7a91f25b-8b2b-4887-9154-52cb0636f3cf",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "loaded01/0-live"
+ },
+ {
+  "case": "arithmetic",
+  "checked_final": null,
+  "execution_bytes": 10065,
+  "hashes": {
+   "execute.node.jsonl": "ae7ffa5196796ac23e5058d89b1b001eed78a9bcee51dc90301befa20d7c4df5",
+   "execute.python.json": "728b401cc2b7cf11a8d91143abda02e784edc72e7ca766e374f1af99eef331e0",
+   "metrics.json": "c400a18a5636d4533efd36d2d7369dde830e02bd1a45ab5314ce587260b90fa1",
+   "route.node.jsonl": "e78d505a6e35933de64bec21a76f7d6c658c92f29153b7ef761a982b3889ade8",
+   "route.python.json": "29d52ba706641db18988ef5cb576638a59758515f1ce25186af3bb66ab4a3843"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "chat",
+  "mode": "chat",
+  "node_execute_us": {
+   "bodySent..body_first": 1969873,
+   "bodySent..headers": 1969393,
+   "body_first..rpc_delta_write": 8573,
+   "body_first..trailers": 48900,
+   "create..bodySent": 5547,
+   "http_id": 2,
+   "trailers..rpc_end_write": 2161
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2341253,
+   "bodySent..headers": 2340893,
+   "body_first..rpc_delta_write": 8765,
+   "body_first..trailers": 91461,
+   "create..bodySent": 9542,
+   "http_id": 2,
+   "trailers..rpc_end_write": 2028
+  },
+  "prompt_bytes": 777,
+  "prompt_hash": "88581e8518b411d86744bea3ff75cfdfa26495a3687492531deb6171701ade6f",
+  "python_us": {
+   "client_send..client_ack": 95595,
+   "client_send..client_content": 5335516,
+   "client_send..settled": 5449648,
+   "complete..joined": 346,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2302590,
+    "execution_received..post_end": 2345472,
+    "execution_received..wire_write": 2916,
+    "post..execution_received": 1440
+   },
+   "execute_ingress": 3031511,
+   "execute_rpc": {
+    "ingress..prompt_start": 3473,
+    "prompt_start..assistant_complete": 2340885,
+    "prompt_start..nonempty_delta": 2298687,
+    "prompt_start..prompt_flushed": 54
+   },
+   "joined..execution": 105636,
+   "route": {
+    "bridge_joined..message_stop_sent": 1924,
+    "bridge_joined..wire_write": 563,
+    "disconnect": false,
+    "post..route_received": 173,
+    "route_received..content_block_delta_sent": 2742783,
+    "route_received..post_end": 2743347,
+    "route_received..wire_write": 2741841
+   },
+   "route_ingress": 184597,
+   "route_rpc": {
+    "ingress..prompt_start": 853,
+    "prompt_start..assistant_complete": 2740079,
+    "prompt_start..nonempty_delta": 2655278,
+    "prompt_start..prompt_flushed": 83
+   }
+  },
+  "reason": "model",
+  "route_ms": 2752,
+  "run_id": "a7260e5c-4def-4bfe-b430-cc285ccf0750",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "loaded01/1-arithmetic"
+ },
+ {
+  "case": "coding",
+  "checked_final": null,
+  "execution_bytes": 10152,
+  "hashes": {
+   "execute.node.jsonl": "79ea2ea532a3f38df388459ecec22ae6db5b3a006a6de683fbb91aabdc55bc12",
+   "execute.python.json": "a9b0c54173dbfe22ad739a81c890deb859e0ab9a59e63728b1f74aa08f2fcc6c",
+   "metrics.json": "d003c77e2c40a29a64efcc342a8815840620138c85486a550c9e877b90b687ba",
+   "route.node.jsonl": "133fd13d92d187277fe79d8f78ff28316e219f31630eebce4d94b327b983089c",
+   "route.python.json": "e705b6a39dd1b1bca718bcd943b0c5fb5729eb744c816e394f30d723805ac567"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "code",
+  "mode": "code",
+  "node_execute_us": {
+   "bodySent..body_first": 1944461,
+   "bodySent..headers": 1943860,
+   "body_first..rpc_delta_write": 9758,
+   "body_first..trailers": 101398,
+   "create..bodySent": 5292,
+   "http_id": 2,
+   "trailers..rpc_end_write": 2179
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2645275,
+   "bodySent..headers": 2644923,
+   "body_first..rpc_delta_write": 9000,
+   "body_first..trailers": 86943,
+   "create..bodySent": 7081,
+   "http_id": 2,
+   "trailers..rpc_end_write": 4699
+  },
+  "prompt_bytes": 850,
+  "prompt_hash": "960eae52056a88d417e21f50789621c132092097408f2c03a362982487c85ab4",
+  "python_us": {
+   "client_send..client_ack": 31210,
+   "client_send..client_content": 5528283,
+   "client_send..settled": 5645479,
+   "complete..joined": 256,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2261387,
+    "execution_received..post_end": 2356410,
+    "execution_received..wire_write": 5729,
+    "post..execution_received": 7999
+   },
+   "execute_ingress": 3265040,
+   "execute_rpc": {
+    "ingress..prompt_start": 6355,
+    "prompt_start..assistant_complete": 2348458,
+    "prompt_start..nonempty_delta": 2254705,
+    "prompt_start..prompt_flushed": 89
+   },
+   "joined..execution": 123179,
+   "route": {
+    "bridge_joined..message_stop_sent": 2317,
+    "bridge_joined..wire_write": 923,
+    "disconnect": false,
+    "post..route_received": 175,
+    "route_received..content_block_delta_sent": 3021698,
+    "route_received..post_end": 3022253,
+    "route_received..wire_write": 3020712
+   },
+   "route_ingress": 122072,
+   "route_rpc": {
+    "ingress..prompt_start": 744,
+    "prompt_start..assistant_complete": 3018789,
+    "prompt_start..nonempty_delta": 2936196,
+    "prompt_start..prompt_flushed": 83
+   }
+  },
+  "reason": "model",
+  "route_ms": 3029,
+  "run_id": "5833b542-e2db-4814-b506-f9723b4e2fff",
+  "schema_bytes": 164455,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 157,
+  "trial": "loaded01/2-coding"
+ },
+ {
+  "case": "arithmetic",
+  "checked_final": null,
+  "execution_bytes": 10061,
+  "hashes": {
+   "execute.node.jsonl": "df7a0fad87c4029440a505ffdeba27020a8b5a16a2b5c824abb7c013a54306cd",
+   "execute.python.json": "41ece280f874ea5e321c9670e160dc470106392f152a3f8f5b4e3ba22b8d3b1d",
+   "metrics.json": "cf37b48f13b4e675e916e9abd81df6b6e523378048d98201bfaaa39ede1bd87d",
+   "route.node.jsonl": "a636fc20157f391d1fb07d5ae21a81618de6db2b2717260f6c7f17d23443698c",
+   "route.python.json": "9a6339efab06edd8703970c7123a1201fa33aedfcb4681a95380f5f0fa2b832c"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "chat",
+  "mode": "chat",
+  "node_execute_us": {
+   "bodySent..body_first": 2560299,
+   "bodySent..headers": 2559873,
+   "body_first..rpc_delta_write": 10047,
+   "body_first..trailers": 47441,
+   "create..bodySent": 7105,
+   "http_id": 2,
+   "stdin..create": 319456,
+   "trailers..rpc_end_write": 2350
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2273195,
+   "bodySent..headers": 2272771,
+   "body_first..rpc_delta_write": 8862,
+   "body_first..trailers": 54416,
+   "create..bodySent": 5242,
+   "http_id": 2,
+   "stdin..create": 484224,
+   "trailers..rpc_end_write": 3941
+  },
+  "prompt_bytes": 777,
+  "prompt_hash": "88581e8518b411d86744bea3ff75cfdfa26495a3687492531deb6171701ade6f",
+  "python_us": {
+   "client_send..client_ack": 56031,
+   "client_send..client_content": 6006169,
+   "client_send..settled": 6120783,
+   "complete..joined": 1927,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2900102,
+    "execution_received..post_end": 2942369,
+    "execution_received..wire_write": 1737,
+    "post..execution_received": 1403
+   },
+   "execute_ingress": 3104252,
+   "execute_rpc": {
+    "ingress..prompt_start": 2228,
+    "prompt_start..assistant_complete": 2937363,
+    "prompt_start..nonempty_delta": 2897471,
+    "prompt_start..prompt_flushed": 50
+   },
+   "joined..execution": 106356,
+   "route": {
+    "bridge_joined..message_stop_sent": 2685,
+    "bridge_joined..wire_write": 567,
+    "disconnect": false,
+    "post..route_received": 226,
+    "route_received..content_block_delta_sent": 2826907,
+    "route_received..post_end": 2827563,
+    "route_received..wire_write": 2825222
+   },
+   "route_ingress": 173241,
+   "route_rpc": {
+    "ingress..prompt_start": 925,
+    "prompt_start..assistant_complete": 2821803,
+    "prompt_start..nonempty_delta": 2772233,
+    "prompt_start..prompt_flushed": 180
+   }
+  },
+  "reason": "model",
+  "route_ms": 2836,
+  "run_id": "b47b0c5e-ec56-4397-9b9e-da93cb86b051",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "idle01/0-arithmetic"
+ },
+ {
+  "case": "coding",
+  "checked_final": null,
+  "execution_bytes": 10148,
+  "hashes": {
+   "execute.node.jsonl": "ed094ffa163f58eb5c4b4930391d6f2f308a1c9cfd22088cf5032761aa28f6bd",
+   "execute.python.json": "90b110798a31dd07b09ff837c806dfae1eded691826f529b40b65f58ccfdbd84",
+   "metrics.json": "deef729cf616ee9bdcec422c6b3a62b7f0de9a6797f1f5e92cfd2759b94b4008",
+   "route.node.jsonl": "09c01d9cc9afc1997fdbd65c721e834fc0d79b539a618a42368fe2acfec26a99",
+   "route.python.json": "6e38f9f1db61721aa594ba9ec7ed89d1e77f4f87fea409c8c71b9fd52d867a03"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "code",
+  "mode": "code",
+  "node_execute_us": {
+   "bodySent..body_first": 2285363,
+   "bodySent..headers": 2284825,
+   "body_first..rpc_delta_write": 12878,
+   "body_first..trailers": 122271,
+   "create..bodySent": 5633,
+   "http_id": 2,
+   "stdin..create": 294553,
+   "trailers..rpc_end_write": 2152
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2754637,
+   "bodySent..headers": 2754165,
+   "body_first..rpc_delta_write": 12750,
+   "body_first..trailers": 126416,
+   "create..bodySent": 6995,
+   "http_id": 2,
+   "stdin..create": 315370,
+   "trailers..rpc_end_write": 6829
+  },
+  "prompt_bytes": 850,
+  "prompt_hash": "960eae52056a88d417e21f50789621c132092097408f2c03a362982487c85ab4",
+  "python_us": {
+   "client_send..client_ack": 64649,
+   "client_send..client_content": 6125656,
+   "client_send..settled": 6347984,
+   "complete..joined": 338,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2610295,
+    "execution_received..post_end": 2724125,
+    "execution_received..wire_write": 10428,
+    "post..execution_received": 2098
+   },
+   "execute_ingress": 3513076,
+   "execute_rpc": {
+    "ingress..prompt_start": 10957,
+    "prompt_start..assistant_complete": 2710560,
+    "prompt_start..nonempty_delta": 2598855,
+    "prompt_start..prompt_flushed": 74
+   },
+   "joined..execution": 116011,
+   "route": {
+    "bridge_joined..message_stop_sent": 1812,
+    "bridge_joined..wire_write": 616,
+    "disconnect": false,
+    "post..route_received": 223,
+    "route_received..content_block_delta_sent": 3213768,
+    "route_received..post_end": 3214375,
+    "route_received..wire_write": 3213012
+   },
+   "route_ingress": 184669,
+   "route_rpc": {
+    "ingress..prompt_start": 922,
+    "prompt_start..assistant_complete": 3211136,
+    "prompt_start..nonempty_delta": 3090874,
+    "prompt_start..prompt_flushed": 75
+   }
+  },
+  "reason": "model",
+  "route_ms": 3225,
+  "run_id": "d05eef9f-3d7d-49b8-a105-4c61d3e20696",
+  "schema_bytes": 164455,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 157,
+  "trial": "idle01/1-coding"
+ },
+ {
+  "case": "live",
+  "checked_final": null,
+  "execution_bytes": 10109,
+  "hashes": {
+   "execute.node.jsonl": "2129736816a031dd02ede9d224cd35ec0ab6d944d29dd43fc13901044a3ce56a",
+   "execute.python.json": "52a64cae78b6ae7675f5b73aad689c93381573d8264505e8f24286584b5275d6",
+   "metrics.json": "e469981cb113b19ff688e962f758d5a030d69a7e517977fa2a84a300f0e1e331",
+   "route.node.jsonl": "7019948e3f7fe2ab051f114c5e6a18cc759fac04fff3adf57e32cdc734824448",
+   "route.python.json": "f8f0a69c242f5a8404e4aed6328f8f9faa92e6caa79e59468ad48da086a7c4bf"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "work",
+  "mode": "work",
+  "node_execute_us": {
+   "bodySent..body_first": 2504521,
+   "bodySent..headers": 2504125,
+   "body_first..rpc_delta_write": 11119,
+   "body_first..trailers": 52968,
+   "create..bodySent": 5536,
+   "http_id": 2,
+   "stdin..create": 279958,
+   "trailers..rpc_end_write": 2207
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2377497,
+   "bodySent..headers": 2377082,
+   "body_first..rpc_delta_write": 9618,
+   "body_first..trailers": 11861,
+   "create..bodySent": 7404,
+   "http_id": 2,
+   "stdin..create": 388360,
+   "trailers..rpc_end_write": 2084
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 61214,
+   "client_send..client_content": 5927417,
+   "client_send..settled": 6066962,
+   "complete..joined": 850,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2807010,
+    "execution_received..post_end": 2851195,
+    "execution_received..wire_write": 2612,
+    "post..execution_received": 1939
+   },
+   "execute_ingress": 3116589,
+   "execute_rpc": {
+    "ingress..prompt_start": 3158,
+    "prompt_start..assistant_complete": 2845942,
+    "prompt_start..nonempty_delta": 2801661,
+    "prompt_start..prompt_flushed": 65
+   },
+   "joined..execution": 121408,
+   "route": {
+    "bridge_joined..message_stop_sent": 1633,
+    "bridge_joined..wire_write": 496,
+    "disconnect": false,
+    "post..route_received": 188,
+    "route_received..content_block_delta_sent": 2790863,
+    "route_received..post_end": 2791514,
+    "route_received..wire_write": 2790216
+   },
+   "route_ingress": 205461,
+   "route_rpc": {
+    "ingress..prompt_start": 1128,
+    "prompt_start..assistant_complete": 2787742,
+    "prompt_start..nonempty_delta": 2783352,
+    "prompt_start..prompt_flushed": 86
+   }
+  },
+  "reason": "model",
+  "route_ms": 2802,
+  "run_id": "97aaee3a-b3fb-4212-a57a-5eedcbb8634e",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "idle01/2-live"
+ },
+ {
+  "case": "live",
+  "checked_final": null,
+  "execution_bytes": 10109,
+  "hashes": {
+   "execute.node.jsonl": "42072401a9ec297992eb53213ad92e8196a4358e8a2e4446697fe64c1f757ef7",
+   "execute.python.json": "65abd20b1ee0a24ab724ee06809664b02f28f910f50850bc8166ac48b0ab8886",
+   "metrics.json": "edf5639a2a4ebb224d00e7fb9ec3f50dc71efea2af3f02dcea0b318f43578de2",
+   "route.node.jsonl": "0f5f709530ebd14ff6b03baa6fb1ed8e1701bf8446c8ad710f9b5ae8edde1250",
+   "route.python.json": "3c817ae7a9f6a793df7608ab20099c4785d9902a9ad92eb7f1f56546b1b069c1"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "work",
+  "mode": "work",
+  "node_execute_us": {
+   "bodySent..body_first": 1923209,
+   "bodySent..headers": 1922697,
+   "body_first..rpc_delta_write": 14119,
+   "body_first..trailers": 506721,
+   "create..bodySent": 5381,
+   "http_id": 2,
+   "stdin..create": 265246,
+   "trailers..rpc_end_write": 3495
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2438913,
+   "bodySent..headers": 2438528,
+   "body_first..rpc_delta_write": 10843,
+   "body_first..trailers": 24377,
+   "create..bodySent": 5469,
+   "http_id": 2,
+   "stdin..create": 295825,
+   "trailers..rpc_end_write": 6452
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 63635,
+   "client_send..client_content": 5301461,
+   "client_send..settled": 5857506,
+   "complete..joined": 322,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2212175,
+    "execution_received..post_end": 2711514,
+    "execution_received..wire_write": 2340,
+    "post..execution_received": 1857
+   },
+   "execute_ingress": 3087437,
+   "execute_rpc": {
+    "ingress..prompt_start": 2832,
+    "prompt_start..assistant_complete": 2704769,
+    "prompt_start..nonempty_delta": 2208556,
+    "prompt_start..prompt_flushed": 74
+   },
+   "joined..execution": 114177,
+   "route": {
+    "bridge_joined..message_stop_sent": 2588,
+    "bridge_joined..wire_write": 806,
+    "disconnect": false,
+    "post..route_received": 198,
+    "route_received..content_block_delta_sent": 2775296,
+    "route_received..post_end": 2776341,
+    "route_received..wire_write": 2774163
+   },
+   "route_ingress": 199903,
+   "route_rpc": {
+    "ingress..prompt_start": 1276,
+    "prompt_start..assistant_complete": 2771759,
+    "prompt_start..nonempty_delta": 2751849,
+    "prompt_start..prompt_flushed": 86
+   }
+  },
+  "reason": "model",
+  "route_ms": 2786,
+  "run_id": "c8c3d47e-1f3d-4439-b131-7c8c97c97dd3",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "idle01/3-live"
+ },
+ {
+  "case": "logfree",
+  "execution_bytes": 10115,
+  "hashes": {
+   "metrics.json": "7060613bfe3e93a96c8c1383e04265893c7875775c0a537811df01bc3bf79896"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "printed_end_ms": 2617.47,
+  "printed_first_ms": 2560.03,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 74323,
+   "client_send..client_content": 2962200,
+   "client_send..settled": 3087766,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3285,
+    "execution_received..post_end": 4001,
+    "execution_received..wire_write": 2572,
+    "post..execution_received": 2107
+   },
+   "execute_ingress": 2956658,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 181,
+    "route_received..content_block_delta_sent": 2622524,
+    "route_received..post_end": 2623135,
+    "route_received..wire_write": 2621835,
+    "stdout_flush_start..stdout_flush_end": 26
+   },
+   "route_ingress": 205122
+  },
+  "reason": "model",
+  "route_ms": 2633,
+  "run_id": "0703e822-25a9-4877-bf9c-c71badd89984",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "logs01/0-logfree"
+ },
+ {
+  "case": "loggate",
+  "execution_bytes": 10104,
+  "hashes": {
+   "metrics.json": "eaa47095c8f72769c4587a4c438ae1a3a8a0bf62d0ba9ff79b244e938f00d7c6"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "printed_end_ms": 2618.62,
+  "printed_first_ms": 2560.33,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 57545,
+   "client_send..client_content": 5414353,
+   "client_send..settled": 5567518,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 21575,
+    "execution_received..post_end": 28739,
+    "execution_received..wire_write": 14686,
+    "post..execution_received": 1759
+   },
+   "execute_ingress": 5371465,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 401,
+    "route_received..post_end": 5178078,
+    "route_received..wire_write": 5177144,
+    "stdout_flush_start..stdout_flush_end": 2556197
+   },
+   "route_ingress": 215701
+  },
+  "reason": "timeout",
+  "route_ms": 5007,
+  "run_id": "637997c9-54dc-468b-88c4-7b687043739e",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "logs01/1-loggate"
+ },
+ {
+  "case": "loggate",
+  "execution_bytes": 10104,
+  "hashes": {
+   "metrics.json": "773504f569c99a11f26683ac44d0ee8081cf9878cca219bb043a426066a0a3db"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "printed_end_ms": 2617.28,
+  "printed_first_ms": 2559.84,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 52260,
+   "client_send..client_content": 5311397,
+   "client_send..settled": 5432645,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2265,
+    "execution_received..post_end": 3029,
+    "execution_received..wire_write": 1635,
+    "post..execution_received": 1260
+   },
+   "execute_ingress": 5307071,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 280,
+    "route_received..post_end": 5175367,
+    "route_received..wire_write": 5174527,
+    "stdout_flush_start..stdout_flush_end": 2551171
+   },
+   "route_ingress": 200597
+  },
+  "reason": "timeout",
+  "route_ms": 5016,
+  "run_id": "7b207dd7-e388-4e4e-8da8-4c0c34c8f1a0",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "logs01/2-loggate"
+ },
+ {
+  "case": "logfree",
+  "execution_bytes": 10115,
+  "hashes": {
+   "metrics.json": "d8bcb2f0a2dbc23593d9cd9cb892dde66711a4ed4805d4de7512ac4c63f2fbc4"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "printed_end_ms": 2617.69,
+  "printed_first_ms": 2560.45,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 46266,
+   "client_send..client_content": 2964753,
+   "client_send..settled": 3081873,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 4179,
+    "execution_received..post_end": 5196,
+    "execution_received..wire_write": 3582,
+    "post..execution_received": 12083
+   },
+   "execute_ingress": 2958615,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 299,
+    "route_received..content_block_delta_sent": 2620205,
+    "route_received..post_end": 2620815,
+    "route_received..wire_write": 2619344,
+    "stdout_flush_start..stdout_flush_end": 20
+   },
+   "route_ingress": 211382
+  },
+  "reason": "model",
+  "route_ms": 2631,
+  "run_id": "be72d470-5def-4ad9-9978-8a452ba1c229",
+  "schema_bytes": 184810,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 164,
+  "trial": "logs01/3-logfree"
+ },
+ {
+  "case": "live",
+  "checked_final": {
+   "equal": true,
+   "label_valid": true,
+   "stop": true
+  },
+  "execution_bytes": 10115,
+  "hashes": {
+   "execute.node.jsonl": "4ef22c2d893779493d820e3f812d750dfcc5a6efab2259d21c43cc7a8398b24d",
+   "execute.python.json": "8ce36d5b2906b32a80c07ff5d0bfc0243eece799b2acc7ecad2c17c21cc90bba",
+   "metrics.json": "bd36c7e0036673d93e8b96d6fc3bc139da9327afb340890afe06099f5cecc77c",
+   "route.node.jsonl": "ae39acec6ddb9c3f01ad8c8dc40cbfaf9512bda56c37116ab430a2db9c9f49b3",
+   "route.python.json": "a6e6bdc6bda353984ef6d984acca6c8ee920ecc0791ea96112e2e50e1dad24f2"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "work",
+  "mode": "work",
+  "node_execute_us": {
+   "bodySent..body_first": 1975242,
+   "bodySent..headers": 1974909,
+   "body_first..rpc_delta_write": 9198,
+   "body_first..trailers": 423983,
+   "create..bodySent": 8822,
+   "http_id": 2,
+   "stdin..create": 314685,
+   "trailers..rpc_end_write": 6236
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2097778,
+   "bodySent..headers": 2097456,
+   "body_first..rpc_delta_write": 11237,
+   "body_first..trailers": 55389,
+   "create..bodySent": 6812,
+   "http_id": 5,
+   "stdin..create": 331637,
+   "trailers..rpc_end_write": 7683
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 54542,
+   "client_send..client_content": 5206913,
+   "client_send..settled": 5753483,
+   "complete..joined": 1462,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2313480,
+    "execution_received..post_end": 2736453,
+    "execution_received..wire_write": 4061,
+    "post..execution_received": 2484
+   },
+   "execute_ingress": 2890843,
+   "execute_rpc": {
+    "ingress..prompt_start": 4608,
+    "prompt_start..assistant_complete": 2729628,
+    "prompt_start..nonempty_delta": 2308483,
+    "prompt_start..prompt_flushed": 73
+   },
+   "joined..execution": 151298,
+   "route": {
+    "bridge_joined..message_stop_sent": 1731,
+    "bridge_joined..wire_write": 557,
+    "disconnect": false,
+    "post..route_received": 211,
+    "route_received..content_block_delta_sent": 2510379,
+    "route_received..post_end": 2510973,
+    "route_received..wire_write": 2509654
+   },
+   "route_ingress": 230448,
+   "route_rpc": {
+    "ingress..prompt_start": 1238,
+    "prompt_start..assistant_complete": 2506397,
+    "prompt_start..nonempty_delta": 2454365,
+    "prompt_start..prompt_flushed": 86
+   }
+  },
+  "reason": "model",
+  "route_ms": 2541,
+  "run_id": "9faf540a-57cd-4456-aed4-73dd0524b5a4",
+  "schema_bytes": 183280,
+  "sha256": "d36c7fc758ae88bceb78692e8367915216bf364fee25bea63a987cb3fbd6ad52",
+  "tools": 163,
+  "trial": "histload1/0-live"
+ },
+ {
+  "case": "live",
+  "checked_final": {
+   "equal": true,
+   "label_valid": true,
+   "stop": true
+  },
+  "execution_bytes": 10104,
+  "hashes": {
+   "execute.node.jsonl": "b9c81902295f802d7dc14cd60244c4a449eec9da6d83eb3a3c7618eb53f9a9ef",
+   "execute.python.json": "2a9f66d2b4346817e03426ef1d183046aad47879bee66566b39d8092077d39cb",
+   "flush.json": "7fdbf4320930d51882d960325d262974d8de3a6ff9887662b1164ea4021dc1bc",
+   "metrics.json": "d3f7be0905230828a7b6725b85897d803c4d4c806b9ff27a44c569295c745204",
+   "route.node.jsonl": "891e34f549b2f53df1e30e90a971c3564e942a9f755097bdb3d74a22fd4d48f4",
+   "route.python.json": "b9865ae4c6ec7eb0dfdbba24eef9394f104d1214f12aff19f851c4ecb6327cfd"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "work",
+  "mode": "chat",
+  "node_execute_us": {
+   "bodySent..body_first": 1978812,
+   "bodySent..headers": 1978418,
+   "body_first..rpc_delta_write": 9822,
+   "body_first..trailers": 156954,
+   "create..bodySent": 5914,
+   "http_id": 2,
+   "stdin..create": 375518,
+   "trailers..rpc_end_write": 2922
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2250180,
+   "bodySent..headers": 2249698,
+   "body_first..rpc_delta_write": 11979,
+   "body_first..trailers": 37394,
+   "create..bodySent": 6035,
+   "http_id": 2,
+   "stdin..create": 392516,
+   "trailers..rpc_end_write": 2457
+  },
+  "printed_end_ms": 2689.47,
+  "printed_first_ms": 2661.43,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 73074,
+   "client_send..client_content": 7694116,
+   "client_send..settled": 7921973,
+   "complete..joined": 3000931,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2377120,
+    "execution_received..post_end": 2532173,
+    "execution_received..wire_write": 2613,
+    "post..execution_received": 2432
+   },
+   "execute_ingress": 5315269,
+   "execute_rpc": {
+    "ingress..prompt_start": 3137,
+    "prompt_start..assistant_complete": 2527636,
+    "prompt_start..nonempty_delta": 2373587,
+    "prompt_start..prompt_flushed": 69
+   },
+   "execution_minus_flush_end_us": -575745,
+   "flush_us": 3000567,
+   "joined..execution": -575793,
+   "route": {
+    "bridge_joined..wire_write": 568,
+    "disconnect": true,
+    "post..route_received": 213,
+    "route_received..post_end": 5692377,
+    "route_received..wire_write": 5691783
+   },
+   "route_ingress": 199847,
+   "route_rpc": {
+    "ingress..prompt_start": 990,
+    "prompt_start..assistant_complete": 2689294,
+    "prompt_start..nonempty_delta": 2661270,
+    "prompt_start..prompt_flushed": 143
+   }
+  },
+  "reason": "timeout",
+  "route_ms": 5009,
+  "run_id": "90614960-7643-41bc-ba16-0d932b7d9a27",
+  "schema_bytes": 106048,
+  "sha256": "d36c7fc758ae88bceb78692e8367915216bf364fee25bea63a987cb3fbd6ad52",
+  "tools": 97,
+  "trial": "histgate1/0-live"
+ },
+ {
+  "case": "live",
+  "checked_final": {
+   "equal": true,
+   "label_valid": true,
+   "stop": true
+  },
+  "execution_bytes": 10104,
+  "hashes": {
+   "execute.node.jsonl": "2b91247d796f43eefcd1535a733de0d189688ecad90b14a5be0ff900d56b5cef",
+   "execute.python.json": "969818fa4f5f6528d7448380eca5c1421d3f93400a283b0c88db452ccea37d0b",
+   "flush.json": "b7a8c1427f3a9ddea7fd64671147afefe3094d75f4db0ac45e1e432357257ee9",
+   "metrics.json": "dc0def7b74dd0f94ab3dd43bdcdcc1f457cd449424ae5fafd106dfb3fbf1eec9",
+   "route.node.jsonl": "4fce838a90e8898f8a435955e4a0bf931bbaaab78dc476afeaf23d772d268671",
+   "route.python.json": "a3165ad801d16ca0983bd87ce910175ac42a5625cc3f79724e7247a1ae1ee9fd"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "work",
+  "mode": "chat",
+  "node_execute_us": {
+   "bodySent..body_first": 2743230,
+   "bodySent..headers": 2742765,
+   "body_first..rpc_delta_write": 11346,
+   "body_first..trailers": 383454,
+   "create..bodySent": 5731,
+   "http_id": 2,
+   "stdin..create": 322087,
+   "trailers..rpc_end_write": 2357
+  },
+  "node_route_us": {
+   "bodySent..body_first": 2504123,
+   "bodySent..headers": 2503616,
+   "body_first..rpc_delta_write": 10728,
+   "body_first..trailers": 43584,
+   "create..bodySent": 5696,
+   "http_id": 2,
+   "stdin..create": 297892,
+   "trailers..rpc_end_write": 6042
+  },
+  "printed_end_ms": 2859.96,
+  "printed_first_ms": 2819.35,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 72862,
+   "client_send..client_content": 8458693,
+   "client_send..settled": 8892104,
+   "complete..joined": 3002841,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3087115,
+    "execution_received..post_end": 3463257,
+    "execution_received..wire_write": 2851,
+    "post..execution_received": 3129
+   },
+   "execute_ingress": 5369549,
+   "execute_rpc": {
+    "ingress..prompt_start": 3552,
+    "prompt_start..assistant_complete": 3457566,
+    "prompt_start..nonempty_delta": 3082949,
+    "prompt_start..prompt_flushed": 80
+   },
+   "execution_minus_flush_end_us": -715478,
+   "flush_us": 3000935,
+   "joined..execution": -715525,
+   "route": {
+    "bridge_joined..wire_write": 578,
+    "disconnect": true,
+    "post..route_received": 275,
+    "route_received..post_end": 5863052,
+    "route_received..wire_write": 5862548
+   },
+   "route_ingress": 223104,
+   "route_rpc": {
+    "ingress..prompt_start": 988,
+    "prompt_start..assistant_complete": 2858141,
+    "prompt_start..nonempty_delta": 2819152,
+    "prompt_start..prompt_flushed": 84
+   }
+  },
+  "reason": "timeout",
+  "route_ms": 5008,
+  "run_id": "5cb0aca1-2041-47fb-936a-643bc1d47549",
+  "schema_bytes": 107578,
+  "sha256": "7a0cce2cc9237fd25c713b5b268e27d9d7039557bcb16afd7ce10ced6584d8c3",
+  "tools": 98,
+  "trial": "maingate1/0-live"
+ },
+ {
+  "case": "live",
+  "checked_final": {
+   "equal": true,
+   "label_valid": true,
+   "stop": true
+  },
+  "core_us": {
+   "admit..admitted": 11839,
+   "admitted..session_prepared": 10992,
+   "agent_selected..request_built": 1058,
+   "budget_set..context": 46,
+   "budget_set..expired": 5014298,
+   "budget_set..fallback_done": 5014618,
+   "classifier": {
+    "model..send": 4577
+   },
+   "context..context_ok": 112,
+   "context_ok..model": 3041,
+   "engine_handler..agent_selected": 13890,
+   "execute..admit": 341,
+   "execution": {
+    "content_read..visible_text": 153,
+    "fallback_done..send": 114580,
+    "headers..content_read": 2530174,
+    "send..headers": 13168
+   },
+   "expired..fallback_done": 320,
+   "fallback_done..visible_text": 2658075,
+   "panel_spawn..execute": 7508,
+   "request_built..panel_spawn": 14192,
+   "rpc..budget_set": 245482,
+   "rpc..engine_handler": 2054,
+   "rpc..flushed": 7919784,
+   "session_prepared..budget_set": 183608,
+   "visible_text..web_chunk": 1224,
+   "web_chunk..flushed": 385
+  },
+  "execution_bytes": 10104,
+  "hashes": {
+   "execute.node.jsonl": "8021c2ff6c640843701990f164339aebd05b7c0c570b1f7cf7209325b70eb947",
+   "execute.python.json": "c70b9b0a9858d7c7e196c33ae4075a35cb718de92b3138a079e9f28993118c8b",
+   "metrics.json": "9af808e3a6763d5186585c8f67228587d784c0c5013894cb4a71833fb2cfdfdd",
+   "route.node.jsonl": "5425620e66c02f48f17460f06ffeda7c6d9f57e426a89b5673fa94e635203333",
+   "route.python.json": "0e584a8eeb73800a5b9af8c08d602dd5abc0af2f64ff8f2b5ae9a67237dcc4e5"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "work",
+  "mode": "chat",
+  "node_execute_us": {
+   "bodySent..body_first": 2173701,
+   "bodySent..headers": 2173265,
+   "body_first..rpc_delta_write": 9154,
+   "body_first..trailers": 572534,
+   "create..bodySent": 7022,
+   "http_id": 2,
+   "stdin..create": 339283,
+   "trailers..rpc_end_write": 2161
+  },
+  "node_route_us": {
+   "bodySent..body_first": 3009402,
+   "bodySent..headers": 3009120,
+   "body_first..rpc_delta_write": 1137915,
+   "body_first..trailers": 1431120,
+   "create..bodySent": 6570,
+   "http_id": 2,
+   "stdin..create": 580387,
+   "trailers..rpc_end_write": 2442
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 53686,
+   "client_send..client_content": 7923356,
+   "client_send..settled": 8600599,
+   "complete..joined": 1805,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2533108,
+    "execution_received..post_end": 3099588,
+    "execution_received..wire_write": 2255,
+    "post..execution_received": 1612
+   },
+   "execute_ingress": 5387734,
+   "execute_rpc": {
+    "ingress..prompt_start": 2834,
+    "prompt_start..assistant_complete": 3095409,
+    "prompt_start..nonempty_delta": 2529803,
+    "prompt_start..prompt_flushed": 69
+   },
+   "joined..execution": 83013,
+   "route": {
+    "bridge_joined..wire_write": 658,
+    "disconnect": true,
+    "post..route_received": 570,
+    "route_received..post_end": 5043771,
+    "route_received..wire_write": 5042896
+   },
+   "route_ingress": 262483,
+   "route_rpc": {
+    "ingress..prompt_start": 1065,
+    "prompt_start..assistant_complete": 5039368,
+    "prompt_start..nonempty_delta": 4743682,
+    "prompt_start..prompt_flushed": 8520
+   }
+  },
+  "reason": "timeout",
+  "route_ms": 5014,
+  "run_id": "f1612750-347e-4694-94fe-bc60ec1aab7f",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "webtrace1/0-live"
+ },
+ {
+  "case": "arithmetic",
+  "checked_final": {
+   "equal": true,
+   "label_valid": true,
+   "stop": true
+  },
+  "core_us": {
+   "admit..admitted": 5062,
+   "admitted..session_prepared": 11090,
+   "agent_selected..request_built": 1138,
+   "budget_set..context": 41,
+   "budget_set..fallback_done": 3815104,
+   "classifier": {
+    "chunk..content_read": 843,
+    "content_read..stream_end": 318,
+    "decision..revalidate": 23,
+    "headers..chunk": 846,
+    "model..send": 4391,
+    "model_done..decision": 221,
+    "revalidate..revalidated": 92,
+    "revalidated..fallback_done": 183,
+    "send..headers": 3794924,
+    "stream_end..model_done": 364
+   },
+   "context..context_ok": 8483,
+   "context_ok..model": 4375,
+   "engine_handler..agent_selected": 16984,
+   "execute..admit": 322,
+   "execution": {
+    "content_read..visible_text": 101,
+    "fallback_done..send": 104771,
+    "headers..content_read": 2603278,
+    "send..headers": 6849
+   },
+   "fallback_done..visible_text": 2714999,
+   "panel_spawn..execute": 5869,
+   "request_built..panel_spawn": 10553,
+   "rpc..budget_set": 174124,
+   "rpc..engine_handler": 1433,
+   "rpc..flushed": 6705440,
+   "session_prepared..budget_set": 121673,
+   "visible_text..web_chunk": 686,
+   "web_chunk..flushed": 527
+  },
+  "execution_bytes": 10067,
+  "hashes": {
+   "execute.node.jsonl": "259961bef4a86af5d7ff19e12d9067dece0229c013d57b6f9e8b1d5ce1cae452",
+   "execute.python.json": "79695216f29f81fc938a8a9c1eb73eb5da6c80ae5c34379b2b7cb259783d2720",
+   "metrics.json": "2e31e2aada786ab30a58c02f955c16bbc9f9a79fa6f2a8ac581a37b4309667f5",
+   "route.node.jsonl": "a6bc730f27eefa0355ea83d408c50b2b3ff675481bd0063e447820bcd33b7473",
+   "route.python.json": "f0d67840e0dc79a4a9fed5f32071739643c5d9fb1d4775a05c9e810d8b80b8f0"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "chat",
+  "mode": "chat",
+  "node_execute_us": {
+   "bodySent..body_first": 2173557,
+   "bodySent..headers": 2173155,
+   "body_first..rpc_delta_write": 8827,
+   "body_first..trailers": 9183,
+   "create..bodySent": 6459,
+   "http_id": 2,
+   "stdin..create": 411202,
+   "trailers..rpc_end_write": 3669
+  },
+  "node_route_us": {
+   "bodySent..body_first": 3018465,
+   "bodySent..headers": 3018180,
+   "body_first..rpc_delta_write": 407354,
+   "body_first..trailers": 413616,
+   "create..bodySent": 5288,
+   "http_id": 2,
+   "stdin..create": 335854,
+   "trailers..rpc_end_write": 3995
+  },
+  "prompt_bytes": 777,
+  "prompt_hash": "88581e8518b411d86744bea3ff75cfdfa26495a3687492531deb6171701ade6f",
+  "python_us": {
+   "client_send..client_ack": 42861,
+   "client_send..client_content": 6713751,
+   "client_send..settled": 6829971,
+   "complete..joined": 289,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2603336,
+    "execution_received..post_end": 2609276,
+    "execution_received..wire_write": 1806,
+    "post..execution_received": 1376
+   },
+   "execute_ingress": 4105177,
+   "execute_rpc": {
+    "ingress..prompt_start": 2394,
+    "prompt_start..assistant_complete": 2604538,
+    "prompt_start..nonempty_delta": 2600542,
+    "prompt_start..prompt_flushed": 73
+   },
+   "joined..execution": 112981,
+   "route": {
+    "bridge_joined..message_stop_sent": 8909,
+    "bridge_joined..wire_write": 623,
+    "disconnect": true,
+    "post..route_received": 177,
+    "route_received..content_block_delta_sent": 3790763,
+    "route_received..post_end": 3797208,
+    "route_received..wire_write": 3788557
+   },
+   "route_ingress": 204262,
+   "route_rpc": {
+    "ingress..prompt_start": 832,
+    "prompt_start..assistant_complete": 3786813,
+    "prompt_start..nonempty_delta": 3776442,
+    "prompt_start..prompt_flushed": 66
+   }
+  },
+  "reason": "model",
+  "route_ms": 3815,
+  "run_id": "424c8ee5-746a-46ea-9c47-ec9e5e2db5bd",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "webtrace1/1-arithmetic"
+ },
+ {
+  "case": "coding",
+  "checked_final": {
+   "equal": true,
+   "label_valid": true,
+   "stop": true
+  },
+  "core_us": {
+   "admit..admitted": 6775,
+   "admitted..session_prepared": 19231,
+   "agent_selected..request_built": 1184,
+   "budget_set..context": 47,
+   "budget_set..fallback_done": 3738379,
+   "classifier": {
+    "chunk..content_read": 785,
+    "content_read..stream_end": 334,
+    "decision..revalidate": 24,
+    "headers..chunk": 138,
+    "model..send": 4192,
+    "model_done..decision": 176,
+    "revalidate..revalidated": 93,
+    "revalidated..fallback_done": 177,
+    "send..headers": 3728910,
+    "stream_end..model_done": 441
+   },
+   "context..context_ok": 100,
+   "context_ok..model": 2962,
+   "engine_handler..agent_selected": 14667,
+   "execute..admit": 359,
+   "execution": {
+    "content_read..visible_text": 115,
+    "fallback_done..send": 111275,
+    "headers..content_read": 2705995,
+    "send..headers": 20335
+   },
+   "fallback_done..visible_text": 2837720,
+   "panel_spawn..execute": 14838,
+   "request_built..panel_spawn": 19164,
+   "rpc..budget_set": 203287,
+   "rpc..engine_handler": 2579,
+   "rpc..flushed": 6780939,
+   "session_prepared..budget_set": 124490,
+   "visible_text..web_chunk": 962,
+   "web_chunk..flushed": 591
+  },
+  "execution_bytes": 10154,
+  "hashes": {
+   "execute.node.jsonl": "b1287e58fad22825aca5be4716ee1bf89bf902aefaf8a1ed10731c6084fc6445",
+   "execute.python.json": "b589543909a51a675c1615316dd8d04ac0c91953e9b4a26a1bc70eaf10a623ec",
+   "metrics.json": "459e2af9fa705ee5b8e4bf5bded06e2bf36632f9153c9a51343fb57fe2965c1a",
+   "route.node.jsonl": "502b9900443698b1eb1799f85a8071e3049bd7af2c2de1bcb565e0482c1f0712",
+   "route.python.json": "128e8782b8a5e5d0fb406114efaf0a400008c2efd15456dcc38a642fb4175a22"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "label": "code",
+  "mode": "code",
+  "node_execute_us": {
+   "bodySent..body_first": 2358021,
+   "bodySent..headers": 2357647,
+   "body_first..rpc_delta_write": 9263,
+   "body_first..trailers": 201304,
+   "create..bodySent": 5746,
+   "http_id": 2,
+   "stdin..create": 329967,
+   "trailers..rpc_end_write": 2958
+  },
+  "node_route_us": {
+   "bodySent..body_first": 3014180,
+   "bodySent..headers": 3013926,
+   "body_first..rpc_delta_write": 198128,
+   "body_first..trailers": 333276,
+   "create..bodySent": 12960,
+   "http_id": 2,
+   "stdin..create": 349828,
+   "trailers..rpc_end_write": 2349
+  },
+  "prompt_bytes": 850,
+  "prompt_hash": "960eae52056a88d417e21f50789621c132092097408f2c03a362982487c85ab4",
+  "python_us": {
+   "client_send..client_ack": 52783,
+   "client_send..client_content": 6782437,
+   "client_send..settled": 7016139,
+   "complete..joined": 363,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2707366,
+    "execution_received..post_end": 2903297,
+    "execution_received..wire_write": 2761,
+    "post..execution_received": 12525
+   },
+   "execute_ingress": 4071340,
+   "execute_rpc": {
+    "ingress..prompt_start": 3376,
+    "prompt_start..assistant_complete": 2898778,
+    "prompt_start..nonempty_delta": 2703543,
+    "prompt_start..prompt_flushed": 68
+   },
+   "joined..execution": 131638,
+   "route": {
+    "bridge_joined..message_stop_sent": 1624,
+    "bridge_joined..wire_write": 508,
+    "disconnect": false,
+    "post..route_received": 684,
+    "route_received..content_block_delta_sent": 3720499,
+    "route_received..post_end": 3721152,
+    "route_received..wire_write": 3719882
+   },
+   "route_ingress": 220328,
+   "route_rpc": {
+    "ingress..prompt_start": 3496,
+    "prompt_start..assistant_complete": 3715515,
+    "prompt_start..nonempty_delta": 3577806,
+    "prompt_start..prompt_flushed": 89
+   }
+  },
+  "reason": "model",
+  "route_ms": 3738,
+  "run_id": "34bd02f6-55fa-4a3c-b324-b6da8982f009",
+  "schema_bytes": 164455,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 157,
+  "trial": "webtrace1/2-coding"
+ },
+ {
+  "case": "control",
+  "core_us": {
+   "admit..admitted": 6680,
+   "admitted..session_prepared": 14334,
+   "agent_selected..request_built": 1144,
+   "budget_set..context": 42,
+   "budget_set..fallback_done": 14084,
+   "classifier": {
+    "chunk..content_read": 404,
+    "content_read..stream_end": 315,
+    "decision..revalidate": 22,
+    "headers..chunk": 175,
+    "model..send": 1679,
+    "model_done..decision": 185,
+    "revalidate..revalidated": 116,
+    "revalidated..fallback_done": 200,
+    "send..headers": 7326,
+    "stream_end..model_done": 486
+   },
+   "context..context_ok": 111,
+   "context_ok..model": 3023,
+   "engine_handler..agent_selected": 19513,
+   "execute..admit": 316,
+   "execution": {
+    "content_read..visible_text": 133,
+    "fallback_done..send": 123164,
+    "headers..content_read": 686,
+    "send..headers": 11814
+   },
+   "fallback_done..visible_text": 135797,
+   "panel_spawn..execute": 7042,
+   "request_built..panel_spawn": 9780,
+   "rpc..budget_set": 137653,
+   "rpc..engine_handler": 2130,
+   "rpc..flushed": 288682,
+   "session_prepared..budget_set": 76714,
+   "visible_text..web_chunk": 671,
+   "web_chunk..flushed": 477
+  },
+  "execution_bytes": 10117,
+  "hashes": {
+   "metrics.json": "1470463955a5247e563f38b1a52fe6ac2437dee1d0f5864bc6523c7cd2dea0c3"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 40472,
+   "client_send..client_content": 290338,
+   "client_send..settled": 407320,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3405,
+    "execution_received..post_end": 4380,
+    "execution_received..wire_write": 2715,
+    "post..execution_received": 2115
+   },
+   "execute_ingress": 284458,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 214,
+    "route_received..content_block_delta_sent": 2867,
+    "route_received..post_end": 3604,
+    "route_received..wire_write": 2192
+   },
+   "route_ingress": 148141
+  },
+  "reason": "model",
+  "route_ms": 14,
+  "run_id": "7d6e3a02-efb3-4d40-9bfa-ce411511f868",
+  "schema_bytes": 184810,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 164,
+  "trial": "trace02/0-control"
+ },
+ {
+  "case": "match",
+  "core_us": {
+   "admit..admitted": 5046,
+   "admitted..session_prepared": 10012,
+   "agent_selected..request_built": 842,
+   "budget_set..context": 34,
+   "budget_set..fallback_done": 2635848,
+   "classifier": {
+    "chunk..content_read": 465,
+    "content_read..stream_end": 349,
+    "decision..revalidate": 23,
+    "headers..chunk": 158,
+    "model..send": 3493,
+    "model_done..decision": 156,
+    "revalidate..revalidated": 85,
+    "revalidated..fallback_done": 127,
+    "send..headers": 2628276,
+    "stream_end..model_done": 320
+   },
+   "context..context_ok": 80,
+   "context_ok..model": 2282,
+   "engine_handler..agent_selected": 14267,
+   "execute..admit": 261,
+   "execution": {
+    "content_read..visible_text": 82,
+    "fallback_done..send": 107908,
+    "headers..content_read": 775,
+    "send..headers": 11560
+   },
+   "fallback_done..visible_text": 120325,
+   "panel_spawn..execute": 5925,
+   "request_built..panel_spawn": 8430,
+   "rpc..budget_set": 109738,
+   "rpc..engine_handler": 1090,
+   "rpc..flushed": 2866939,
+   "session_prepared..budget_set": 63865,
+   "visible_text..web_chunk": 654,
+   "web_chunk..flushed": 374
+  },
+  "execution_bytes": 10113,
+  "hashes": {
+   "metrics.json": "da62c74a22ad781bdb308f2ca77e047833929a871896acb5521fbce9613323d4"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 31226,
+   "client_send..client_content": 2868641,
+   "client_send..settled": 2985520,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 5189,
+    "execution_received..post_end": 5995,
+    "execution_received..wire_write": 4477,
+    "post..execution_received": 1968
+   },
+   "execute_ingress": 2860862,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 272,
+    "route_received..content_block_delta_sent": 2626643,
+    "route_received..post_end": 2627255,
+    "route_received..wire_write": 2625998,
+    "script_end..script_return": 20,
+    "script_start..script_end": 2624319
+   },
+   "route_ingress": 118118
+  },
+  "reason": "model",
+  "route_ms": 2635,
+  "run_id": "5cfc9e88-2e63-4fd0-a879-944bb569e149",
+  "schema_bytes": 184810,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 164,
+  "trial": "trace03/0-match"
+ },
+ {
+  "case": "pre",
+  "core_us": {
+   "admit..admitted": 5066,
+   "admitted..session_prepared": 10920,
+   "agent_selected..request_built": 752,
+   "budget_set..context": 37,
+   "budget_set..expired": 5011371,
+   "budget_set..fallback_done": 5011920,
+   "classifier": {
+    "model..send": 3669
+   },
+   "context..context_ok": 89,
+   "context_ok..model": 2771,
+   "engine_handler..agent_selected": 9171,
+   "execute..admit": 207,
+   "execution": {
+    "content_read..visible_text": 76,
+    "fallback_done..send": 93814,
+    "headers..content_read": 787,
+    "send..headers": 22044
+   },
+   "expired..fallback_done": 549,
+   "fallback_done..visible_text": 116721,
+   "panel_spawn..execute": 5641,
+   "request_built..panel_spawn": 9614,
+   "rpc..budget_set": 108063,
+   "rpc..engine_handler": 1223,
+   "rpc..flushed": 5237595,
+   "session_prepared..budget_set": 65469,
+   "visible_text..web_chunk": 538,
+   "web_chunk..flushed": 353
+  },
+  "execution_bytes": 10098,
+  "hashes": {
+   "metrics.json": "061831fd8e94c6a8f4a124d58d2a268dd89b5a5e2caeeb9c9ed2fbee6f497c98"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 27027,
+   "client_send..client_content": 5239022,
+   "client_send..settled": 5352011,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2219,
+    "execution_received..post_end": 2941,
+    "execution_received..wire_write": 1639,
+    "post..execution_received": 15041
+   },
+   "execute_ingress": 5232758,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 185,
+    "route_received..post_end": 5172568,
+    "route_received..wire_write": 5171497,
+    "script_end..script_return": 21,
+    "script_start..script_end": 2617115
+   },
+   "route_ingress": 118565
+  },
+  "reason": "timeout",
+  "route_ms": 5011,
+  "run_id": "ae340f5d-93fb-4fe4-b853-0e243734bcfd",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "trace03/1-pre"
+ },
+ {
+  "case": "post",
+  "core_us": {
+   "admit..admitted": 5154,
+   "admitted..session_prepared": 11413,
+   "agent_selected..request_built": 787,
+   "budget_set..context": 34,
+   "budget_set..expired": 5011724,
+   "budget_set..fallback_done": 5012067,
+   "classifier": {
+    "model..send": 3541
+   },
+   "context..context_ok": 83,
+   "context_ok..model": 2423,
+   "engine_handler..agent_selected": 9752,
+   "execute..admit": 244,
+   "execution": {
+    "content_read..visible_text": 93,
+    "fallback_done..send": 103602,
+    "headers..content_read": 635,
+    "send..headers": 12913
+   },
+   "expired..fallback_done": 343,
+   "fallback_done..visible_text": 117243,
+   "panel_spawn..execute": 6053,
+   "request_built..panel_spawn": 9658,
+   "rpc..budget_set": 110574,
+   "rpc..engine_handler": 1091,
+   "rpc..flushed": 5241459,
+   "session_prepared..budget_set": 66422,
+   "visible_text..web_chunk": 1168,
+   "web_chunk..flushed": 407
+  },
+  "execution_bytes": 10100,
+  "hashes": {
+   "metrics.json": "6131c73f1b69899891ef8da50a2738413d0e5aecbcd5260b0122d1bd5faae361"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 28316,
+   "client_send..client_content": 5243177,
+   "client_send..settled": 5359735,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2457,
+    "execution_received..post_end": 3111,
+    "execution_received..wire_write": 1744,
+    "post..execution_received": 7156
+   },
+   "execute_ingress": 5237977,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 194,
+    "route_received..post_end": 5169522,
+    "route_received..wire_write": 5168714,
+    "script_end..script_return": 2550645,
+    "script_start..script_end": 2616842
+   },
+   "route_ingress": 120865
+  },
+  "reason": "timeout",
+  "route_ms": 5012,
+  "run_id": "197c58da-272e-4f6f-afa4-d6ea9a4f9843",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "trace03/2-post"
+ },
+ {
+  "case": "split",
+  "core_us": {
+   "admit..admitted": 5230,
+   "admitted..session_prepared": 9989,
+   "agent_selected..request_built": 906,
+   "budget_set..context": 36,
+   "budget_set..fallback_done": 154058,
+   "classifier": {
+    "chunk..content_read": 386,
+    "content_read..stream_end": 141882,
+    "decision..revalidate": 23,
+    "headers..chunk": 412,
+    "model..send": 3566,
+    "model_done..decision": 161,
+    "revalidate..revalidated": 98,
+    "revalidated..fallback_done": 106,
+    "send..headers": 4477,
+    "stream_end..model_done": 336
+   },
+   "context..context_ok": 83,
+   "context_ok..model": 2492,
+   "engine_handler..agent_selected": 12783,
+   "execute..admit": 212,
+   "execution": {
+    "content_read..visible_text": 77,
+    "fallback_done..send": 114423,
+    "headers..content_read": 657,
+    "send..headers": 11134
+   },
+   "fallback_done..visible_text": 126291,
+   "panel_spawn..execute": 5719,
+   "request_built..panel_spawn": 10795,
+   "rpc..budget_set": 117274,
+   "rpc..engine_handler": 1138,
+   "rpc..flushed": 398889,
+   "session_prepared..budget_set": 70502,
+   "visible_text..web_chunk": 634,
+   "web_chunk..flushed": 632
+  },
+  "execution_bytes": 10113,
+  "hashes": {
+   "metrics.json": "fc9a49887fca08676a3c73f50658254367800f169b8893f591db957dc14f97fe"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 33136,
+   "client_send..client_content": 401172,
+   "client_send..settled": 524176,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3207,
+    "execution_received..post_end": 3928,
+    "execution_received..wire_write": 2545,
+    "post..execution_received": 1830
+   },
+   "execute_ingress": 393814,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 81127,
+    "post..route_received": 177,
+    "route_received..content_block_delta_sent": 1865,
+    "route_received..post_end": 144214,
+    "route_received..wire_write": 1190
+   },
+   "route_ingress": 128196
+  },
+  "reason": "model",
+  "route_ms": 154,
+  "run_id": "17c9f889-468c-4894-b9da-68c03f561242",
+  "schema_bytes": 184810,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 164,
+  "trial": "trace03/3-split"
+ },
+ {
+  "case": "end",
+  "core_us": {
+   "admit..admitted": 4959,
+   "admitted..session_prepared": 14009,
+   "agent_selected..request_built": 2895,
+   "budget_set..context": 39,
+   "budget_set..expired": 5003820,
+   "budget_set..fallback_done": 5004144,
+   "classifier": {
+    "chunk..content_read": 361,
+    "content_read..expired": 4992170,
+    "headers..chunk": 122,
+    "model..send": 4072,
+    "send..headers": 2813
+   },
+   "context..context_ok": 94,
+   "context_ok..model": 4149,
+   "engine_handler..agent_selected": 19503,
+   "execute..admit": 198,
+   "execution": {
+    "content_read..visible_text": 72,
+    "fallback_done..send": 97365,
+    "headers..content_read": 773,
+    "send..headers": 6083
+   },
+   "expired..fallback_done": 324,
+   "fallback_done..visible_text": 104293,
+   "panel_spawn..execute": 5760,
+   "request_built..panel_spawn": 11409,
+   "rpc..budget_set": 189696,
+   "rpc..engine_handler": 1256,
+   "rpc..flushed": 5299127,
+   "session_prepared..budget_set": 129707,
+   "visible_text..web_chunk": 637,
+   "web_chunk..flushed": 357
+  },
+  "execution_bytes": 10098,
+  "hashes": {
+   "metrics.json": "80788f938be67ee75048e41478da1217643383d6513036a83d79392b9ec5a232"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 42732,
+   "client_send..client_content": 5300834,
+   "client_send..settled": 5466406,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2195,
+    "execution_received..post_end": 2917,
+    "execution_received..wire_write": 1487,
+    "post..execution_received": 1268
+   },
+   "execute_ingress": 5296499,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 183,
+    "route_received..content_block_delta_sent": 1771,
+    "route_received..post_end": 5114951,
+    "route_received..wire_write": 1163
+   },
+   "route_ingress": 200606
+  },
+  "reason": "timeout",
+  "route_ms": 5004,
+  "run_id": "33de554d-212d-43d2-9356-38efb95c91d0",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "trace03/4-end"
+ },
+ {
+  "case": "suffix",
+  "core_us": {
+   "admit..admitted": 14440,
+   "admitted..session_prepared": 15736,
+   "agent_selected..request_built": 1268,
+   "budget_set..context": 53,
+   "budget_set..fallback_done": 249316,
+   "classifier": {
+    "chunk..content_read": 390,
+    "content_read..stream_end": 142005,
+    "headers..chunk": 211,
+    "model..send": 1770,
+    "model_done..decision": 192,
+    "send..headers": 98966,
+    "stream_end..model_done": 501
+   },
+   "context..context_ok": 151,
+   "context_ok..model": 4662,
+   "engine_handler..agent_selected": 15717,
+   "execute..admit": 388,
+   "execution": {
+    "content_read..visible_text": 105,
+    "fallback_done..send": 110066,
+    "headers..content_read": 1011,
+    "send..headers": 11864
+   },
+   "fallback_done..visible_text": 123046,
+   "panel_spawn..execute": 9365,
+   "request_built..panel_spawn": 14166,
+   "rpc..budget_set": 151457,
+   "rpc..engine_handler": 2203,
+   "rpc..flushed": 524787,
+   "session_prepared..budget_set": 78174,
+   "visible_text..web_chunk": 582,
+   "web_chunk..flushed": 386
+  },
+  "execution_bytes": 10104,
+  "hashes": {
+   "metrics.json": "3f2bb2e4750c79e667f222c918154f0b5b2ac6687b39b57eb34e364d89bc8053"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 46272,
+   "client_send..client_content": 526964,
+   "client_send..settled": 649117,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2601,
+    "execution_received..post_end": 3328,
+    "execution_received..wire_write": 1847,
+    "post..execution_received": 1907
+   },
+   "execute_ingress": 521669,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 81917,
+    "post..route_received": 228,
+    "route_received..content_block_delta_sent": 9000,
+    "route_received..post_end": 151847,
+    "route_received..wire_write": 8307
+   },
+   "route_ingress": 249540
+  },
+  "reason": "invalid_output",
+  "route_ms": 249,
+  "run_id": "b65b7c3d-687f-4613-bdcc-013160f399d5",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "trace03/5-suffix"
+ },
+ {
+  "case": "cancel",
+  "core_us": {
+   "admit..admitted": 5217,
+   "admitted..session_prepared": 13258,
+   "agent_selected..request_built": 829,
+   "budget_set..cancelled": 14202,
+   "budget_set..context": 31,
+   "classifier": {
+    "model..send": 3511
+   },
+   "context..context_ok": 87,
+   "context_ok..model": 2488,
+   "engine_handler..agent_selected": 8741,
+   "execute..admit": 209,
+   "panel_spawn..execute": 6157,
+   "request_built..panel_spawn": 10353,
+   "rpc..budget_set": 114800,
+   "rpc..engine_handler": 1099,
+   "session_prepared..budget_set": 68937
+  },
+  "hashes": {
+   "metrics.json": "82df86e1291a5b6bb6eb04dd4b67a187c9b9395d903c22ee38bf29a24d2bf4c6"
+  },
+  "http_ids": {
+   "route": 1
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 28394,
+   "client_send..settled": 134872,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 183,
+    "route_received..post_end": 7247,
+    "route_received..wire_write": 6394
+   },
+   "route_ingress": 125015
+  },
+  "run_id": "12481188-dcef-4105-a550-9715f5953a5d",
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "trial": "trace03/6-cancel"
+ },
+ {
+  "case": "hold4900",
+  "core_us": {
+   "admit..admitted": 5410,
+   "admitted..session_prepared": 10101,
+   "agent_selected..request_built": 818,
+   "budget_set..context": 41,
+   "budget_set..fallback_done": 4914072,
+   "classifier": {
+    "chunk..content_read": 496,
+    "content_read..stream_end": 335,
+    "decision..revalidate": 16,
+    "headers..chunk": 207,
+    "model..send": 3568,
+    "model_done..decision": 187,
+    "revalidate..revalidated": 92,
+    "revalidated..fallback_done": 115,
+    "send..headers": 4905680,
+    "stream_end..model_done": 448
+   },
+   "context..context_ok": 98,
+   "context_ok..model": 2789,
+   "engine_handler..agent_selected": 12735,
+   "execute..admit": 199,
+   "execution": {
+    "content_read..visible_text": 81,
+    "fallback_done..send": 112275,
+    "headers..content_read": 905,
+    "send..headers": 15101
+   },
+   "fallback_done..visible_text": 128362,
+   "panel_spawn..execute": 6831,
+   "request_built..panel_spawn": 10954,
+   "rpc..budget_set": 124765,
+   "rpc..engine_handler": 1754,
+   "rpc..flushed": 5168175,
+   "session_prepared..budget_set": 75963,
+   "visible_text..web_chunk": 640,
+   "web_chunk..flushed": 336
+  },
+  "execution_bytes": 10119,
+  "hashes": {
+   "metrics.json": "6045656efd03d93956b7dbbf9a181ea355597af84b3106dddc80e0dc91e13f72"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 34547,
+   "client_send..client_content": 5170384,
+   "client_send..settled": 5285490,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3459,
+    "execution_received..post_end": 4384,
+    "execution_received..wire_write": 2848,
+    "post..execution_received": 3829
+   },
+   "execute_ingress": 5162695,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 188,
+    "route_received..content_block_delta_sent": 4902557,
+    "route_received..post_end": 4904353,
+    "route_received..wire_write": 4901939
+   },
+   "route_ingress": 136163
+  },
+  "reason": "model",
+  "route_ms": 4914,
+  "run_id": "2c459c85-c204-4d5d-a322-5c392c88bf4c",
+  "schema_bytes": 184810,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 164,
+  "trial": "trace03/7-hold4900"
+ },
+ {
+  "case": "hold5000",
+  "core_us": {
+   "admit..admitted": 5356,
+   "admitted..session_prepared": 10796,
+   "agent_selected..request_built": 860,
+   "budget_set..context": 35,
+   "budget_set..expired": 5024469,
+   "budget_set..fallback_done": 5024842,
+   "classifier": {
+    "model..send": 4126
+   },
+   "context..context_ok": 98,
+   "context_ok..model": 2382,
+   "engine_handler..agent_selected": 14185,
+   "execute..admit": 211,
+   "execution": {
+    "content_read..visible_text": 89,
+    "fallback_done..send": 104668,
+    "headers..content_read": 746,
+    "send..headers": 21728
+   },
+   "expired..fallback_done": 373,
+   "fallback_done..visible_text": 127231,
+   "panel_spawn..execute": 5973,
+   "request_built..panel_spawn": 8420,
+   "rpc..budget_set": 116390,
+   "rpc..engine_handler": 1181,
+   "rpc..flushed": 5269521,
+   "session_prepared..budget_set": 69408,
+   "visible_text..web_chunk": 546,
+   "web_chunk..flushed": 512
+  },
+  "execution_bytes": 10108,
+  "hashes": {
+   "metrics.json": "7ce7c3f8480a9b927e2c0763c7e044fe16002fb242ea5cf3519038bb0239ecd2"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 31660,
+   "client_send..client_content": 5271785,
+   "client_send..settled": 5396942,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2502,
+    "execution_received..post_end": 3313,
+    "execution_received..wire_write": 1750,
+    "post..execution_received": 1304
+   },
+   "execute_ingress": 5266578,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 197,
+    "route_received..post_end": 5022894,
+    "route_received..wire_write": 5022399
+   },
+   "route_ingress": 126987
+  },
+  "reason": "timeout",
+  "route_ms": 5024,
+  "run_id": "fe7bbe18-b9ae-4602-874e-a79fd310f01a",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "trace03/8-hold5000"
+ },
+ {
+  "case": "hold5100",
+  "core_us": {
+   "admit..admitted": 5935,
+   "admitted..session_prepared": 20397,
+   "agent_selected..request_built": 1181,
+   "budget_set..context": 32,
+   "budget_set..expired": 5014963,
+   "budget_set..fallback_done": 5015278,
+   "classifier": {
+    "model..send": 3455
+   },
+   "context..context_ok": 170,
+   "context_ok..model": 2528,
+   "engine_handler..agent_selected": 10168,
+   "execute..admit": 255,
+   "execution": {
+    "content_read..visible_text": 75,
+    "fallback_done..send": 88296,
+    "headers..content_read": 605,
+    "send..headers": 7352
+   },
+   "expired..fallback_done": 315,
+   "fallback_done..visible_text": 96328,
+   "panel_spawn..execute": 7742,
+   "request_built..panel_spawn": 9715,
+   "rpc..budget_set": 129632,
+   "rpc..engine_handler": 1114,
+   "rpc..flushed": 5242755,
+   "session_prepared..budget_set": 73125,
+   "visible_text..web_chunk": 505,
+   "web_chunk..flushed": 1012
+  },
+  "execution_bytes": 10108,
+  "hashes": {
+   "metrics.json": "eaed66d79cb5e33f4cc4d3f2e77d3c8d692f21d93f018d6b0d1a46015d9124f0"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 30586,
+   "client_send..client_content": 5249159,
+   "client_send..settled": 5390252,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2298,
+    "execution_received..post_end": 3072,
+    "execution_received..wire_write": 1684,
+    "post..execution_received": 1341
+   },
+   "execute_ingress": 5239465,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 179,
+    "route_received..post_end": 5103955,
+    "route_received..wire_write": 5103482
+   },
+   "route_ingress": 139726
+  },
+  "reason": "timeout",
+  "route_ms": 5015,
+  "run_id": "ff7f8252-48b6-4165-9887-ede21211a0e8",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "trace03/9-hold5100"
+ },
+ {
+  "case": "logfree",
+  "core_us": {
+   "admit..admitted": 5445,
+   "admitted..session_prepared": 12257,
+   "agent_selected..request_built": 756,
+   "budget_set..context": 33,
+   "budget_set..fallback_done": 2633303,
+   "classifier": {
+    "chunk..content_read": 657,
+    "content_read..stream_end": 364,
+    "decision..revalidate": 19,
+    "headers..chunk": 183,
+    "model..send": 1322,
+    "model_done..decision": 194,
+    "revalidate..revalidated": 84,
+    "revalidated..fallback_done": 103,
+    "send..headers": 2627675,
+    "stream_end..model_done": 359
+   },
+   "context..context_ok": 80,
+   "context_ok..model": 2230,
+   "engine_handler..agent_selected": 12435,
+   "execute..admit": 356,
+   "execution": {
+    "content_read..visible_text": 75,
+    "fallback_done..send": 136847,
+    "headers..content_read": 961,
+    "send..headers": 10812
+   },
+   "fallback_done..visible_text": 148695,
+   "panel_spawn..execute": 6649,
+   "request_built..panel_spawn": 8954,
+   "rpc..budget_set": 114917,
+   "rpc..engine_handler": 1161,
+   "rpc..flushed": 2897948,
+   "session_prepared..budget_set": 66904,
+   "visible_text..web_chunk": 651,
+   "web_chunk..flushed": 382
+  },
+  "execution_bytes": 10119,
+  "hashes": {
+   "metrics.json": "70f28195f4a3126636322620bf4a08d721cb4dd03356bb1d31759bd3cd881473"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "printed_end_ms": 2618.01,
+  "printed_first_ms": 2560.33,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 30876,
+   "client_send..client_content": 2899845,
+   "client_send..settled": 3016938,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3144,
+    "execution_received..post_end": 4121,
+    "execution_received..wire_write": 2297,
+    "post..execution_received": 3225
+   },
+   "execute_ingress": 2893880,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 195,
+    "route_received..content_block_delta_sent": 2623954,
+    "route_received..post_end": 2624675,
+    "route_received..wire_write": 2623250,
+    "stdout_flush_start..stdout_flush_end": 19
+   },
+   "route_ingress": 122684
+  },
+  "reason": "model",
+  "route_ms": 2633,
+  "run_id": "943115a1-b149-457a-951e-1429608051a8",
+  "schema_bytes": 184810,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 164,
+  "trial": "trace03/10-logfree"
+ },
+ {
+  "case": "loggate",
+  "core_us": {
+   "admit..admitted": 5087,
+   "admitted..session_prepared": 11662,
+   "agent_selected..request_built": 970,
+   "budget_set..context": 37,
+   "budget_set..expired": 5017827,
+   "budget_set..fallback_done": 5020217,
+   "classifier": {
+    "model..send": 5493
+   },
+   "context..context_ok": 132,
+   "context_ok..model": 3642,
+   "engine_handler..agent_selected": 9713,
+   "execute..admit": 200,
+   "execution": {
+    "content_read..visible_text": 185,
+    "fallback_done..send": 147924,
+    "headers..content_read": 1353,
+    "send..headers": 17772
+   },
+   "expired..fallback_done": 2390,
+   "fallback_done..visible_text": 167234,
+   "panel_spawn..execute": 6727,
+   "request_built..panel_spawn": 9514,
+   "rpc..budget_set": 129631,
+   "rpc..engine_handler": 1140,
+   "rpc..flushed": 5318228,
+   "session_prepared..budget_set": 84618,
+   "visible_text..web_chunk": 718,
+   "web_chunk..flushed": 428
+  },
+  "execution_bytes": 10108,
+  "hashes": {
+   "metrics.json": "9f901beb090af510ff034737197baa8ff4101f782a6a8d1a236c7cf6aa2e8f90"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "printed_end_ms": 2630.68,
+  "printed_first_ms": 2568.31,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 29549,
+   "client_send..client_content": 5321291,
+   "client_send..settled": 5443413,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 4361,
+    "execution_received..post_end": 5265,
+    "execution_received..wire_write": 3362,
+    "post..execution_received": 4296
+   },
+   "execute_ingress": 5312386,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 194,
+    "route_received..post_end": 5190841,
+    "route_received..wire_write": 5189197,
+    "stdout_flush_start..stdout_flush_end": 2551385
+   },
+   "route_ingress": 146287
+  },
+  "reason": "timeout",
+  "route_ms": 5020,
+  "run_id": "aee06502-080b-47c8-99f0-5c138159d3d0",
+  "schema_bytes": 107578,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 98,
+  "trial": "trace03/11-loggate"
+ },
+ {
+  "case": "control",
+  "core_us": {
+   "admit..admitted": 5561,
+   "admitted..session_prepared": 14592,
+   "agent_selected..request_built": 1051,
+   "budget_set..context": 35,
+   "budget_set..fallback_done": 12193,
+   "classifier": {
+    "chunk..content_read": 394,
+    "content_read..stream_end": 794,
+    "decision..revalidate": 24,
+    "headers..chunk": 388,
+    "model..send": 2060,
+    "model_done..decision": 666,
+    "revalidate..revalidated": 90,
+    "revalidated..fallback_done": 115,
+    "send..headers": 4433,
+    "stream_end..model_done": 342
+   },
+   "context..context_ok": 90,
+   "context_ok..model": 2762,
+   "engine_handler..agent_selected": 19537,
+   "execute..admit": 281,
+   "execution": {
+    "content_read..visible_text": 78,
+    "fallback_done..send": 103398,
+    "headers..content_read": 534,
+    "send..headers": 10391
+   },
+   "fallback_done..visible_text": 114401,
+   "panel_spawn..execute": 8502,
+   "request_built..panel_spawn": 10184,
+   "rpc..budget_set": 133564,
+   "rpc..engine_handler": 1093,
+   "rpc..flushed": 262363,
+   "session_prepared..budget_set": 72763,
+   "visible_text..web_chunk": 532,
+   "web_chunk..flushed": 1673
+  },
+  "execution_bytes": 10119,
+  "hashes": {
+   "metrics.json": "538f2357d1f88ff7e9c7367b68e7c6e45cfb14acd26b094e42ccf4228d2888dd"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 40693,
+   "client_send..client_content": 264894,
+   "client_send..settled": 378833,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 3230,
+    "execution_received..post_end": 4164,
+    "execution_received..wire_write": 2512,
+    "post..execution_received": 2431
+   },
+   "execute_ingress": 257509,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 252,
+    "route_received..content_block_delta_sent": 2333,
+    "route_received..post_end": 3261,
+    "route_received..wire_write": 1347
+   },
+   "route_ingress": 142096
+  },
+  "reason": "model",
+  "route_ms": 12,
+  "run_id": "25ae2e38-ac47-43d0-8fac-5dfad157f751",
+  "schema_bytes": 184810,
+  "sha256": "c20d8ace16097d05e64b7d811332c80b35fddbf0fe3e320d8c85e9cc661c1b8c",
+  "tools": 164,
+  "trial": "trace03/12-control"
+ },
+ {
+  "case": "split",
+  "core_us": {
+   "admit..admitted": 5288,
+   "admitted..session_prepared": 4531,
+   "agent_selected..request_built": 425,
+   "budget_set..context": 14,
+   "budget_set..fallback_done": 148501,
+   "classifier": {
+    "chunk..content_read": 554,
+    "content_read..stream_end": 140202,
+    "decision..revalidate": 10,
+    "headers..chunk": 72,
+    "model..send": 2911,
+    "model_done..decision": 94,
+    "revalidate..revalidated": 66,
+    "revalidated..fallback_done": 43,
+    "send..headers": 2216,
+    "stream_end..model_done": 422
+   },
+   "context..context_ok": 51,
+   "context_ok..model": 1846,
+   "engine_handler..agent_selected": 14635,
+   "execute..admit": 89,
+   "execution": {
+    "content_read..visible_text": 26,
+    "fallback_done..send": 95287,
+    "headers..content_read": 503,
+    "send..headers": 5521
+   },
+   "fallback_done..visible_text": 101337,
+   "panel_spawn..execute": 4192,
+   "request_built..panel_spawn": 3531,
+   "rpc..budget_set": 83837,
+   "rpc..engine_handler": 604,
+   "rpc..flushed": 334378,
+   "session_prepared..budget_set": 50542,
+   "visible_text..web_chunk": 515,
+   "web_chunk..flushed": 188
+  },
+  "execution_bytes": 8816,
+  "hashes": {
+   "metrics.json": "4735bfa25b58ab9a693dd771add111fd24a2c9d9d44f1483995a6566dd299e7a"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 24379,
+   "client_send..client_content": 336471,
+   "client_send..settled": 445647,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2187,
+    "execution_received..post_end": 2345,
+    "execution_received..wire_write": 2051,
+    "post..execution_received": 1491
+   },
+   "execute_ingress": 331518,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 80300,
+    "post..route_received": 183,
+    "route_received..content_block_delta_sent": 675,
+    "route_received..post_end": 141371,
+    "route_received..wire_write": 536
+   },
+   "route_ingress": 90853
+  },
+  "reason": "model",
+  "route_ms": 148,
+  "run_id": "6ed357ff-8b34-4e9a-8e29-5d8a7a7203d0",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace5/0-split"
+ },
+ {
+  "case": "split",
+  "core_us": {
+   "admit..admitted": 4296,
+   "admitted..session_prepared": 4403,
+   "agent_selected..request_built": 509,
+   "budget_set..context": 13,
+   "budget_set..fallback_done": 148716,
+   "classifier": {
+    "chunk..content_read": 486,
+    "content_read..stream_end": 140427,
+    "decision..revalidate": 10,
+    "headers..chunk": 66,
+    "model..send": 3025,
+    "model_done..decision": 130,
+    "revalidate..revalidated": 72,
+    "revalidated..fallback_done": 44,
+    "send..headers": 2365,
+    "stream_end..model_done": 387
+   },
+   "context..context_ok": 51,
+   "context_ok..model": 1640,
+   "engine_handler..agent_selected": 14705,
+   "execute..admit": 81,
+   "execution": {
+    "content_read..visible_text": 26,
+    "fallback_done..send": 104186,
+    "headers..content_read": 434,
+    "send..headers": 6532
+   },
+   "fallback_done..visible_text": 111178,
+   "panel_spawn..execute": 4523,
+   "request_built..panel_spawn": 3031,
+   "rpc..budget_set": 80496,
+   "rpc..engine_handler": 575,
+   "rpc..flushed": 341055,
+   "session_prepared..budget_set": 48373,
+   "visible_text..web_chunk": 444,
+   "web_chunk..flushed": 221
+  },
+  "execution_bytes": 8816,
+  "hashes": {
+   "metrics.json": "a1384d507e53fc96fe585115635accd5e6929ab546026a892c27bb3fed83da06"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 25463,
+   "client_send..client_content": 342821,
+   "client_send..settled": 452747,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2279,
+    "execution_received..post_end": 2431,
+    "execution_received..wire_write": 2148,
+    "post..execution_received": 1343
+   },
+   "execute_ingress": 338251,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 80388,
+    "post..route_received": 145,
+    "route_received..content_block_delta_sent": 507,
+    "route_received..post_end": 141270,
+    "route_received..wire_write": 377
+   },
+   "route_ingress": 87750
+  },
+  "reason": "model",
+  "route_ms": 148,
+  "run_id": "a7cb58a6-3745-451d-98b7-e2856fe26794",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace5/1-split"
+ },
+ {
+  "case": "split",
+  "core_us": {
+   "admit..admitted": 5313,
+   "admitted..session_prepared": 4209,
+   "agent_selected..request_built": 531,
+   "budget_set..context": 12,
+   "budget_set..fallback_done": 148622,
+   "classifier": {
+    "chunk..content_read": 327,
+    "content_read..stream_end": 140851,
+    "decision..revalidate": 11,
+    "headers..chunk": 76,
+    "model..send": 2799,
+    "model_done..decision": 118,
+    "revalidate..revalidated": 75,
+    "revalidated..fallback_done": 35,
+    "send..headers": 2019,
+    "stream_end..model_done": 349
+   },
+   "context..context_ok": 48,
+   "context_ok..model": 1902,
+   "engine_handler..agent_selected": 5903,
+   "execute..admit": 102,
+   "execution": {
+    "content_read..visible_text": 29,
+    "fallback_done..send": 104420,
+    "headers..content_read": 972,
+    "send..headers": 9935
+   },
+   "fallback_done..visible_text": 115356,
+   "panel_spawn..execute": 4777,
+   "request_built..panel_spawn": 3252,
+   "rpc..budget_set": 72703,
+   "rpc..engine_handler": 677,
+   "rpc..flushed": 337420,
+   "session_prepared..budget_set": 47939,
+   "visible_text..web_chunk": 510,
+   "web_chunk..flushed": 229
+  },
+  "execution_bytes": 8816,
+  "hashes": {
+   "metrics.json": "be0c005fcc424c0f654396539421ee721a3b4922b57358051305e31d80b35ee5"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 17113,
+   "client_send..client_content": 338829,
+   "client_send..settled": 486133,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2215,
+    "execution_received..post_end": 2367,
+    "execution_received..wire_write": 2028,
+    "post..execution_received": 4447
+   },
+   "execute_ingress": 334192,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 80609,
+    "post..route_received": 135,
+    "route_received..content_block_delta_sent": 451,
+    "route_received..post_end": 141567,
+    "route_received..wire_write": 315
+   },
+   "route_ingress": 79665
+  },
+  "reason": "model",
+  "route_ms": 148,
+  "run_id": "6dc7c133-f40f-4e27-ab88-cb9fe1f0fdc8",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace5/2-split"
+ },
+ {
+  "case": "control",
+  "core_us": {
+   "admit..admitted": 3819,
+   "admitted..session_prepared": 5856,
+   "agent_selected..request_built": 520,
+   "budget_set..context": 12,
+   "budget_set..fallback_done": 6761,
+   "classifier": {
+    "chunk..content_read": 423,
+    "content_read..stream_end": 251,
+    "decision..revalidate": 14,
+    "headers..chunk": 86,
+    "model..send": 1060,
+    "model_done..decision": 95,
+    "revalidate..revalidated": 64,
+    "revalidated..fallback_done": 52,
+    "send..headers": 2481,
+    "stream_end..model_done": 252
+   },
+   "context..context_ok": 52,
+   "context_ok..model": 1919,
+   "engine_handler..agent_selected": 13951,
+   "execute..admit": 92,
+   "execution": {
+    "content_read..visible_text": 24,
+    "fallback_done..send": 97538,
+    "headers..content_read": 537,
+    "send..headers": 6813
+   },
+   "fallback_done..visible_text": 104912,
+   "panel_spawn..execute": 4288,
+   "request_built..panel_spawn": 3031,
+   "rpc..budget_set": 80516,
+   "rpc..engine_handler": 576,
+   "rpc..flushed": 192845,
+   "session_prepared..budget_set": 48383,
+   "visible_text..web_chunk": 469,
+   "web_chunk..flushed": 187
+  },
+  "execution_bytes": 8820,
+  "hashes": {
+   "metrics.json": "d5da62022725355d11a8b363f758fff6c8a449337d9b5dea755e075d0b8e2627"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 23332,
+   "client_send..client_content": 195174,
+   "client_send..settled": 344353,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2123,
+    "execution_received..post_end": 2264,
+    "execution_received..wire_write": 1979,
+    "post..execution_received": 1497
+   },
+   "execute_ingress": 189887,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 191,
+    "route_received..content_block_delta_sent": 656,
+    "route_received..post_end": 735,
+    "route_received..wire_write": 513
+   },
+   "route_ingress": 85587
+  },
+  "reason": "model",
+  "route_ms": 6,
+  "run_id": "a14c1e76-a7bd-44dd-b771-3564b9e087c2",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace6/0-control"
+ },
+ {
+  "case": "match",
+  "core_us": {
+   "admit..admitted": 3350,
+   "admitted..session_prepared": 4091,
+   "agent_selected..request_built": 361,
+   "budget_set..context": 13,
+   "budget_set..fallback_done": 2622007,
+   "classifier": {
+    "chunk..content_read": 302,
+    "content_read..stream_end": 179,
+    "decision..revalidate": 8,
+    "headers..chunk": 70,
+    "model..send": 922,
+    "model_done..decision": 83,
+    "revalidate..revalidated": 116,
+    "revalidated..fallback_done": 35,
+    "send..headers": 2618445,
+    "stream_end..model_done": 245
+   },
+   "context..context_ok": 46,
+   "context_ok..model": 1543,
+   "engine_handler..agent_selected": 15107,
+   "execute..admit": 76,
+   "execution": {
+    "content_read..visible_text": 25,
+    "fallback_done..send": 107313,
+    "headers..content_read": 558,
+    "send..headers": 6927
+   },
+   "fallback_done..visible_text": 114823,
+   "panel_spawn..execute": 4905,
+   "request_built..panel_spawn": 3358,
+   "rpc..budget_set": 81239,
+   "rpc..engine_handler": 624,
+   "rpc..flushed": 2819566,
+   "session_prepared..budget_set": 49367,
+   "visible_text..web_chunk": 430,
+   "web_chunk..flushed": 1067
+  },
+  "execution_bytes": 8816,
+  "hashes": {
+   "metrics.json": "06757dd5ed60b0155981fc6b03660e4f7ace91eb397475f003b53d5c8a5cacbb"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 25238,
+   "client_send..client_content": 2820678,
+   "client_send..settled": 2971602,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2494,
+    "execution_received..post_end": 2675,
+    "execution_received..wire_write": 2326,
+    "post..execution_received": 1413
+   },
+   "execute_ingress": 2814402,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 177,
+    "route_received..content_block_delta_sent": 2616450,
+    "route_received..post_end": 2616567,
+    "route_received..wire_write": 2616293,
+    "script_end..script_return": 6,
+    "script_start..script_end": 2615826
+   },
+   "route_ingress": 86077
+  },
+  "reason": "model",
+  "route_ms": 2622,
+  "run_id": "37f07a24-e91c-4764-9bd8-f753793f74fb",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace6/1-match"
+ },
+ {
+  "case": "pre",
+  "core_us": {
+   "admit..admitted": 3524,
+   "admitted..session_prepared": 4670,
+   "agent_selected..request_built": 456,
+   "budget_set..context": 12,
+   "budget_set..expired": 5001752,
+   "budget_set..fallback_done": 5001972,
+   "classifier": {
+    "model..send": 2787
+   },
+   "context..context_ok": 52,
+   "context_ok..model": 1605,
+   "engine_handler..agent_selected": 15158,
+   "execute..admit": 104,
+   "execution": {
+    "content_read..visible_text": 27,
+    "fallback_done..send": 101071,
+    "headers..content_read": 434,
+    "send..headers": 4430
+   },
+   "expired..fallback_done": 220,
+   "fallback_done..visible_text": 105962,
+   "panel_spawn..execute": 5605,
+   "request_built..panel_spawn": 3528,
+   "rpc..budget_set": 84867,
+   "rpc..engine_handler": 611,
+   "rpc..flushed": 5193449,
+   "session_prepared..budget_set": 51211,
+   "visible_text..web_chunk": 437,
+   "web_chunk..flushed": 211
+  },
+  "execution_bytes": 8801,
+  "hashes": {
+   "metrics.json": "bedfe5806509609c13662b879cde511a6998cda59fb52fe910e765efaa286554"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 27186,
+   "client_send..client_content": 5195842,
+   "client_send..settled": 5308203,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 1573,
+    "execution_received..post_end": 1698,
+    "execution_received..wire_write": 1442,
+    "post..execution_received": 1059
+   },
+   "execute_ingress": 5191608,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 153,
+    "route_received..post_end": 5166781,
+    "route_received..wire_write": 5166663,
+    "script_end..script_return": 7,
+    "script_start..script_end": 2615986
+   },
+   "route_ingress": 92273
+  },
+  "reason": "timeout",
+  "route_ms": 5001,
+  "run_id": "3272c1d1-67ff-4022-bcb6-e8581dba9175",
+  "schema_bytes": 107540,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 98,
+  "trial": "linuxtrace6/2-pre"
+ },
+ {
+  "case": "post",
+  "core_us": {
+   "admit..admitted": 3506,
+   "admitted..session_prepared": 5105,
+   "agent_selected..request_built": 511,
+   "budget_set..context": 13,
+   "budget_set..expired": 5001195,
+   "budget_set..fallback_done": 5001485,
+   "classifier": {
+    "model..send": 1174
+   },
+   "context..context_ok": 53,
+   "context_ok..model": 1596,
+   "engine_handler..agent_selected": 13896,
+   "execute..admit": 85,
+   "execution": {
+    "content_read..visible_text": 26,
+    "fallback_done..send": 87165,
+    "headers..content_read": 429,
+    "send..headers": 7661
+   },
+   "expired..fallback_done": 290,
+   "fallback_done..visible_text": 95281,
+   "panel_spawn..execute": 4144,
+   "request_built..panel_spawn": 3741,
+   "rpc..budget_set": 82707,
+   "rpc..engine_handler": 662,
+   "rpc..flushed": 5180169,
+   "session_prepared..budget_set": 51057,
+   "visible_text..web_chunk": 476,
+   "web_chunk..flushed": 220
+  },
+  "execution_bytes": 8803,
+  "hashes": {
+   "metrics.json": "8ad0ef4082f045527ee352563d19f90590c28ea39003e9a69527e358acbcd68d"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 24388,
+   "client_send..client_content": 5182219,
+   "client_send..settled": 5296396,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 1441,
+    "execution_received..post_end": 1605,
+    "execution_received..wire_write": 1298,
+    "post..execution_received": 4034
+   },
+   "execute_ingress": 5177740,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 138,
+    "route_received..post_end": 5166617,
+    "route_received..wire_write": 5166500,
+    "script_end..script_return": 2550162,
+    "script_start..script_end": 2615843
+   },
+   "route_ingress": 87498
+  },
+  "reason": "timeout",
+  "route_ms": 5001,
+  "run_id": "88f78e55-5fe8-4825-a195-9ad00a2a97f1",
+  "schema_bytes": 107540,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 98,
+  "trial": "linuxtrace6/3-post"
+ },
+ {
+  "case": "split",
+  "core_us": {
+   "admit..admitted": 3861,
+   "admitted..session_prepared": 5373,
+   "agent_selected..request_built": 325,
+   "budget_set..context": 13,
+   "budget_set..fallback_done": 146603,
+   "classifier": {
+    "chunk..content_read": 311,
+    "content_read..stream_end": 140322,
+    "decision..revalidate": 12,
+    "headers..chunk": 67,
+    "model..send": 1035,
+    "model_done..decision": 115,
+    "revalidate..revalidated": 68,
+    "revalidated..fallback_done": 48,
+    "send..headers": 2174,
+    "stream_end..model_done": 381
+   },
+   "context..context_ok": 53,
+   "context_ok..model": 2004,
+   "engine_handler..agent_selected": 15157,
+   "execute..admit": 93,
+   "execution": {
+    "content_read..visible_text": 26,
+    "fallback_done..send": 95279,
+    "headers..content_read": 503,
+    "send..headers": 6737
+   },
+   "fallback_done..visible_text": 102545,
+   "panel_spawn..execute": 4612,
+   "request_built..panel_spawn": 3261,
+   "rpc..budget_set": 80446,
+   "rpc..engine_handler": 629,
+   "rpc..flushed": 330287,
+   "session_prepared..budget_set": 47135,
+   "visible_text..web_chunk": 492,
+   "web_chunk..flushed": 201
+  },
+  "execution_bytes": 8816,
+  "hashes": {
+   "metrics.json": "dd4f33d8775755189a354cd06d529b03b082ae6df130c9b5b727e0997dc283ed"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 24951,
+   "client_send..client_content": 332448,
+   "client_send..settled": 441675,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2193,
+    "execution_received..post_end": 2358,
+    "execution_received..wire_write": 2055,
+    "post..execution_received": 1438
+   },
+   "execute_ingress": 327242,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 80399,
+    "post..route_received": 134,
+    "route_received..content_block_delta_sent": 495,
+    "route_received..post_end": 141261,
+    "route_received..wire_write": 370
+   },
+   "route_ingress": 85546
+  },
+  "reason": "model",
+  "route_ms": 146,
+  "run_id": "64e7deff-a332-4f81-a14f-4c95c307c451",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace6/4-split"
+ },
+ {
+  "case": "end",
+  "core_us": {
+   "admit..admitted": 3572,
+   "admitted..session_prepared": 4491,
+   "agent_selected..request_built": 450,
+   "budget_set..context": 14,
+   "budget_set..expired": 5002441,
+   "budget_set..fallback_done": 5002670,
+   "classifier": {
+    "chunk..content_read": 588,
+    "content_read..expired": 4996337,
+    "headers..chunk": 69,
+    "model..send": 1227,
+    "send..headers": 1965
+   },
+   "context..context_ok": 52,
+   "context_ok..model": 2189,
+   "engine_handler..agent_selected": 14859,
+   "execute..admit": 104,
+   "execution": {
+    "content_read..visible_text": 25,
+    "fallback_done..send": 102187,
+    "headers..content_read": 402,
+    "send..headers": 4186
+   },
+   "expired..fallback_done": 229,
+   "fallback_done..visible_text": 106800,
+   "panel_spawn..execute": 3887,
+   "request_built..panel_spawn": 4465,
+   "rpc..budget_set": 83373,
+   "rpc..engine_handler": 645,
+   "rpc..flushed": 5193531,
+   "session_prepared..budget_set": 50900,
+   "visible_text..web_chunk": 473,
+   "web_chunk..flushed": 215
+  },
+  "execution_bytes": 8801,
+  "hashes": {
+   "metrics.json": "ffa7abc271189d8873b1b4bcdd801ee493607b26b01950f8edee29a7c3c65781"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 25248,
+   "client_send..client_content": 5194988,
+   "client_send..settled": 5343864,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 1418,
+    "execution_received..post_end": 1546,
+    "execution_received..wire_write": 1302,
+    "post..execution_received": 958
+   },
+   "execute_ingress": 5191431,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 160,
+    "route_received..content_block_delta_sent": 464,
+    "route_received..post_end": 5111104,
+    "route_received..wire_write": 336
+   },
+   "route_ingress": 88922
+  },
+  "reason": "timeout",
+  "route_ms": 5002,
+  "run_id": "5ef76434-de99-4ec9-8a4e-956da31828d4",
+  "schema_bytes": 107540,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 98,
+  "trial": "linuxtrace6/5-end"
+ },
+ {
+  "case": "suffix",
+  "core_us": {
+   "admit..admitted": 4131,
+   "admitted..session_prepared": 4871,
+   "agent_selected..request_built": 402,
+   "budget_set..context": 13,
+   "budget_set..fallback_done": 148825,
+   "classifier": {
+    "chunk..content_read": 354,
+    "content_read..stream_end": 140472,
+    "headers..chunk": 82,
+    "model..send": 3056,
+    "model_done..decision": 90,
+    "send..headers": 2618,
+    "stream_end..model_done": 306
+   },
+   "context..context_ok": 99,
+   "context_ok..model": 1519,
+   "engine_handler..agent_selected": 10324,
+   "execute..admit": 82,
+   "execution": {
+    "content_read..visible_text": 26,
+    "fallback_done..send": 88822,
+    "headers..content_read": 497,
+    "send..headers": 7821
+   },
+   "fallback_done..visible_text": 97166,
+   "panel_spawn..execute": 4524,
+   "request_built..panel_spawn": 3760,
+   "rpc..budget_set": 75775,
+   "rpc..engine_handler": 625,
+   "rpc..flushed": 322451,
+   "session_prepared..budget_set": 47056,
+   "visible_text..web_chunk": 497,
+   "web_chunk..flushed": 188
+  },
+  "execution_bytes": 8807,
+  "hashes": {
+   "metrics.json": "56425a199832af423942a84c74a5d4b3bd87335dc75173421482dad12e81130b"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 20500,
+   "client_send..client_content": 324799,
+   "client_send..settled": 473132,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 1434,
+    "execution_received..post_end": 1601,
+    "execution_received..wire_write": 1235,
+    "post..execution_received": 850
+   },
+   "execute_ingress": 318855,
+   "route": {
+    "disconnect": false,
+    "label_written..message_stop_sent": 80362,
+    "post..route_received": 139,
+    "route_received..content_block_delta_sent": 510,
+    "route_received..post_end": 141208,
+    "route_received..wire_write": 378
+   },
+   "route_ingress": 83098
+  },
+  "reason": "invalid_output",
+  "route_ms": 148,
+  "run_id": "bc126f1a-6e54-447e-b979-7e4e89d7f1d3",
+  "schema_bytes": 107540,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 98,
+  "trial": "linuxtrace6/6-suffix"
+ },
+ {
+  "case": "cancel",
+  "core_us": {
+   "admit..admitted": 29045,
+   "admitted..session_prepared": 4590,
+   "agent_selected..request_built": 361,
+   "budget_set..cancelled": 9811,
+   "budget_set..context": 12,
+   "classifier": {
+    "model..send": 2632
+   },
+   "context..context_ok": 48,
+   "context_ok..model": 1533,
+   "engine_handler..agent_selected": 26516,
+   "execute..admit": 77,
+   "panel_spawn..execute": 24928,
+   "request_built..panel_spawn": 11497,
+   "rpc..budget_set": 144777,
+   "rpc..engine_handler": 574,
+   "session_prepared..budget_set": 47189
+  },
+  "hashes": {
+   "metrics.json": "464eef8f287118d555cd6498a339ba205707779edd3025bf34a61f3aa1cd6f3c"
+  },
+  "http_ids": {
+   "route": 1
+  },
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 64704,
+   "client_send..settled": 159078,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 135,
+    "route_received..content_block_delta_sent": 5041,
+    "route_received..post_end": 5127,
+    "route_received..wire_write": 4902
+   },
+   "route_ingress": 151042
+  },
+  "run_id": "fc6bff7e-5429-47c8-8de7-6b9247a0787b",
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "trial": "linuxtrace6/7-cancel"
+ },
+ {
+  "case": "hold4900",
+  "core_us": {
+   "admit..admitted": 5761,
+   "admitted..session_prepared": 6575,
+   "agent_selected..request_built": 602,
+   "budget_set..context": 13,
+   "budget_set..fallback_done": 4909348,
+   "classifier": {
+    "chunk..content_read": 300,
+    "content_read..stream_end": 226,
+    "decision..revalidate": 15,
+    "headers..chunk": 96,
+    "model..send": 3341,
+    "model_done..decision": 112,
+    "revalidate..revalidated": 69,
+    "revalidated..fallback_done": 43,
+    "send..headers": 4902608,
+    "stream_end..model_done": 288
+   },
+   "context..context_ok": 55,
+   "context_ok..model": 2182,
+   "engine_handler..agent_selected": 19267,
+   "execute..admit": 77,
+   "execution": {
+    "content_read..visible_text": 27,
+    "fallback_done..send": 107639,
+    "headers..content_read": 553,
+    "send..headers": 5865
+   },
+   "fallback_done..visible_text": 114084,
+   "panel_spawn..execute": 4560,
+   "request_built..panel_spawn": 3710,
+   "rpc..budget_set": 95121,
+   "rpc..engine_handler": 724,
+   "rpc..flushed": 5119256,
+   "session_prepared..budget_set": 53845,
+   "visible_text..web_chunk": 504,
+   "web_chunk..flushed": 199
+  },
+  "execution_bytes": 8822,
+  "hashes": {
+   "metrics.json": "9e0b11cd2c357f4a15554776305a9eb4430615aacfa3337c80d2bd377bf82307"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 29205,
+   "client_send..client_content": 5120638,
+   "client_send..settled": 5271432,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2245,
+    "execution_received..post_end": 2464,
+    "execution_received..wire_write": 2087,
+    "post..execution_received": 1464
+   },
+   "execute_ingress": 5116051,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 169,
+    "route_received..content_block_delta_sent": 4900947,
+    "route_received..post_end": 4901034,
+    "route_received..wire_write": 4900760
+   },
+   "route_ingress": 102841
+  },
+  "reason": "model",
+  "route_ms": 4909,
+  "run_id": "bc97e4c1-d6ae-48dd-ab27-c3e41ea69475",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace6/8-hold4900"
+ },
+ {
+  "case": "hold5000",
+  "core_us": {
+   "admit..admitted": 3519,
+   "admitted..session_prepared": 8693,
+   "agent_selected..request_built": 521,
+   "budget_set..context": 13,
+   "budget_set..expired": 5002065,
+   "budget_set..fallback_done": 5002298,
+   "classifier": {
+    "model..send": 3110
+   },
+   "context..context_ok": 49,
+   "context_ok..model": 1587,
+   "engine_handler..agent_selected": 5259,
+   "execute..admit": 83,
+   "execution": {
+    "content_read..visible_text": 25,
+    "fallback_done..send": 124444,
+    "headers..content_read": 448,
+    "send..headers": 8025
+   },
+   "expired..fallback_done": 233,
+   "fallback_done..visible_text": 132942,
+   "panel_spawn..execute": 3829,
+   "request_built..panel_spawn": 3092,
+   "rpc..budget_set": 76764,
+   "rpc..engine_handler": 650,
+   "rpc..flushed": 5233511,
+   "session_prepared..budget_set": 51118,
+   "visible_text..web_chunk": 420,
+   "web_chunk..flushed": 21087
+  },
+  "execution_bytes": 8811,
+  "hashes": {
+   "metrics.json": "3f70c4ace86a40eaafb1b391181a3bf94ae421c5d177c0c35820c19e23d95d72"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 15162,
+   "client_send..client_content": 5240660,
+   "client_send..settled": 5403504,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 4196,
+    "execution_received..post_end": 4351,
+    "execution_received..wire_write": 4037,
+    "post..execution_received": 935
+   },
+   "execute_ingress": 5207673,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 139,
+    "route_received..post_end": 5004450,
+    "route_received..wire_write": 5004324
+   },
+   "route_ingress": 83915
+  },
+  "reason": "timeout",
+  "route_ms": 5002,
+  "run_id": "0a4f9adf-f4a1-4742-8576-8fbb15508005",
+  "schema_bytes": 107540,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 98,
+  "trial": "linuxtrace6/9-hold5000"
+ },
+ {
+  "case": "hold5100",
+  "core_us": {
+   "admit..admitted": 4384,
+   "admitted..session_prepared": 6849,
+   "agent_selected..request_built": 630,
+   "budget_set..context": 17,
+   "budget_set..expired": 5000754,
+   "budget_set..fallback_done": 5000952,
+   "classifier": {
+    "model..send": 3569
+   },
+   "context..context_ok": 51,
+   "context_ok..model": 2205,
+   "engine_handler..agent_selected": 5085,
+   "execute..admit": 86,
+   "execution": {
+    "content_read..visible_text": 26,
+    "fallback_done..send": 106298,
+    "headers..content_read": 651,
+    "send..headers": 4440
+   },
+   "expired..fallback_done": 198,
+   "fallback_done..visible_text": 111415,
+   "panel_spawn..execute": 6579,
+   "request_built..panel_spawn": 3728,
+   "rpc..budget_set": 83537,
+   "rpc..engine_handler": 719,
+   "rpc..flushed": 5196611,
+   "session_prepared..budget_set": 55477,
+   "visible_text..web_chunk": 487,
+   "web_chunk..flushed": 220
+  },
+  "execution_bytes": 8813,
+  "hashes": {
+   "metrics.json": "5bd1c66105d6b3df521a28d988f3f0ed47250c86d6f16848a903cc8406944263"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 17239,
+   "client_send..client_content": 5198535,
+   "client_send..settled": 5351595,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 1713,
+    "execution_received..post_end": 2240,
+    "execution_received..wire_write": 1323,
+    "post..execution_received": 871
+   },
+   "execute_ingress": 5194286,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 174,
+    "route_received..post_end": 5103244,
+    "route_received..wire_write": 5102964
+   },
+   "route_ingress": 92881
+  },
+  "reason": "timeout",
+  "route_ms": 5000,
+  "run_id": "842523b1-6bbb-4889-9f1b-69b9a52606e1",
+  "schema_bytes": 107540,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 98,
+  "trial": "linuxtrace6/10-hold5100"
+ },
+ {
+  "case": "logfree",
+  "core_us": {
+   "admit..admitted": 4568,
+   "admitted..session_prepared": 4569,
+   "agent_selected..request_built": 448,
+   "budget_set..context": 18,
+   "budget_set..fallback_done": 2624686,
+   "classifier": {
+    "chunk..content_read": 614,
+    "content_read..stream_end": 334,
+    "decision..revalidate": 10,
+    "headers..chunk": 87,
+    "model..send": 1109,
+    "model_done..decision": 103,
+    "revalidate..revalidated": 65,
+    "revalidated..fallback_done": 43,
+    "send..headers": 2619502,
+    "stream_end..model_done": 303
+   },
+   "context..context_ok": 67,
+   "context_ok..model": 2431,
+   "engine_handler..agent_selected": 14147,
+   "execute..admit": 80,
+   "execution": {
+    "content_read..visible_text": 27,
+    "fallback_done..send": 106726,
+    "headers..content_read": 578,
+    "send..headers": 9479
+   },
+   "fallback_done..visible_text": 116810,
+   "panel_spawn..execute": 4638,
+   "request_built..panel_spawn": 3834,
+   "rpc..budget_set": 84792,
+   "rpc..engine_handler": 1528,
+   "rpc..flushed": 2827717,
+   "session_prepared..budget_set": 50980,
+   "visible_text..web_chunk": 716,
+   "web_chunk..flushed": 713
+  },
+  "execution_bytes": 8822,
+  "hashes": {
+   "metrics.json": "be1316d87f39f01c0674875063a8f4bd0ae21ce77687f96815a3de9ac3b50dac"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "printed_end_ms": 2616.27,
+  "printed_first_ms": 2559.12,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 27510,
+   "client_send..client_content": 2830197,
+   "client_send..settled": 2939880,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2318,
+    "execution_received..post_end": 2516,
+    "execution_received..wire_write": 2135,
+    "post..execution_received": 1942
+   },
+   "execute_ingress": 2825678,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 180,
+    "route_received..content_block_delta_sent": 2617855,
+    "route_received..post_end": 2617938,
+    "route_received..wire_write": 2617668,
+    "stdout_flush_start..stdout_flush_end": 2
+   },
+   "route_ingress": 92404
+  },
+  "reason": "model",
+  "route_ms": 2624,
+  "run_id": "14d0330c-34ba-402c-8ecf-850dc1b38f84",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace6/11-logfree"
+ },
+ {
+  "case": "loggate",
+  "core_us": {
+   "admit..admitted": 4598,
+   "admitted..session_prepared": 6904,
+   "agent_selected..request_built": 551,
+   "budget_set..context": 17,
+   "budget_set..expired": 5001267,
+   "budget_set..fallback_done": 5001507,
+   "classifier": {
+    "model..send": 4102
+   },
+   "context..context_ok": 167,
+   "context_ok..model": 3650,
+   "engine_handler..agent_selected": 5643,
+   "execute..admit": 97,
+   "execution": {
+    "content_read..visible_text": 27,
+    "fallback_done..send": 89019,
+    "headers..content_read": 469,
+    "send..headers": 4421
+   },
+   "expired..fallback_done": 240,
+   "fallback_done..visible_text": 93936,
+   "panel_spawn..execute": 4593,
+   "request_built..panel_spawn": 3986,
+   "rpc..budget_set": 94664,
+   "rpc..engine_handler": 641,
+   "rpc..flushed": 5191149,
+   "session_prepared..budget_set": 67651,
+   "visible_text..web_chunk": 467,
+   "web_chunk..flushed": 575
+  },
+  "execution_bytes": 8811,
+  "hashes": {
+   "metrics.json": "185b70a3e8b319cae7ce64e9b1c30bdfb313f141a9d7bfc17c638b11577049e3"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "chat",
+  "printed_end_ms": 2616.29,
+  "printed_first_ms": 2559.1,
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 16401,
+   "client_send..client_content": 5192166,
+   "client_send..settled": 5345849,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 1540,
+    "execution_received..post_end": 1680,
+    "execution_received..wire_write": 1403,
+    "post..execution_received": 1028
+   },
+   "execute_ingress": 5188884,
+   "route": {
+    "disconnect": true,
+    "post..route_received": 170,
+    "route_received..post_end": 5167081,
+    "route_received..wire_write": 5166968,
+    "stdout_flush_start..stdout_flush_end": 2550129
+   },
+   "route_ingress": 105061
+  },
+  "reason": "timeout",
+  "route_ms": 5001,
+  "run_id": "0800676c-60c3-45c1-b0e7-62ba54bee0bd",
+  "schema_bytes": 107540,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 98,
+  "trial": "linuxtrace6/12-loggate"
+ },
+ {
+  "case": "control",
+  "core_us": {
+   "admit..admitted": 4352,
+   "admitted..session_prepared": 5507,
+   "agent_selected..request_built": 475,
+   "budget_set..context": 13,
+   "budget_set..fallback_done": 8271,
+   "classifier": {
+    "chunk..content_read": 327,
+    "content_read..stream_end": 164,
+    "decision..revalidate": 10,
+    "headers..chunk": 71,
+    "model..send": 3126,
+    "model_done..decision": 140,
+    "revalidate..revalidated": 70,
+    "revalidated..fallback_done": 40,
+    "send..headers": 2415,
+    "stream_end..model_done": 249
+   },
+   "context..context_ok": 75,
+   "context_ok..model": 1571,
+   "engine_handler..agent_selected": 7448,
+   "execute..admit": 90,
+   "execution": {
+    "content_read..visible_text": 28,
+    "fallback_done..send": 105609,
+    "headers..content_read": 586,
+    "send..headers": 5750
+   },
+   "fallback_done..visible_text": 111973,
+   "panel_spawn..execute": 4244,
+   "request_built..panel_spawn": 3830,
+   "rpc..budget_set": 77531,
+   "rpc..engine_handler": 902,
+   "rpc..flushed": 198475,
+   "session_prepared..budget_set": 50683,
+   "visible_text..web_chunk": 489,
+   "web_chunk..flushed": 211
+  },
+  "execution_bytes": 8822,
+  "hashes": {
+   "metrics.json": "25447f8a0d67faaa6911b38d15e1663ae7ac1577220cd5b38ee8c6ebad5edb8e"
+  },
+  "http_ids": {
+   "execute": 2,
+   "route": 1
+  },
+  "mode": "work",
+  "prompt_bytes": 826,
+  "prompt_hash": "f49d1e4f8f8e30d71b88ab3615b673318c2c6658de4b1d2c01cbde7631af9429",
+  "python_us": {
+   "client_send..client_ack": 17782,
+   "client_send..client_content": 200030,
+   "client_send..settled": 346484,
+   "execute": {
+    "disconnect": false,
+    "execution_received..content_block_delta_sent": 2262,
+    "execution_received..post_end": 2453,
+    "execution_received..wire_write": 2109,
+    "post..execution_received": 1259
+   },
+   "execute_ingress": 195553,
+   "route": {
+    "disconnect": false,
+    "post..route_received": 164,
+    "route_received..content_block_delta_sent": 481,
+    "route_received..post_end": 608,
+    "route_received..wire_write": 336
+   },
+   "route_ingress": 84806
+  },
+  "reason": "model",
+  "route_ms": 8,
+  "run_id": "20bfd5d8-ac7e-4b80-93a7-608001f72067",
+  "schema_bytes": 184772,
+  "sha256": "eff65cf942e32c8aad53a0c9e6d822cfc6ac7456fdb4609a4121ae8f1631b213",
+  "tools": 164,
+  "trial": "linuxtrace6/13-control"
+ }
+]

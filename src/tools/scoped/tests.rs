@@ -7478,10 +7478,11 @@ mod r1a {
                 crate::extension::PermissionAction::Allow,
                 &[(name, policy)],
             ));
+            let path = if cfg!(windows) { "C:/B" } else { "/B" };
             let turn =
-                DirectoryTurn::new(session.clone(), "/B".into(), |_| async { unreachable!() });
+                DirectoryTurn::new(session.clone(), path.into(), |_| async { unreachable!() });
             let id = identity("switch");
-            let args = json!({"action":action, "path":"/B"});
+            let args = json!({"action":action, "path":path});
             let result = directory_transition::scope(Some(turn), async {
                 if armed {
                     directory_transition::arm(
@@ -7781,17 +7782,59 @@ mod r1a {
             instance,
             logical_name: logical_name.into(),
         };
-        let publish = |definition: ToolDefinition, calls, incumbent| {
+        // A completes exactly once. Settlement must withhold its output after
+        // replacement, independently of rejecting a new dispatch on the old lease.
+        struct HeldHandler {
+            inner: CountingHandler,
+            entered: StdArc<tokio::sync::Notify>,
+            release: StdArc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl ToolHandler for HeldHandler {
+            async fn invoke(&self, input: Value) -> Result<ToolOutput, ToolError> {
+                let result = self.inner.invoke(input).await;
+                result.as_ref().expect("the original handler must succeed");
+                self.entered.notify_one();
+                self.release.notified().await;
+                result
+            }
+
+            fn definition(&self) -> ToolDefinition {
+                self.inner.definition()
+            }
+
+            fn concurrency_claim(
+                &self,
+                input: &Value,
+            ) -> crate::tools::concurrency::ConcurrencyClaim {
+                self.inner.concurrency_claim(input)
+            }
+        }
+
+        let entered = StdArc::new(tokio::sync::Notify::new());
+        let release = StdArc::new(tokio::sync::Notify::new());
+        let publish = |definition: ToolDefinition, calls, incumbent, hold: bool| {
+            let inner = CountingHandler {
+                definition: definition.clone(),
+                calls,
+                fails: false,
+                shared: true,
+            };
+            let handler: StdArc<dyn ToolHandler> = if hold {
+                StdArc::new(HeldHandler {
+                    inner,
+                    entered: entered.clone(),
+                    release: release.clone(),
+                })
+            } else {
+                StdArc::new(inner)
+            };
             registry
                 .publish_native_plugin_tool(
                     identity.clone(),
                     ToolCapabilityDescriptor::from_definition(&definition, 0),
-                    StdArc::new(CountingHandler {
-                        definition,
-                        calls,
-                        fails: false,
-                        shared: true,
-                    }),
+                    handler,
                     incumbent,
                     crate::tools::registry::NativeToolAdmission::new(
                         registry.provider(),
@@ -7811,14 +7854,17 @@ mod r1a {
         };
         let calls_a = StdArc::new(AtomicUsize::new(0));
         let initial = definition(&name, source.clone(), true);
-        let first = publish(initial, StdArc::clone(&calls_a), None);
+        let first = publish(initial, StdArc::clone(&calls_a), None, true);
         let old_request = request();
-        assert!(with_call_identity(
+        let dispatched = with_call_identity(
             Some(self::identity("pinned-initial")),
             old_request.execute(logical_name, json!({})),
-        )
-        .await
-        .is_ok());
+        );
+        tokio::pin!(dispatched);
+        tokio::select! {
+            _ = &mut dispatched => panic!("handler returned before release"),
+            _ = entered.notified() => {}
+        }
         let calls_b = StdArc::new(AtomicUsize::new(0));
         let mut replacement = definition(&name, source, true);
         let change_schema = matches!(swap, PluginSwap::ChangeSchema);
@@ -7833,7 +7879,14 @@ mod r1a {
         } else {
             Some(&first)
         };
-        let _current = publish(replacement, StdArc::clone(&calls_b), incumbent);
+        let _current = publish(replacement, StdArc::clone(&calls_b), incumbent, false);
+        release.notify_one();
+        let settled = dispatched.await;
+        assert!(
+            matches!(&settled, Err(ToolError::PermissionDenied { reason, .. })
+                if reason == "canonical plugin lease is stale or withdrawn"),
+            "unexpected settlement after replacement: {settled:?}"
+        );
         let stale = with_call_identity(
             Some(self::identity("pinned-stale")),
             old_request.execute(logical_name, json!({})),

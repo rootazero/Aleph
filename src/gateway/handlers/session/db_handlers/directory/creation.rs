@@ -109,8 +109,30 @@ mod tests {
             path: parent.join("new"),
         };
         let token = offer(target()).unwrap();
-        std::fs::rename(&parent, tmp.path().join("old")).unwrap();
+        let old = tmp.path().join("old");
+        #[cfg(windows)]
+        {
+            // cap-std pins the directory without FILE_SHARE_DELETE until revocation.
+            let error = std::fs::rename(&parent, &old).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(32));
+            let replacement = offer(target()).unwrap();
+            assert_eq!(create(&token, &target()), Err("confirmation_expired"));
+            assert_eq!(
+                create(
+                    &replacement,
+                    &Target {
+                        revision: 4,
+                        ..target()
+                    }
+                ),
+                Err("confirmation_expired")
+            );
+        }
+        std::fs::rename(&parent, &old).unwrap();
         std::fs::create_dir(&parent).unwrap();
+        #[cfg(windows)]
+        assert_eq!(create(&token, &target()), Err("confirmation_expired"));
+        #[cfg(not(windows))]
         assert_eq!(create(&token, &target()), Err("parent_changed"));
         assert!(!parent.join("new").exists());
         assert!(!tmp.path().join("old/new").exists());

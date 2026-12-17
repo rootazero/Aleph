@@ -154,21 +154,22 @@ impl WasmCapabilityKernel {
             .as_ref()
             .ok_or_else(|| CapabilityError::NotDeclared("workspace".to_string()))?;
         self.validate_path(path)?;
+        // Match whole components with the target's native separator rules.
+        // Unix treats a backslash as a literal filename character.
+        let path = std::path::Path::new(path);
         // Default-deny: an empty prefix list grants nothing. A declared
         // workspace capability must enumerate the prefixes it needs, otherwise
         // an omitted/typo'd prefix list would silently allow reading any
         // workspace path.
         if ws.allowed_prefixes.is_empty()
-            || !ws.allowed_prefixes.iter().any(|prefix| {
-                let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
-                !prefix.is_empty()
-                    && path
-                        .strip_prefix(prefix)
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            })
+            || !ws
+                .allowed_prefixes
+                .iter()
+                .any(|prefix| !prefix.is_empty() && path.starts_with(prefix))
         {
             return Err(CapabilityError::NotAllowed(format!(
-                "path '{path}' not in allowed prefixes"
+                "path '{}' not in allowed prefixes",
+                path.display()
             )));
         }
         Ok(())
@@ -485,6 +486,23 @@ mod tests {
             result.unwrap_err(),
             CapabilityError::NotDeclared(_)
         ));
+    }
+
+    #[test]
+    fn workspace_prefix_respects_native_separators_and_component_boundaries() {
+        let kernel = kernel_with_workspace();
+        assert_eq!(
+            kernel.check_workspace_read(r"docs\sub/file").is_ok(),
+            cfg!(windows)
+        );
+        for denied in [
+            r"docs\..\private",
+            "docs/../private",
+            r"docs-other\file",
+            "docs-other/file",
+        ] {
+            assert!(kernel.check_workspace_read(denied).is_err(), "{denied}");
+        }
     }
 
     #[test]

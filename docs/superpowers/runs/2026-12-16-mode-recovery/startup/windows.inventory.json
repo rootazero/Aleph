@@ -1,0 +1,62 @@
+{
+ "runpart0": {
+  "exit": 101,
+  "failed": 27,
+  "failures": [
+   "browser::page_state::build::tests::the_thirteen_node_fixture_renders_the_golden_tree",
+   "builtin_tools::file_ops::path_utils::tests::a_home_entry_compiled_under_one_home_is_not_served_under_another",
+   "builtin_tools::file_ops::path_utils::tests::a_home_with_glob_metacharacters_is_still_a_literal_location",
+   "builtin_tools::file_ops::path_utils::tests::code_built_entries_are_literal_locations_under_any_home",
+   "extension::mcp_config::tests::bare_and_absolute_commands_are_kept_as_written",
+   "extension::runtime::wasm::host_functions::tests::workspace_reads_reject_non_files_oversize_and_invalid_utf8",
+   "gateway::handlers::runtimes::tests::test_install_failed_event_carries_stderr_field",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_caps_unauthenticated_pipes_and_recovers_after_disconnect",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_cleans_up_when_server_future_is_cancelled",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_dispatches_to_the_installed_runtime",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_reports_disabled_provider_as_unavailable",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_reports_unavailable_runtime_for_owned_sessions",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_drops_transcript_read_completed_after_owner_revocation",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_exit_withdraws_startup_while_serving_is_unpolled",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_mounts_addressed_transcript_reads_but_not_raw_trace",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_mounts_chat_and_caches_sends_by_idempotency_key",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_pushes_admitted_events_only_after_negotiation",
+   "gateway::server::connection::local_ipc::tests::desktop_ipc_uses_gateway_and_releases_its_connection",
+   "gateway::server::connection::local_ipc::tests::voice_capture_ipc_control_bypasses_full_wire_budget_and_query_lane",
+   "gateway::server::connection::local_ipc::tests::voice_capture_ipc_disconnect_keeps_device_until_adapter_release",
+   "gateway::server::connection::local_ipc::tests::voice_capture_ipc_seals_before_reply_and_consumes_one_private_clip",
+   "gateway::server::connection::local_ipc::tests::voice_snapshot_ipc_requires_negotiated_live_events",
+   "gateway::server::connection::local_ipc::tests::voice_turn_control_bypasses_full_ipc_wire_budget_inflight_and_query_lane",
+   "gateway::server::connection::local_ipc::tests::voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutdown",
+   "gateway::server::connection::local_ipc::tests::voice_turn_ipc_disconnect_drops_active_provider_waits",
+   "gateway::server::connection::local_ipc::tests::voice_turn_ipc_ordinary_wire_budget_overflow_closes_peer",
+   "gateway::server::connection::local_ipc::tests::voice_turn_v1_ingress_is_server_derived"
+  ],
+  "ignored": 17,
+  "passed": 10366,
+  "sha256": "2677a2cd1fa68a74f393adfb98f72f884bf6a3e2a22bdc9df225bb29fc9eb359",
+  "suites": 1
+ },
+ "runpart1": {
+  "exit": 0,
+  "failed": 0,
+  "failures": [],
+  "ignored": 11,
+  "passed": 5930,
+  "sha256": "6d0cfde0370857b0b204cbc494c977ba2f810618a23b54b7358ed83bbc13dda2",
+  "suites": 1
+ },
+ "runpart2": {
+  "exit": 101,
+  "failed": 4,
+  "failures": [
+   "extension::watcher::tests::raw_transcripts_and_hook_consents_do_not_trigger_extension_reload",
+   "gateway::execution_engine::run_loop::tests::project_skill_block_none_when_no_project_skills",
+   "gateway::execution_engine::run_loop::tests::project_skill_block_none_when_only_global_skills",
+   "gateway::server::tests::serving_failures_and_early_shutdown_never_report_ready"
+  ],
+  "ignored": 13,
+  "passed": 5261,
+  "sha256": "36b9c7805e66a76a1522ecd0ab43feef9c6c3ad6b2c468ad0797df9e0e400534",
+  "suites": 1
+ }
+}

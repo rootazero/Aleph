@@ -1,0 +1,496 @@
+[
+ {
+  "name": "core1",
+  "rc": 0,
+  "passed": 1,
+  "sha": "5d9475c34f4f85725246f2727f07887c4a2de30e6e0837fd979236d5eb35cd12",
+  "marks": [],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "core2",
+  "rc": 0,
+  "passed": 1,
+  "sha": "e097abcf974db5263ec2332478c4f5829c7b06c2d34fa6eb91e4fef7fba01e9d",
+  "marks": [],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "core3",
+  "rc": 0,
+  "passed": 1,
+  "sha": "30e023c95633e1660b71f6f53afc4ffc91e15ef25dddb041548d8dc7f987837d",
+  "marks": [],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "normal",
+  "rc": 101,
+  "passed": 0,
+  "sha": "87dd3bc3562f28d3ec086dbf45744864f02516acac4aec8744accff2453215ca",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (4836) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "demote",
+  "rc": 101,
+  "passed": 0,
+  "sha": "a21a6d0361b7382afbd43ca9f20d41fd6c854bd976e54a51444ca0cb8ab2203f",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (4862) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "device",
+  "rc": 101,
+  "passed": 0,
+  "sha": "df74c2f221807cb8c4d741adf8114004687f03b93c7a28d0f48181c7dcd371c5",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (4991) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "disconnect",
+  "rc": 101,
+  "passed": 0,
+  "sha": "ba7d21fc58872a3ecb3f7a93e66696404ce88098ed53256ce6b2b7092b1a8039",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (5019) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "permission",
+  "rc": 101,
+  "passed": 0,
+  "sha": "3267c60e7c8a49029e2f4261c95f688213eb778167aed83ff5abc3c03f170216",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (5147) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "policy-reload",
+  "rc": 101,
+  "passed": 0,
+  "sha": "61be81b2a75ad606ffc1a50e2f1378fa75d9b98415c890d1bca943ce8751a8b2",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (5238) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "agent",
+  "rc": 101,
+  "passed": 0,
+  "sha": "6946c15e28cc97f890c3fee1adace318b2e92ff9a2c128c8dd1529b4187d45da",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (5292) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "agent-replace",
+  "rc": 101,
+  "passed": 0,
+  "sha": "19132770cc042868b7143435a1b52f15f0edf7f48ac75db3b632ec4dc55bafdb",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (5328) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "session-tier",
+  "rc": 101,
+  "passed": 0,
+  "sha": "abcf243c9783df1ec599349ae57ef1748bad37f07f66a5424b5452fa11ee7ca3",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (5385) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "archive",
+  "rc": 101,
+  "passed": 0,
+  "sha": "f10cfbb86c087c2d27f5b57d26392814ec84566fd5eaa4c3c45365613bb7e679",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (5423) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "workspace",
+  "rc": 101,
+  "passed": 0,
+  "sha": "b674cd56b2b6721f73fa0ec5b82553f014a7c0e0565825b758d0b21c3ac16d97",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (6161) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "capability",
+  "rc": 101,
+  "passed": 0,
+  "sha": "3a25cf192d086857a3917c1d6920612eb713bcf1ef723942392c94d7c2149d7a",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (8060) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "stop",
+  "rc": 101,
+  "passed": 0,
+  "sha": "7cf2c474b34fdf35b65a0dbd27d6d74890c8745da19ebec0be614b51176bbd69",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (8931) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "child-exit",
+  "rc": 101,
+  "passed": 0,
+  "sha": "eb1dfe11f27f716631d15089323e8bd69b6eaeba7c8adaaeba9171a2c270de06",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (10690) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "busy",
+  "rc": 101,
+  "passed": 0,
+  "sha": "41df8b9b55386a8e598308650f5fbdb6bd8a62d05a3fc9dc52820199502d3483",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (11240) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "cancelled",
+  "rc": 101,
+  "passed": 0,
+  "sha": "1483b6949a5024e3dab7275c088b5ef8f90d9640b209a326e261a69d78bc942f",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (11599) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-demote",
+  "rc": 0,
+  "passed": 1,
+  "sha": "acc1ecc7d4eab5466caa37c09f02dcb5843e8a232db4cc0408240ab65a03893f",
+  "marks": [],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "eof-device",
+  "rc": 101,
+  "passed": 0,
+  "sha": "2bbd7f4b8f1ef4e888c17736bce63366b63af239a723a2845db79b04834473ed",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (12331) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-disconnect",
+  "rc": 101,
+  "passed": 0,
+  "sha": "600fe164de3b68934949c1c0763646e1d8cb1efdf56ae98908b8264d04dde361",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (12691) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-permission",
+  "rc": 101,
+  "passed": 0,
+  "sha": "ae008cfc1cf7dbd428173c543190c8f85cf8de078e5fb774a7f1545c168336f1",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (12770) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-policy-reload",
+  "rc": 101,
+  "passed": 0,
+  "sha": "90505945487084e41e07ec05f13f6bc12dd30193d4450c8853ef5b539f400254",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (13102) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-agent",
+  "rc": 101,
+  "passed": 0,
+  "sha": "d036f1f0582f1a244494aa4f833788075301f4f6b5b7dc73fc13898f68c89053",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (13260) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-agent-replace",
+  "rc": 101,
+  "passed": 0,
+  "sha": "d9d98ab0074bee6a2bbf955bef632723d4559caac77de78283cb7bea695662d3",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (13332) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-session-tier",
+  "rc": 101,
+  "passed": 0,
+  "sha": "5f244c5d988188027224de26e948c172444afdae0b8b226c4e504cd5d4f45935",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (13548) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-archive",
+  "rc": 101,
+  "passed": 0,
+  "sha": "d69dd38844bf984fe4ec5bb85920e06fa54d87a328865fbb639bbbd8a4160adc",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (14926) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-workspace",
+  "rc": 101,
+  "passed": 0,
+  "sha": "d582d8aa08fde69b35b963c85a3dd2a573759f1935b2cc5dee6d8e02c3194733",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (15302) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-capability",
+  "rc": 101,
+  "passed": 0,
+  "sha": "97e8c8d622ff622fe10afe834aed79b5fa390cefbf3a28fb42bb29a86c435f04",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (15400) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-stop",
+  "rc": 101,
+  "passed": 0,
+  "sha": "f90bbeaf8d81f540354afd0650acf04ddce7472ebb4a984d9fd59a6fa4035ba8",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (16725) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-child-exit",
+  "rc": 101,
+  "passed": 0,
+  "sha": "5551aefe5f9bf44c9d692f5b4b7e39736f85e2775868d65e60331db6ae9c0354",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (17718) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-busy",
+  "rc": 101,
+  "passed": 0,
+  "sha": "c16b33327718f4f0620ed2ba1791ac65607e028b7b827774233c4686d6918908",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (17845) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-cancelled",
+  "rc": 101,
+  "passed": 0,
+  "sha": "cf3b25b3b56436e429e8b67c8d82d5c6bac3d6d5dd176ded100054a9d8f5116e",
+  "marks": [],
+  "stamps": [],
+  "assertions": [
+   "179:25:"
+  ],
+  "failures": [
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (18064) panicked at tests/paired_shell_gateway.rs:179:25:"
+  ],
+  "selected": true
+ }
+]

@@ -619,7 +619,8 @@ mod tests {
         let mut refs = RefTable::new();
         let state = build_once(&mut refs);
         let rendered = render_text(&state);
-        assert_eq!(rendered, GOLDEN.trim_end_matches('\n'));
+        let golden = GOLDEN.replace("\r\n", "\n");
+        assert_eq!(rendered, golden.strip_suffix('\n').unwrap_or(&golden));
 
         // The number the tool reports and the number the model can see are the
         // same number. `SnapshotOutput.ref_count` is what Part 4 shows, and a

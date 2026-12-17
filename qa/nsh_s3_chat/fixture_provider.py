@@ -62,7 +62,7 @@ MOTION_BURSTS = tuple(
 
 
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
-            settled_thoughts=False, cache_read_tokens=0, observe_messages=None, reply_for=None):
+            settled_thoughts=False, cache_read_tokens=0, observe_messages=None, reply_for=None, trace=None):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -77,6 +77,16 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                 return
             body = json.loads(self.rfile.read(int(self.headers['content-length'])))
             request = next(serial)
+            if trace is None:
+                return self.respond(body, request)
+            with trace.request(request):
+                if self.respond(body, request) is False:
+                    trace.record('cancelled')
+                    return
+                self.wfile.flush()
+                trace.record('flushed')
+
+        def respond(self, body, request):
             messages = body.get('messages', [])
             if observe_messages is not None:
                 observe_messages(messages)
@@ -128,8 +138,9 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             if reply_for is not None:
                 text = reply_for(body)
                 if text is None:  # The client cancelled or timed out while the reply was held.
+                    self.wrote = False
                     self.close_connection = True
-                    return
+                    return False
                 if not body.get('stream'):
                     payload = json.dumps({
                         'id': f'msg_{request}', 'type': 'message', 'role': 'assistant',
@@ -144,18 +155,19 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                     return
             if tool_turn is not None:
                 step = tool_turn(messages, tools) or step
-            with log.open('a', encoding='utf-8') as stream:
-                print(f'request {request}: turn={fixture_turn!r}, tool={step[1] if step else None}, '
-                      f'wait={release.name if release else None}', file=stream)
-                if fixture_turn == 'Read the fixture attachment':
-                    image_source = {'type': 'base64', 'media_type': 'image/png', 'data': ATTACHMENT_IMAGE_BASE64}
-                    received_image = any(isinstance(block, dict) and block.get('type') == 'image' and
-                                         block.get('source') == image_source
-                                         for message in messages if message.get('role') == 'user'
-                                         for block in message.get('content', []) if isinstance(message.get('content'), list))
-                    print(f'attachment_image_received={received_image}', file=stream)
-                if alternate_model is not None:
-                    print(f'model={body.get("model")}', file=stream)
+            if trace is None:
+                with log.open('a', encoding='utf-8') as stream:
+                    print(f'request {request}: turn={fixture_turn!r}, tool={step[1] if step else None}, '
+                          f'wait={release.name if release else None}', file=stream)
+                    if fixture_turn == 'Read the fixture attachment':
+                        image_source = {'type': 'base64', 'media_type': 'image/png', 'data': ATTACHMENT_IMAGE_BASE64}
+                        received_image = any(isinstance(block, dict) and block.get('type') == 'image' and
+                                             block.get('source') == image_source
+                                             for message in messages if message.get('role') == 'user'
+                                             for block in message.get('content', []) if isinstance(message.get('content'), list))
+                        print(f'attachment_image_received={received_image}', file=stream)
+                    if alternate_model is not None:
+                        print(f'model={body.get("model")}', file=stream)
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Transfer-Encoding', 'chunked')

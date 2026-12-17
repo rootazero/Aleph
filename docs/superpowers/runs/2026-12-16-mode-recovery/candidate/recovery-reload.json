@@ -1,0 +1,98 @@
+{
+  "legacy": {
+    "sha256": "aa6b83e0d5bb9c644ceaf39a775fa4d84608b495cf8fdb73d4e92a9660f5dd06",
+    "exit": 0,
+    "lines": [
+      "sent agent:main:main:s1 32c24374-f8e7-4d61-8d06-a7b1cbe6fee7",
+      "request True 0",
+      "request True 157",
+      "injected-stop -9",
+      "before 4 32c24374-f8e7-4d61-8d06-a7b1cbe6fee7 code",
+      "request True 164",
+      "history [('user', None), ('assistant', '8bab7032-810d-41c8-946d-eae78d2ccf08')] code None",
+      "history [('user', None), ('assistant', '8bab7032-810d-41c8-946d-eae78d2ccf08')] code None",
+      "post [(None, None), ('chat', 'legacy')] [(False, True)]"
+    ]
+  },
+  "control": {
+    "sha256": "37d785152ac1becdb6b941d81687772f18dd9a0f21eb5ab135198f7533e3f785",
+    "exit": 0,
+    "lines": [
+      "sent agent:main:main:s1 7aa81f85-0dde-4d09-a0ed-e0b0c7017805",
+      "request True 0",
+      "request True 157",
+      "injected-stop -9",
+      "before 4 7aa81f85-0dde-4d09-a0ed-e0b0c7017805 code",
+      "request True 164",
+      "history [('user', None), ('assistant', 'f8e0e631-be1a-44c2-b5fa-85c3b15cc2ed')] code None",
+      "history [('user', None), ('assistant', 'f8e0e631-be1a-44c2-b5fa-85c3b15cc2ed')] code None",
+      "post [('code', None), ('code', None)] [(False, True)]"
+    ]
+  },
+  "reload1": {
+    "sha256": "5af142184056b68dbc65e960198de6ad5c3799686697867bdbc4f79b3a4bb8a6",
+    "exit": 0,
+    "lines": [
+      "A 0a9940e01c2193a58930984c9b8735c5573df50617197f1420bafd4093f5ce4b",
+      "pid 314114",
+      "state loaded True 0",
+      "tools ['lazy_tool']",
+      "history A ['\"mode2-guest-A\"']",
+      "tools ['lazy_tool']",
+      "B 14dd46abbed8598e9e8052fb54121d7ae46d08274329335ad16d6985fd1646a1",
+      "history stale ['permission denied for tool lazy_tool: tool contract or generation changed; rebuild the request projection']",
+      "state cold False 1",
+      "tools ['lazy_tool']",
+      "history B ['\"mode2-guest-B\"']",
+      "state loaded True 2",
+      "tools ['lazy_tool']",
+      "history B ['\"mode2-guest-B\"']",
+      "state loaded True 3",
+      "revisions [5, 307, 307, 308]"
+    ]
+  },
+  "reload2": {
+    "sha256": "94ad4a5c119a82cfcca291470633ce9a2b1b8e2c8a9be7b24044c00ae42989e6",
+    "exit": 0,
+    "lines": [
+      "A 0a9940e01c2193a58930984c9b8735c5573df50617197f1420bafd4093f5ce4b",
+      "pid 314259",
+      "state loaded True 0",
+      "tools ['lazy_tool']",
+      "history A ['\"mode2-guest-A\"']",
+      "tools ['lazy_tool']",
+      "B 14dd46abbed8598e9e8052fb54121d7ae46d08274329335ad16d6985fd1646a1",
+      "history stale ['permission denied for tool lazy_tool: tool contract or generation changed; rebuild the request projection']",
+      "state cold False 1",
+      "tools ['lazy_tool']",
+      "history B ['\"mode2-guest-B\"']",
+      "state loaded True 2",
+      "tools ['lazy_tool']",
+      "history B ['\"mode2-guest-B\"']",
+      "state loaded True 3",
+      "revisions [5, 237, 237, 238]"
+    ]
+  },
+  "reload3": {
+    "sha256": "679e2d20cbd638039c80f583a6be297fc49521ad43c7f7e193e149ad07c65e42",
+    "exit": 0,
+    "lines": [
+      "A 0a9940e01c2193a58930984c9b8735c5573df50617197f1420bafd4093f5ce4b",
+      "pid 314412",
+      "state loaded True 0",
+      "tools ['lazy_tool']",
+      "history A ['\"mode2-guest-A\"']",
+      "tools ['lazy_tool']",
+      "B 14dd46abbed8598e9e8052fb54121d7ae46d08274329335ad16d6985fd1646a1",
+      "history stale ['permission denied for tool lazy_tool: tool contract or generation changed; rebuild the request projection']",
+      "state cold False 1",
+      "tools ['lazy_tool']",
+      "history B ['\"mode2-guest-B\"']",
+      "state loaded True 2",
+      "tools ['lazy_tool']",
+      "history B ['\"mode2-guest-B\"']",
+      "state loaded True 3",
+      "revisions [5, 215, 215, 216]"
+    ]
+  }
+}

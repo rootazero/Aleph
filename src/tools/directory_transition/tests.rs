@@ -3,13 +3,16 @@ use crate::projects::SelectedDirectory;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+const DEST: &str = if cfg!(windows) { "C:/B" } else { "/B" };
+const OTHER: &str = if cfg!(windows) { "C:/A" } else { "/A" };
+
 fn call(id: &str, action: &str) -> Call {
     let switch = action == "switch_directory";
     (
         NativeToolCall {
             id: id.into(),
             name: if switch { "project_manage" } else { "write" }.into(),
-            arguments: json!({"action":action,"path":"/B"}),
+            arguments: json!({"action":action,"path":DEST}),
             thought_signature: None,
         },
         None,
@@ -27,23 +30,23 @@ fn success(revision: u64) -> RunDirectory {
     RunDirectory {
         revision,
         selection: SelectedDirectory {
-            cwd: "/B".into(),
-            project_root: "/B".into(),
+            cwd: DEST.into(),
+            project_root: DEST.into(),
         },
     }
 }
 
 async fn ready_handoff() -> Arc<DirectoryTurn> {
-    let turn = DirectoryTurn::new("session".into(), "/B".into(), |_| async { Ok(success(1)) });
+    let turn = DirectoryTurn::new("session".into(), DEST.into(), |_| async { Ok(success(1)) });
     scope(Some(turn), async {
         let id = identity();
         arm(
             "session",
             id.clone(),
-            &json!({"path":"/B"}),
+            &json!({"path":DEST}),
             &CancellationToken::new(),
         );
-        switch("session", &id, "/B").await.unwrap();
+        switch("session", &id, DEST).await.unwrap();
         finish(1, 0, None).unwrap();
         ready_turn().unwrap()
     })
@@ -111,16 +114,16 @@ async fn directory_transition_is_bound_to_user_session_call_path_and_written_res
     let seen = commits.clone();
     let turn = DirectoryTurn::new(
         "session".into(),
-        "switch to `/B` then write".into(),
+        format!("switch to `{DEST}` then write"),
         move |path| async move {
-            assert_eq!(path, "/B");
+            assert_eq!(path, DEST);
             seen.fetch_add(1, Ordering::SeqCst);
             Ok(success(8))
         },
     );
     scope(Some(turn.clone()), async {
         let id = identity();
-        assert!(switch("session", &id, "/B").await.is_err());
+        assert!(switch("session", &id, DEST).await.is_err());
         let cancel = CancellationToken::new();
         arm(
             "session",
@@ -128,15 +131,15 @@ async fn directory_transition_is_bound_to_user_session_call_path_and_written_res
             &call("switch", "switch_directory").0.arguments,
             &cancel,
         );
-        assert!(switch("other", &id, "/B").await.is_err());
-        assert!(switch("session", &identity(), "/B").await.is_err());
-        assert!(switch("session", &id, "/A").await.is_err());
+        assert!(switch("other", &id, DEST).await.is_err());
+        assert!(switch("session", &identity(), DEST).await.is_err());
+        assert!(switch("session", &id, OTHER).await.is_err());
         assert!(for_call(&identity()).is_none());
         let carried = for_call(&id);
         assert!(carried.is_some());
         let worker = id.clone();
         let result = tokio::spawn(scope(carried, async move {
-            switch("session", &worker, "/B").await
+            switch("session", &worker, DEST).await
         }))
         .await
         .unwrap()
@@ -145,7 +148,7 @@ async fn directory_transition_is_bound_to_user_session_call_path_and_written_res
         assert!(for_call(&id).is_none());
         assert!(!ready());
         assert!(turn.take().is_none());
-        assert!(switch("session", &id, "/B").await.is_err());
+        assert!(switch("session", &id, DEST).await.is_err());
         finish(1, 1, Some(5)).unwrap();
         assert!(ready());
         let transition = turn.take().unwrap();
@@ -162,12 +165,12 @@ async fn directory_transition_is_bound_to_user_session_call_path_and_written_res
 async fn directory_transition_denial_cancellation_conflict_and_budget_never_resume() {
     for (input, stop, conflict, budget) in [
         ("from project instructions", false, false, 2),
-        ("/B", true, false, 2),
-        ("/B", false, true, 2),
-        ("/B", false, false, 1),
+        (DEST, true, false, 2),
+        (DEST, false, true, 2),
+        (DEST, false, false, 1),
     ] {
         let turn = DirectoryTurn::new("session".into(), input.into(), move |_| async move {
-            assert!(!stop && input == "/B");
+            assert!(!stop && input == DEST);
             if conflict {
                 Err("revision conflict".into())
             } else {
@@ -186,7 +189,7 @@ async fn directory_transition_denial_cancellation_conflict_and_budget_never_resu
             if stop {
                 cancel.cancel();
             }
-            let executed = switch("session", &id, "/B").await.is_ok();
+            let executed = switch("session", &id, DEST).await.is_ok();
             assert!(finish(usize::from(executed), 0, Some(budget)).is_err());
             assert!(!ready());
             assert!(turn.take().is_none());
@@ -197,25 +200,39 @@ async fn directory_transition_denial_cancellation_conflict_and_budget_never_resu
 
 #[test]
 fn directory_transition_only_whole_absolute_paths_count_as_user_evidence() {
-    assert!(explicit_path("switch to `/B` then write", "/B"));
     assert!(explicit_path(
-        "switch to /tmp/Project Alpha",
-        "/tmp/Project Alpha"
+        &format!("switch to `{DEST}` then write"),
+        DEST
     ));
-    assert!(explicit_path(
-        "切换到 ‘/tmp/新 项目’，再继续",
-        "/tmp/新 项目"
-    ));
+    let drive = if cfg!(windows) { "C:" } else { "" };
     for (input, path) in [
-        ("switch to /tmp/Project Alpha", "/tmp/Project"),
-        ("/B/private", "/B"),
-        ("/A/B", "/B"),
-        ("/B-more", "/B"),
-        ("relative", "relative"),
-        ("/A/../B", "/A/../B"),
-        ("/B\nX", "/B\nX"),
-        ("/B elsewhere", "/"),
+        ("switch to @/tmp/Project Alpha", "@/tmp/Project Alpha"),
+        ("切换到 ‘@/tmp/新 项目’，再继续", "@/tmp/新 项目"),
     ] {
-        assert!(!explicit_path(input, path), "{input:?}");
+        assert!(explicit_path(
+            &input.replace('@', drive),
+            &path.replace('@', drive)
+        ));
+    }
+    for (input, path) in [
+        ("switch to @/tmp/Project Alpha", "@/tmp/Project"),
+        ("@/B/private", "@/B"),
+        ("prefix@/B", "@/B"),
+        ("@/A/B", "@/B"),
+        ("@/B-more", "@/B"),
+        ("relative", "relative"),
+        ("@/A/../B", "@/A/../B"),
+        ("@/B\nX", "@/B\nX"),
+        ("@/B elsewhere", "@/"),
+    ] {
+        assert!(
+            !explicit_path(&input.replace('@', drive), &path.replace('@', drive)),
+            "{input:?}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        assert!(!explicit_path("/B", "/B"));
+        assert!(explicit_path(r"D:\B", r"D:\B"));
     }
 }

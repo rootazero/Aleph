@@ -20,6 +20,9 @@ def unique(items, key):
 def pair_runs(runs):
     binaries = {}
     runs = list(runs)
+    transports = {run.get("transport") for run in runs}
+    if len(transports) > 1 or not transports <= {None, "web-v1", "desktop-ipc"}:
+        raise ValueError("Inconsistent or unknown transport")
     for run in runs:
         side, digest = run["side"], run.get("exe")
         if binaries.setdefault(side, digest) != digest:

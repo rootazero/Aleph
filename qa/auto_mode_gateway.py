@@ -161,7 +161,7 @@ def exercise_interrupts(call, calls, chunks, started, release):
 
 
 @contextmanager
-def desktop_profile(output, reply, *, web=False, cron=False):
+def desktop_profile(output, reply, *, web=False, cron=False, trace=None):
     output.mkdir(parents=True, exist_ok=True)
     failures = []
 
@@ -184,7 +184,7 @@ def desktop_profile(output, reply, *, web=False, cron=False):
             '[gateway]\n', f'[gateway]\nnetwork_enabled = {str(web).lower()}\n'), encoding='utf-8')
         release = root / 'release'
         release.touch()
-        provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply)
+        provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply, trace=trace)
         try:
             yield home, port
         finally:
@@ -210,8 +210,8 @@ def start_desktop(server, home, output, observe=None, *, name='desktop', tmpdir=
 
 
 @contextmanager
-def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False):
-    with desktop_profile(output, reply, web=web, cron=cron) as (home, port):
+def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False, trace=None):
+    with desktop_profile(output, reply, web=web, cron=cron, trace=trace) as (home, port):
         if web:
             from model_usage_gateway import paired_web_rpc
             root = home.parent
@@ -219,7 +219,7 @@ def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=F
             with (output / 'web.log').open('wb') as log:
                 gateway = Gateway(server, root, env, port, log)
                 try:
-                    gateway.start(graceful_shutdown=True)
+                    gateway.start(graceful_shutdown=True, certificate=home / 'data/tls/cert.pem')
                     with paired_web_rpc(server, root, env, home, port, 'u-owner', observe_event=observe) as call:
                         yield call, home, gateway.child, port
                 finally:

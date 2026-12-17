@@ -98,6 +98,8 @@ enum ProcState {
 }
 
 struct ProcEntry {
+    #[cfg(all(any(test, feature = "test-helpers"), target_os = "linux"))]
+    shell_publisher: Option<tokio::task::JoinHandle<()>>,
     dialogue: Option<Arc<crate::gateway::execution_engine::shell_dialogue::Dialogue>>,
     command: String,
     session_label: Option<String>,
@@ -466,6 +468,24 @@ impl ProcessRegistry {
         }
     }
 
+    #[cfg(all(any(test, feature = "test-helpers"), target_os = "linux"))]
+    pub(crate) fn track_shell_publisher(&self, id: u64, task: tokio::task::JoinHandle<()>) {
+        self.lock().get_mut(&id).unwrap().shell_publisher = Some(task);
+    }
+
+    #[cfg(all(any(test, feature = "test-helpers"), target_os = "linux"))]
+    #[doc(hidden)]
+    pub async fn join_shell_publisher(&self, id: u64) {
+        let task = self
+            .lock()
+            .get_mut(&id)
+            .unwrap()
+            .shell_publisher
+            .take()
+            .unwrap();
+        task.await.expect("paired shell publisher failed");
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<u64, ProcEntry>> {
         // P7: never propagate lock poisoning — a panicked background task
         // must not wedge the whole registry.
@@ -732,6 +752,8 @@ impl ProcessRegistry {
             procs.insert(
                 id,
                 ProcEntry {
+                    #[cfg(all(any(test, feature = "test-helpers"), target_os = "linux"))]
+                    shell_publisher: None,
                     dialogue: None,
                     terminal: None,
                     command: preview.clone(),
@@ -1753,6 +1775,88 @@ mod tests {
             registry.reserve_shell("closed", None, Arc::new(ShellLifecycle::default())),
             RegisterOutcome::AdmissionClosed
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn shell_publisher_barrier_catches_late_notices() {
+        let registry = ProcessRegistry::new();
+        let control = Arc::new(ShellLifecycle::default());
+        let id = unwrap_id(registry.reserve_shell("job", None, control.clone()));
+        control.reaped(true);
+        assert!(!registry.complete(id, dummy_output(1, "stopped")));
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let (send, mut notices) = tokio::sync::broadcast::channel(1);
+        registry.track_shell_publisher(
+            id,
+            tokio::spawn(async move {
+                gate.await.unwrap();
+                send.send(id).unwrap();
+            }),
+        );
+        let mut joined = Box::pin(registry.join_shell_publisher(id));
+        assert!(futures::poll!(&mut joined).is_pending());
+        assert!(notices.is_empty());
+        release.send(()).unwrap();
+        joined.await;
+        assert_eq!(notices.try_recv().unwrap(), id);
+    }
+
+    #[tokio::test]
+    async fn lost_ack_retains_slot_until_reap_wakes_both_waiters() {
+        for stopped in [false, true] {
+            let registry = Arc::new(ProcessRegistry::new());
+            let control = Arc::new(ShellLifecycle::default());
+            let id =
+                unwrap_id(registry.reserve_shell("job", Some("owner".into()), control.clone()));
+            control.spawn(|| Ok(())).unwrap();
+            control.ready();
+            let subscribe = || {
+                let registry = Arc::clone(&registry);
+                let (registered, ready) = tokio::sync::oneshot::channel();
+                let task = tokio::spawn(async move {
+                    let mut wait =
+                        Box::pin(registry.wait(id, Some("owner"), Duration::from_secs(5)));
+                    assert!(futures::poll!(&mut wait).is_pending());
+                    registered.send(()).unwrap();
+                    wait.await
+                });
+                (task, ready)
+            };
+            let ((a, first), (b, second)) = (subscribe(), subscribe());
+            first.await.unwrap();
+            second.await.unwrap();
+            assert!(matches!(
+                registry.kill(id, Some("owner")),
+                KillOutcome::Stopping
+            ));
+            assert!(!registry.complete(id, dummy_output(1, "no reap")));
+            assert!(!a.is_finished() && !b.is_finished());
+            assert!(matches!(
+                registry.poll(id, Some("owner")),
+                PollOutcome::Running { .. }
+            ));
+            control.reaped(stopped);
+            assert_eq!(registry.complete(id, dummy_output(0, "original")), !stopped);
+            assert!(!registry.complete(id, dummy_output(9, "late")));
+            let (a, b) = tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(a, b) })
+                .await
+                .expect("both subscribers must wake before their own deadlines");
+            for outcome in [
+                a.unwrap(),
+                b.unwrap(),
+                registry.wait(id, Some("owner"), Duration::ZERO).await,
+            ] {
+                match outcome {
+                    WaitOutcome::Killed if stopped => {}
+                    WaitOutcome::Done(output) if !stopped => {
+                        assert_eq!(output.exit_code, 0);
+                        assert_eq!(output.stdout.as_bytes(), b"original");
+                    }
+                    _ => panic!("unstable terminal outcome"),
+                }
+            }
+        }
     }
 
     #[test]

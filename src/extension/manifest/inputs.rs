@@ -56,52 +56,18 @@ impl PathStamp {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ContentStamp {
-    size: u64,
+    len: u64,
     digest: [u8; 32],
 }
 
 impl ContentStamp {
     fn from_bytes(bytes: &[u8]) -> Self {
         Self {
-            size: bytes.len() as u64,
+            len: bytes.len() as u64,
             digest: Sha256::digest(bytes).into(),
         }
-    }
-
-    fn read(path: &Path, before: &Result<Self, ErrorKind>) -> Result<Self, ErrorKind> {
-        #[cfg(test)]
-        super::bench::count(|counts| counts.content_verifications += 1);
-        let limit = before
-            .as_ref()
-            .map_or(u64::MAX, |stamp| stamp.size.saturating_add(1));
-        Self::read_digest(
-            open_regular_file(path)
-                .map_err(|error| error.kind())?
-                .take(limit),
-        )
-        .map_err(|error| error.kind())
-    }
-
-    fn read_digest(mut contents: impl Read) -> io::Result<Self> {
-        let mut buffer = [0; 8192];
-        let mut hasher = Sha256::new();
-        let mut size = 0;
-        loop {
-            let count = match contents.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => count,
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            };
-            size += count as u64;
-            hasher.update(&buffer[..count]);
-        }
-        Ok(Self {
-            size,
-            digest: hasher.finalize().into(),
-        })
     }
 }
 
@@ -109,8 +75,8 @@ impl ContentStamp {
 pub(super) struct SourceObservations {
     paths: HashMap<PathBuf, PathStamp>,
     canonical: HashMap<PathBuf, Result<PathBuf, ErrorKind>>,
-    contents: HashMap<PathBuf, Result<ContentStamp, ErrorKind>>,
-    inconsistent_read: bool,
+    // None means different versions contributed to a single parse.
+    contents: HashMap<PathBuf, Option<ContentStamp>>,
 }
 
 impl SourceObservations {
@@ -127,22 +93,9 @@ impl SourceObservations {
     }
 
     pub(super) fn verify_under(&self, root: Option<&Path>) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !self.inconsistent_read,
-            "Plugin input changed between reads"
-        );
         for (path, before) in &self.paths {
             anyhow::ensure!(
                 PathStamp::read(path) == *before,
-                "Plugin input changed while reading {}",
-                path.display()
-            );
-        }
-        // File timestamps can coincide across writes, even when ctime is available.
-        for (path, before) in &self.contents {
-            let target = resolve_input(path, root)?;
-            anyhow::ensure!(
-                ContentStamp::read(&target, before) == *before,
                 "Plugin input changed while reading {}",
                 path.display()
             );
@@ -153,6 +106,27 @@ impl SourceObservations {
             anyhow::ensure!(
                 fs::canonicalize(path).map_err(|error| error.kind()) == *before,
                 "Plugin path changed while reading {}",
+                path.display()
+            );
+        }
+        for (path, expected) in &self.contents {
+            let Some(expected) = expected else {
+                anyhow::bail!("Plugin input changed while reading {}", path.display());
+            };
+            let target: std::borrow::Cow<'_, Path> = match root {
+                Some(_) => {
+                    #[cfg(test)]
+                    super::bench::count(|counts| counts.canonicalizations += 1);
+                    fs::canonicalize(path)?.into()
+                }
+                None => path.as_path().into(),
+            };
+            #[cfg(test)]
+            super::bench::count(|counts| counts.content_verifications += 1);
+            let bytes = read_regular_file(&target, root, Some(expected.len))?;
+            anyhow::ensure!(
+                *expected == ContentStamp::from_bytes(&bytes),
+                "Plugin input changed while reading {}",
                 path.display()
             );
         }
@@ -280,15 +254,7 @@ pub(super) fn read_json(path: &Path) -> io::Result<JsonInput> {
     Ok(parsed)
 }
 
-fn read_path(path: &Path) -> io::Result<std::borrow::Cow<'_, Path>> {
-    let root = OBSERVATIONS.with_borrow(|active| active.as_ref()?.project_package.clone());
-    resolve_input(path, root.as_deref())
-}
-
-fn resolve_input<'a>(
-    path: &'a Path,
-    root: Option<&Path>,
-) -> io::Result<std::borrow::Cow<'a, Path>> {
+fn read_path<'a>(path: &'a Path, root: Option<&Path>) -> io::Result<std::borrow::Cow<'a, Path>> {
     let Some(root) = root else {
         return Ok(path.into());
     };
@@ -302,55 +268,82 @@ fn resolve_input<'a>(
     Ok(target.into())
 }
 
+fn read_regular_file(
+    path: &Path,
+    root: Option<&Path>,
+    expected_len: Option<u64>,
+) -> io::Result<Vec<u8>> {
+    let file = if let Some(root) = root {
+        let relative = path.strip_prefix(root).map_err(|_| {
+            io::Error::new(
+                ErrorKind::PermissionDenied,
+                "Project package input escapes its root",
+            )
+        })?;
+        let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        dir.open_with(relative, &options)?.into_std()
+    } else {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        options.open(path)?
+    };
+    #[cfg(test)]
+    super::bench::count(|counts| counts.metadata += 1);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Expected a regular plugin input",
+        ));
+    }
+    if expected_len.is_some_and(|len| len != metadata.len()) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Plugin input changed size",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(metadata.len().saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Plugin input changed size",
+        ));
+    }
+    Ok(bytes)
+}
+
 pub(super) fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     let path = path.as_ref();
-    let observed_file = with_stamp(path, |stamp| {
-        stamp.file_type(true).is_some_and(|kind| kind.is_file())
-    });
+    observe(path);
     #[cfg(test)]
     super::bench::count(|counts| counts.content_reads += 1);
-    let target = read_path(path)?;
-    if observed_file != Some(true) {
-        return fs::read_to_string(target);
-    }
-
-    let mut bytes = Vec::new();
-    let read = open_regular_file(&target).and_then(|mut file| file.read_to_end(&mut bytes));
-    let stamp = read
-        .as_ref()
-        .map(|_| ContentStamp::from_bytes(&bytes))
-        .map_err(|error| error.kind());
+    let root = OBSERVATIONS.with_borrow(|active| active.as_ref()?.project_package.clone());
+    let bytes = read_regular_file(&read_path(path, root.as_deref())?, root.as_deref(), None)?;
     OBSERVATIONS.with_borrow_mut(|active| {
         if let Some(active) = active {
-            let observed = &mut active.observations;
-            if let Some(previous) = observed.contents.get(path) {
-                observed.inconsistent_read |= previous != &stamp;
-            } else {
-                observed.contents.insert(path.to_owned(), stamp);
+            let stamp = Some(ContentStamp::from_bytes(&bytes));
+            let contents = &mut active.observations.contents;
+            let first = contents.entry(path.to_owned()).or_insert(stamp);
+            if *first != stamp {
+                *first = None;
             }
         }
     });
-    read?;
     String::from_utf8(bytes).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
-}
-
-fn open_regular_file(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // The path may now refer to a FIFO. Opening it must not block verification.
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "plugin input must be a regular file",
-        ));
-    }
-    Ok(file)
 }
 
 pub(super) fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
@@ -358,7 +351,8 @@ pub(super) fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     observe(path);
     #[cfg(test)]
     super::bench::count(|counts| counts.directory_reads += 1);
-    fs::read_dir(read_path(path)?)
+    let root = OBSERVATIONS.with_borrow(|active| active.as_ref()?.project_package.clone());
+    fs::read_dir(read_path(path, root.as_deref())?)
 }
 
 #[cfg(test)]
@@ -377,10 +371,78 @@ mod tests {
         std::os::unix::fs::symlink(&target, &manifest).unwrap();
         let (result, _) = capture_under(Some(&root), || read_to_string(&manifest));
         assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
-        let (text, cached) = capture(|| read_to_string(&manifest).unwrap());
-        assert_eq!(text, "foreign");
-        cached.verify().unwrap();
-        assert!(cached.verify_under(Some(&root)).is_err());
+        assert_eq!(read_to_string(&manifest).unwrap(), "foreign");
+        let (_, observed) = capture(|| read_to_string(&manifest).unwrap());
+        observed.verify().unwrap();
+        assert!(observed.verify_under(Some(&root)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_fifo_is_rejected_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("SKILL.md");
+        fs::write(&path, "one").unwrap();
+        let (_, observed) = capture(|| read_to_string(&path).unwrap());
+        fs::remove_file(&path).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        assert!(observed.verify().is_err());
+        for scope in [None, Some(root.as_path())] {
+            let (result, _) = capture_under(scope, || read_to_string(&path));
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn project_verification_counts_reads_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("plugin.json");
+        fs::write(&path, "{}").unwrap();
+        let measurement = super::super::bench::measure(|| {
+            let (_, observed) = capture_under(Some(&root), || read_json(&path).unwrap());
+            observed.verify_under(Some(&root)).unwrap();
+            observed.verify_under(Some(&root)).unwrap();
+        });
+        assert_eq!(measurement["operations"]["content_reads"], 1);
+        assert_eq!(measurement["operations"]["content_verifications"], 2);
+    }
+
+    #[test]
+    fn equal_length_rewrite_invalidates_a_package_even_when_stamps_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("plugin.json");
+        fs::write(&manifest, r#"{"name":"one"}"#).unwrap();
+        let (parsed, mut observed) = capture(|| read_json(&manifest).unwrap());
+        assert_eq!(parsed.as_ref().as_ref().unwrap()["name"], "one");
+        observed.verify().unwrap();
+
+        fs::write(&manifest, r#"{"name":"two"}"#).unwrap();
+        // Simulate a filesystem whose timestamps did not advance during the write.
+        observed
+            .paths
+            .insert(manifest.clone(), PathStamp::read(&manifest));
+        assert!(observed.verify().is_err());
+    }
+
+    #[test]
+    fn rejects_mixed_reads_even_if_the_original_bytes_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        fs::write(&path, "one").unwrap();
+        let (_, mut observed) = capture(|| {
+            assert_eq!(read_to_string(&path).unwrap(), "one");
+            fs::write(&path, "two").unwrap();
+            assert_eq!(read_to_string(&path).unwrap(), "two");
+            fs::write(&path, "one").unwrap();
+        });
+        observed.paths.insert(path.clone(), PathStamp::read(&path));
+        assert!(observed.verify().is_err());
     }
 
     #[test]

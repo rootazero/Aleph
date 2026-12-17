@@ -56,11 +56,15 @@ async fn test_nostr_test_mode_send() {
 }
 
 #[tokio::test]
-async fn test_nostr_test_mode_refuses_dm() {
-    let mut channel = NostrChannel::for_test("nostr-test", test_nostr_config());
+async fn test_nostr_channel_refuses_dm() {
+    // for_test signs a synthetic note before checking the destination.
+    let config = NostrConfig {
+        relays: vec!["ws://127.0.0.1:0".into()],
+        ..test_nostr_config()
+    };
+    let mut channel = NostrChannel::new("nostr-test", config);
     channel.start().await.unwrap();
 
-    // Test mode follows the production path: no NIP-04 encryption means no DM.
     let result = channel
         .send(alephcore::gateway::channel::OutboundMessage::text(
             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",

@@ -11,6 +11,21 @@ from mode_round2.pairs import compare, pair_runs
 from mode_round2.run import summary
 
 
+def covered_us(intervals):
+    """Union elapsed microseconds for one request in one clock domain."""
+    domain = end = None
+    total = 0
+    for clock, start, stop in sorted(intervals, key=lambda interval: interval[1]):
+        if not clock or (domain is not None and clock != domain) or stop < start:
+            raise ValueError("Invalid interval or mixed clock domains")
+        domain = clock
+        if end is None or start > end:
+            end = start
+        total += max(0, stop - end)
+        end = max(end, stop)
+    return total
+
+
 def spans(row):
     """Compute durations from one server's monotonic offsets, in milliseconds."""
     t = defaultdict(list)
@@ -49,7 +64,9 @@ def spans(row):
     span("encodes", "repeat", "repeat_done")
     result["server"] = t["flushed"][0] / 1000
     result["search_after_docs"] = (t["allowed"][0] - t["definitions_done"][1]) / 1000
-    result["sizes_and_estimate"] = result["sizes-budget"] + result["estimate-directive"]
+    result["sizes_and_estimate"] = covered_us(
+        [("core", t[a][0], t[b][0]) for a, b in [("sizes", "budget"), ("estimate", "directive")]]
+    ) / 1000
     return result
 
 
@@ -74,6 +91,8 @@ def report(samples):
     both = [s for s in samples if s["group"] in pairs]
     search = any("answer_ms" in r for s in both for r in s["rows"])
     result = summary(samples, search)
+    if both and both[0].get("transport"):
+        result["transport"] = both[0]["transport"]
     for side in ("control", "candidate"):
         result[side] = profiles(s for s in both if s["side"] == side)
 

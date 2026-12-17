@@ -152,42 +152,48 @@ pub async fn handle_install(
             },
         );
         let result = ensure_capability(&cap, &ledger).await;
-        let event = match result {
-            Ok(_) => RuntimeInstallProgressEvent {
-                step: cap_for_event,
-                status: "done".into(),
-                error: None,
-                stderr: None,
-                timestamp: chrono::Utc::now().timestamp_millis(),
-            },
-            Err(e) => {
-                let err_str = e.to_string();
-                // `ensure.rs` emits "Stderr tail: <tail>" as part of the error
-                // string, followed by the canonical "Fix options:" block.
-                // Extract just the tail (stop before the fix-options suffix);
-                // otherwise the Panel's stderr pane would show the boilerplate
-                // help text instead of the actual diagnostic.
-                let stderr = err_str
-                    .split_once("Stderr tail: ")
-                    .map(|(_, tail)| {
-                        tail.split_once("Fix options:")
-                            .map(|(t, _)| t.trim().to_string())
-                            .unwrap_or_else(|| tail.to_string())
-                    })
-                    .or_else(|| Some(err_str.clone()));
-                RuntimeInstallProgressEvent {
-                    step: cap_for_event,
-                    status: "failed".into(),
-                    error: Some(err_str),
-                    stderr,
-                    timestamp: chrono::Utc::now().timestamp_millis(),
-                }
-            }
-        };
-        publish_progress(&bus, event);
+        publish_progress(&bus, install_terminal(cap_for_event, result));
     });
 
     JsonRpcResponse::success(request.id, serde_json::json!({ "accepted": true }))
+}
+
+fn install_terminal(
+    cap_for_event: String,
+    result: Result<std::path::PathBuf, crate::error::AlephError>,
+) -> RuntimeInstallProgressEvent {
+    match result {
+        Ok(_) => RuntimeInstallProgressEvent {
+            step: cap_for_event,
+            status: "done".into(),
+            error: None,
+            stderr: None,
+            timestamp: chrono::Utc::now().timestamp_millis(),
+        },
+        Err(e) => {
+            let err_str = e.to_string();
+            // `ensure.rs` emits "Stderr tail: <tail>" as part of the error
+            // string, followed by the canonical "Fix options:" block.
+            // Extract just the tail (stop before the fix-options suffix);
+            // otherwise the Panel's stderr pane would show the boilerplate
+            // help text instead of the actual diagnostic.
+            let stderr = err_str
+                .split_once("Stderr tail: ")
+                .map(|(_, tail)| {
+                    tail.split_once("Fix options:")
+                        .map(|(t, _)| t.trim().to_string())
+                        .unwrap_or_else(|| tail.to_string())
+                })
+                .or_else(|| Some(err_str.clone()));
+            RuntimeInstallProgressEvent {
+                step: cap_for_event,
+                status: "failed".into(),
+                error: Some(err_str),
+                stderr,
+                timestamp: chrono::Utc::now().timestamp_millis(),
+            }
+        }
+    }
 }
 
 /// Publish one [`RuntimeInstallProgressEvent`] wrapped in a [`TopicEvent`] on
@@ -230,72 +236,56 @@ mod tests {
         assert!(names.contains(&"cargo".to_string()));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_install_failed_event_carries_stderr_field() {
-        use crate::sync_primitives::Arc;
-        use tokio::sync::RwLock;
+        use crate::runtimes::{CapabilityEntry, CapabilitySource};
+        use tokio::time::{timeout, Duration};
 
         let dir = tempfile::TempDir::new().unwrap();
-        let ledger = Arc::new(RwLock::new(CapabilityLedger::load_or_create(
-            dir.path().join("ledger.json"),
-        )));
+        let mut ledger = CapabilityLedger::new(dir.path().join("ledger.json"));
+        // Exercise the real handler without probing or installing system software.
+        ledger.update(CapabilityEntry::new_ready(
+            "cargo",
+            std::env::current_exe().unwrap(),
+            CapabilitySource::System,
+        ));
+        let ledger = Arc::new(RwLock::new(ledger));
         let bus = Arc::new(GatewayEventBus::new());
         let mut rx = bus.subscribe();
-
-        // cargo installs via Shell (Unix) / PowerShell (Windows) per
-        // `src/runtimes/specs.rs`. We use it as the test target because it is
-        // almost always already installed (probe → done) — both the success
-        // and failure paths must carry the `stderr` field (null when unused).
         let req = JsonRpcRequest {
             jsonrpc: "2.0".into(),
             method: "runtimes.install".into(),
             params: Some(serde_json::json!({ "capability": "cargo" })),
             id: Some(serde_json::json!(1)),
         };
-        let _ = handle_install(req, ledger, bus.clone()).await;
-
-        // Collect events until we see the terminal event (done or failed).
-        // Every event must carry the `stderr` key (null is fine for non-failed).
-        let mut saw_terminal = false;
-        // A Windows cargo probe can take longer than one 250 ms polling interval.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        for _ in 0..20 {
-            if let Ok(Ok(json_str)) = tokio::time::timeout_at(deadline, rx.recv()).await {
-                let evt_json: serde_json::Value =
-                    serde_json::from_str(&json_str).expect("event must be valid JSON");
-                // Progress events are published as a `TopicEvent` envelope; the
-                // payload fields live under `data`.
-                assert_eq!(
-                    evt_json["topic"].as_str(),
-                    Some(RUNTIME_INSTALL_PROGRESS_TOPIC),
-                    "event must be published on the install-progress topic, got: {evt_json}",
-                );
-                let data = &evt_json["data"];
-                let status = data["status"].as_str().unwrap_or("");
-                assert!(
-                    data.get("stderr").is_some(),
-                    "event must have a `stderr` key (null allowed), got: {evt_json}",
-                );
-                if status == "failed" {
-                    // On the failure path stderr must be a non-null string.
-                    assert!(
-                        data["stderr"].is_string(),
-                        "failed event `stderr` must be a string, got: {evt_json}",
-                    );
-                    saw_terminal = true;
-                    break;
-                }
-                if status == "done" {
-                    saw_terminal = true;
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        assert!(
-            saw_terminal,
-            "expected at least one terminal (done or failed) event"
-        );
+        let guard = ledger.write().await;
+        let response = handle_install(req, ledger.clone(), bus.clone()).await;
+        assert_eq!(response.result.unwrap()["accepted"], true);
+        let check = |json: String, status: &str| {
+            let event: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(event["topic"], RUNTIME_INSTALL_PROGRESS_TOPIC);
+            let data = &event["data"];
+            assert_eq!(data["step"], "cargo");
+            assert_eq!(data["status"], status);
+            assert_eq!(data.get("stderr"), Some(&serde_json::Value::Null));
+        };
+        timeout(Duration::from_secs(5), async {
+            check(rx.recv().await.unwrap(), "started");
+            // Hold discovery past the old 250 ms idle cutoff.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(guard);
+            check(rx.recv().await.unwrap(), "done");
+            let error = crate::error::AlephError::runtime(
+                "cargo",
+                "Stderr tail: missing compiler\nFix options: reinstall".to_string(),
+            );
+            publish_progress(&bus, install_terminal("cargo".into(), Err(error)));
+            let event: serde_json::Value = serde_json::from_str(&rx.recv().await.unwrap()).unwrap();
+            assert_eq!(event["topic"], RUNTIME_INSTALL_PROGRESS_TOPIC);
+            assert_eq!(event["data"]["status"], "failed");
+            assert_eq!(event["data"]["stderr"], "missing compiler");
+        })
+        .await
+        .expect("install progress did not terminate");
     }
 }
