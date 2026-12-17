@@ -549,6 +549,16 @@ export function MemoryNebula(props: {
   const graphStatus = () => !connected() ? label("记忆连接不可用", "Memory connection unavailable")
     : graphError() ?? (graphLoading() || (!partition() && !agentError()) ? label("正在加载星图…", "Loading graph…")
       : agentError() ? label("无法载入 Agent", "Could not load Agents") : label("图中没有笔记", "No graph notes"));
+  const showGraphMessage = () => !connected() || !hasStars() || graphLoading() || graphError();
+  const graphMessage = () => <>
+    <Text class={graphNotesOpen() || (connected() && hasStars()) ? "text-foreground" : "text-center text-slate-200"}>{graphStatus()}</Text>
+    <If when={graphError()}>
+      {/* The status may sit on the dark canvas, so the action keeps an opaque fill. */}
+      <PanelAction class="bg-background" onPress={retryGraph}
+        ref={(node) => { if (node && graph() && current() && !detailOnly()) node.focus(); }}
+        disabled={!connected() || graphLoading()} label={label("重试星图", "Retry graph")} />
+    </If>
+  </>;
   const agentName = () => agents().find((agent) => agent.id === partition())?.name || partition();
   const agentLabel = (agent: Agent) => `${agent.emoji ? `${agent.emoji} ` : ""}${agent.name || agent.id}`;
   const activeAgentLabel = () => {
@@ -689,16 +699,11 @@ export function MemoryNebula(props: {
                 </View>}
               </If>
             </View>
-            <If when={!connected() || !hasStars() || graphLoading() || graphError()}>
+            <If when={!graphNotesOpen() && showGraphMessage()}>
               <View class={connected() && hasStars()
                 ? "absolute left-2 top-14 max-w-[65%] items-start gap-1 rounded-(--radius) bg-background p-2"
                 : "absolute left-0 right-0 top-[35%] items-center gap-2 px-8"} accessibilityLiveRegion="polite">
-                <Text class={connected() && hasStars() ? "text-foreground" : "text-center text-slate-200"}>{graphStatus()}</Text>
-                <If when={graphError()}>
-                  {/* The status may sit on the dark canvas, so the action keeps an opaque fill. */}
-                  <PanelAction class="bg-background" onPress={retryGraph}
-                    disabled={!connected() || graphLoading()} label={label("重试星图", "Retry graph")} />
-                </If>
+                {graphMessage()}
               </View>
             </If>
           </View>
@@ -708,6 +713,11 @@ export function MemoryNebula(props: {
             class={detailOnly() ? "hidden" : galaxyOverlay()
               ? `absolute left-2 top-14 bottom-28 z-10 w-60 max-w-[37%] p-2 ${panelCard("floating")}`
               : "h-44 border-t p-2"}>
+          <If when={showGraphMessage()}>
+            <View class="items-start gap-1 bg-background" accessibilityLiveRegion="polite">
+              {graphMessage()}
+            </View>
+          </If>
           <List
             each={hits() ?? graph()?.nodes ?? []}
             keyExtractor={noteKey}

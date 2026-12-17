@@ -11255,7 +11255,7 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
     "graph.query": () => {
-      if (++queries === 2) throw new Error("Graph temporarily unavailable");
+      if (++queries % 2 === 0) throw new Error("Graph temporarily unavailable");
       return { nodes: [first, second], edges: [] };
     },
     "graph.node_detail": (params) => (params as { node_id: string }).node_id === first.id
@@ -11279,6 +11279,18 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   expect(app.texts()).not.toContain("Late first body");
   await app.press("Retry graph");
   await app.waitFor("Retry graph", { state: "gone" });
+  await app.press("Refresh graph");
+  await app.waitFor("Retry graph");
+  await app.keyboard.press("enter");
+  await app.waitFor("Retry graph", { state: "gone" });
+  await app.press("Close note");
+  await app.setViewport(390, 844);
+  await app.press("Refresh graph");
+  await app.waitFor("Retry graph");
+  expect(app.texts()).toContain("First note");
+  await app.press("Retry graph");
+  await app.waitFor("Retry graph", { state: "gone" });
+  expect(queries).toBe(7);
 });
 
 test("Nebula drops a failed neighborhood when its note is closed", async () => {
