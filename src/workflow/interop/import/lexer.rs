@@ -331,6 +331,85 @@ pub(super) fn skip_value(chars: &[char], start: usize) -> usize {
     i
 }
 
+fn identifier_end(chars: &[char], mut i: usize) -> usize {
+    while chars
+        .get(i)
+        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    {
+        i += 1;
+    }
+    i
+}
+
+/// Locate a module-level `const meta = { ... }` in comment-blanked source.
+fn meta_object_start(chars: &[char]) -> Option<usize> {
+    let mut i = 0;
+    let mut depth = 0usize;
+    while let Some(&c) = chars.get(i) {
+        match c {
+            '\'' | '"' | '`' => {
+                i = read_literal_at(chars, i)?.1;
+                continue;
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            _ if depth == 0 => {
+                let end = identifier_end(chars, i);
+                if chars.get(i..end)?.iter().copied().eq("const".chars()) {
+                    let name = first_non_ws(chars, end);
+                    let after = identifier_end(chars, name);
+                    let eq = first_non_ws(chars, after);
+                    let open = first_non_ws(chars, eq + 1);
+                    if chars.get(name..after)?.iter().copied().eq("meta".chars())
+                        && chars.get(eq) == Some(&'=')
+                        && chars.get(open) == Some(&'{')
+                    {
+                        return Some(open + 1);
+                    }
+                }
+                i = end.max(i + 1);
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Read only direct `binding:` properties. An explicit non-data value is
+/// invalid, whereas absence preserves the legacy member binding.
+pub(super) fn meta_binding(src: &str) -> Option<serde_json::Value> {
+    let chars: Vec<_> = src.chars().collect();
+    let mut i = meta_object_start(&chars)?;
+    let mut binding = None;
+    loop {
+        i = first_non_ws(&chars, i);
+        let end = skip_value(&chars, i);
+        let field = chars.get(i..end)?;
+        let (key, next) = match field.first() {
+            Some('\'' | '"') => read_literal_at(field, 0)?,
+            _ => {
+                let next = identifier_end(field, 0);
+                (field.get(..next)?.iter().collect::<String>(), next)
+            }
+        };
+        let pos = first_non_ws(field, next);
+        if key == "binding" && field.get(pos) == Some(&':') {
+            let value = crate::workflow::interop::consts::parse_js_data(field, pos + 1)
+                .filter(|(_, next)| first_non_ws(field, *next) == field.len())
+                .map(|(value, _)| value)
+                .unwrap_or(serde_json::Value::Null);
+            binding = Some(value);
+        }
+        match chars.get(end)? {
+            '}' => return binding,
+            ',' => i = end + 1,
+            _ => return None,
+        }
+    }
+}
+
 /// Blank out the contents of every string literal (`'`, `"`, `` ` ``) so a
 /// downstream keyword scan sees only the code skeleton, never prompt text.
 /// Quote delimiters and surrounding code are preserved; an escaped quote
@@ -366,6 +445,17 @@ pub(super) fn strip_string_literals(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meta_binding_skips_nested_declarations_and_expression_arguments() {
+        let src = r#"
+            function local() { const meta = {binding: 'roles'} }
+            const metadata = {binding: 'roles'};
+            export const meta = { a: foo(1, {binding: 'roles'}), b: [1, 2], 'binding': 'members' }
+        "#;
+        assert_eq!(meta_binding(src), Some(serde_json::json!("members")));
+        assert_eq!(meta_binding("const other = {binding: 'roles'}"), None);
+    }
 
     #[test]
     fn strip_string_literals_blanks_bodies_keeps_skeleton() {

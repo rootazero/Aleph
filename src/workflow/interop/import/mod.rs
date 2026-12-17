@@ -260,11 +260,12 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
             "no @aleph-workflow block and no `meta.name` found; cannot import",
         )
     })?;
-    let binding = match meta_field("binding") {
-        Some(value) => serde_json::from_value(serde_json::Value::String(value))
-            .map_err(|err| AlephError::invalid_input(format!("invalid workflow binding: {err}")))?,
-        None => Default::default(),
-    };
+    // A whole-file fallback could silently rebind a legacy workflow to roles.
+    let binding = lexer::meta_binding(src)
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|err| AlephError::invalid_input(format!("invalid workflow binding: {err}")))?
+        .unwrap_or_default();
     let description = meta_field("description").unwrap_or_default();
     let when_to_use = meta_field("whenToUse").unwrap_or_default();
 
@@ -614,6 +615,58 @@ await agent('the real step')
         let out = scan_bare(src).expect("import must succeed");
         assert_eq!(out.manifest.steps.len(), 1, "only the live call is a step");
         assert!(out.manifest.steps[0].prompt.contains("the real step"));
+    }
+
+    #[test]
+    fn bare_binding_ignores_unrelated_properties_and_text() {
+        use crate::workflow::def::WorkflowBinding;
+        for src in [
+            "const options = { binding: 'roles' }; export const meta = { name: 'legacy', phases: makePhases() }",
+            "export const meta = { name: 'legacy', phases: makePhases() }; const options = { binding: 'invalid' }",
+            "export const meta = { name: 'legacy', nested: {binding: 'roles'}, phases: makePhases() }",
+            "export const meta = { name: 'legacy', phases: makePhases({ binding: 'invalid' }) }",
+            "/* binding: 'roles' */ export const meta = { name: 'legacy', phases: makePhases() } // binding: 'roles'",
+            r#"const text = "export const meta = {binding: 'roles'}"; export const meta = { name: 'legacy', phases: makePhases() }"#,
+            "export const meta = { name: 'legacy', description: `binding: 'roles'`, phases: makePhases() }",
+            "export const meta = { name: 'legacy', rebinding: 'roles', phases: makePhases() }",
+        ] {
+            let out = parse_workflow_js(&format!("{src}\nawait agent('first step')")).unwrap();
+            assert_eq!(out.manifest.binding, WorkflowBinding::Members, "{src}");
+        }
+    }
+
+    #[test]
+    fn bare_binding_uses_only_explicit_meta_literal_alongside_expressions() {
+        use crate::workflow::def::WorkflowBinding;
+        use crate::workflow::interop::export::render_workflow_js;
+        let src = r#"
+const options = { binding: 'members' }
+export const meta = {
+    name: 'mixed', phases: makePhases({binding: 'wrong'}, [1, 2]),
+    description: "a, } binding: 'members'", "binding" /* key */ : 'roles', extra: other()
+}
+await agent('first step')
+"#;
+        let manifest = parse_workflow_js(src).unwrap().manifest;
+        assert_eq!(manifest.binding, WorkflowBinding::Roles);
+        let js = render_workflow_js(&manifest);
+        for source in [js.as_str(), &js[js.find("export const meta").unwrap()..]] {
+            assert_eq!(
+                parse_workflow_js(source).unwrap().manifest.binding,
+                WorkflowBinding::Roles
+            );
+        }
+    }
+
+    #[test]
+    fn bare_binding_rejects_invalid_explicit_meta_values() {
+        for value in ["'other'", "''", "false", "null", "'roles' + suffix"] {
+            for phases in ["[]", "makePhases()"] {
+                let src = format!("export const meta = {{name: 'bad', binding: {value}, phases: {phases}}}\nawait agent('first step')");
+                let err = parse_workflow_js(&src).unwrap_err();
+                assert!(err.to_string().contains("binding"), "{err}");
+            }
+        }
     }
 
     /// `meta.name` used to be found by grepping the whole raw source for
