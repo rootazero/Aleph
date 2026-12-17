@@ -112,6 +112,13 @@ class Shards(unittest.TestCase):
         for platform in ("linux", "darwin", "freebsd14", "win32"):
             with self.subTest(platform=platform):
                 names = shards.expected_additions(platform)
+                for name in (
+                    "shell_publisher_barrier_catches_late_notices",
+                    "retired_input_rejects_first_late_descriptor",
+                    "cancel_fences_before_close",
+                ):
+                    self.assertEqual(name in names, platform == "linux", name)
+                self.assertEqual("unsupported_dual_releases_address" in names, platform == "win32")
                 self.assertEqual(
                     sum(name.startswith("equal_stat_") for name in names),
                     2 if platform in ("linux", "darwin") else 0,

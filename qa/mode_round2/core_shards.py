@@ -159,7 +159,7 @@ def expected_additions(platform):
                 "equal_stat_does_not_hide_changed_glob_names",
             }
         )
-    if platform == "win32":
+    if platform != "linux":
         additions.difference_update(
             {
                 "shell_publisher_barrier_catches_late_notices",
@@ -167,6 +167,7 @@ def expected_additions(platform):
                 "cancel_fences_before_close",
             }
         )
+    if platform == "win32":
         additions.add("unsupported_dual_releases_address")
     return additions
 
