@@ -13531,7 +13531,7 @@ test("a run error keeps the complete received answer", async () => {
 test("a session opens in chat and its reply streams in, then history takes over", async () => {
   const { handlers, complete } = chatGateway();
   const app = await openChat(handlers);
-  expect(rpcParams(app, "chat.history")[0]).toEqual({ session_key: "s-1", limit: 200, scrollback: {}, run_observation: {} });
+  expect(rpcParams(app, "chat.history")[0]).toEqual({ session_key: "s-1", limit: 200, scrollback: {}, context_progress: true, run_observation: {} });
 
   await app.type("label:Message", "你好");
   await app.press("Send");
