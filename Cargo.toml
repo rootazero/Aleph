@@ -33,6 +33,7 @@ members = [
     "crates/aleph-harness-runtime",
     "crates/aleph-subagents-provider",
     "crates/aleph-subagents-provider-ipc",
+    "crates/aleph-framing",
     "crates/aleph-sandbox-provider-ipc",
     "crates/aleph-sandbox-provider",
     "crates/aleph-terminal-provider",

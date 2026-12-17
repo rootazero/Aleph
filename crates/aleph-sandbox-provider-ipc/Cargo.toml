@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "Private IPC for the Aleph sandbox provider"
 
 [dependencies]
-aleph-protocol = { path = "../../shared/protocol" }
+aleph-framing = { path = "../aleph-framing" }
 base64.workspace = true
 regex.workspace = true
 schemars.workspace = true
