@@ -113,6 +113,7 @@ pub mod providers;
 pub mod pty;
 pub mod request_state;
 pub mod rerank_config;
+pub mod research;
 pub mod resume;
 pub mod runtimes;
 pub mod search_config;

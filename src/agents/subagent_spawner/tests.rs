@@ -908,6 +908,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workflow_timeout_is_journaled_in_the_child_turn() {
+        check_workflow_timeout(false).await;
+    }
+
+    #[tokio::test]
+    async fn failed_terminal_append_keeps_the_workflow_archive_failed() {
+        check_workflow_timeout(true).await;
+    }
+
+    async fn check_workflow_timeout(reject_error: bool) {
+        use crate::memory::store::markdown::MarkdownSessionStore;
+        use crate::session::events::ErrorKind;
+        use crate::tasks::coordination::store::archive as store;
+        use crate::workflow::archive::{
+            bind_dispatch, ArchiveState, ArchiveTarget, WorkflowArchive,
+        };
+
+        let mut base = make_base(Arc::new(SlowProvider {
+            delay: std::time::Duration::from_secs(3),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+        let events = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&events).unwrap();
+        if reject_error {
+            events
+                .execute_batch(
+                    "CREATE TRIGGER reject_terminal BEFORE INSERT ON session_events
+                     WHEN NEW.event_type='error' AND NEW.payload_json LIKE '%Sub-agent timed out%'
+                     BEGIN SELECT RAISE(ABORT, 'injected terminal append failure'); END;",
+                )
+                .unwrap();
+        }
+        base.session = Arc::new(
+            InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(events)))
+                .with_raw_memory_writer(writer.clone()),
+        );
+        let root = SessionId::ephemeral("owner");
+        base.parent_session_id = Some(root.to_key_string());
+        base.session.attach(root.clone()).await.unwrap();
+        let dispatch = uuid::Uuid::new_v4().to_string();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        store::migrate(&db).unwrap();
+        ArchiveTarget::admit(&db, "run", &root.to_key_string(), "owner", true).unwrap();
+        bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
+        let db = Arc::new(tokio::sync::Mutex::new(db));
+        WorkflowArchive::start(
+            &base.session,
+            db.clone(),
+            Arc::new(|| Box::pin(async { true })),
+            Arc::new(MemoryExtensionRegistry::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let agent = agent_with_allowed("slow", vec!["*"]);
+        let child = ephemeral_for("slow", Some(&dispatch));
+        let req = SpawnRequest {
+            agent_def: &agent,
+            task: "token=PRIVATE",
+            context_summary: None,
+            model: None,
+            timeout_secs: 1,
+            cancel: CancellationToken::new(),
+            spawn_context: None,
+            fork_source: None,
+            isolation: None,
+            strategy: None,
+            session_mode: None,
+            request_id: Some(&dispatch),
+        };
+        let err = spawn(&base, req).await.expect_err("spawn should time out");
+        assert!(err.contains("timed out"));
+        let rows = base.session.get_events(&child, None, None).await.unwrap();
+        let turn = rows
+            .iter()
+            .find_map(|row| match &row.event {
+                SessionEvent::TurnStarted { turn_id, .. } => Some(*turn_id),
+                _ => None,
+            })
+            .unwrap();
+        let receipt = rows.iter().any(|row| matches!(&row.event,
+            SessionEvent::Error { turn_id: Some(id), kind: ErrorKind::Subagent, message, recoverable: false, .. }
+                if *id == turn && message.contains("timed out") && !message.contains("PRIVATE")
+        ));
+        assert_eq!(receipt, !reject_error);
+        let archive = WorkflowArchive::get(base.session.as_ref()).unwrap();
+        let expected = if reject_error {
+            assert_eq!(
+                store::run_state(&*db.lock().await, "run").unwrap(),
+                ArchiveState::Failed
+            );
+            ArchiveState::Failed
+        } else {
+            ArchiveState::Saved
+        };
+        for _ in 0..2 {
+            assert_eq!(archive.flush(&child).await.unwrap(), expected);
+            assert_eq!(
+                store::run_state(&*db.lock().await, "run").unwrap(),
+                expected
+            );
+        }
+        let ids = writer
+            .get_raw_ids_by_session("owner", &root.to_key_string(), 10)
+            .await
+            .unwrap();
+        let records = writer.get_raws_by_ids("owner", &ids).await.unwrap();
+        let kinds = records
+            .iter()
+            .map(|record| {
+                serde_json::from_str::<serde_json::Value>(&record.content).unwrap()["kind"].clone()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds.iter().filter(|kind| **kind == "delegation").count(),
+            1
+        );
+        assert_eq!(
+            kinds.iter().filter(|kind| **kind == "error").count(),
+            usize::from(!reject_error)
+        );
+    }
+
+    #[tokio::test]
     async fn spawn_timeout_returns_timed_out_error() {
         let provider: Arc<dyn AiProvider> = Arc::new(SlowProvider {
             delay: std::time::Duration::from_secs(3),
@@ -1124,6 +1249,86 @@ mod tests {
             result.tool_calls_made > 0,
             "expected at least one attempted tool call"
         );
+    }
+
+    #[tokio::test]
+    async fn archive_spawner_skips_summary_and_inherits_the_workflow_root() {
+        use crate::memory::store::markdown::MarkdownSessionStore;
+        use crate::workflow::archive::{
+            bind_dispatch, ArchiveState, ArchiveTarget, WorkflowArchive,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+        let events = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&events).unwrap();
+        let provider = ScriptedProvider::new(vec![ProviderResponse::text_only(
+            "archived answer".to_string(),
+        )]);
+        let mut base = make_base(provider);
+        base.session = Arc::new(
+            InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(events)))
+                .with_raw_memory_writer(writer.clone()),
+        );
+        let root = SessionId::main("owner").to_key_string();
+        base.parent_agent_id = Some("owner".to_string());
+        base.parent_session_id = Some(root.clone());
+        base.raw_memory_writer = Some(writer.clone());
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        crate::tasks::coordination::store::archive::migrate(&db).unwrap();
+        let dispatch = uuid::Uuid::new_v4().to_string();
+        ArchiveTarget::admit(&db, "run", &root, "owner__u-user", true).unwrap();
+        bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
+        WorkflowArchive::start(
+            &base.session,
+            Arc::new(tokio::sync::Mutex::new(db)),
+            Arc::new(|| Box::pin(async { true })),
+            Arc::new(MemoryExtensionRegistry::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let agent = agent_with_allowed("reviewer", vec!["*"]);
+        let req = SpawnRequest {
+            agent_def: &agent,
+            task: "delegated task",
+            context_summary: Some("PRIVATE"),
+            model: None,
+            timeout_secs: 5,
+            cancel: CancellationToken::new(),
+            spawn_context: Some(crate::agents::SpawnContext::Summary),
+            fork_source: None,
+            isolation: None,
+            strategy: None,
+            session_mode: None,
+            request_id: Some(&dispatch),
+        };
+        spawn(&base, req).await.unwrap();
+        let archive = WorkflowArchive::get(base.session.as_ref()).unwrap();
+        let child = background_child_session_key(&agent.id, &dispatch);
+        assert_eq!(archive.flush(&child).await.unwrap(), ArchiveState::Saved);
+        let ids = writer
+            .get_raw_ids_by_session("owner__u-user", &root, 10)
+            .await
+            .unwrap();
+        let records = writer.get_raws_by_ids("owner__u-user", &ids).await.unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|r| !r.content.contains("PRIVATE")));
+        for text in ["delegated task", "archived answer"] {
+            assert!(records.iter().any(|r| r.content.contains(text)));
+        }
+        assert!(writer
+            .get_raw_ids_by_session("owner", &root, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        let parent = base
+            .session
+            .get_events(&SessionId::main("owner"), None, None)
+            .await
+            .unwrap();
+        assert!(parent
+            .iter()
+            .any(|r| matches!(&r.event, SessionEvent::SubagentReturned { .. })));
     }
 
     // -- G2 delegation hook regression test ---------------------------------
@@ -1424,7 +1629,7 @@ mod tests {
             .await
             .unwrap();
 
-        let result = extract_run_result(session.as_ref(), &child_id, false, 0)
+        let result = extract_run_result(session.as_ref(), &child_id, TerminateReason::Completed, 0)
             .await
             .expect("extract ok");
 
@@ -1492,10 +1697,11 @@ mod tests {
             .await
             .unwrap();
 
-        let result = extract_run_result(session.as_ref(), &child_id, false, 0)
+        let result = extract_run_result(session.as_ref(), &child_id, TerminateReason::Completed, 0)
             .await
             .expect("extract ok");
 
+        assert_eq!(result.workflow_receipt(), "workflow_no_output");
         assert_eq!(result.iterations, 0);
         assert_eq!(
             result.final_text, None,
@@ -1520,9 +1726,15 @@ mod tests {
             seed_session_with_assistant_texts(&session, &child_id, &[Some("thinking..."), None])
                 .await;
 
-        let result = extract_run_result(session.as_ref(), &child_id, true, 777)
-            .await
-            .expect("extract ok");
+        let result = extract_run_result(
+            session.as_ref(),
+            &child_id,
+            TerminateReason::HitMaxIterations { used: 2 },
+            777,
+        )
+        .await
+        .expect("extract ok");
+        assert_eq!(result.workflow_receipt(), "workflow_hit_max_iterations");
 
         assert_eq!(result.iterations, 2, "should count both assistant turns");
         assert!(
@@ -1553,9 +1765,10 @@ mod tests {
             seed_session_with_assistant_texts(&session, &child_id, &[None, Some("final answer")])
                 .await;
 
-        let result = extract_run_result(session.as_ref(), &child_id, false, 0)
+        let result = extract_run_result(session.as_ref(), &child_id, TerminateReason::Completed, 0)
             .await
             .expect("extract ok");
+        assert_eq!(result.workflow_receipt(), "workflow_completed");
         assert_eq!(result.final_text.as_deref(), Some("final answer"));
         assert!(!result.hit_limit);
         assert_eq!(

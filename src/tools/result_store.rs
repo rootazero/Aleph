@@ -1311,6 +1311,158 @@ mod tests {
         assert!(matches!(slot.missing(), MissingSemantics::FailsClosed));
     }
 
+    #[test]
+    fn spill_suffix_collision_keeps_distinct_file_identity() {
+        let (_dir, store, _) = test_store("suffix");
+        let (a, b) = ("left12345678", "right12345678");
+        let tool = "scratchpad";
+        let label = source_label(tool, a);
+        assert_eq!(label, source_label(tool, b));
+        assert_ne!(blob_file_name(a, tool), blob_file_name(b, tool));
+        for (id, text) in [(a, "earlierword"), (b, "latestword")] {
+            store.persist(id, tool, text).unwrap();
+            store.index_output(id, tool, text).unwrap();
+        }
+        for (id, text) in [(a, "earlierword"), (b, "latestword")] {
+            assert_eq!(
+                std::fs::read_to_string(store.blob_path(id, tool)).unwrap(),
+                text
+            );
+        }
+        // Both calls address the same index source. Only the last is searchable.
+        assert!(store
+            .search_source(&label, "earlierword", 1)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            store.search_source(&label, "latestword", 1).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn spill_source_scope_before_rank() {
+        use crate::routing::session_key::SessionKey;
+        let (_dir, store, _) = test_store("scope");
+        let root = Arc::new(store);
+        let key = SessionKey::Main {
+            agent_id: "agent-a".into(),
+            main_key: "main".into(),
+            epoch: 0,
+        };
+        let parent = ToolResultStore::for_session(&root, key.to_key_string());
+        let child = ToolResultStore::for_session(&root, key.with_next_epoch().to_key_string());
+        let other = ToolResultStore::for_session(&root, "agent:b:main");
+        let tool = "scratchpad";
+        let id = "parent12345678";
+        let expected = source_label(tool, id);
+        let body = "needle 中文。\nrepeated title #99";
+        for _ in 0..2 {
+            parent.index_output(id, tool, body).unwrap();
+        }
+        parent
+            .index_output("alternate", tool, "needle needle needle")
+            .unwrap();
+        other
+            .index_output(id, tool, "needle unrelatedword")
+            .unwrap();
+        for store in [&parent, &child] {
+            let hits = store.search_source(&expected, "needle", 1).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].source, expected);
+            assert_eq!(hits[0].body, body);
+            assert!(store
+                .search_source("wrong", "needle", 1)
+                .unwrap()
+                .is_empty());
+            assert!(store.search("unrelatedword", 1).is_empty());
+        }
+        child.index_output(id, tool, "descendantword").unwrap();
+        assert!(parent.search("descendantword", 1).is_empty());
+        child.purge_all_sync();
+        for store in [&parent, &child] {
+            assert!(store.search("needle", 1).is_empty());
+            assert!(store.search("descendantword", 1).is_empty());
+        }
+        assert_eq!(other.search("unrelatedword", 1).len(), 1);
+    }
+
+    #[test]
+    fn spill_recovery_tools_limit_hints_and_storage() {
+        use crate::tools::result_processing::{apply_result_budget, RecoveryTools};
+        let (_dir, store, _) = test_store("permissions");
+        let body = "alphabet payload data\n".repeat(4000);
+        let apply = |id, file_read| {
+            apply_result_budget(
+                id,
+                "scratchpad",
+                &body,
+                Some(&store),
+                Some(1024),
+                None,
+                RecoveryTools {
+                    ctx_search: false,
+                    file_read,
+                },
+            )
+        };
+        let cut = apply("denied", false);
+        assert!(cut.persisted_path.is_none());
+        assert!(!store.blob_path("denied", "scratchpad").exists());
+        assert!(cut.text.contains("no tool recovery route"));
+        assert!(!cut.text.contains("file_read") && !cut.text.contains("ctx_search"));
+        assert_eq!(store.indexed_sections(), 0);
+
+        let saved = apply("fileonly", true);
+        assert!(!saved.text.contains("ctx_search"));
+        let path = saved.persisted_path.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        let readable = crate::builtin_tools::FileReadTool::can_read_saved_text(&path, &body);
+        assert_eq!(saved.text.contains("file_read"), readable);
+        assert_eq!(saved.text.contains("no tool recovery route"), !readable);
+        // Hiding the search tool does not disable the synchronous index.
+        assert_eq!(store.indexed_sections(), 200);
+    }
+
+    #[test]
+    fn spill_recovery_hints_follow_available_storage() {
+        use crate::tools::result_processing::{apply_result_budget, RecoveryTools};
+        let (_dir, store, base) = test_store("unavailable");
+        let body = "alphabet payload data\n".repeat(4000);
+        let apply = |id| {
+            apply_result_budget(
+                id,
+                "scratchpad",
+                &body,
+                Some(&store),
+                Some(1024),
+                None,
+                RecoveryTools::ALL,
+            )
+        };
+        let db = base.join(INDEX_DB_NAME);
+        std::fs::create_dir(&db).unwrap();
+        assert!(store.index().is_none());
+        std::fs::remove_dir(&db).unwrap();
+        // This store remembers the open failure even after the directory is repaired.
+        let saved = apply("diskonly");
+        assert!(store.index().is_none());
+        assert!(!saved.text.contains("ctx_search"));
+        let path = saved.persisted_path.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        let readable = crate::builtin_tools::FileReadTool::can_read_saved_text(&path, &body);
+        assert!(saved.text.contains(if readable {
+            "file_read"
+        } else {
+            "no tool recovery route"
+        }));
+        std::fs::create_dir(store.blob_path("failed", "scratchpad")).unwrap();
+        let failed = apply("failed");
+        assert!(failed.persisted_path.is_none());
+        assert!(!failed.text.is_empty() && failed.text.len() < body.len());
+        assert!(!failed.text.contains("file_read") && !failed.text.contains("ctx_search"));
+    }
+
     /// Build a test store rooted in a scratch directory instead of ~/.aleph/.
     ///
     /// The guard comes back with it: it owns the tree, so it must be bound in

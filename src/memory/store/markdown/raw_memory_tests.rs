@@ -17,6 +17,100 @@ fn raw(id: &str, created_at: i64, agent: &str, path: &str) -> RawMemory {
 }
 
 #[tokio::test]
+async fn raw_memory_archive_generation_survives_reopen_and_delayed_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let generation = uuid::Uuid::new_v4().to_string();
+    let removed = raw(&format!("wf:{generation}:a"), 1, "owner", "before");
+    let delayed = raw(&format!("wf:{generation}:b"), 2, "owner", "late");
+    let first = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let concurrent = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    first.insert_raw_memory(&removed).await.unwrap();
+    assert!(!first.remove_raw(&removed.id, "other").await.unwrap());
+    assert!(!concurrent.workflow_deleted(&generation).await.unwrap());
+    assert!(first.remove_raw(&removed.id, "owner").await.unwrap());
+    concurrent
+        .insert_raw_memory_or_ignore(&delayed)
+        .await
+        .unwrap();
+    drop((first, concurrent));
+    let reopened = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    reopened
+        .insert_raw_memory_or_ignore(&removed)
+        .await
+        .unwrap();
+    let resurrected_rows = reopened
+        .get_raws_by_ids("owner", &[removed.id, delayed.id])
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(resurrected_rows, 0);
+    assert!(reopened.workflow_deleted(&generation).await.unwrap());
+}
+
+#[tokio::test]
+async fn archive_chunk_batch_rolls_back_then_retries_and_deletes_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let generation = uuid::Uuid::new_v4().to_string();
+    let chunk = |part: usize, content: &str| {
+        let mut row = RawMemory::new(
+            content.into(),
+            RawMemorySource::Delegation {
+                child_agent_id: "child".into(),
+            },
+        )
+        .with_agent("owner")
+        .with_session("root");
+        row.id = format!("wf:{generation}:{part}");
+        row
+    };
+    store
+        .db
+        .lock()
+        .await
+        .execute_batch(
+            "CREATE TEMP TRIGGER abort_tail BEFORE INSERT ON raw_memory_index
+         WHEN NEW.id GLOB 'wf:*:1' BEGIN SELECT RAISE(ABORT, 'tail failure'); END;",
+        )
+        .unwrap();
+    let first = chunk(0, "first");
+    assert!(store
+        .insert_workflow_event(vec![first.clone(), chunk(1, "tail")])
+        .await
+        .is_err());
+    assert!(!store.workflow_event_recorded(&first.id).await.unwrap());
+    assert!(store.raw_owner(&first.id).await.unwrap().is_none());
+    store
+        .db
+        .lock()
+        .await
+        .execute_batch("DROP TRIGGER abort_tail")
+        .unwrap();
+    let rows = vec![chunk(0, "replacement"), chunk(1, "new"), chunk(2, "end")];
+    let ids: Vec<_> = rows.iter().map(|row| row.id.clone()).collect();
+    store.insert_workflow_event(rows.clone()).await.unwrap();
+    let (path, _) = deletion_paths(&store, &ids[2]).await;
+    let hidden = path.with_extension("hidden");
+    std::fs::rename(&path, &hidden).unwrap();
+    assert!(store.remove_raw(&ids[1], "owner").await.is_err());
+    std::fs::rename(&hidden, &path).unwrap();
+    let saved = store.get_raws_by_ids("owner", &ids).await.unwrap();
+    assert_eq!(saved.len(), rows.len());
+    assert!(saved.iter().any(|row| row.content == "replacement"));
+    assert!(store.remove_raw(&ids[1], "owner").await.unwrap());
+    let other = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    assert!(other.workflow_event_recorded(&ids[0]).await.unwrap());
+    assert!(!other.workflow_deleted(&generation).await.unwrap());
+    other.insert_workflow_event(rows).await.unwrap();
+    other.insert_raw_memory_or_ignore(&first).await.unwrap();
+    assert!(other
+        .get_raws_by_ids("owner", &ids)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
 async fn memory_connection_closes_while_raw_archival_continues() {
     use crate::memory::notes::store::NoteStore;
     use crate::memory::store::sqlite::SqliteMemoryBackend;

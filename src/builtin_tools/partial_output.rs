@@ -233,7 +233,13 @@ pub(crate) fn project_cursor_stream_with_policy(
     }
     // The unknown prefix could include the opening of a multiline regex or
     // ANSI string. A visible newline is insufficient to recover that context.
-    if withhold || retained_start != 0 || blocked(bytes) {
+    // Never repair an invalid byte inside a publishable frame. A trailing
+    // partial code point can still be completed by the next read.
+    if withhold
+        || retained_start != 0
+        || blocked(bytes)
+        || std::str::from_utf8(bytes).is_err_and(|error| error.error_len().is_some())
+    {
         view.withhold_through(total);
         return view;
     }
@@ -249,6 +255,57 @@ pub(crate) fn project_cursor_stream_with_policy(
         view.withhold_through(total);
     }
     view
+}
+
+/// Exit alone cannot close the last frame. If the drain is inconclusive,
+/// preserve complete lines and account for the unpublishable suffix once.
+pub(crate) fn project_pty(
+    snapshot: &LiveSnapshot,
+    offset: u64,
+    settled: bool,
+    drained: bool,
+) -> CursorStream {
+    let total = snapshot.stdout_total;
+    let complete = settled && drained && std::str::from_utf8(&snapshot.stdout).is_ok();
+    let mut view =
+        project_cursor_stream(&snapshot.stdout, total, offset, complete, snapshot.withhold);
+    if settled && view.pending {
+        view.pending = false;
+        view.withhold_through(total);
+    }
+    view
+}
+
+/// Ignore any second copy supplied by the transport, including diagnostics.
+/// This same sanitized envelope goes to poll, wait and the durable journal.
+pub(crate) fn settle_pty(
+    output: &mut super::code_exec::CodeExecOutput,
+    snapshot: &LiveSnapshot,
+    drained: bool,
+) {
+    let view = project_pty(snapshot, 0, true, drained);
+    output.stdout = view.text;
+    if !view.withheld.is_empty() {
+        output.stdout.push_str(WITHHELD_NOTE);
+    }
+    output.stderr.clear();
+    output.language = "shell".into();
+    output.stdout_truncated_bytes = snapshot
+        .stdout_total
+        .saturating_sub(snapshot.stdout.len() as u64)
+        .saturating_add(output.stdout_truncated_bytes);
+    output.stderr_truncated_bytes = 0;
+    output.truncated = (output.stdout_truncated_bytes > 0 || !drained).then_some(true);
+    output.advisory = Some(
+        if drained {
+            "Merged PTY output is in stdout."
+        } else {
+            output.success = false;
+            output.exit_code = -1;
+            "Merged PTY output is incomplete. The result is unknown."
+        }
+        .into(),
+    );
 }
 
 fn project_lines(
@@ -276,9 +333,15 @@ fn project_lines(
             );
         };
         if view.next == start_here as u64 {
-            view.text.push_str(&sanitize_output(body, policy)?);
-            view.text.push('\n');
-            view.next = end as u64;
+            // An unsafe, independently framed line need not discard a later
+            // safe tail. Whole-output policies never enter this branch.
+            if let Ok(text) = sanitize_output(body, policy) {
+                view.text.push_str(&text);
+                view.text.push('\n');
+                view.next = end as u64;
+            } else {
+                view.withhold_through(end as u64);
+            }
         } else {
             // A cursor inside a frame has no trustworthy text offset, including
             // when the supplied offset cuts a UTF-8 code point or replacement.

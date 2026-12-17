@@ -1,19 +1,21 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
+import { mergeActions, type ChatAction } from "./chatActions";
 import { modeLabel } from "./modeCommands";
+import { gatewayChoices } from "./workflowCommand";
 
-type Command = { name: string; hint: string; param_hint?: string };
+type Command = { name: string; hint: string; param_hint?: string; internal_id?: string; source_type?: string };
 export type ModeAction = { kind: "set"; id: string } | { kind: "configure" };
-export type CommandGroup = Command & { children?: Command[]; is_namespace: boolean; mode_action?: ModeAction };
+export type CommandGroup = Command & { action?: ChatAction; children?: Command[]; is_namespace: boolean; mode_action?: ModeAction };
 type Choice = Omit<Command, "name"> & { syntax: string };
 
 export async function loadChatCommands(sdk: PanelSdk, agent: string | null, session: string | null): Promise<CommandGroup[]> {
   const result = await sdk.invoke("commands.list", {
     interface: "panel", ...(session ? { session_key: session } : agent ? { agent_id: agent } : {}),
-  }) as { commands?: CommandGroup[] } | null;
+  }) as { commands?: CommandGroup[]; actions?: ChatAction[] } | null;
   if (!Array.isArray(result?.commands)) throw new Error("Missing command catalog");
-  return result.commands;
+  return mergeActions(result.commands, result.actions);
 }
 
 const appearanceCommands = ["/config", "/theme"];
@@ -27,12 +29,14 @@ export function ChatCommands(props: {
   draft: () => string;
   load: () => Promise<CommandGroup[]>;
   chinese: () => boolean;
-  select: (text: string) => void;
+  select: (text: string, choice: Choice) => void;
   /** The mode ids Core's catalogue offers, for the local `/mode` command. */
+  thinking?: () => string[];
   modeIds?: () => string[];
   /** Asks for the mode catalogue when the command list is first read. */
   ensureCatalog?: () => void;
 }) {
+  const thinkingNames = signal<string[]>([]);
   const choices = signal<Choice[] | null>(null);
   const error = signal<string | null>(null);
   const copy = (zh: string, en: string) => props.chinese() ? zh : en;
@@ -55,9 +59,8 @@ export function ChatCommands(props: {
         }
         local.push({ syntax: `/${configure.name} default`, hint: "Use the default conversation mode" });
       }
-      const gateway = commands.filter((entry) => entry !== configure).flatMap((group) => group.is_namespace
-        ? (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }))
-        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]);
+      thinkingNames.set(commands.filter(c => c.internal_id === "thinking.select" && c.source_type === "builtin").map(c => c.name));
+      const gateway = commands.filter((entry) => entry !== configure && !["thinking", "think"].includes(entry.name)).flatMap((group) => gatewayChoices(group, props.chinese()));
       const localSyntax = new Set(local.map(({ syntax }) => syntax));
       choices.set([...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))]);
     } catch (failure) {
@@ -96,7 +99,16 @@ export function ChatCommands(props: {
       { syntax: "/config", hint: copy("设置字体和主题", "Configure font or theme") },
       { syntax: "/theme", hint: copy("选择桌面主题", "Choose a Desktop theme") },
     ];
-    for (const choice of [...appearance, ...(choices() ?? []), ...modeChoices()]) {
+    const thinking: Choice[] = [];
+    const levels = props.thinking?.() ?? [];
+    for (const name of ["thinking", "think"]) {
+      if (!thinkingNames().includes(name) || !levels.length) continue;
+      thinking.push({ syntax: `/${name}`, hint: copy("推理档位 · Shift+Tab 切换", "Reasoning · Shift+Tab to cycle"), param_hint: "[level]" });
+      if (query.startsWith(`/${name} `)) {
+        for (const level of levels) thinking.push({ syntax: `/${name} ${level}`, hint: copy("仅当前会话", "This session only") });
+      }
+    }
+    for (const choice of [...appearance, ...thinking, ...(choices() ?? []), ...modeChoices()]) {
       if (!keep(choice) || seen.has(choice.syntax)) continue;
       seen.add(choice.syntax);
       merged.push(choice);
@@ -111,7 +123,7 @@ export function ChatCommands(props: {
             <Scroll>
               <Each of={matches()} key={(choice) => choice.syntax}>{(choice) => (
                 <PanelAction tone="quiet" accessibilityLabel={choice().syntax} onPress={() => {
-                  if (props.sdk.active()) props.select(`${choice().syntax}${choice().param_hint ? " " : ""}`);
+                  if (props.sdk.active()) props.select(`${choice().syntax}${choice().param_hint ? " " : ""}`, choice());
                 }} class="flex-row justify-start gap-2">
                   <Text class="shrink-0 text-sm font-medium text-foreground">{choice().syntax}</Text>
                   <Text class="flex-1 truncate text-xs text-muted-foreground">

@@ -147,10 +147,13 @@ pub struct ScopedToolService {
     /// (sandbox escalation, `requires_confirmation`, `ask_user`) can route a
     /// prompt back to the originating channel.
     pub(super) turn_context: Option<crate::tools::turn_context::TurnContext>,
+    pub(super) user_grant: Option<crate::tools::turn_context::UserGrant>,
     pub(super) desktop_invocation: Option<crate::gateway::desktop_capability::DesktopInvocation>,
     pub(super) remote_clarification: Option<crate::gateway::execution_adapter::ChatRunCancellation>,
     pub(super) shell_ingress:
         Option<Arc<crate::gateway::execution_engine::shell_authority::ShellIngress>>,
+    pub(super) panel_submission:
+        Option<Arc<crate::gateway::execution_engine::shell_authority::PanelShellSubmission>>,
     pub(super) paired_shell:
         Option<crate::gateway::execution_engine::shell_authority::PairedShellRoute>,
     /// Layer 2 of the tool-result budget: persists oversized outputs to
@@ -244,6 +247,8 @@ pub(crate) fn is_pinned_worker_launch() -> bool {
 
 impl ScopedToolService {
     async fn in_turn_scope<T>(&self, handler: impl std::future::Future<Output = T>) -> T {
+        let handler =
+            crate::tools::turn_context::USER_GRANT.scope(self.user_grant.clone(), handler);
         let Some(turn) = self.turn_context.clone() else {
             return handler.await;
         };
@@ -408,6 +413,18 @@ impl ScopedToolService {
 
     fn rewrite_request_definitions(&self, definitions: &mut [ToolDefinition]) {
         self.apply_definition_rewriters(definitions);
+        // Human PTY mutations stay on the operator RPC. AI jobs use the Bash lease.
+        if let Some(terminal) = definitions
+            .iter_mut()
+            .find(|d| d.name == "terminal_capability")
+        {
+            terminal.description = "List the operator's terminal sessions. For AI terminal jobs use bash only when it advertises interactive commands.".into();
+            terminal.input_schema = serde_json::json!({
+                "type": "object", "additionalProperties": false,
+                "properties": {"operation": {"type":"string", "const":"list"}},
+                "required": ["operation"]
+            });
+        }
         if let Some(bash) = definitions
             .iter_mut()
             .find(|definition| definition.name == "bash")
@@ -418,6 +435,12 @@ impl ScopedToolService {
             }
             if self.can_offer_git_dialogue() {
                 crate::builtin_tools::bash_interaction::extend_definition(bash);
+                if let Ok(route) = self.shell_route() {
+                    crate::builtin_tools::bash_interaction::extend_terminal_definition(
+                        bash,
+                        &route.terminal_adapters(),
+                    );
+                }
             }
         }
     }
@@ -545,6 +568,12 @@ impl ToolService for ScopedToolService {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
+        if self.session_mode == Some(crate::config::types::policies::SessionMode::Research) {
+            return Err(ToolError::PermissionDenied {
+                name: name.into(),
+                reason: "research requires a confirmed study plan".into(),
+            });
+        }
         let handler = self.in_turn_scope(self.dispatch_protected_shell(name, input, cancel));
         if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
             return parent.dispatch_child(name, handler).await;

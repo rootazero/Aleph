@@ -1,0 +1,49 @@
+{
+  "local": [
+    "agents",
+    "browser",
+    "clear",
+    "compress",
+    "config",
+    "context",
+    "cwd",
+    "detail",
+    "diff",
+    "help",
+    "jump-user",
+    "memory-mode",
+    "mode",
+    "new",
+    "pick-model",
+    "providers",
+    "quit",
+    "replay",
+    "replays",
+    "requests",
+    "retry",
+    "sessions",
+    "stop",
+    "theme",
+    "think",
+    "tier",
+    "todo",
+    "tool-output",
+    "tools",
+    "undo",
+    "usage",
+    "verbose"
+  ],
+  "aliases": [
+    "compact",
+    "abort",
+    "resume",
+    "q",
+    "exit"
+  ],
+  "shell": [
+    "shell.palette",
+    "shell.settings",
+    "shell.scheme",
+    "shell.reconnect"
+  ]
+}

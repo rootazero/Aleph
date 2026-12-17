@@ -25,7 +25,7 @@ import { type Binding, type Prefs, readPrefs } from "./prefs";
 import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
@@ -191,6 +191,7 @@ export function Shell() {
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
+  const researchDrafts = new Map<string, ResearchDrafts>();
   // Session composers are generation-bound. Unbound drafts can follow the same identity across reconnects.
   const chatComposers = new Map<string, ChatComposerState>();
   const composerSettlements = new Map<string, Signal<number>>();
@@ -203,6 +204,7 @@ export function Shell() {
     reembed.clear();
     intents.clear();
     observationPositions.clear();
+    researchDrafts.clear();
     chatComposers.clear();
     composerSettlements.clear();
     chatSendFiles.clear();
@@ -442,9 +444,16 @@ export function Shell() {
   }
 
   const access: ShellAccess = {
+    quitClient: async () => {
+      if ([...chatComposers.values()].some(c => !c.transferred && (c.text.trim() || c.files.length)) || layoutDrafts.size) {
+        throw new Error(chinese() ? "请先保存或清空草稿。" : "Save or clear drafts before disconnecting.");
+      }
+      await disconnect(true);
+    },
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     generation: () => generation(),
+    hasBoundChatCommands: () => !!prefs()?.stored.includes('"aleph:chat/rpc:'),
     chatForeground: () => lifecycle() === "active" && webForeground() && !settingsOpen() && !phoneOverlay(),
     connection: () => connection(),
     navigate(key, intent, fromWebRoute) {
@@ -518,6 +527,15 @@ export function Shell() {
       if (observationPositions.get("aleph:chat")?.target !== sessionKey) observationPositions.delete("aleph:chat");
       return true;
     },
+    researchDrafts(sessionKey) {
+      if (connection().state !== "connected") return null;
+      let drafts = researchDrafts.get(sessionKey);
+      if (!drafts) {
+        drafts = { fields: new Map() };
+        researchDrafts.set(sessionKey, drafts);
+      }
+      return drafts;
+    },
     chatComposer(sessionKey) {
       if (connection().state !== "connected") return null;
       const key = composerKey(sends.composerId(sessionKey));
@@ -585,7 +603,9 @@ export function Shell() {
             const previous = chatComposers.get(target);
             const sourceText = current.text;
             const targetText = previous?.text ?? "";
-            const text = !sourceText.trim() ? targetText : !targetText.trim() || sourceText === targetText
+            const useSource = !!sourceText.trim();
+            const selectedCommand = useSource ? current.selectedCommand : previous?.selectedCommand;
+            const text = !useSource ? targetText : !targetText.trim() || sourceText === targetText
               ? sourceText : `${sourceText}\n${targetText}`;
             const files = [...current.files, ...(previous?.files ?? []).filter((file) =>
               !current.files.some((item) => (item as { id: number }).id === (file as { id: number }).id))];
@@ -600,7 +620,7 @@ export function Shell() {
               composerSettlements.get(target)?.update((value) => value + 1);
             };
             batch(() => {
-              chatComposers.set(target, { text, files, revision: (previous?.revision ?? 0) + 1 });
+              chatComposers.set(target, { text, selectedCommand, files, revision: (previous?.revision ?? 0) + 1 });
               chatComposers.set(key, { text: "", files: [], transferred: true, transferFiles });
               composerSettlements.get(key)?.update((value) => value + 1);
               composerSettlements.get(target)?.update((value) => value + 1);
@@ -864,7 +884,7 @@ export function Shell() {
   const reconnect = () => {
     if (host.available()) void host.call("aleph.connect", null);
   };
-  const disconnect = async () => {
+  const disconnect = async (propagate = false) => {
     const current = generation();
     try {
       const answer = await host.call("aleph.disconnect", null) as { error?: { message?: string } } | null;
@@ -874,6 +894,7 @@ export function Shell() {
         const message = chinese() ? "无法断开 Gateway 连接" : "Could not disconnect from Gateway";
         notice.set(error instanceof Error && error.message ? `${message} · ${error.message}` : message);
       }
+      if (propagate === true) throw error;
     }
   };
   const commands = computed<CommandSpec[]>(() => [

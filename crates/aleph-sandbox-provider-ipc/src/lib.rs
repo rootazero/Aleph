@@ -158,6 +158,191 @@ impl<'de> Deserialize<'de> for StreamChunk {
     }
 }
 
+/// One complete input frame. The optional LF is part of the byte budget.
+#[derive(PartialEq, Eq)]
+pub struct TerminalFrame(String);
+
+impl TerminalFrame {
+    pub fn parse(input: &str) -> Result<Self, &'static str> {
+        if input.is_empty()
+            || input.len() > 4096
+            || input
+                .strip_suffix('\n')
+                .unwrap_or(input)
+                .contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err("invalid terminal text frame");
+        }
+        Ok(Self(input.to_owned()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    /// Both peers validate the accumulated object ID before committing a
+    /// frame. A zero next prefix means the complete line ends in LF.
+    pub fn git_prefix(&self, prefix: usize, width: usize) -> Option<usize> {
+        let bytes = self.as_bytes();
+        let digits = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        let length = prefix.checked_add(digits.len())?;
+        if !matches!(width, 40 | 64) || length > width || !digits.iter().all(u8::is_ascii_hexdigit)
+        {
+            return None;
+        }
+        if digits.len() != bytes.len() {
+            return (length == width).then_some(0);
+        }
+        Some(length)
+    }
+}
+
+impl std::fmt::Debug for TerminalFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerminalFrame([redacted])")
+    }
+}
+
+impl Serialize for TerminalFrame {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for TerminalFrame {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::parse(&String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// One receiver-owned question. A frame cannot select or change its field.
+pub struct TerminalLine {
+    field: TerminalState,
+    bytes: Vec<u8>,
+}
+
+impl TerminalLine {
+    pub fn new(field: TerminalState) -> Option<Self> {
+        let limit = match field {
+            TerminalState::GitObjectType {
+                object_id_hex_len: width @ (40 | 64),
+            } => usize::from(width),
+            TerminalState::FixtureBoolean => 3,
+            TerminalState::FixtureColour => 4,
+            TerminalState::FixtureText => 128,
+            _ => return None,
+        };
+        Some(Self {
+            field,
+            bytes: Vec::with_capacity(limit + 1),
+        })
+    }
+
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+    }
+
+    /// Advance the private dialogue only after a confirmed whole-line write.
+    pub fn delivered(&mut self) -> Result<(), &'static str> {
+        if !self.bytes.ends_with(b"\n") {
+            return Err("incomplete terminal answer");
+        }
+        self.field = match self.field {
+            TerminalState::FixtureBoolean => TerminalState::FixtureColour,
+            TerminalState::FixtureColour => TerminalState::FixtureText,
+            field => field,
+        };
+        self.clear();
+        Ok(())
+    }
+
+    /// Only expose a complete line. Rejection leaves the previous prefix intact.
+    pub fn push(&mut self, frame: &TerminalFrame) -> Result<Option<&[u8]>, &'static str> {
+        let raw = frame.as_bytes();
+        let part = raw.strip_suffix(b"\n").unwrap_or(raw);
+        let complete = part.len() != raw.len();
+        let choices = |allowed: &[&[u8]]| {
+            allowed.iter().any(|word| {
+                word.strip_prefix(self.bytes.as_slice())
+                    .is_some_and(|tail| {
+                        if complete {
+                            tail == part
+                        } else {
+                            tail.starts_with(part)
+                        }
+                    })
+            })
+        };
+        let valid = match self.field {
+            TerminalState::GitObjectType { object_id_hex_len } => frame
+                .git_prefix(self.bytes.len(), usize::from(object_id_hex_len))
+                .is_some(),
+            TerminalState::FixtureBoolean => choices(&[b"yes", b"no"]),
+            TerminalState::FixtureColour => choices(&[b"red", b"blue"]),
+            TerminalState::FixtureText => self.bytes.len() + part.len() <= 128,
+            _ => false,
+        };
+        if !valid || self.bytes.ends_with(b"\n") {
+            return Err("invalid terminal answer");
+        }
+        self.bytes.extend_from_slice(raw);
+        if !complete {
+            return Ok(None);
+        }
+        if matches!(self.field, TerminalState::GitObjectType { .. }) {
+            self.bytes.make_ascii_lowercase();
+        }
+        Ok(Some(&self.bytes))
+    }
+}
+
+/// Scoped to one execution. The consumer and its generation are provider-owned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalBinding {
+    pub consumer: u64,
+    pub generation: u64,
+    pub sequence: u64,
+}
+
+impl TerminalBinding {
+    /// Consumers can change only when a new generation starts.
+    pub fn follows(self, previous: Option<Self>) -> bool {
+        self.consumer != 0
+            && self.generation != 0
+            && self.sequence != 0
+            && previous.is_none_or(|last| {
+                self.generation > last.generation
+                    || (self.generation == last.generation
+                        && self.consumer == last.consumer
+                        && self.sequence > last.sequence)
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TerminalState {
+    GitObjectType { object_id_hex_len: u8 },
+    FixtureBoolean,
+    FixtureColour,
+    FixtureText,
+    Protected,
+    Interpreter,
+    Unknown,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "adapter", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TerminalLaunch {
+    GitObjectType {
+        repository: git_workspace::WorkspaceIdentity,
+        object_id_hex_len: u8,
+    },
+    DialogueFixture,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SandboxRequest {
@@ -186,6 +371,25 @@ pub enum SandboxRequest {
         timeout: Duration,
         expires_at: SystemTime,
         max_output_bytes: usize,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    ExecuteTerminal {
+        id: ExecutionId,
+        root: PathBuf,
+        identity: git_workspace::WorkspaceIdentity,
+        launch: TerminalLaunch,
+        timeout: Duration,
+        expires_at: SystemTime,
+        max_output_bytes: usize,
+    },
+    TerminalWrite {
+        id: ExecutionId,
+        binding: TerminalBinding,
+        frame: TerminalFrame,
+    },
+    TerminalInterrupt {
+        id: ExecutionId,
+        binding: TerminalBinding,
     },
     Stdin {
         id: ExecutionId,
@@ -335,6 +539,13 @@ pub enum SandboxEvent {
         modes: Vec<ExecutionMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         observations: Option<ObservationVersion>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        terminal_adapters: Vec<capabilities::TerminalAdapter>,
+    },
+    TerminalState {
+        id: ExecutionId,
+        binding: TerminalBinding,
+        state: TerminalState,
     },
     Configured {
         generation: u64,
@@ -398,5 +609,134 @@ pub fn execution_modes() -> &'static [ExecutionMode] {
         ],
         "windows" => &[ExecutionMode::Foreground, ExecutionMode::ControlledShell],
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    use capabilities::TerminalAdapter;
+    use serde_json::json;
+
+    #[test]
+    fn old_hello_has_no_terminal_adapters() {
+        let hello = json!({"event":"hello","provider":PROVIDER_ID,"protocol":PROTOCOL_VERSION,
+            "generation":3,"modes":["git_object_type"]});
+        let SandboxEvent::Hello {
+            terminal_adapters, ..
+        } = serde_json::from_value(hello.clone()).unwrap()
+        else {
+            panic!()
+        };
+        assert!(terminal_adapters.is_empty());
+        let mut offered = hello.clone();
+        offered["terminal_adapters"] = json!(["git_object_type"]);
+        let SandboxEvent::Hello {
+            terminal_adapters, ..
+        } = serde_json::from_value(offered).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(terminal_adapters, [TerminalAdapter::GitObjectType]);
+    }
+
+    #[test]
+    fn terminal_questions_require_a_live_consumer_and_strict_order() {
+        let first = TerminalBinding {
+            consumer: 2,
+            generation: 3,
+            sequence: 4,
+        };
+        assert!(first.follows(None));
+        assert!(!first.follows(Some(first)));
+        for next in [
+            TerminalBinding {
+                consumer: 0,
+                ..first
+            },
+            TerminalBinding {
+                generation: 0,
+                ..first
+            },
+            TerminalBinding {
+                sequence: 0,
+                ..first
+            },
+        ] {
+            assert!(!next.follows(None));
+        }
+        let next = TerminalBinding {
+            sequence: 5,
+            ..first
+        };
+        assert!(next.follows(Some(first)));
+        assert!(!first.follows(Some(next)));
+        assert!(!TerminalBinding {
+            consumer: 7,
+            ..next
+        }
+        .follows(Some(first)));
+        let switched = TerminalBinding {
+            consumer: 7,
+            generation: 4,
+            sequence: 1,
+        };
+        assert!(switched.follows(Some(first)));
+        assert!(!first.follows(Some(switched)));
+    }
+
+    #[test]
+    fn terminal_frames_are_private_and_revalidated_on_receipt() {
+        let id = ExecutionId {
+            generation: 3,
+            sequence: 7,
+        };
+        let binding = TerminalBinding {
+            consumer: 2,
+            generation: 8,
+            sequence: 1,
+        };
+        let request = SandboxRequest::TerminalWrite {
+            id,
+            binding,
+            frame: TerminalFrame::parse("CANARY\n").unwrap(),
+        };
+        assert!(!format!("{request:?}").contains("CANARY"));
+        let mut wire = serde_json::to_value(request).unwrap();
+        let SandboxRequest::TerminalWrite {
+            id: received,
+            binding: token,
+            frame,
+        } = serde_json::from_value(wire.clone()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((received, token), (id, binding));
+        assert_eq!(frame.as_bytes(), b"CANARY\n");
+        for invalid in [
+            json!(""),
+            json!("a\nb"),
+            json!("\u{3}"),
+            json!("界".repeat(1366)),
+            json!([65]),
+        ] {
+            wire["frame"] = invalid;
+            assert!(serde_json::from_value::<SandboxRequest>(wire.clone()).is_err());
+        }
+        let event = SandboxEvent::TerminalState {
+            id,
+            binding,
+            state: TerminalState::Protected,
+        };
+        let mut wire = serde_json::to_value(event).unwrap();
+        assert!(matches!(
+            serde_json::from_value::<SandboxEvent>(wire.clone()),
+            Ok(SandboxEvent::TerminalState {
+                state: TerminalState::Protected,
+                ..
+            })
+        ));
+        wire["binding"].as_object_mut().unwrap().remove("sequence");
+        assert!(serde_json::from_value::<SandboxEvent>(wire).is_err());
     }
 }

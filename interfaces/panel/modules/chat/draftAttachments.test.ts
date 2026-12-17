@@ -10,7 +10,7 @@ test("refusal restoration keeps an active attachment chooser and its returned fi
   const restored = { id: 100, file: { name: "restored.txt", size: 1, type: "text/plain" } as File };
   beta.restoreSubmitted([restored]);
   expect(beta.picking()).toBe(true);
-  finish([{ file: { name: "beta.txt", size: 1, type: "text/plain" } as File, name: "beta.txt", type: "text/plain", status: "read", size: 1 }]);
+  finish([{ file: { name: "beta.txt", size: 1, type: "text/plain" } as File, name: "beta.txt", relativePath: "", type: "text/plain", status: "read", size: 1 }]);
   await choosing;
   expect(beta.files().map((entry) => "file" in entry ? entry.file.name : "capture")).toEqual(["restored.txt", "beta.txt"]);
 });
@@ -24,7 +24,7 @@ test("composer transfer forwards a pending chooser without writing the cleared s
   let received: string[] = [];
   composer.transfer((files) => { received = files.map((entry) => "file" in entry ? entry.file.name : "capture"); });
   active = false;
-  finish([{ file: { name: "pending.txt", size: 1, type: "text/plain" } as File, name: "pending.txt", type: "text/plain", status: "read", size: 1 }]);
+  finish([{ file: { name: "pending.txt", size: 1, type: "text/plain" } as File, name: "pending.txt", relativePath: "", type: "text/plain", status: "read", size: 1 }]);
   await choosing;
   expect(received).toEqual(["pending.txt"]);
   expect(composer.files()).toEqual([]);
@@ -35,7 +35,7 @@ test("pending reservations count each submitted file once and release count capa
   let limit = 0;
   const composer = createDraftAttachments(() => true, async (options) => {
     limit = options?.limit ?? 0;
-    return [{ file: { name: "last.txt", size: 1 } as File, name: "last.txt", type: "text/plain", status: "read", size: 1 }];
+    return [{ file: { name: "last.txt", size: 1 } as File, name: "last.txt", relativePath: "", type: "text/plain", status: "read", size: 1 }];
   }, () => reserved);
   composer.replace(reserved);
   composer.replace([reserved[0]]);
@@ -54,7 +54,7 @@ test("picker final admission uses restored lease files once after pending refusa
   const choosing = composer.choose();
   composer.restoreSubmitted(reserved);
   reserved = [];
-  finish([{ file: { name: "too-large.bin", size: 70 * 1024 } as File, name: "too-large.bin", type: "application/octet-stream", status: "read", size: 70 * 1024 }]);
+  finish([{ file: { name: "too-large.bin", size: 70 * 1024 } as File, name: "too-large.bin", relativePath: "", type: "application/octet-stream", status: "read", size: 70 * 1024 }]);
   await choosing;
   expect(composer.files().length).toBe(1);
   expect(composer.error()).toBe(ATTACHMENT_LIMIT_ERROR);

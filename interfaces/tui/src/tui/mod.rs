@@ -26,6 +26,7 @@ mod markdown;
 mod regions;
 mod render;
 mod rpc_jobs;
+mod shortcuts;
 mod slash;
 pub mod terminal_font;
 mod text_selection;
@@ -487,7 +488,10 @@ fn enqueue_command_rpc<'a>(
 fn session_options_update_for_session(event: &StreamEvent, state: &mut AppState) -> bool {
     match event {
         StreamEvent::SessionReceiptChanged { .. } => false,
-        StreamEvent::SessionUpdated { session_key, .. } => session_key == &state.session_key,
+        StreamEvent::SessionUpdated { session_key, .. } if session_key == &state.session_key => {
+            state.thinking.invalidate();
+            true
+        }
         StreamEvent::RunComplete { run_id, .. } | StreamEvent::RunError { run_id, .. } => {
             state.finish_first_mode_run(run_id)
         }
@@ -659,6 +663,7 @@ async fn main_loop<'c>(
             modal_scope = Some(rpc_scope.clone());
         }
         state.sync_modal_focus();
+        widgets::thinking_picker::poll(state, client, &mut rpc_jobs, &rpc_scope);
         let current_scope = (
             state.session_key.clone(),
             state.transcript_generation,
@@ -837,11 +842,21 @@ async fn main_loop<'c>(
             completed = rpc_jobs.next() => {
                 if completed.tag.scope == rpc_scope {
                     match completed.tag.method {
+                        "thinking.get" | "thinking.set" | "sessions.patch" | "session.create" if completed.tag.identity.starts_with("thinking-") => {
+                            widgets::thinking_picker::finish(state, completed);
+                        }
                         "commands.list" if state.is_connected
                             && catalog_request.as_ref() == Some(&completed.tag)
                             && state.directory.catalog_revision().map(|n| n.to_string()).unwrap_or_default() == completed.tag.identity => {
-                            if let Ok(value) = completed.result {
-                                state.gateway_commands = command_tree::CommandEntry::parse_from_json(&value);
+                            let previous = state.palette.as_ref().and_then(|p| p.selected_command());
+                            state.replace_commands(completed.result.as_ref().ok().map(command_tree::CommandEntry::parse_from_json).unwrap_or_default());
+                            keys::recompute_palette_filter(state);
+                            if state.palette.is_some() && previous.is_some() && previous != state.palette.as_ref().and_then(|p| p.selected_command()) {
+                                state.close_overlay();
+                                state.add_system_message("Commands changed. Reopen the palette.".into());
+                            }
+                            if !state.gateway_commands.iter().any(|c| c.name == "thinking") {
+                                state.thinking = Default::default();
                             }
                         }
                         directory::RPC if state.is_connected => {
@@ -1069,7 +1084,8 @@ async fn main_loop<'c>(
             };
             if catalog_request.as_ref() != Some(&tag) {
                 if catalog_request.is_some() {
-                    state.gateway_commands.clear();
+                    state.replace_commands(Vec::new());
+                    keys::recompute_palette_filter(state);
                 }
                 let mut params = json!({"interface": "tui"});
                 if revision.is_some() && !state.session_key.is_empty() {
@@ -1399,7 +1415,13 @@ async fn main_loop<'c>(
             }
 
             // -- Overlays --
+            Action::Reconnect => {
+                if reconnecting.is_none() && state.current_run.is_none() {
+                    reconnecting = Some(reconnect_after(client, config, Duration::ZERO));
+                }
+            }
             Action::OpenCommandPalette => {
+                catalog_request = None;
                 state.open_command_palette();
             }
             Action::CloseOverlay => {
@@ -1669,6 +1691,35 @@ mod tests {
     use aleph_client::CliError;
     use aleph_protocol::jsonrpc::{ADMIN_REQUIRED_MESSAGE, AUTH_REQUIRED};
     use aleph_protocol::providers::ProviderInfo;
+
+    #[test]
+    fn action_parity_palette_refresh_invalidates_replaced_selection() {
+        use super::{command_tree::CommandEntry, keys, AppState};
+        let tree = |id| {
+            CommandEntry::parse_from_json(
+                &serde_json::json!({"commands":[{"name":"alias", "source_type":"plugin", "internal_id":id}]}),
+            )
+        };
+        let mut state = AppState::new("s".into(), "m".into());
+        state.replace_commands(tree("a"));
+        state.open_command_palette();
+        state.palette.as_mut().unwrap().input = "alias".into();
+        keys::recompute_palette_filter(&mut state);
+        assert_eq!(
+            state
+                .palette
+                .as_ref()
+                .unwrap()
+                .selected_command()
+                .as_deref(),
+            Some("/alias")
+        );
+        state.replace_commands(tree("b"));
+        keys::recompute_palette_filter(&mut state);
+        assert!(state.palette.is_none());
+        state.replace_commands(Vec::new());
+        assert!(state.known_gateway_names.contains("alias"));
+    }
 
     #[test]
     fn cwd_command_event_subscription_retains_the_rendered_topics() {

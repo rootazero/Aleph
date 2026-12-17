@@ -144,8 +144,16 @@ impl LoopRegistry {
             if reason.is_some() && !state.is_adjustable() {
                 return;
             }
+            let pause = next.requires_confirmation() && state.status == LoopStatus::Active;
             state.workflow_watch = Some(next);
-            if let Some(reason) = reason {
+            if pause {
+                super::transition_row(
+                    row,
+                    Some(key.instance_id),
+                    LoopStatus::Paused,
+                    Some("Legacy workflow needs a new authorized start".into()),
+                );
+            } else if let Some(reason) = reason {
                 record(state, reason);
             }
         })

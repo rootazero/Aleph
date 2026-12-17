@@ -107,15 +107,13 @@ impl AlephTool for TaskReadArtifactTool {
                 args.task_id
             )));
         }
-        if let (Some(coord_store), Some(team_store)) =
-            (self.coord_store.as_ref(), self.team_store.as_ref())
-        {
+        if let Some(coord_store) = self.coord_store.as_ref() {
             // Fail closed on a store error: the gate used to live in the body
             // of `if let Ok(Some(task)) = …`, so a locked database skipped
             // BOTH gates and the foreign artifact body was returned anyway.
             let task = coord_store.get_task(&args.task_id).await?;
             if let Some(task) = task {
-                if !task_team_reachable(Some(team_store), task.team_id.as_deref()).await {
+                if !super::team_task_reachable(self.team_store.as_ref(), &task).await {
                     return Err(AlephError::invalid_input(format!(
                         "task '{}' not found",
                         args.task_id
@@ -124,7 +122,9 @@ impl AlephTool for TaskReadArtifactTool {
                 // Caller must be a member of the owning team (or its
                 // leader). Mirrors `require_team_auth` for the
                 // `team_id` from the task metadata.
-                if let Some(tid) = task.team_id.as_deref() {
+                if let (Some(team_store), Some(tid)) =
+                    (self.team_store.as_ref(), task.team_id.as_deref())
+                {
                     super::require_team_auth(&**team_store, tid, &caller).await?;
                 }
             }

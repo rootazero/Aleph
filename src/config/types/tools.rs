@@ -845,6 +845,20 @@ mod core_tools_tests {
     }
 
     #[test]
+    fn mode_research_contributions_are_not_global_defaults() {
+        use crate::config::types::policies::SessionMode;
+        let core = default_core_tools();
+        for mode in SessionMode::ALL {
+            assert_eq!(
+                mode.effective_core_tools(&core)
+                    .iter()
+                    .any(|tool| tool == "research_contribute"),
+                mode == SessionMode::Research,
+            );
+        }
+    }
+
+    #[test]
     fn core_roundtrips_and_supports_wildcard_sentinel() {
         let toml = r#"core = ["*"]
 truncate_tool_descriptions = true"#;

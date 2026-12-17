@@ -95,6 +95,13 @@ impl AiProvider for BoundProvider {
     fn behavior_hint(&self) -> Option<Cow<'_, str>> {
         self.provider.behavior_hint()
     }
+    fn thinking_target(
+        &self,
+        model: Option<&str>,
+    ) -> Option<crate::providers::model_catalog::ThinkingTarget> {
+        self.provider.thinking_target(model)
+    }
+
     fn serving_model_hint(&self) -> Option<Cow<'_, str>> {
         self.provider.serving_model_hint()
     }

@@ -37,6 +37,8 @@ use crate::tool_metadata::DEFAULT_CODE_EXEC_TIMEOUT;
 use crate::tool_output::sanitize::sanitize_command_output;
 use crate::tools::AlephTool;
 
+use crate::utils::shell::ResolvedShell;
+#[cfg(test)]
 use crate::utils::shell::STDIN_PIPE_THRESHOLD;
 
 use super::command_canonicalize::canonicalize_shell_cmd;
@@ -88,7 +90,14 @@ pub(super) enum AutomationShell {
 }
 
 impl AutomationShell {
-    fn label(self) -> &'static str {
+    pub(super) fn resolve(self) -> Option<&'static ResolvedShell> {
+        match self {
+            Self::Shell => Some(crate::utils::shell::resolve()),
+            Self::PowerShell => crate::utils::shell::powershell_host(),
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Shell => "shell",
             Self::PowerShell => "powershell",
@@ -421,19 +430,11 @@ out.
 
         let timeout_secs = args.timeout_seconds.unwrap_or(DEFAULT_CODE_EXEC_TIMEOUT);
 
-        info!(
-            language = %language_label,
-            code_length = args.code.len(),
-            allow_network = args.allow_network,
-            allow_subprocess = args.allow_subprocess,
-            "Executing code via Sandbox"
-        );
-
         // Build SandboxCommand. `env` is the additive overrides; the sandbox
         // itself decides what base environment the child sees.
         let invocation = match automation {
-            Some(AutomationShell::PowerShell) => {
-                let Some(shell) = crate::utils::shell::powershell_host() else {
+            Some(request @ AutomationShell::PowerShell) => {
+                let Some(shell) = request.resolve() else {
                     return Ok(sandbox_result_to_output(
                         Err(SandboxError::Other(
                             "PowerShell interpreter is unavailable".into(),
@@ -442,15 +443,19 @@ out.
                         timeout_secs,
                     ));
                 };
-                let (args, stdin) = shell.kind.invocation(&args.code);
-                ExecInvocation {
-                    program: shell.program_string(),
-                    args,
-                    stdin,
-                }
+                ExecInvocation::from_shell(shell, &args.code)
             }
             _ => build_exec_invocation(&args.language, &args.code),
         };
+        info!(
+            language = %language_label,
+            interpreter = %invocation.program,
+            code_length = args.code.len(),
+            allow_network = args.allow_network,
+            allow_subprocess = args.allow_subprocess,
+            "Executing code via Sandbox"
+        );
+
         let cwd = validate_working_dir(args.working_dir.as_deref());
 
         let mut env = HashMap::new();
@@ -561,6 +566,17 @@ struct ExecInvocation {
     stdin: Option<Vec<u8>>,
 }
 
+impl ExecInvocation {
+    fn from_shell(shell: &ResolvedShell, script: &str) -> Self {
+        let (args, stdin) = shell.invocation(script);
+        Self {
+            program: shell.program_string(),
+            args,
+            stdin,
+        }
+    }
+}
+
 /// Build the (`program`, `args`, `stdin`) triple for the runtime that
 /// matches `language`. For `Shell`, applies command canonicalization
 /// (peel any outer `bash -lc '...'` wrapper) and switches to a stdin
@@ -601,30 +617,7 @@ fn build_shell_invocation(code: &str) -> ExecInvocation {
             "code_exec: peeled outer shell wrapper before exec"
         );
     }
-    let script = canonical.script.into_owned();
-
-    // Resolved once per process. `program` is the ABSOLUTE path: the sandbox
-    // `env_clear()`s the child and hands it a rebuilt PATH, so a bare name
-    // would be resolved against an environment we constructed rather than the
-    // one we probed. `label` is the same object's prompt-facing half — see
-    // `shell_interpreter`.
-    let shell = crate::utils::shell::resolve();
-    let (args, stdin) = shell.kind.invocation(&script);
-
-    if stdin.is_some() {
-        debug!(
-            script_bytes = script.len(),
-            threshold = STDIN_PIPE_THRESHOLD,
-            shell = %shell.label,
-            "code_exec: shell script exceeds threshold — piping via stdin"
-        );
-    }
-
-    ExecInvocation {
-        program: shell.program_string(),
-        args,
-        stdin,
-    }
+    ExecInvocation::from_shell(crate::utils::shell::resolve(), &canonical.script)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -1139,7 +1132,7 @@ mod tests {
     /// of hard-coding `bash -c`, which is only one host's answer.
     fn expected_shell_spawn(script: &str) -> (String, Vec<String>, Option<Vec<u8>>) {
         let shell = crate::utils::shell::resolve();
-        let (args, stdin) = shell.kind.invocation(script);
+        let (args, stdin) = shell.invocation(script);
         (shell.program_string(), args, stdin)
     }
 

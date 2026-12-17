@@ -15,9 +15,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use shared_ui_logic::transcript::DiffViewMode;
 use shared_ui_logic::transcript::{
-    effective_open, fmt_duration_ms, group_tool_rows, step_headline, turn_summary_text,
-    DetailLevel, Locale, Modality, RowBody, RowStatus, StepEntry, StepStatus, StepTool, ToolRow,
-    TranscriptEntry, TuiAttachment,
+    fmt_duration_ms, group_tool_rows, step_headline, turn_summary_text, DetailLevel, Locale,
+    Modality, RowBody, RowStatus, StepEntry, StepStatus, StepTool, ToolRow, TranscriptEntry,
+    TuiAttachment,
 };
 
 use crate::tui::app::AppState;
@@ -31,6 +31,7 @@ use super::header::{self, header_lines};
 #[cfg(test)]
 use super::tool_row::KEY_MODALITY;
 use super::tool_row::{render_tool_group, render_tool_row};
+use crate::tui::slash::ToolProgressMode;
 
 /// A click target the current frame actually painted, in rows from the top of
 /// the visible window.
@@ -350,6 +351,7 @@ pub fn render_chat_area(frame: &mut Frame, state: &mut AppState, area: Rect) {
         visible_height,
         state.detail,
         state.diff_view_mode,
+        state.tool_progress_mode,
         &state.step_overrides,
         Some((&mut state.sticky_user, &state.session_key)),
     );
@@ -707,10 +709,45 @@ fn build_visible_lines_detail(
         visible_height,
         detail,
         DiffViewMode::Auto,
+        ToolProgressMode::All,
         step_overrides,
         None,
     );
     (viewport.total, viewport.lines, viewport.hits)
+}
+
+fn visible_tool_content(
+    entry: &TranscriptEntry,
+    mode: ToolProgressMode,
+) -> Option<std::borrow::Cow<'_, TranscriptEntry>> {
+    use std::borrow::Cow;
+    use TranscriptEntry::{Step, Tool, ToolGroup};
+    let updating = |row: &ToolRow| {
+        matches!(row.status, RowStatus::Running { .. }) && matches!(row.body, RowBody::Text(_))
+    };
+    match (mode, entry) {
+        (ToolProgressMode::Off, Tool(_) | ToolGroup(_)) => None,
+        (ToolProgressMode::Off, Step(step)) if !step.tools.is_empty() => {
+            let mut visible = step.clone();
+            visible.tools.clear();
+            (!visible.is_empty()).then(|| Cow::Owned(Step(visible)))
+        }
+        (ToolProgressMode::New, Tool(row)) if updating(row) => {
+            let mut visible = row.clone();
+            visible.body = RowBody::None;
+            Some(Cow::Owned(Tool(visible)))
+        }
+        (ToolProgressMode::New, Step(step)) if step.tools.iter().any(updating) => {
+            let mut visible = step.clone();
+            for row in &mut visible.tools {
+                if updating(row) {
+                    row.body = RowBody::None;
+                }
+            }
+            Some(Cow::Owned(Step(visible)))
+        }
+        _ => Some(Cow::Borrowed(entry)),
+    }
 }
 
 struct ViewportLines {
@@ -734,6 +771,7 @@ fn build_visible_lines_anchored(
     visible_height: usize,
     detail: DetailLevel,
     diff_mode: DiffViewMode,
+    tool_mode: ToolProgressMode,
     step_overrides: &HashSet<String>,
     anchor: Option<(&mut super::sticky_user::StickyUserState, &str)>,
 ) -> ViewportLines {
@@ -852,8 +890,12 @@ fn build_visible_lines_anchored(
                 cache.entries.remove(&idx);
             }
             let (kind, mut fingerprint) = message_kind_and_fingerprint(message);
-            if matches!(message, TranscriptEntry::Tool(_) | TranscriptEntry::Step(_)) {
-                fingerprint ^= (diff_mode as u64).rotate_left(17);
+            if matches!(
+                message,
+                TranscriptEntry::Tool(_) | TranscriptEntry::ToolGroup(_) | TranscriptEntry::Step(_)
+            ) {
+                fingerprint ^=
+                    (diff_mode as u64).rotate_left(17) ^ (tool_mode as u64).rotate_left(21);
             }
             if let TranscriptEntry::Step(step) = message {
                 fingerprint ^= u64::from(detail == DetailLevel::Full).rotate_left(3);
@@ -871,8 +913,13 @@ fn build_visible_lines_anchored(
                 Some(entry) => heights.push(entry.lines.len() + 1),
                 None => {
                     let mut buf = Vec::new();
+                    let Some(visible) = visible_tool_content(message, tool_mode) else {
+                        heights.push(0);
+                        cache.entries.remove(&idx);
+                        continue;
+                    };
                     let toggles = render_settled_message_detail(
-                        message,
+                        &visible,
                         verbose,
                         now_ms,
                         width,
@@ -990,7 +1037,7 @@ fn build_visible_lines_anchored(
         let height = heights.get(idx).copied().unwrap_or(0);
         let mstart = pos;
         pos += height;
-        if pos <= start || mstart >= end {
+        if height == 0 || pos <= start || mstart >= end {
             continue;
         }
         let lo = start.saturating_sub(mstart);
@@ -1218,7 +1265,9 @@ fn render_step(
     }
     let base = out.len();
     let live = step.status == StepStatus::Live;
-    let open = live || effective_open(detail, overrides, &step.id);
+    let open = live
+        || (step.tools.iter().any(|row| row.expanded) || detail.default_open())
+            ^ overrides.contains(&step.id);
     let headline = step_headline(step, width.saturating_sub(14));
     let title = headline.map_or_else(
         || {
@@ -1294,7 +1343,8 @@ fn render_step(
                         .map(|t| (start + t, row.id.clone())),
                 );
             }
-            StepTool::Group(group) => {
+            StepTool::Group(mut group) => {
+                group.expanded = group.rows.iter().any(|row| row.expanded);
                 out.extend(render_tool_group(
                     &group,
                     now_ms,
@@ -1458,6 +1508,7 @@ mod tests {
                 height,
                 DetailLevel::Brief,
                 DiffViewMode::Auto,
+                ToolProgressMode::All,
                 &HashSet::new(),
                 None,
             )
