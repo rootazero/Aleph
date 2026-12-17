@@ -100,6 +100,15 @@ nsh-dev: build-debug
         | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
     cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
 
+# Reuse a running service or existing artifacts for shell-only development.
+nsh-dev-fast:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo 'Reusing the local service or existing build. If unavailable or stale, run just nsh-dev.' >&2
+    target_dir="$(cargo metadata --format-version 1 --no-deps \
+        | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
+    cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
+
 # Build the server and package the desktop app
 shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" computer_use_provider="" a2a_provider="" feishu_provider="" browser_provider="" skills_provider="" subagents_provider="" sandbox_provider="" voice_provider="" mcp_provider="":
     #!/usr/bin/env bash
