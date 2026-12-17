@@ -441,6 +441,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-framing"
+version = "26.9.1"
+
+[[package]]
 name = "aleph-generation-api"
 version = "26.9.1"
 dependencies = [
@@ -583,6 +587,7 @@ dependencies = [
 name = "aleph-protocol"
 version = "0.1.0"
 dependencies = [
+ "aleph-framing",
  "base64 0.23.1",
  "chrono",
  "schemars 1.2.3",
@@ -616,7 +621,7 @@ dependencies = [
 name = "aleph-sandbox-provider-ipc"
 version = "26.9.1"
 dependencies = [
- "aleph-protocol",
+ "aleph-framing",
  "base64 0.23.1",
  "libc",
  "regex",

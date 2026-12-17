@@ -159,3 +159,40 @@ hyperfine --shell=sh --warmup 1 --runs 7 --export-json "$d/real-fast.json" 'just
 **启动验证**　Bash 回归覆盖空格路径、无本地服务文件、先提示后转交、退出码 0 和 37，以及两入口的 `just --dry-run` 执行顺序和共享启动命令。以下宿主、平台和 NSH 验证沿用 `07ea7f04a1` 的记录，本次修复未重跑。宿主与壳库测试共 148 通过、4 忽略。原样 `nsh run` 受 NSH 对 `vendor/nsh-platform-linux` 路径补丁的检查阻断。仅在另一探测副本移除 Linux、Windows 路径补丁并记录 `publish_outcome`，真实 macOS NSH 在限制外连的环境中复用兼容回环夹具得到 `Ok(false)`，缺服务时提示完整入口并报找不到 `aleph-server`，同目录有夹具时得到 `Ok(true)`。未改动的宿主库探测结论一致。只核验到宿主准入，未验证完整 Core、Panel 交互或原样仓库端到端启动。跨目标 LLVM IR 确认 Windows 文件名为 `aleph-server.exe`、Linux 为 `aleph-server`，未在这两个系统运行或验收发布包。
 
 **决定**　保留独立快入口。原构建、测试、网络策略和打包路径不变，遇到缺失或陈旧产物切回 `just nsh-dev`。本步可独立回退。上述 NSH 路径兼容问题仍需单独处理。
+
+## 7. 第 2 步　隔离 Sandbox 帧协议
+
+**协议库失效时，重编库从 4 个降至 3 个，Sandbox IPC 保持缓存命中。** 本轮墙钟中位数增加 0.092590 s，小于候选组的样本标准差 0.198044 s。两组分时测量且样本范围重叠，无法确认稳定加速或变慢。保留已验证的依赖隔离收益，不据此扩大拆分范围。
+
+| 目标文件 | 重构前中位耗时 | 重构后中位耗时 | 耗时变化 | 重构前重编crate | 重构后重编crate |
+|---|---:|---:|---:|---:|---:|
+| 无改动，热缓存 | 0.204076 s | 0.204439 s | +0.000363 s（+0.178%，0.9982×） | 0 | 0 |
+| `crates/aleph-slot-api/src/descriptor.rs` 所属库失效 | 0.883107 s | 0.845710 s | −0.037397 s（−4.235%，1.0442×） | 1 | 1 |
+| `shared/protocol/src/commands.rs` 所属库失效 | 3.197306 s | 3.289896 s | +0.092590 s（+2.896%，0.9719×） | 4 | 3 |
+| `crates/aleph-framing/src/lib.rs` 所属库失效 | 无独立库 | 3.270016 s | 无可比基线 | — | 5 |
+
+倍数按前值除以后值计算。每组预热 1 次、正式 7 次，hyperfine 未告警。按第 2 节的 1.5 IQR 规则复核，保留全部正式样本，用未舍入值计算。
+
+| 场景 | 墙钟秒，按正式运行顺序 | 样本标准差 | 异常值 |
+|---|---|---:|---|
+| 热缓存，前 | 0.204076 / 0.203785 / 0.201512 / 0.209763 / 0.201544 / 0.210271 / 0.204955 | 0.003578 s | 无 |
+| 热缓存，后 | 0.204439 / 0.201395 / 0.209365 / 0.200596 / 0.205777 / 0.203277 / 0.218723 | 0.006234 s | 第 7 次偏高 |
+| slot-api，前 | 0.895615 / 0.866119 / 0.856794 / 0.907979 / 0.883107 / 0.907588 / 0.878479 | 0.019787 s | 无 |
+| slot-api，后 | 0.810246 / 0.937016 / 0.839312 / 0.835349 / 0.901537 / 0.891446 / 0.845710 | 0.044954 s | 无 |
+| protocol，前 | 3.323911 / 3.302545 / 3.155755 / 3.316197 / 3.160403 / 3.197306 / 3.165889 | 0.078556 s | 无 |
+| protocol，后 | 3.063990 / 3.212038 / 3.289896 / 3.284403 / 3.654551 / 3.377247 / 3.532387 | 0.198044 s | 无 |
+| framing，后 | 3.233072 / 3.353499 / 3.303606 / 3.253007 / 3.184677 / 3.270016 / 3.272305 | 0.053203 s | 无 |
+
+**重编范围**　各场景的 1 次预热、7 次正式及另跑的 `--timings -v` 均核对 Cargo JSON 中 `fresh=false` 的 `compiler-artifact`。每组 9 次的包、目标和类型一致。以下目标均为 `lib`，包名中的连字符换为下划线即目标名。`aleph-protocol` 版本为 0.1.0，其他包均为 26.9.1。
+
+- 热缓存无重编，两侧 `slot-api` 失效均只重编 `aleph-slot-api`。
+- 协议失效两侧都重编 `aleph-protocol`、`aleph-slot-api`、`aleph-voice-provider-ipc`。只有基线还重编 `aleph-sandbox-provider-ipc`。
+- 新帧库失效会重编上述四库和 `aleph-framing`。直接改帧格式仍影响双方。
+
+**单次 timings 观察**　协议库失效的基线中，Sandbox IPC 和 `aleph-slot-api` 同在第 2.39 s 开始编译，分别耗时 0.32 s 和 0.69 s。两侧最后完成的都是 `aleph-slot-api`。本次去掉的 Sandbox 工作可与其他库并行，不能将其编译时长直接计为墙钟节省。帧库失效时，第 0.26 s 协议与 Sandbox IPC 同时开始编译，验证了两者并列依赖新库。
+
+**复现**　以 `fa6d17ab64` 和本步改动在同一隔离工作树先后测量。macOS arm64，Rust/Cargo 1.99.1，hyperfine 2.0.0，复用 `/tmp/aleph-audit.IaC5Qa/home` 的离线缓存，8 jobs，无 sccache，分别预构建独立 target。沿用第 2 节三包命令、默认特性与指纹时间戳回拨，未修改源码来计时。表内文件名来自 `cargo -v` 首报路径，计量单位为整个库。未测真实语义编辑、Core、最终链接和发布包。
+
+本机记录在 `/tmp/aleph-framing-02.YzxMz8`，含 `env.sh`、`build.sh`、`bench.sh` 和 `analyze.py`。在各自版本下令 `d=/tmp/aleph-framing-02.YzxMz8`，`side=before` 或 `after`，先执行 `"$d/env.sh" "$side" "$d/build.sh"`，再执行 `"$d/env.sh" "$side" bash "$d/bench.sh" noop slot-api protocol`，候选另加 `framing`。复测应使用新输出目录，脚本按轮追加日志。每组保存 `bench.json`、`runs.jsonl`、`nonfresh.json`、`timings.jsonl` 和 `timings.html`。首次候选协议组第 3 次正式运行与 `cargo tree` 检查争用包缓存锁，整组保留在 `after/protocol-with-cache-lock`，中位 3.091664 s。表中采用无锁等待的整组复测。
+
+**验证与回退**　旧路径兼容测试先因 `aleph_framing` 未解析而失败，迁移后通过。新库与旧帧模块逐字节一致。`cargo test --locked -p aleph-framing -p aleph-protocol -p aleph-sandbox-provider-ipc` 共 552 通过、0 失败，协议库已有 2 个文档测试忽略。`cargo tree --locked -p aleph-sandbox-provider-ipc -e normal` 在本机和 `--target all` 均已无协议库。仅在 macOS 运行测试，Windows、Linux 未执行。保留这次依赖隔离，若出现兼容问题可独立回退本步提交。Voice 依赖与各平台构建、测试和打包入口均未改动。
