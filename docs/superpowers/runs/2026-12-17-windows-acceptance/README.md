@@ -1,5 +1,9 @@
 # Windows 验收与集成 / Windows acceptance and integration
 
+[最终集成复验](integration/README.md)覆盖当前主线、Windows 正式管道、配对 Shell、在线模型、两端 Core 清单与计时。Windows `27876dc2f9` 三个分片分别通过 7,818、6,514、7,672 项，逐名去重合计 22,004 通过、44 忽略、0 失败。[核对表](windows-verified.json)的 `integration` 列出相对 21,969 项旧清单的 84 个新增和 5 个移除，包含主线变更与替换旧平台预期。执行器未传旧清单，原始输出为 `Unverified union`。另行按每片二进制 SHA-256、`--list`、`--ignored --list`、逐名结果及退出码核对，[最终逐名结果](windows-names.json.gz)覆盖 22,048 项。未独立编译未分片的同版 Windows 全集。重点 25 项单跑和两种并发度共 [75/75](integration/windows-focus.jsonl)。
+
+[Final integration checks](integration/README.md) cover the enabled Windows pipe, Shell, live model, Core inventories and timing. Three Windows shards passed 7,818, 6,514 and 7,672 tests after deduplication, with 44 ignored and zero failures. The runner had no previous inventory argument. A separate check matched binary hashes, test lists, ignored sets, outcomes and exits for all 22,048 names. The inventory delta includes upstream changes and the replacement Windows expectation. No independent monolithic Windows inventory was built. All 75 focused checks passed.
+
 ## 首轮响应时间 / First content
 
 [双会话复测](dual.md)有一批首轮 p95 增加 8.33 ms，95% 区间为 [0.47, 12.44] ms。以下[校准](calibration.json)用同一增量版本的普通 release 和计时版比较，不能证明产品提速。[36 条进程记录](calibration.jsonl.gz)保留第 0 组预热和第 3 组的握手超时。剔除这两组后，AB、BA 各 8 对。每组顺序运行两个会话，每会话八轮。按进程对重采样，首轮各有 16 对，最近秩 p95 即样本最大值。
