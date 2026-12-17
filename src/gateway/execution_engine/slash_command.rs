@@ -580,7 +580,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         if chat_cancellation.is_some() {
             journal.run_id = run_id.to_owned();
         }
-        journal
+        let (_, execution_journal) = journal
             .open(
                 request.input.clone(),
                 crate::scope::room_author_from_metadata(&request.metadata),
@@ -605,7 +605,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             &super::run_loop::run_workspace(request, agent),
             selected,
         );
-        let execution_journal = journal.execution();
         let registry = self.tool_registry.clone();
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();

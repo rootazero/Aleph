@@ -58,7 +58,7 @@ impl FastPathJournal {
         }
     }
 
-    pub(super) fn execution(&self) -> ExecutionJournal {
+    fn execution(&self) -> ExecutionJournal {
         ExecutionJournal::new(
             self.svc.clone(),
             self.session.clone(),
@@ -76,7 +76,7 @@ impl FastPathJournal {
         author_user_id: Option<String>,
         envelope: RunEnvelopeSnapshot,
         input: serde_json::Value,
-    ) -> Result<Vec<EventSeq>, SessionError> {
+    ) -> Result<(Vec<EventSeq>, ExecutionJournal), SessionError> {
         // A single timestamp marks the opening transaction.
         let at = now_ms();
         let [turn, user] = SessionEvent::user_turn(
@@ -101,17 +101,20 @@ impl FastPathJournal {
                 envelope: Some(envelope),
                 telecom_provenance: self.telecom_provenance.clone(),
             },
-            SessionEvent::ToolCallRequested {
-                identity: None,
-                turn_id: self.turn_id,
-                call_id: self.call_id.clone(),
-                name: self.tool.clone(),
-                input,
-                at,
-            },
-            self.execution().marker(None, at),
         ];
-        self.svc.emit_batch(&self.session, events, None).await
+        let request = SessionEvent::ToolCallRequested {
+            identity: None,
+            turn_id: self.turn_id,
+            call_id: self.call_id.clone(),
+            name: self.tool.clone(),
+            input,
+            at,
+        };
+        let execution = self.execution();
+        let seqs = execution
+            .open_with_prefix(events, request, None, at)
+            .await?;
+        Ok((seqs, execution))
     }
 
     /// The close batch after a tool that returned: its receipt, the reply the
@@ -508,7 +511,7 @@ mod tests {
         let (svc, store) = svc();
         let sid = SessionKey::main("fp");
         let j = FastPathJournal::new(svc, sid.clone(), "select_model");
-        let seqs = j
+        let (seqs, execution) = j
             .open(
                 "/model x".into(),
                 None,
@@ -518,6 +521,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+        assert_eq!(execution.request_sequence(), Some(seqs[3]));
         let log = store.load_all_events(&sid).await.unwrap();
         assert_eq!(
             kinds(&log),

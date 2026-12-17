@@ -4496,6 +4496,14 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "`Err` when neither the host fabric nor a session store can serve authorized reads",
     ),
     (
+        "src/context/fabric/runtime.rs",
+        "session_store returns None without an injected policy store or a global store",
+    ),
+    (
+        "src/context/fabric/tool_admission.rs",
+        "current_session_store returns None without an authorized frame store or a global store",
+    ),
+    (
         "src/diagnostics/mod.rs",
         "`core/projection-holes` and `core/session-log` are registered with `None` and report \
          UNKNOWN (two builder sites)",
