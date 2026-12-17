@@ -33,6 +33,7 @@ mod module_source;
 mod pairing_qr;
 mod terminal;
 mod viewer;
+mod workbench;
 use canvas::CanvasModel;
 use terminal::TerminalModel;
 use viewer::ViewerModel;
@@ -47,6 +48,7 @@ fn native(registry: &mut Registry) {
     registry.class::<TerminalModel>();
     registry.class::<ViewerModel>();
     registry.class::<AlertModel>();
+    registry.class::<workbench::WorkbenchModel>();
 }
 
 /// System alerts for the Panel's current Gateway connection.

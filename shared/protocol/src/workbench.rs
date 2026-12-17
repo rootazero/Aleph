@@ -6,6 +6,27 @@ use crate::panel::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceKind {
+    File,
+    Canvas,
+    Research,
+    Webpage,
+    Prototype,
+    Tray,
+    Activity,
+    Approval,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceKey {
+    pub session: String,
+    pub kind: ResourceKind,
+    pub id: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "slot", rename_all = "snake_case")]
 pub enum PanelPlacement {

@@ -1,0 +1,66 @@
+use nsh_core::{prelude::*, JsonValue};
+use shared_ui_logic::panel::workbench::{WorkbenchModel as State, WorkspaceEffect};
+
+/// Keeps resource requests and local editor state for one mounted chat.
+#[class]
+pub struct WorkbenchModel {
+    state: State,
+}
+
+#[class]
+impl WorkbenchModel {
+    /// Creates a model with no active session.
+    pub fn new() -> Self {
+        Self {
+            state: State::default(),
+        }
+    }
+
+    /// Dispatches a workspace event and returns the shared model effect.
+    pub fn dispatch(&mut self, event: JsonValue) -> JsonValue {
+        let effect = match serde_json::from_value(event) {
+            Ok(event) => self.state.reduce(event),
+            Err(_) => WorkspaceEffect::Explain {
+                reason: "invalid_event",
+            },
+        };
+        serde_json::json!(effect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn workbench_dispatch_requires_current_read() {
+        let mut model = WorkbenchModel::new();
+        let key = json!({"session":"s","kind":"canvas","id":"doc"});
+        let scope = json!({"endpoint":"ipc","subject":"me","connection":"1","project":"p","project_generation":1,"session":"s","run":"r","generation":1});
+        let projection = crate::PanelModel::view(
+            json!({"revision":0,"declarations":[]}),
+            None,
+            json!({"workspace_v1":false,"connected":true}),
+        );
+        assert_eq!(projection["workspace"].as_array().unwrap().len(), 8);
+        let switch = json!({"type":"switch","scope":scope,"workspace":projection["workspace"]});
+        assert_eq!(model.dispatch(switch)["effect"], "keep");
+        let begin = json!({"type":"open","scope":scope,"key":key});
+        let id = model.dispatch(begin)["request"].as_u64().unwrap();
+        let reply = json!({"type":"resolve","scope":scope,"key":key,"request":id,"result":{"status":"granted","revision":3},"activity":idle()});
+        let show = model.dispatch(reply.clone());
+        assert_eq!(show["effect"], "show");
+        assert_eq!(show["resource"]["key"], key);
+        assert_eq!(model.dispatch(reply)["effect"], "keep");
+        model.dispatch(json!({"type":"save","scope":scope,"key":key,"revision":3,"viewport":{"draft":"mine","zoom":1.0,"scroll":1}}));
+        let next = model.dispatch(json!({"type":"open","scope":scope,"key":key}));
+        let updated=model.dispatch(json!({"type":"resolve","scope":scope,"key":key,"request":next["request"],"result":{"status":"granted","revision":4},"activity":idle()}));
+        assert_eq!(updated["viewport"]["draft"], "mine");
+        assert_eq!(updated["viewport"]["base_revision"], 3);
+        assert_eq!(model.dispatch(json!({"type":"open"}))["effect"], "explain");
+    }
+    fn idle() -> serde_json::Value {
+        json!({"editing":false,"composing":false,"dirty":false,"opening":false,"fullscreen":false,"team":false,"background":false})
+    }
+}

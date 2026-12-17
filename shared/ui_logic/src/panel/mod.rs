@@ -10,3 +10,4 @@ pub mod layout;
 pub mod projection;
 pub mod registry;
 pub mod source;
+pub mod workbench;
