@@ -88,6 +88,12 @@ pub struct Viewport {
     opener: Option<String>,
 }
 
+impl Viewport {
+    fn is_valid(&self) -> bool {
+        self.zoom.is_finite() && self.zoom > 0.0
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkspaceEvent {
@@ -329,26 +335,26 @@ impl WorkbenchModel {
                 {
                     return keep();
                 }
-                let entry = self.saved.entry(scope.local(key)).or_default();
                 // The draft base belongs to the model, even when a caller echoes Show.
                 let mut input = viewport.clone();
                 if let Some(fields) = input.as_object_mut() {
                     fields.remove("base_revision");
                 }
-                let previous = entry.viewport.take();
-                if let Some(mut next) = serde_json::from_value::<Viewport>(input)
+                let Some(mut next) = serde_json::from_value::<Viewport>(input)
                     .ok()
-                    .filter(|v| v.zoom.is_finite() && v.zoom > 0.0)
-                {
-                    next.base_revision = previous
-                        .filter(|v| v.draft.is_some() && next.draft.is_some())
-                        .map_or(revision, |v| v.base_revision);
-                    entry.viewport = Some(next);
-                } else {
+                    .filter(Viewport::is_valid)
+                else {
                     return Explain {
                         reason: "invalid_viewport",
                     };
-                }
+                };
+                let entry = self.saved.entry(scope.local(key)).or_default();
+                next.base_revision = entry
+                    .viewport
+                    .as_ref()
+                    .filter(|v| v.draft.is_some() && next.draft.is_some())
+                    .map_or(revision, |v| v.base_revision);
+                entry.viewport = Some(next);
                 keep()
             }
             Resolve {
@@ -492,6 +498,7 @@ impl WorkbenchModel {
         }
         entry.revision = revision;
         entry.view = Some(view);
+        entry.viewport.take_if(|v| !v.is_valid());
         self.active = Some(resource.clone());
         let fallback = view == ViewId::Files
             && key.kind == ResourceKind::File
@@ -836,6 +843,43 @@ mod tests {
     }
 
     #[test]
+    fn invalid_save_preserves_last_valid_draft_and_other_resources() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let a = key(&s, "a");
+        let b = key(&s, "b");
+        read(&mut m, &s, &a, false, 1);
+        save(&mut m, &s, &a, 12);
+        read(&mut m, &s, &b, false, 3);
+        let save_b = |revision, viewport| Save {
+            scope: s.clone(),
+            key: b.clone(),
+            revision,
+            viewport,
+        };
+        let draft = json!({"scroll":99,"zoom":1,"draft":"mine"});
+        assert_eq!(m.reduce(save_b(3, draft)), keep());
+        let restored = read(&mut m, &s, &b, false, 4);
+        assert!(matches!(&restored, Show {viewport:Some(v),..}
+            if v.base_revision == 3 && v.scroll == 99 && v.draft.as_deref() == Some("mine")));
+        for invalid in [
+            json!({"scroll":1,"zoom":0}),
+            json!({"scroll":1,"zoom":"bad"}),
+            Value::Null,
+        ] {
+            assert_eq!(
+                m.reduce(save_b(4, invalid)),
+                Explain {
+                    reason: "invalid_viewport"
+                }
+            );
+            assert_eq!(read(&mut m, &s, &b, false, 4), restored);
+        }
+        assert!(matches!(read(&mut m,&s,&a,false,1),Show{viewport:Some(v),..} if v.scroll==12));
+    }
+
+    #[test]
     fn corrupt_viewport_only_discards_its_own_entry() {
         let mut m = WorkbenchModel::default();
         let s = scope("a", "r", 1);
@@ -846,20 +890,20 @@ mod tests {
         save(&mut m, &s, &a, 12);
         read(&mut m, &s, &b, false, 1);
         save(&mut m, &s, &b, 99);
-        assert!(matches!(
-            m.reduce(Save {
-                scope: s.clone(),
-                key: b.clone(),
-                revision: 1,
-                viewport: Value::Null
-            }),
-            Explain { .. }
-        ));
+        let local = s.local(&b);
+        m.saved
+            .get_mut(&local)
+            .unwrap()
+            .viewport
+            .as_mut()
+            .unwrap()
+            .zoom = f64::NAN;
         assert!(matches!(read(&mut m,&s,&a,false,1),Show{viewport:Some(v),..} if v.scroll==12));
         assert!(matches!(
             read(&mut m, &s, &b, false, 1),
             Show { viewport: None, .. }
         ));
+        assert!(m.saved[&local].viewport.is_none());
     }
 
     #[test]
