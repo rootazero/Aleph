@@ -7758,6 +7758,32 @@ test("Leaving an inline project room fences a pending send acknowledgement", asy
     session_key === key && room_project_id === project.id)).toBe(true);
 });
 
+test("An unverified project room cannot inherit a global selection", async () => {
+  const project = { id: "b", name: "Room B", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], manageable: true };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let denied = false;
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([tab]), project_context: { project_id: "a", generation: 47 } }),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.room_session": () => denied ? new FixtureRefusal("Project unavailable", -32009) : { id: "a", session_key: "session-a" },
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Projects");
+  await app.waitFor("label:Open project Room B");
+  await app.press("label:Open project Room B");
+  await app.waitFor("Open project chat");
+  await app.press("Open project chat");
+  await app.waitFor("Unable to open the project conversation.");
+  denied = true;
+  await app.press("Open project chat");
+  await app.waitFor("This project is unavailable.");
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  expect(rpcCalls(app, "panel.project.select")).toBe(0);
+});
+
 test("An earlier project claim cannot replace the active inline room", async () => {
   const project = { id: "p-a", name: "First project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], manageable: true };
@@ -7767,7 +7793,7 @@ test("An earlier project claim cannot replace the active inline room", async () 
   const claim = (id: string) => ({ id, session_key: `agent:main:main:${id}` });
   const held = deferredReply<ReturnType<typeof claim>>();
   const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([tab]), project_context: { project_id: project.id, generation: 47 } }),
     "projects.list": () => ({ projects: [project, other] }),
     "projects.get": (params) => ({ project: (params as { id: string }).id === project.id ? project : other }),
     "projects.room_session": (params) => (params as { id: string }).id === project.id ? held.wait() : claim(other.id),
@@ -7797,6 +7823,10 @@ test("An earlier project claim cannot replace the active inline room", async () 
   expect(histories.length).toBe(1);
   expect(histories[0]).toMatchObject({ room_project_id: other.id, session_key: claim(other.id).session_key });
   expect(app.shows("First project")).toBe(false);
+  await app.press("Back to project");
+  await app.waitFor("Open project chat");
+  expect(rpcParams(app, "panel.capabilities.snapshot").every(params => JSON.stringify(params) === "{}")).toBe(true);
+  expect(rpcCalls(app, "panel.project.select")).toBe(0);
 });
 
 test("Creating a project waits for Core and refreshes the returned project", async () => {

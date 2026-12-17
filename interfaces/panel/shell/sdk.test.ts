@@ -1,4 +1,5 @@
 // The SDK's generation and dispose rules, against a stand-in shell.
+import { projectPanelView } from "./view";
 import { expect, test } from "nsh/test";
 import { connectionChanged, createPanelRpc, type PanelRpcEnvelope, readConnection } from "./panelRpc";
 import { createGatewayPluginSettings } from "./gatewayPluginSettings";
@@ -690,4 +691,42 @@ test("a host rejection while Shell still sees the old socket never retries or gr
   expect(fake.calls).toEqual([
     { topic: "aleph.rpc", envelope: { method: "chat.send", params: { message: "voice", run_only: true }, voice_binding: BINDING } },
   ]);
+});
+
+test("workspace room binding follows the authorized claim without changing global selection", () => {
+  const fake = standIn();
+  const selection = { project_id: "global-a", generation: 47 };
+  const snapshot = { revision: 3, declarations: [], project_context: selection };
+  const connection = { ...CONNECTED, workspace_v1: false };
+  const global = projectPanelView(snapshot, null, connection, 47);
+  let visible = global.workspace;
+  fake.shell.workspaceViews = () => visible;
+  const ordinary = createSdk("aleph:chat", 1, fake.shell);
+  let request = 1;
+  function enter(id: string) {
+    const generation = request;
+    return createSdk("aleph:chat", 1, fake.shell, {
+      room_project_id: id, session_key: `session-${id}`, roomGeneration: generation,
+      current: () => request === generation,
+    });
+  }
+  const a = enter("a");
+  expect(a.workspaceViews()[0].room?.projectId).toBe("a");
+  request++;
+  const b = enter("b");
+  expect(a.workspaceViews()).toEqual([]);
+  expect(b.workspaceViews().map(row => row.id)).toEqual(global.workspace.map(row => row.id));
+  expect(b.workspaceViews()[0].room).toEqual({ projectId: "b", sessionKey: "session-b", roomGeneration: 2, connectionGeneration: 1 });
+  expect(global.projectGeneration).toBe(47);
+  expect(snapshot.project_context).toEqual({ project_id: "global-a", generation: 47 });
+  visible = projectPanelView(null, null, connection, 47).workspace;
+  expect(b.workspaceViews()).toEqual([]);
+  visible = global.workspace;
+  b.dispose();
+  expect(b.workspaceViews()).toEqual([]);
+  expect(ordinary.workspaceViews()[0].room).toBe(undefined);
+  const reopened = enter("b");
+  fake.disconnect();
+  fake.reconnect();
+  expect(reopened.workspaceViews()).toEqual([]);
 });

@@ -12,7 +12,8 @@ from uuid import uuid4
 from auto_mode_gateway import desktop_profile, desktop_rpc, native_endpoint, start_desktop
 from gateway_network_access import SET, assert_state, edit, fixture_env, status, tcp_listeners
 from gateway_network_live import wait_state
-from model_usage_gateway import Refused, paired_web_rpc
+from model_usage_gateway import Refused, paired_web_rpc, paired_web_session
+from workbench.production_clients import BASELINE, build_client, verify_clients
 from websockets.exceptions import ConnectionClosed
 
 
@@ -143,7 +144,7 @@ def verify_negotiation(calls, run):
     require_live_peers(run['peers'], check)
 
 
-def exercise(binary, output, receipt, *, new_core=None, new_client=None):
+def exercise(binary, output, receipt, *, new_core=None, client=None):
     gates = {side: HeldTurn() for side in ('desktop_ipc', 'gateway:network')}
 
     def reply(body):
@@ -169,7 +170,7 @@ def exercise(binary, output, receipt, *, new_core=None, new_client=None):
             else:
                 endpoint = native_endpoint(binary, home, process)
                 features = ['live_events', 'chat_transcript', 'workspace_tray']
-                if new_client:
+                if client['modern']:
                     features.append('workspace_v1')
             sessions = {}
             for order in [('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]:
@@ -188,8 +189,10 @@ def exercise(binary, output, receipt, *, new_core=None, new_client=None):
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
                     if features is not None:
-                        run.update(new_client=new_client, new_core=new_core)
+                        run.update(new_client=client['modern'], new_core=new_core)
                         verify_negotiation(calls, run)
+                        session = paired_web_session(binary, home.parent, fixture_env(home), home, port, 'u-owner')
+                        verify_clients(client, run, endpoint, *session)
                     key = None
                     markers = []
                     for channel in order:
@@ -238,10 +241,12 @@ def main():
             raise RuntimeError('Workbench checks require Python assertions')
         if args.case == 'negotiation':
             baseline = Path('target/workbench/before/source/target/release/aleph-server').resolve(strict=True)
+            clients = [build_client(output / 'clients', BASELINE, False),
+                       build_client(output / 'clients', receipt['commit'], True)]
             for new_core, binary in [(False, baseline), (True, args.binary.resolve())]:
-                for new_client in (False, True):
-                    folder = output / f'core-{int(new_core)}-client-{int(new_client)}'
-                    exercise(binary, folder, receipt, new_core=new_core, new_client=new_client)
+                for client in clients:
+                    folder = output / f"core-{int(new_core)}-client-{int(client['modern'])}"
+                    exercise(binary, folder, receipt, new_core=new_core, client=client)
         else:
             exercise(args.binary.resolve(), output, receipt)
         receipt['passed'] = True

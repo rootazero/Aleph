@@ -6,6 +6,7 @@ import type { ConnectionState } from "./sdk";
 export type ViewId = "files" | "canvas" | "research" | "browser" | "design" | "tray" | "activity" | "approvals";
 export type WorkspaceViewSpec = Readonly<{
   id: ViewId;
+  room?: Readonly<{ projectId: string; sessionKey: string; roomGeneration: number; connectionGeneration: number }>;
   label: string;
   renderer: "native" | "webview_html" | "webview_origin" | "pixel_stream";
   status: PanelTab["status"];

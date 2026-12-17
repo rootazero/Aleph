@@ -144,7 +144,12 @@ export type PanelEvent = { topic: string; data: unknown };
 
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
-export type ProjectRoom = { room_project_id: string; session_key: string };
+export type ProjectRoom = Readonly<{
+  room_project_id: string;
+  session_key: string;
+  roomGeneration: number;
+  current(): boolean;
+}>;
 export const DASHBOARD_SECTIONS = ["dashboard", "overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions", "sessions"] as const;
 export type DashboardSection = (typeof DASHBOARD_SECTIONS)[number];
 export function readDashboardSection(value: unknown): DashboardSection | undefined {
@@ -355,7 +360,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
   let disposing = false;
   const releases = new Set<() => void>();
   const invalidators = new Set<() => void>();
-  const current = () => !disposed && shell.generation() === generation;
+  const current = () => !disposed && shell.generation() === generation && (!room || room.current());
   const initialConnection = shell.connection();
   const binding = initialConnection.state === "connected" ? initialConnection.voice_binding : undefined;
   const voiceBinding = typeof binding === "string" && binding.trim() ? binding : undefined;
@@ -387,7 +392,15 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     key,
     generation,
     active: current,
-    workspaceViews: () => current() ? shell.workspaceViews?.() ?? [] : [],
+    workspaceViews() {
+      if (!current()) return [];
+      const views = shell.workspaceViews?.() ?? [];
+      if (!room) return views;
+      // A room claim scopes built-ins only. It never selects a project for community modules.
+      const scope = { projectId: room.room_project_id, sessionKey: room.session_key,
+        roomGeneration: room.roomGeneration, connectionGeneration: generation };
+      return views.map(view => ({ ...view, room: scope }));
+    },
     chatForeground: () => current() && (shell.chatForeground?.() ?? false),
     hasBoundChatCommands: () => current() && !!shell.hasBoundChatCommands?.(),
     async revokeViewerGrant(grant_id) {
@@ -639,7 +652,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     navigateSection(section) {
       if (current()) shell.navigateSection(section, key);
     },
-    intent: () => current() ? room ?? shell.intent(key) : null,
+    intent: () => !current() ? null : room
+      ? { room_project_id: room.room_project_id, session_key: room.session_key }
+      : shell.intent(key),
     rememberChat: (sessionKey) => ownsChat() && (room ? sessionKey === room.session_key : shell.rememberChat(sessionKey)),
     researchDrafts: (sessionKey) => ownsChatSession(sessionKey) ? shell.researchDrafts(sessionKey) : null,
     chatComposer: (sessionKey) => ownsChatSession(sessionKey) ? shell.chatComposer(sessionKey) : null,

@@ -310,10 +310,10 @@ export function Shell() {
     }
     return made;
   }
-  const load = async (loading: number) => {
+  const load = async (loading: number, room?: ProjectRoom) => {
     const request = ++snapshotRequest;
     workspacePending.set(true);
-    const current = () => loading === generation() && request === snapshotRequest;
+    const current = () => loading === generation() && request === snapshotRequest && (!room || room.current());
     let next: unknown = null;
     let failure: string | null = null;
     try {
@@ -1220,7 +1220,7 @@ export function Shell() {
                           }}
                           createRoomSdk={(room) => {
                             const owner = item().generation;
-                            void load(owner);
+                            void load(owner, room);
                             cleanup(() => {
                               if (owner === generation() && connection().state === "connected") void load(owner);
                             });

@@ -168,7 +168,7 @@ export function Projects(props: {
       if (draftRoomKey !== result.session_key) roomDraft.set("");
       draftRoomKey = result.session_key;
       batch(() => {
-        room.set({ room_project_id: project.id, session_key: result.session_key });
+        room.set({ room_project_id: result.id, session_key: result.session_key, roomGeneration: request, current });
         section.set("room");
       });
     } catch (failure) {
