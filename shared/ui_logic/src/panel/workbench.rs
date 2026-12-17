@@ -101,6 +101,14 @@ pub enum WorkspaceEvent {
         scope: Scope,
         workspace: Vec<View>,
     },
+    SwitchLibrary {
+        scope: Scope,
+        workspace: Vec<View>,
+    },
+    Directory {
+        scope: Scope,
+        view: Option<ViewId>,
+    },
     Open {
         scope: Scope,
         key: ResourceKey,
@@ -144,6 +152,9 @@ pub struct Resource {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum WorkspaceEffect {
+    ShowDirectory {
+        view: ViewId,
+    },
     Show {
         resource: Resource,
         viewport: Option<Viewport>,
@@ -223,6 +234,7 @@ pub struct WorkbenchModel {
     manual: Option<Pending>,
     automatic: Option<Pending>,
     active: Option<Resource>,
+    directory: Option<ViewId>,
     saved: HashMap<LocalKey, Saved>,
     dismissed: HashMap<(String, String, String, String), String>,
 }
@@ -230,9 +242,11 @@ pub struct WorkbenchModel {
 impl WorkbenchModel {
     pub fn reduce(&mut self, event: WorkspaceEvent) -> WorkspaceEffect {
         use WorkspaceEvent::*;
+        let library = matches!(event, SwitchLibrary { .. });
         let scope = match &event {
-            Switch { scope, .. } => scope,
-            Open { scope, .. }
+            Switch { scope, .. } | SwitchLibrary { scope, .. } => scope,
+            Directory { scope, .. }
+            | Open { scope, .. }
             | Offer { scope, .. }
             | Resolve { scope, .. }
             | Save { scope, .. }
@@ -248,7 +262,7 @@ impl WorkbenchModel {
             }
         };
         match event {
-            Switch { scope, workspace } => {
+            Switch { scope, workspace } | SwitchLibrary { scope, workspace } => {
                 if self.generation.is_some_and(|g| g >= scope.generation) {
                     return keep();
                 }
@@ -256,18 +270,19 @@ impl WorkbenchModel {
                 self.disconnected = false;
                 self.manual = None;
                 self.automatic = None;
-                if [
-                    &scope.endpoint,
-                    &scope.subject,
-                    &scope.connection,
-                    &scope.session,
-                ]
-                .iter()
-                .any(|s| s.trim().is_empty())
+                if [&scope.endpoint, &scope.subject, &scope.connection]
+                    .iter()
+                    .any(|s| s.trim().is_empty())
+                    || if library {
+                        !scope.session.is_empty() || scope.run.is_some()
+                    } else {
+                        scope.session.trim().is_empty()
+                    }
                 {
                     self.scope = None;
                     self.views.clear();
                     self.active = None;
+                    self.directory = None;
                     return Close;
                 }
                 let retain = self.scope.as_ref().is_some_and(|old| {
@@ -289,19 +304,39 @@ impl WorkbenchModel {
                 let close = self
                     .active
                     .as_ref()
-                    .is_some_and(|active| !retain || !enabled(active.view));
+                    .is_some_and(|active| !retain || !enabled(active.view))
+                    || self.directory.is_some_and(|id| !retain || !enabled(id));
                 self.scope = Some(scope);
                 self.views = workspace;
                 if close {
                     self.active = None;
+                    self.directory = None;
                     return Close;
                 }
                 keep()
+            }
+            Directory { view, .. } => {
+                if view.is_some_and(|id| {
+                    !self
+                        .views
+                        .iter()
+                        .any(|v| v.id == id && v.status == PanelTabStatus::Enabled)
+                }) {
+                    return Explain {
+                        reason: "unavailable",
+                    };
+                }
+                self.manual = None;
+                self.automatic = None;
+                self.active = None;
+                self.directory = view;
+                view.map_or(Close, |view| ShowDirectory { view })
             }
             Revoke { .. } | Invalidate { .. } | Dismiss { .. } => {
                 self.manual = None;
                 self.automatic = None;
                 self.active = None;
+                self.directory = None;
                 if matches!(event, Dismiss { .. }) {
                     if let Some(run) = &scope.run {
                         self.dismissed.insert(scope.room(), run.clone());
@@ -374,7 +409,9 @@ impl WorkbenchModel {
         automatic: bool,
         preferred: Option<ViewId>,
     ) -> WorkspaceEffect {
-        if key.session != scope.session {
+        if key.session != scope.session
+            || (scope.session.is_empty() && (automatic || key.kind != ResourceKind::Canvas))
+        {
             return keep();
         }
         if automatic
@@ -449,6 +486,7 @@ impl WorkbenchModel {
                     };
                 }
                 self.active = None;
+                self.directory = None;
                 return Close;
             }
             ReadResult::Granted {
@@ -491,6 +529,7 @@ impl WorkbenchModel {
                 || activity.dirty
                 || activity.opening
                 || self.manual.is_some()
+                || self.directory.is_some()
                 || self.active.is_some()
             {
                 return Hint { resource };
@@ -499,6 +538,7 @@ impl WorkbenchModel {
         entry.revision = revision;
         entry.view = Some(view);
         entry.viewport.take_if(|v| !v.is_valid());
+        self.directory = None;
         self.active = Some(resource.clone());
         let fallback = view == ViewId::Files
             && key.kind == ResourceKind::File
@@ -603,6 +643,93 @@ mod tests {
     ) -> WorkspaceEffect {
         let id = begin(m, s, k, auto);
         m.reduce(reply(s, k, id, revision, Activity::default()))
+    }
+
+    #[test]
+    fn library_without_session_only_accepts_manual_canvas() {
+        let mut m = WorkbenchModel::default();
+        let mut s = scope("", "", 1);
+        s.run = None;
+        let k = key(&s, "doc");
+        activate(&mut m, &s);
+        let open = |key| Open {
+            scope: s.clone(),
+            key,
+            preferred: None,
+        };
+        assert_eq!(m.reduce(open(k.clone())), keep());
+        s.generation += 1;
+        m.reduce(SwitchLibrary {
+            scope: s.clone(),
+            workspace: catalog(),
+        });
+        assert_eq!(
+            m.reduce(Offer {
+                scope: s.clone(),
+                key: k.clone()
+            }),
+            keep()
+        );
+        let file = ResourceKey {
+            kind: ResourceKind::File,
+            ..k.clone()
+        };
+        assert_eq!(
+            m.reduce(Open {
+                scope: s.clone(),
+                key: file,
+                preferred: None
+            }),
+            keep()
+        );
+        assert!(matches!(read(&mut m, &s, &k, false, 2), Show { .. }));
+        let pending = begin(&mut m, &s, &k, false);
+        activate(&mut m, &scope("real", "run", 3));
+        assert_eq!(
+            m.reduce(reply(&s, &k, pending, 3, Activity::default())),
+            keep()
+        );
+    }
+
+    #[test]
+    fn directory_cancels_pending_open_without_dismissing_offers() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "run", 1);
+        activate(&mut m, &s);
+        let k = key(&s, "doc");
+        let pending = begin(&mut m, &s, &k, false);
+        assert_eq!(
+            m.reduce(Directory {
+                scope: s.clone(),
+                view: Some(ViewId::Canvas)
+            }),
+            ShowDirectory {
+                view: ViewId::Canvas
+            }
+        );
+        assert_eq!(
+            m.reduce(Directory {
+                scope: s.clone(),
+                view: Some(ViewId::Tray)
+            }),
+            Explain {
+                reason: "unavailable"
+            }
+        );
+        assert_eq!(
+            m.reduce(reply(&s, &k, pending, 1, Activity::default())),
+            keep()
+        );
+        assert!(matches!(read(&mut m, &s, &k, true, 2), Hint { .. }));
+        let mut workspace = catalog();
+        workspace.remove(1);
+        assert_eq!(
+            m.reduce(Switch {
+                scope: scope("a", "run", 2),
+                workspace
+            }),
+            Close
+        );
     }
 
     #[test]

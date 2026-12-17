@@ -8,7 +8,7 @@ import type { DraftFile } from "../modules/chat/draftAttachments";
 // No `nsh` import: the shell lends everything through `ShellAccess`, so the
 // rules here are tested on their own (`sdk.test.ts`).
 
-export type ResearchDrafts = { fields: Map<string, string>; dismissedRun?: string };
+export type ResearchDrafts = { fields: Map<string, string> };
 export type ComposerId = { generation: number; target: { session: string } | { draft: string } };
 export function composerKey({ generation, target }: ComposerId): string {
   return JSON.stringify([generation, "session" in target ? "session" : "draft", "session" in target ? target.session : target.draft]);
@@ -187,6 +187,7 @@ export type ShellAccess = {
   quitClient?(): Promise<void>;
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
+  workspaceGeneration?(): number;
   workspaceViews?(): readonly WorkspaceViewSpec[];
   chatForeground?(): boolean;
   hasBoundChatCommands?(): boolean;
@@ -302,6 +303,7 @@ export type PanelSdk = {
   /** Local notice for a directly submitted /config command. */
   runAppearanceCommand?(input: string): Promise<string>;
   active(): boolean;
+  workspaceGeneration(): number;
   workspaceViews(): readonly WorkspaceViewSpec[];
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
@@ -392,6 +394,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     key,
     generation,
     active: current,
+    workspaceGeneration: () => room?.roomGeneration ?? shell.workspaceGeneration?.() ?? 0,
     workspaceViews() {
       if (!current()) return [];
       const views = shell.workspaceViews?.() ?? [];

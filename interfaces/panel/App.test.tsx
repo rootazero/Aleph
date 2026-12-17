@@ -12,7 +12,7 @@ import { bandLayout } from "./ui";
 const ENDPOINT = "https://aleph.test";
 const SUBJECT = "0123456789abcdef0123456789abcdef";
 const LAYOUT_KEY = `aleph.panel.layout.v1:${ENDPOINT}:${SUBJECT}`;
-const CONNECTED = { state: "connected", endpoint: ENDPOINT, subject: SUBJECT, pairing: false };
+const CONNECTED = { state: "connected", endpoint: ENDPOINT, subject: SUBJECT, pairing: false, workspace_v1: false };
 
 const COMMUNITY_TAB = {
   descriptor: {
@@ -3642,7 +3642,7 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
   await app.waitFor("Open Canvas HTML in browser");
   await app.setViewport(1320, 844);
   await app.waitFor("Open Canvas HTML in browser");
-  expect(rpcCalls(app, "canvas.get")).toBe(canvasReads);
+  expect(rpcCalls(app, "canvas.get")).toBe(canvasReads + 1);
   expect(rpcCalls(app, "canvas.asset.read_chunk")).toBe(0);
   expect(app.count("label:Canvas HTML frame")).toBe(0);
 });
@@ -12256,6 +12256,17 @@ test("Research follows the new live study after chat recovers a different run", 
   expect(app.shows(first.brief)).toBe(false);
 });
 
+test("workspace opens decimal research revisions without rounding", async () => {
+  const study = researchSnapshot("9007199254740993");
+  const app = await openChat(researchGateway("research", {
+    "research.list": () => ({ items: [study] }), "research.get": () => study,
+  }));
+  await app.waitFor("Revision 9007199254740993");
+  await app.press("label:Close research");
+  await app.press("label:Open workspace");
+  await app.waitFor("Revision 9007199254740993");
+});
+
 test("Research history is explicit even if the last run routed to research", async () => {
   const app = await openChat(researchGateway("auto", {}, null));
   await app.waitFor("Last turn Research");
@@ -13848,6 +13859,169 @@ test("assistant Markdown uses callouts and bounded Mermaid with source fallback"
   await app.waitFor("Mermaid source · unsupported diagram");
   await app.waitFor("Do not open");
   expect(app.texts()).toContain("<!--aleph-mermaid:0-->");
+});
+
+for (const transition of ["different subject", "revoked snapshot", "new session"]) {
+  test(`workspace ignores late Canvas after ${transition}`, async () => {
+    const held = deferredReply<void>();
+    let revoked = false;
+    const canvas = { id: "private", title: "Private drawing", revision: 1, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+    const { handlers } = chatGateway({
+      "panel.capabilities.snapshot": () => revoked ? null : { revision: 4, declarations: [], project_context: { project_id: null, generation: 0 } },
+      "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+      "canvas.get": async () => { await held.wait(); return { canvas, selection: [] }; },
+    });
+    const app = await openPanel({ host: { handlers } });
+    await openModuleTab(app, "Chat");
+    await openCanvasWorkspace(app);
+    const opening = app.press("label:Open canvas Private drawing");
+    try {
+      await held.started;
+      if (transition === "different subject") await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+      else if (transition === "revoked snapshot") {
+        revoked = true;
+        await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      } else await app.press("label:Open chat Release notes");
+    } finally {
+      held.resolve();
+      await opening;
+    }
+    await app.waitFor("label:Open workspace");
+    expect(app.shows("Back to canvases")).toBe(false);
+    expect(app.shows("Private drawing")).toBe(false);
+    expect(rpcCalls(app, "canvas.get")).toBe(1);
+  });
+}
+
+test("workspace empty directory keeps focus and a Canvas hint rechecks only its target", async () => {
+  const reads: string[] = [];
+  const { handlers } = chatGateway({
+    "canvas.list": () => ({ canvases: [] }),
+    "canvas.get": params => {
+      const id = (params as { canvas_id: string }).canvas_id;
+      reads.push(id);
+      return { canvas: { id, title: id, revision: reads.length, shapes: [], created_at_ms: 1, updated_at_ms: 1 }, selection: [] };
+    },
+  });
+  const app = await openChat(handlers, { clock: {}, reducedMotion: true });
+  await app.type("label:Message", "Draw");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await openCanvasWorkspace(app);
+  await app.waitFor("No canvases");
+  await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", session_key: "s-1", seq: 2,
+    event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
+      result: { Success: { output: JSON.stringify({ canvas_id: "specific" }) } } } } });
+  await app.waitFor("Open Canvas · specific");
+  expect(app.shows("No canvases")).toBe(true);
+  expect(app.shows("Back to canvases")).toBe(false);
+  await app.press("Open Canvas · specific");
+  await app.waitFor("Back to canvases");
+  expect(reads).toEqual(["specific", "specific"]);
+});
+
+test("workspace tray cannot restore a different subject's files", async () => {
+  let items = [{ id: "old", filename: "private.md", mime_type: "text/markdown", size: 3 }];
+  const state = { ...CONNECTED, workspace_tray: true };
+  const app = await openPanel({ storage: {}, host: { handlers: {
+    ...gateway({ "artifacts.tray": () => ({ items }) }), "aleph.connection": () => state,
+  } } });
+  await app.press("label:Open file tray");
+  await app.waitFor("label:Attach private.md");
+  items = [];
+  await app.host.send("aleph.connection", { ...state, subject: "another" });
+  await app.waitFor("label:Open file tray");
+  expect(app.shows("label:Attach private.md")).toBe(false);
+  await app.press("label:Open file tray");
+  await app.waitUntil(() => rpcCalls(app, "artifacts.tray") === 2);
+  expect(app.shows("label:Attach private.md")).toBe(false);
+});
+
+test("workspace restores composer focus when the opener loses authorization", async () => {
+  let granted = true;
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => granted ? { revision: 4, declarations: [], project_context: { project_id: null, generation: 0 } } : null,
+    "browser.workspace": () => ({ type: "tabs", tabs: [] }),
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {} });
+  await app.press("id:panel-main-pane >> label:Browser");
+  await app.waitFor("label:Back to Chat");
+  await app.wait(100);
+  granted = false;
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitUntil(() => !app.shows("label:Back to Chat"));
+  await app.wait(100);
+  await app.keyboard.press("a");
+  expect(app.value("label:Message")).toBe("a");
+});
+
+test("workspace resumes the last browser tab with its fresh generation", async () => {
+  let generation = 1;
+  const tabs = () => (generation === 1 ? ["alpha", "beta"] : ["beta"]).map(id => ({ id, generation, engine: "native", url: `https://${id}.test` }));
+  const app = await openChat({ ...chatGateway({ "browser.workspace": params => {
+    const request = params as { action: string; tab: string };
+    return request.action === "list" ? { type: "tabs", tabs: tabs() } : { type: "tab", tab: tabs().find(row => row.id === request.tab) };
+  } }).handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {} });
+  await submitLocal(app, "/browser alpha");
+  await app.press("text:https://beta.test");
+  await app.press("label:Workspace views >> Canvas");
+  generation++;
+  await app.press("label:Workspace views >> Browser");
+  await app.waitFor("label:Browser address");
+  const frames = rpcParams(app, "browser.workspace").filter(row => row.action === "tab");
+  expect(frames[frames.length - 1]).toMatchObject({ tab: "beta", generation: 2 });
+});
+
+test("workspace releases hidden viewers after a tab switch", async () => {
+  const tab = { id: "one", generation: 7, engine: "native", url: "about:blank" };
+  const app = await openChat({ ...chatGateway({ "browser.workspace": params => (params as { action: string }).action === "list"
+    ? { type: "tabs", tabs: [tab] } : { type: "tab", tab } }).handlers,
+    "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {}, reducedMotion: true });
+  await app.press("id:panel-main-pane >> label:Browser");
+  await app.waitUntil(() => rpcCalls(app, "browser.workspace") > 1);
+  await app.press("label:Workspace views >> Canvas");
+  await app.waitFor("New canvas");
+  const before = rpcCalls(app, "browser.workspace");
+  await app.wait(1500);
+  const hiddenFrameRequests = rpcCalls(app, "browser.workspace") - before;
+  expect(hiddenFrameRequests).toBe(0);
+});
+
+for (const platform of ["linux", "macos", "web"] as const) test(`workspace resize uses the mouse, keyboard and reset on ${platform}`, async () => {
+  const app = await openChat(chatGateway().handlers, { platform });
+  await app.setViewport(1480, 844);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Reset workspace width");
+  const width = () => app.layout("id:panel-workspace-pane")!.width;
+  const initial = width();
+  await app.wait(100);
+  await app.press("label:Reset workspace width");
+  await app.keyboard.press("ArrowLeft");
+  expect(width()).toBe(initial + 24);
+  await app.press("label:Reset workspace width");
+  expect(width()).toBe(initial);
+  await app.drag("label:Resize workspace", { x: -70 });
+  expect(width()).toBeGreaterThan(initial);
+  await app.press("label:Reset workspace width");
+  expect(width()).toBe(initial);
+});
+
+test("workspace opens a Canvas link without a session and rechecks on return", async () => {
+  const canvas = { id: "linked", title: "Linked", revision: 1, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  const app = await openPanel({ platform: "web", host: { handlers: { ...gateway({
+    "canvas.list": () => ({ canvases: [] }), "canvas.get": () => ({ canvas, selection: [] }),
+  }), "aleph.initialRoute": () => null } } });
+  await openModuleTab(app, "Chat");
+  await app.host.send("aleph.route.changed", { canvas: canvas.id });
+  await app.waitFor("Back to canvases");
+  await app.press("Close Canvas library");
+  await app.press("label:Open workspace");
+  await app.waitFor("Back to canvases");
+  expect(rpcParams(app, "canvas.get")).toEqual([{ canvas_id: canvas.id }, { canvas_id: canvas.id }]);
+  await app.press("Back to canvases");
+  await app.waitFor("No canvases");
+  await app.press("New canvas");
+  await app.waitFor("label:Canvas title");
 });
 
 test("Chat toggles the workspace and restores its selected view", async () => {

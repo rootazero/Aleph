@@ -176,8 +176,8 @@ export function BrowserWorkspace(props: {
     const epoch = selection;
     pendingInput++;
     inputTail = inputTail.then(async () => {
-      if (disposed || epoch !== selection || active()?.generation !== tab.generation) return;
       for (const event of events) {
+        if (disposed || epoch !== selection || active()?.generation !== tab.generation) return;
         await command(tab, "input", { document_epoch: painted.document_epoch, event });
       }
     }).catch(error => {

@@ -27,7 +27,7 @@ test("Canvas presentation clips partially overlapping HTML and omits other slide
   expect(presentationClip(slide, { x: 80, y: -10, w: 50, h: 50 }, 2)).toBe("inset(20px 60px 0px 0px)");
 });
 
-const CONNECTION = { state: "connected", endpoint: "https://aleph.test", subject: "canvas-owner", pairing: false };
+const CONNECTION = { state: "connected", endpoint: "https://aleph.test", subject: "canvas-owner", pairing: false, workspace_v1: false };
 type Params = Record<string, unknown>;
 function fixture({ deny = false } = {}) {
   let revision = 0;
@@ -116,6 +116,9 @@ test("CanvasEditor presents the ordered frames and returns to editing without mu
   await app.press("Next slide");
   await app.waitFor("text:Slide 2 of 2 · Second slide");
   expect(app.enabled("Next slide")).toBe(false);
+  await app.press("label:Close Canvas library");
+  await app.press("label:Open workspace");
+  await app.waitFor("text:Slide 2 of 2 · Second slide");
   await app.press("Previous slide");
   await app.waitFor("text:Slide 1 of 2 · First slide");
   await app.press("Exit presentation");

@@ -1,7 +1,8 @@
-import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelStatus } from "../../ui";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
+import type { Viewport } from "./Workbench";
 import { CanvasEditor, type CanvasAttachment, type CanvasSendResult } from "./CanvasEditor";
 
 type CanvasRow = {
@@ -13,18 +14,16 @@ type CanvasRow = {
 
 export function CanvasLibrary(props: {
   sdk: PanelSdk;
+  onSelect(id: string | null): void;
+  initial?: unknown;
+  viewport?: Viewport | null;
+  capture?(fn: () => Viewport): void;
   requestedCanvas?: string | null;
   canSend(): boolean;
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
-  onOpenInChat?: (canvasId: string) => void;
-  hidden?: boolean;
 }) {
   const rows = signal<CanvasRow[]>([]);
-  const opened = signal<string | null>(props.requestedCanvas ?? null);
-  effect(() => {
-    const requested = props.requestedCanvas;
-    if (requested) opened.set(requested);
-  });
+  const opened = () => props.requestedCanvas ?? null;
   const editor = signal<{ row: CanvasRow | null } | null>(null);
   const title = signal("");
   const busy = signal(false);
@@ -105,10 +104,10 @@ export function CanvasLibrary(props: {
     }
   }
 
-  void reload();
+  if (!opened()) void reload();
 
   return (
-    <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"}>
+    <View class="min-h-0 min-w-0 flex-1">
       <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center gap-2">
         <PanelAction disabled={busy() || !!editor()} onPress={() => void reload()} label="Refresh canvases" />
@@ -134,7 +133,7 @@ export function CanvasLibrary(props: {
                 <Text class="text-sm text-foreground">{row().title}</Text>
                 <PanelMeta numeric>{`${row().shape_count} shapes`}</PanelMeta>
                 <PanelAction accessibilityLabel={`Open canvas ${row().title}`} disabled={busy() || !!editor()}
-                  onPress={() => opened.set(row().id)} label="Open" />
+                  onPress={() => props.onSelect(row().id)} label="Open" />
                 <PanelAction accessibilityLabel={`Rename canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
                   onPress={() => edit(row())} label="Rename" />
                 </View>
@@ -147,13 +146,8 @@ export function CanvasLibrary(props: {
       <Each of={[opened()].filter((id): id is string => id !== null)}>
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
-            <If when={props.onOpenInChat}>
-              <PanelAction class="self-start" onPress={() => props.onOpenInChat?.(id())} label="Continue this canvas in Chat" />
-            </If>
-            <CanvasEditor canvasId={id()} sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => {
-              opened.set(null);
-              void reload();
-            }} />
+            <CanvasEditor canvasId={id()} initial={props.initial} viewport={props.viewport} capture={props.capture}
+              sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
           </View>
         )}
       </Each>

@@ -1,4 +1,4 @@
-import { effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { cleanup, effect, keymap, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { PaneFrame, PanelAction } from "../ui";
 import { WorkbenchIcon } from "./WorkbenchIcon";
@@ -63,6 +63,8 @@ export function WorkspacePane(props: {
   children: JSX.Element;
 }) {
   const measuredWidth = signal(0);
+  const adjusting = signal(false);
+  let resizer: ViewRef | undefined;
   let closeButton: ViewRef | undefined;
   effect(() => {
     if (!props.open) return;
@@ -76,14 +78,15 @@ export function WorkspacePane(props: {
   const clamp = (size: number) => Math.round(Math.min(maximum(), Math.max(WORKSPACE_MIN, size)));
   const width = () => clamp(props.preferredWidth ?? WORKSPACE_DEFAULT);
 
-  function adjust(key: string) {
-    switch (key) {
-      case "ArrowLeft": props.onCommitWidth(clamp(width() + RESIZE_STEP)); break;
-      case "ArrowRight": props.onCommitWidth(clamp(width() - RESIZE_STEP)); break;
-      case "Home": props.onCommitWidth(WORKSPACE_MIN); break;
-      case "End": props.onCommitWidth(maximum()); break;
-    }
-  }
+  effect(() => {
+    if (!props.open || compact() || !adjusting()) return;
+    cleanup(keymap.bind({
+      arrowleft: () => props.onCommitWidth(clamp(width() + RESIZE_STEP)),
+      arrowright: () => props.onCommitWidth(clamp(width() - RESIZE_STEP)),
+      home: () => props.onCommitWidth(WORKSPACE_MIN),
+      end: () => props.onCommitWidth(maximum()),
+    }, { when: "notEditing", overFocused: true }));
+  });
 
   return (
     <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"}
@@ -102,17 +105,19 @@ export function WorkspacePane(props: {
             props.onCommitWidth(snapped === WORKSPACE_DEFAULT ? null : snapped);
           }}>
           <PaneFrame role="detail" detailEdge="none" class="flex-1" label={props.title}
-            testID="panel-workspace-pane" captureKeys={["Escape"]} onKeyDown={({ key }) => {
-              if (key === "Escape" && props.open) props.close();
+            testID="panel-workspace-pane" captureKeys={["escape"]} onKeyDown={({ key }) => {
+              if (key.toLowerCase() === "escape" && props.open) props.close();
             }}>
             <If when={props.open}>
               <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2">
                 <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
                 <If when={!compact()}>
-                  <View captureKeys={["ArrowLeft", "ArrowRight", "Home", "End"]} onKeyDown={({ key }) => adjust(key)}>
+                  <View focusable ref={node => { resizer = node; }}
+                    accessibilityLabel={props.chinese ? "键盘调整工作区宽度" : "Resize workspace with keyboard"}
+                    onFocus={() => adjusting.set(true)} onBlur={() => adjusting.set(false)}>
                     <PanelAction tone="quiet" accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
                       accessibilityHint={props.chinese ? "用左右方向键调宽" : "Use the left and right arrow keys to resize"}
-                      onPress={() => props.onCommitWidth(null)}>
+                      onPress={() => { resizer?.focus(); props.onCommitWidth(null); }}>
                       <Text class="text-muted-foreground">{props.chinese ? "重置宽度" : "Reset width"}</Text>
                     </PanelAction>
                   </View>

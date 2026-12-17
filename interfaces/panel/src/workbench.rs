@@ -17,14 +17,33 @@ impl WorkbenchModel {
     }
 
     /// Dispatches a workspace event and returns the shared model effect.
-    pub fn dispatch(&mut self, event: JsonValue) -> JsonValue {
+    pub fn dispatch(&mut self, mut event: JsonValue) -> JsonValue {
+        // Research sends decimal strings so revisions never round through a JS number.
+        let research = event.pointer("/key/kind").and_then(JsonValue::as_str) == Some("research");
+        if research {
+            for path in ["/result/revision", "/revision"] {
+                if let Some(value) = event.pointer_mut(path) {
+                    if let Some(n) = value.as_str().and_then(|s| s.parse::<u64>().ok()) {
+                        *value = JsonValue::from(n);
+                    }
+                }
+            }
+        }
         let effect = match serde_json::from_value(event) {
             Ok(event) => self.state.reduce(event),
             Err(_) => WorkspaceEffect::Explain {
                 reason: "invalid_event",
             },
         };
-        serde_json::json!(effect)
+        let mut response = serde_json::json!(effect);
+        if research {
+            for path in ["/resource/revision", "/viewport/base_revision"] {
+                if let Some(value) = response.pointer_mut(path) {
+                    *value = JsonValue::String(value.to_string());
+                }
+            }
+        }
+        response
     }
 }
 

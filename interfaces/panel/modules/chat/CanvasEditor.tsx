@@ -1,5 +1,6 @@
 import { Canvas, cleanup, host, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { PanelAction, PanelInput } from "../../ui";
+import type { Viewport } from "./Workbench";
 import { CanvasModel, PanelModel } from "aleph/panel";
 import { BrowserPanelButton } from "../../shell/BrowserPanelButton";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
@@ -92,6 +93,9 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
 }
 
 export function CanvasEditor(props: {
+  initial?: unknown;
+  viewport?: Viewport | null;
+  capture?(fn: () => Viewport): void;
   canvasId: string;
   sdk: PanelSdk;
   canSend(): boolean;
@@ -131,6 +135,24 @@ export function CanvasEditor(props: {
   const offset = signal({ x: 0, y: 0 });
   const presentation = signal<{ deck: string; index: number } | null>(null);
   const viewport = signal({ width: 400, height: 300 });
+  let initial = props.initial;
+  const saved = props.viewport;
+  if (saved?.selection) {
+    const state = JSON.parse(saved.selection);
+    selection.set(state.selection);
+    offset.set(state.offset);
+    presentation.set(state.presentation);
+  }
+  if (saved?.draft) {
+    const state = JSON.parse(saved.draft);
+    editingText.set(state.text);
+    generationDraft.set(state.generation);
+  }
+  props.capture?.(() => ({
+    scroll: Math.round(offset().y), zoom: transform().scale,
+    selection: JSON.stringify({ selection: selection(), offset: offset(), presentation: presentation() }),
+    draft: editingText() !== null || generationDraft() ? JSON.stringify({ text: editingText(), generation: generationDraft() }) : undefined,
+  }));
   const slides = () => {
     const ids = document()?.canvas.decks.find(deck => deck.id === presentation()?.deck)?.frame_ids ?? [];
     return playableDeckFrames(ids, document()?.canvas.shapes ?? []);
@@ -248,7 +270,8 @@ export function CanvasEditor(props: {
     cancelGesture();
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const reply = await props.sdk.invoke("canvas.get", params());
+        const reply = initial ?? await props.sdk.invoke("canvas.get", params());
+        initial = undefined;
         if (!active()) return;
         const accepted = followChanges || attempt > 0
           ? model.refreshDocument(reply)
@@ -258,6 +281,9 @@ export function CanvasEditor(props: {
           failedAssets.set(new Set());
           publish();
           ready.set(true);
+          if (saved?.draft && saved.base_revision !== document()?.canvas.revision) {
+            notice.set("The canvas changed. Review your draft before applying it.");
+          }
           return;
         }
       }

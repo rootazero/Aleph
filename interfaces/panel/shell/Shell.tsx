@@ -467,6 +467,7 @@ export function Shell() {
     },
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
+    workspaceGeneration: () => view()?.projectGeneration ?? 0,
     workspaceViews: () => workspacePending() ? [] : view()?.workspace ?? [],
     generation: () => generation(),
     hasBoundChatCommands: () => !!prefs()?.stored.includes('"aleph:chat/rpc:'),

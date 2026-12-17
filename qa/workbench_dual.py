@@ -165,7 +165,11 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
               start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
             features = None
-            if new_core is None:
+            if receipt['case'] == 'legacy':
+                receipt['server_id'] = process.pid
+                endpoint = native_endpoint(binary, home, process)
+                features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1']
+            elif new_core is None:
                 receipt['server_id'] = process.pid
             else:
                 endpoint = native_endpoint(binary, home, process)
@@ -188,7 +192,10 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
-                    if features is not None:
+                    if receipt['case'] == 'legacy':
+                        run.update(new_client=True, new_core=True)
+                        verify_negotiation(calls, run)
+                    elif features is not None:
                         run.update(new_client=client['modern'], new_core=new_core)
                         verify_negotiation(calls, run)
                         session = paired_web_session(binary, home.parent, fixture_env(home), home, port, 'u-owner')
@@ -212,6 +219,19 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
+                    if receipt['case'] == 'legacy':
+                        canvas = calls[order[0]]('canvas.create', {'title': markers[0], 'idempotency_key': str(uuid4())})['canvas']
+
+                        def reopen(side):
+                            rpc = calls[side]
+                            assert rpc('research.list', {'session_key': key})['items'] == []
+                            assert rpc('artifacts.summary', {'session_key': key})['session_key'] == key
+                            assert any(row['id'] == canvas['id'] for row in rpc('canvas.list', {})['canvases'])
+                            for _ in range(2):
+                                doc = rpc('canvas.get', {'canvas_id': canvas['id']})['canvas']
+                                assert (doc['id'], doc['revision']) == (canvas['id'], canvas['revision'])
+                        require_live_peers(run['peers'], reopen)
+                        run['assertions'].extend(['research_history', 'files_scope', 'canvas_reopen'])
                     exercise_conflict(calls, run, gates[order[0]])
                     toggle(binary, home, process.pid, port, ipc, False)
                     try:
@@ -228,7 +248,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
