@@ -118,7 +118,7 @@ class Shards(unittest.TestCase):
                     "cancel_fences_before_close",
                 ):
                     self.assertEqual(name in names, platform == "linux", name)
-                self.assertEqual("unsupported_dual_releases_address" in names, platform == "win32")
+                self.assertEqual("windows_dual_requires_tcp_but_desktop_only_authenticates_without_it" in names, platform == "win32")
                 self.assertEqual(
                     sum(name.startswith("equal_stat_") for name in names),
                     2 if platform in ("linux", "darwin") else 0,

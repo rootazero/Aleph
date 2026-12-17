@@ -1505,7 +1505,7 @@ impl GatewayServer {
     /// Run the selected listeners. Native desktop launches can supply a managed network owner.
     pub async fn serve_listeners(
         &self,
-        control: GatewayRunControl,
+        mut control: GatewayRunControl,
         listeners: GatewayListeners<'_>,
     ) -> Result<(), GatewayError> {
         let (network_enabled, endpoint) = match listeners {
@@ -1518,30 +1518,6 @@ impl GatewayServer {
                 "Desktop IPC is unavailable on this platform".into(),
             ));
         }
-        self.serve_admitted(control, network_enabled, endpoint)
-            .await
-    }
-
-    #[cfg(all(test, any(unix, windows)))]
-    async fn serve_test_transport(
-        &self,
-        control: GatewayRunControl,
-        endpoint: &Path,
-    ) -> Result<(), GatewayError> {
-        #[cfg(unix)]
-        return self
-            .run_with_desktop_ipc_ready(control, Some(endpoint))
-            .await;
-        #[cfg(windows)]
-        self.serve_admitted(control, true, Some(endpoint)).await
-    }
-
-    async fn serve_admitted(
-        &self,
-        mut control: GatewayRunControl,
-        network_enabled: bool,
-        endpoint: Option<&Path>,
-    ) -> Result<(), GatewayError> {
         let run_slot = Arc::new(
             self.run_slot
                 .clone()
@@ -2528,31 +2504,41 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn unsupported_dual_releases_address() {
+    async fn windows_dual_requires_tcp_but_desktop_only_authenticates_without_it() {
         let (occupied, addr) = loopback_port();
         let gateway = GatewayServer::new(addr);
         let endpoint =
-            std::path::PathBuf::from(format!(r"\\.\pipe\aleph-gate-{}", uuid::Uuid::new_v4()));
-        let account = aleph_client::local_ipc::windows::PipeAccount::current().unwrap();
-        for listeners in [
-            GatewayListeners::Dual(&endpoint),
-            GatewayListeners::DesktopIpc(&endpoint),
-        ] {
-            let events = gateway.event_bus.subscribe();
-            let (_stop, control, ready) = GatewayRunControl::channel();
-            let error = tokio::time::timeout(
-                Duration::from_secs(2),
-                gateway.serve_listeners(control, listeners),
-            )
+            std::path::PathBuf::from(format!(r"\\.\pipe\aleph-s1b-{}", uuid::Uuid::new_v4()));
+        let events = gateway.event_bus.subscribe();
+        let (_stop, control, ready) = GatewayRunControl::channel();
+        let error = gateway
+            .serve_listeners(control, GatewayListeners::Dual(&endpoint))
             .await
-            .expect("unsupported listeners must fail before startup")
             .unwrap_err();
-            assert!(
-                matches!(error, GatewayError::ConnectionError(message) if message == "Desktop IPC is unavailable on this platform")
-            );
-            assert_no_serving_readiness(&gateway, ready, events).await;
-        }
-        drop(account.create(&endpoint, true, 1).unwrap());
+        assert!(matches!(error, GatewayError::BindFailed { addr: failed, source }
+            if failed == addr && source.kind() == std::io::ErrorKind::AddrInUse));
+        assert_no_serving_readiness(&gateway, ready, events).await;
+
+        let (stop, control, receipt) = GatewayRunControl::channel();
+        let (result, ()) = tokio::join!(
+            gateway.serve_listeners(control, GatewayListeners::DesktopIpc(&endpoint)),
+            async {
+                let ready = receipt.await.unwrap();
+                assert_eq!(ready.network_addr(), None);
+                assert_eq!(ready.desktop_ipc(), Some(endpoint.as_path()));
+                let pipe = aleph_client::local_ipc::windows::connect_for_pid(
+                    &endpoint,
+                    Some(std::process::id()),
+                )
+                .await
+                .unwrap();
+                drop(pipe);
+                stop.cancel();
+                assert!(ready.publish(|| ()).is_none());
+            },
+        );
+        result.unwrap();
+        assert!(!gateway.ready.load(Ordering::Acquire));
         drop(occupied);
         assert!(std::net::TcpListener::bind(addr).is_ok());
     }
@@ -2605,7 +2591,7 @@ mod tests {
             let (_stop, control, ready) = GatewayRunControl::channel();
             let endpoint = Path::new("not-an-absolute-ipc-endpoint");
             let error = gateway
-                .serve_test_transport(control, endpoint)
+                .run_with_desktop_ipc_ready(control, Some(endpoint))
                 .await
                 .unwrap_err();
             assert!(

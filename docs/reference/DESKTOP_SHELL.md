@@ -4,11 +4,11 @@
 
 ## 连接与服务 / Connection and service
 
-Windows 上，[原生管道传输测试](../../src/gateway/server/connection/local_ipc/tests.rs)通过仅测试构建可见的入口运行。[正式入口](../../src/gateway/server/mod.rs)在绑定任何监听器前检查[平台准入](../../shared/client/src/local_ipc.rs)。管道测试通过不代表 Windows Local 已开放，Web 测量也不计入 Desktop IPC。
+Windows 的 [Desktop IPC 正式入口](../../src/gateway/server/mod.rs)使用同账户命名管道。[双向跨账户拒绝记录](../superpowers/runs/2026-12-16-shell-accounts.md)说明平台准入依据。双监听模式还需要可用的 TCP 地址。仅 IPC 模式可在 TCP 地址已被占用时独立启动。
 
-On Windows, native pipe tests use a test-only entry point. Production checks platform availability before binding any listener. Passing pipe tests does not enable Windows Local. Web measurements are reported separately from Desktop IPC.
+Windows Desktop IPC uses same-account named pipes. The linked acceptance record covers cross-account rejection in both directions. Dual mode also requires an available TCP address. IPC-only mode can start while that address is occupied.
 
-- **Local** 在 macOS 和 Linux 默认通过同账户 Unix socket 启动或接管独立 Core。宿主读取 `status --json`，将已核对的 PID 与 IPC 对端匹配，再用 `system.hello` 检查就绪。仅 IPC 模式没有 Gateway TCP 监听器。Windows Local 仍受 Named Pipe 验收门槛控制。 / On macOS and Linux, Local starts or adopts an independent Core over a same-account Unix socket. The host discovers the verified PID with `status --json`, matches the IPC peer against it, and confirms readiness with `system.hello`. IPC-only mode opens no Gateway TCP listener. Windows Local remains gated pending Named Pipe verification.
+- **Local** 在 macOS 和 Linux 默认通过同账户 Unix socket 启动或接管独立 Core。宿主读取 `status --json`，将已核对的 PID 与 IPC 对端匹配，再用 `system.hello` 检查就绪。仅 IPC 模式没有 Gateway TCP 监听器。 / On macOS and Linux, Local starts or adopts an independent Core over a same-account Unix socket. The host discovers the verified PID with `status --json`, matches the IPC peer against it, and confirms readiness with `system.hello`. IPC-only mode opens no Gateway TCP listener.
 - **Remote** 经原生连接页配置，远端 HTTPS 使用系统信任库。旧版保存的明文局域网 URL 会预填在连接页，可改用受信任的 HTTPS 地址或主动切回 Local。桌面端手动填写地址，iOS 继续使用 Gateway 的 mDNS 广播。/ Remote uses system TLS trust. A saved legacy LAN HTTP origin reopens the form with its previous address. The desktop uses manual entry, while iOS retains mDNS discovery.
 - 普通退出保留服务供其他客户端使用。**Quit Aleph and Stop Server**、切换到 Remote 及安装更新只停止当前宿主启动的随包服务，并等待该进程结束。已运行的兼容 Gateway 可由 Panel 复用，其生命周期由原启动者管理。/ Ordinary Quit leaves the server available. Quit and Stop, switching to Remote and installing updates wait for the bundled child owned by this host to exit. A reused Gateway remains under its original lifecycle manager. 接管后如需切换监听模式，操作者可用 `aleph-server stop` 结束原实例。 / To change listener mode after adoption, stop the instance with `aleph-server stop`.
 - 连接保存到 `~/.aleph/.desktop-shell-target`，切回 Local 时移除该文件。关闭窗口会隐藏窗口，托盘和快捷键可恢复。/ The saved connection is removed when switching to Local. Closing the window hides it until the tray or summon shortcut restores it.
