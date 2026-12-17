@@ -23,6 +23,14 @@ use super::traits::ToolDefinitionRewriter;
 use super::ScopedToolService;
 
 impl ScopedToolService {
+    pub(crate) fn with_workflow_parent(
+        mut self,
+        parent: Option<crate::workflow::launch::ParentTurn>,
+    ) -> Self {
+        self.workflow_parent = parent;
+        self
+    }
+
     pub(crate) fn with_remote_clarification(
         mut self,
         run: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
@@ -67,6 +75,7 @@ impl ScopedToolService {
             approval_requester: None,
             config_approval_requester: None,
             turn_context: None,
+            workflow_parent: None,
             desktop_invocation: None,
             remote_clarification: None,
             shell_ingress: None,

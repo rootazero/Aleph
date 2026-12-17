@@ -222,6 +222,14 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::create_task(self, input).await
     }
 
+    async fn record_launch(
+        &self,
+        spec: &super::run::RunSpec,
+        action: super::run::LaunchAction,
+    ) -> crate::error::Result<Option<super::run::RunReceipt>> {
+        runs_graph::record_launch(self, spec, action).await
+    }
+
     async fn commit_run(
         &self,
         spec: &super::run::RunSpec,

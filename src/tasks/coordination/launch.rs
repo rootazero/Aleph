@@ -1,0 +1,169 @@
+//! Only an attested parent invocation can issue a launch proof.
+use crate::error::{AlephError, Result};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RunCommand {
+    Workflow {
+        name: String,
+        team: Option<String>,
+        input: String,
+        args: HashMap<String, String>,
+        role_mapping: HashMap<String, String>,
+    },
+    Swarm {
+        goal: String,
+        team: Option<String>,
+    },
+}
+impl RunCommand {
+    pub(crate) fn arguments(&self) -> Result<Value> {
+        match self {
+            Self::Workflow {
+                name,
+                team,
+                input,
+                args,
+                role_mapping,
+            } => Ok(
+                json!({"action":"run","name":name,"team_id":team.as_deref().unwrap_or_default(),"input":input,"args":args,"role_mapping":role_mapping}),
+            ),
+            Self::Swarm { .. } => Err(AlephError::invalid_input("Swarm execution is unavailable")),
+        }
+    }
+}
+fn usage() -> AlephError {
+    AlephError::invalid_input("Use /workflow run <name> [--input <text>] [--team <id>] or /swarm \"<goal>\" [--team <id>]")
+}
+
+pub(crate) fn parse_run_command(text: &str) -> Result<Option<RunCommand>> {
+    let mut fields = text.split_whitespace();
+    let swarm = match fields.next() {
+        Some("/swarm") => true,
+        Some("/workflow") => false,
+        _ => return Ok(None),
+    };
+    let rest = text.trim_start()[if swarm { 6 } else { 9 }..].trim();
+    if !swarm
+        && fields.next() != Some("run")
+        && !rest
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|p| p == ["--action", "run"])
+    {
+        return Ok(None);
+    }
+    if rest.contains(['\n', '\r']) {
+        return Err(usage());
+    }
+    let mut chars = rest.chars().peekable();
+    let mut tokens = Vec::new();
+    while let Some(ch) = chars.next() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        let close = match ch {
+            '“' => Some('”'),
+            '‘' => Some('’'),
+            '"' | '\'' => Some(ch),
+            _ => None,
+        };
+        let mut token = String::new();
+        if let Some(end) = close {
+            loop {
+                match chars.next() {
+                    Some(c) if c == end => break,
+                    Some('\\') => token.push(chars.next().ok_or_else(usage)?),
+                    Some(c) => token.push(c),
+                    None => return Err(usage()),
+                }
+            }
+            if chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                return Err(usage());
+            }
+        } else {
+            token.push(ch);
+            token.extend(chars.by_ref().take_while(|c| !c.is_whitespace()));
+        }
+        if token.trim().is_empty() {
+            return Err(usage());
+        }
+        tokens.push(token);
+    }
+    let mut words = tokens.into_iter().peekable();
+    let mut name = None;
+    let mut team = None;
+    let mut input = None;
+    let mut run = false;
+    if swarm {
+        name = words.next()
+    } else if words.peek().is_some_and(|v| v == "run") {
+        words.next();
+        run = true;
+        name = words.next();
+    }
+    while let Some(flag) = words.next() {
+        let value = words
+            .next()
+            .filter(|v| !v.starts_with("--"))
+            .ok_or_else(usage)?;
+        match flag.as_str() {
+            "--action" if !run && value == "run" && !swarm => run = true,
+            "--name" if name.is_none() && !swarm => name = Some(value),
+            "--input" if input.is_none() && !swarm => input = Some(value),
+            "--team" | "--team_id" if team.is_none() => team = Some(value),
+            _ => return Err(usage()),
+        }
+    }
+    let name = name.filter(|v| !v.starts_with("--")).ok_or_else(usage)?;
+    Ok(Some(if swarm {
+        RunCommand::Swarm { goal: name, team }
+    } else {
+        RunCommand::Workflow {
+            name,
+            team,
+            input: input.unwrap_or_default(),
+            args: HashMap::new(),
+            role_mapping: HashMap::new(),
+        }
+    }))
+}
+
+pub(crate) fn digest(mut value: Value) -> String {
+    value.sort_all_objects();
+    hex::encode(Sha256::digest(value.to_string()))
+}
+
+#[test]
+fn launch_requires_original_human_command() {
+    for text in [
+        "example /workflow run a",
+        "> /workflow run a",
+        "“/workflow run a”",
+        "```/workflow run a```",
+        "/workflow --action status",
+    ] {
+        assert_eq!(parse_run_command(text).unwrap(), None)
+    }
+    for text in [
+        "/workflow run",
+        "/workflow run --team t",
+        "/workflow run a --confirmed true",
+        "/workflow run a --input “bad",
+        "/swarm",
+    ] {
+        assert!(parse_run_command(text).is_err(), "{text}")
+    }
+    assert_eq!(
+        parse_run_command("/workflow run a --input “hello 世界” --team t").unwrap(),
+        parse_run_command("/workflow --action run --name a --team_id t --input \"hello 世界\"")
+            .unwrap()
+    );
+    assert!(matches!(
+        parse_run_command("/swarm “hello 世界” --team t").unwrap(),
+        Some(RunCommand::Swarm { .. })
+    ));
+}

@@ -10,7 +10,7 @@ use crate::tasks::coordination::{
     CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, TaskRunStatus,
 };
 use crate::workflow::clarify::{ClarifyContext, CLARIFY_DELIVERED_AT_KEY, CLARIFY_OWNER};
-use crate::workflow::compile::{materialize_ordered, OrderedWorkflowTarget, WORKFLOW_RUN_ID_KEY};
+use crate::workflow::compile::{materialize_bound, WORKFLOW_RUN_ID_KEY};
 use crate::workflow::{RunInputs, WorkflowDef, WorkflowManifest};
 
 use super::task_events::TaskEvents;
@@ -18,6 +18,8 @@ use super::wakeups::WakeReason;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct WorkflowPlan {
+    #[serde(default)]
+    launch: Option<crate::tasks::coordination::run::RunSpec>,
     manifest: WorkflowManifest,
     input: String,
     delivery: Option<(String, String)>,
@@ -49,6 +51,7 @@ impl WorkflowWatch {
             reported_gates: Vec::new(),
             terminal: false,
         };
+        let registered = matches!(selection, WorkflowSelection::Registered { .. });
         let (manifest, input) = match selection {
             WorkflowSelection::Attach { run_id } => {
                 watch.run_id = run_id;
@@ -91,7 +94,38 @@ impl WorkflowWatch {
         source
             .require_workflow_members(&watch.team_id, &def)
             .await?;
+        use crate::workflow::launch::{LaunchDecision, LaunchService};
+        let service = LaunchService::new(
+            source.tasks.as_ref(),
+            source.teams.as_deref(),
+            &manifest,
+            &def,
+        )
+        .ordered(registered);
+        let decision = service
+            .launch(crate::tasks::coordination::launch::RunCommand::Workflow {
+                name: manifest.name.clone(),
+                team: Some(watch.team_id.clone()),
+                input: input.clone(),
+                args: Default::default(),
+                role_mapping: Default::default(),
+            })
+            .await?;
+        let launch = match decision {
+            LaunchDecision::Scheduled(spec) => spec,
+            LaunchDecision::Started(receipt) => {
+                watch.run_id = receipt.run_id;
+                let tasks = watch.read_tasks(source).await?;
+                watch.observe(&tasks);
+                return Ok(watch);
+            }
+            LaunchDecision::Declined(reason) => return Err(AlephError::invalid_input(reason)),
+            _ => return Err(AlephError::invalid_input("Workflow approval incomplete")),
+        };
+        drop(service);
+        watch.run_id = launch.request_id.clone();
         watch.plan = Some(WorkflowPlan {
+            launch: Some(launch),
             manifest,
             input,
             delivery,
@@ -159,18 +193,45 @@ impl WorkflowWatch {
                         session_key: session.to_owned(),
                     });
             let pins = plan.manifest.step_pins();
-            materialize_ordered(
+            let launch = plan
+                .launch
+                .as_ref()
+                .filter(|l| {
+                    l.origin.session == session
+                        && l.request_id == self.run_id
+                        && l.snapshot["revision"] == revision
+                        && l.snapshot["request"]["input"] == plan.input
+                        && l.snapshot["request"]["team_id"] == self.team_id
+                })
+                .ok_or_else(|| {
+                    AlephError::invalid_input("Missing or invalid ordered workflow authorization")
+                })?;
+            let teams = source
+                .teams
+                .as_ref()
+                .ok_or_else(|| AlephError::invalid_input("Workflow teams unavailable"))?;
+            let team = teams.get_team(&self.team_id).await?;
+            let mut members = teams.get_members(&self.team_id).await?;
+            members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+            if launch.snapshot["access"]["roster"]
+                != crate::tasks::coordination::launch::digest(serde_json::json!([team, members]))
+                || (launch.snapshot["registered"] == true
+                    && crate::workflow::store::load(&plan.manifest.name)? != plan.manifest)
+            {
+                return Err(AlephError::invalid_input(
+                    "Workflow or roster changed. Request a new launch.",
+                ));
+            }
+            materialize_bound(
                 &def,
                 &RunInputs::from_input(&plan.input),
-                &OrderedWorkflowTarget {
-                    run_id: &self.run_id,
-                    definition_revision: &revision,
-                    team_id: &self.team_id,
-                    origin_session: session,
-                    clarify_ctx: clarification.as_ref(),
-                    pins: Some(&pins),
-                },
+                &self.team_id,
                 source.tasks.as_ref(),
+                clarification.as_ref(),
+                Some(&pins),
+                None,
+                Some(session),
+                Some(launch.clone()),
             )
             .await?;
             source.signal_dispatcher();
@@ -267,5 +328,64 @@ impl WorkflowWatch {
         }
         self.status = "running".into();
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync_primitives::Arc;
+    use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStore};
+    use crate::teams::{types::NewTeam, SqliteTeamStore, TeamStore};
+    use rusqlite::Connection;
+
+    #[tokio::test]
+    async fn launch_requires_original_human_loop_attach_only_observes() {
+        let tasks = Arc::new(SqliteCoordTaskStore::new(
+            Connection::open_in_memory().unwrap(),
+        ));
+        tasks.migrate().await.unwrap();
+        let teams = Arc::new(SqliteTeamStore::new(Connection::open_in_memory().unwrap()));
+        teams.migrate().await.unwrap();
+        let team = teams
+            .create_team(NewTeam {
+                name: "loop".into(),
+                description: String::new(),
+                leader_id: "leader".into(),
+            })
+            .await
+            .unwrap();
+        let source = TaskEvents::new(tasks.clone(), Some(teams));
+        let selection = WorkflowSelection::Registered {
+            name: "report".into(),
+            input: "chosen".into(),
+        };
+        assert!(crate::workflow::launch::check_loop_selection(&team.id, &selection).is_err());
+        let def: WorkflowDef=serde_json::from_value(serde_json::json!({"name":"report","steps":[{"id":"one","agent":"leader","prompt":"summarize"}]})).unwrap();
+        let run = crate::workflow::materialize(
+            &def,
+            &RunInputs::default(),
+            &team.id,
+            tasks.as_ref(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let watch = WorkflowWatch::prepare(
+            &source,
+            team.id,
+            WorkflowSelection::Attach {
+                run_id: run.run_id.clone(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!watch.owned_pending());
+        assert_eq!(watch.run_id, run.run_id);
+        assert_eq!(tasks.list_tasks(Default::default()).await.unwrap().len(), 1);
     }
 }

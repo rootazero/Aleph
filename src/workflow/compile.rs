@@ -480,6 +480,32 @@ pub async fn materialize(
     strategy: Option<&Strategy>,
     origin_session: Option<&str>,
 ) -> Result<MaterializedWorkflow> {
+    materialize_bound(
+        def,
+        inputs,
+        team_id,
+        store,
+        clarify_ctx,
+        pins,
+        strategy,
+        origin_session,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn materialize_bound(
+    def: &WorkflowDef,
+    inputs: &RunInputs,
+    team_id: &str,
+    store: &dyn CoordTaskStore,
+    clarify_ctx: Option<&ClarifyContext>,
+    pins: Option<&std::collections::HashMap<String, StepPins>>,
+    strategy: Option<&Strategy>,
+    origin_session: Option<&str>,
+    launch: Option<RunSpec>,
+) -> Result<MaterializedWorkflow> {
     let order = def.validated_order()?;
 
     let lowering = WorkflowLowering {
@@ -487,7 +513,14 @@ pub async fn materialize(
         inputs,
         team_id,
         clarify_ctx,
-        notification_origin: clarify_ctx,
+        notification_origin: if launch
+            .as_ref()
+            .is_some_and(|s| s.snapshot["ordered"] == true)
+        {
+            None
+        } else {
+            clarify_ctx
+        },
         pins,
         strategy_frame: strategy.map(render_workflow_global_frame),
         origin_session,
@@ -500,7 +533,14 @@ pub async fn materialize(
             let step = &def.steps[index];
             StepDraft {
                 step_id: step.id.clone(),
-                task: lowering.task(step, Vec::new()),
+                task: {
+                    let mut task = lowering.task(step, Vec::new());
+                    if let Some(spec) = launch.as_ref().filter(|s| s.snapshot["ordered"] == true) {
+                        task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] =
+                            spec.snapshot["revision"].clone();
+                    }
+                    task
+                },
                 depends_on: step.dependencies().into_iter().map(str::to_owned).collect(),
             }
         })
@@ -511,7 +551,7 @@ pub async fn materialize(
         .filter(|step| step.kind.is_agent())
         .map(|step| (step.id.clone(), step.agent.clone()))
         .collect();
-    let spec = RunSpec {
+    let spec = launch.unwrap_or_else(|| RunSpec {
         kind: RunKind::Workflow,
         target: RunTarget::Team {
             team_id: team_id.to_owned(),
@@ -538,7 +578,7 @@ pub async fn materialize(
         snapshot: json!({"definition": def, "input": inputs.input, "args": inputs.args}),
         parent_run: None,
         parent_step: None,
-    };
+    });
     let receipt = store.commit_run(&spec, steps).await?;
     Ok(MaterializedWorkflow {
         run_id: receipt.run_id,

@@ -443,7 +443,14 @@ impl BuiltinToolRegistry {
                 };
                 Box::pin(async move { self.loop_graph_tool.call_json(arguments).await })
             }
-            "loop" => Box::pin(async move { self.loop_tool.call_json(arguments).await }),
+            "loop" => Box::pin(async move {
+                crate::workflow::launch::with_channel(
+                    self.clarification_manager_cell.get(),
+                    self.channel_registry_cell.get(),
+                    self.loop_tool.call_json(arguments),
+                )
+                .await
+            }),
             "strategy" => Box::pin(async move { self.strategy_tool.call_json(arguments).await }),
 
             // Memory tools - search and browse personal memory
@@ -1120,7 +1127,12 @@ impl BuiltinToolRegistry {
                 let tool = self.workflow_tool.as_ref().ok_or_else(|| {
                     AlephError::tool("workflow not available: no CoordTaskStore configured")
                 })?;
-                tool.call_json(arguments).await
+                crate::workflow::launch::with_channel(
+                    self.clarification_manager_cell.get(),
+                    self.channel_registry_cell.get(),
+                    tool.call_json(arguments),
+                )
+                .await
             }),
             "team_task_control" => Box::pin(async move {
                 let tool = self.team_task_control_tool.as_ref().ok_or_else(|| {

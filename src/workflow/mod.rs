@@ -23,6 +23,7 @@ pub mod compile;
 pub mod def;
 pub mod determinism;
 pub mod interop;
+pub(crate) mod launch;
 pub mod proposal;
 pub mod store;
 

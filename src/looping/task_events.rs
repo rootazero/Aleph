@@ -13,7 +13,7 @@ use crate::teams::TeamStore;
 #[derive(Clone)]
 pub struct TaskEvents {
     pub(super) tasks: Arc<dyn CoordTaskStore>,
-    teams: Option<Arc<dyn TeamStore>>,
+    pub(super) teams: Option<Arc<dyn TeamStore>>,
     dispatcher: Option<Arc<crate::teams::dispatcher::TeamDispatcher>>,
 }
 

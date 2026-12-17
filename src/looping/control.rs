@@ -475,6 +475,16 @@ impl WakeupControl {
                 Some(aleph_protocol::loop_wakeups::LoopTrigger::Workflow { team_id, selection }),
                 LoopAction::Start | LoopAction::Update,
             ) => {
+                if !matches!(
+                    selection,
+                    aleph_protocol::loop_wakeups::WorkflowSelection::Attach { .. }
+                ) {
+                    if !in_session {
+                        return Err(execution("A new workflow requires the originating session"));
+                    }
+                    crate::workflow::launch::check_loop_selection(team_id, selection)
+                        .map_err(execution)?;
+                }
                 let grant = verify_principal(&session, principal, role.as_deref())?;
                 let tasks = self
                     .tasks

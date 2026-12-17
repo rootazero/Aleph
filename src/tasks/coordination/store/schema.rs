@@ -145,6 +145,16 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
             request_digest BLOB NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS coord_launch_requests (
+            principal TEXT NOT NULL,
+            session TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            authorization_digest TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('pending','declined','consumed')),
+            PRIMARY KEY(principal,session,request_id)
+        );
+
         CREATE TABLE IF NOT EXISTS coord_runs (
             run_id TEXT PRIMARY KEY NOT NULL REFERENCES coord_workflow_runs(run_id),
             principal TEXT NOT NULL,

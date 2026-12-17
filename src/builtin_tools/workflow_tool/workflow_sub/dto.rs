@@ -54,6 +54,7 @@ pub enum WorkflowArgs {
         /// Name of the saved template to run.
         name: String,
         /// Team that hosts the run; its members own the materialised steps.
+        #[serde(default)]
         team_id: String,
         /// Run input substituted for `{input}` in each step's prompt.
         #[serde(default)]

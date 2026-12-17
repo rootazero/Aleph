@@ -118,8 +118,14 @@ enum Resolution {
     Ignore,
 }
 
+tokio::task_local! {
+    pub(crate) static REQUIRED_AUTHOR: String;
+    pub(crate) static REPLY_AUTHOR: Option<String>;
+}
+
 /// A clarification awaiting the user's reply.
 struct PendingEntry {
+    required_author: Option<String>,
     request_id: String,
     request: ClarificationRequest,
     /// Answers collected so far, in question order. `answers.len()` is the
@@ -299,6 +305,7 @@ impl ClarificationManager {
             request,
             answers: Vec::new(),
             sender: Some(tx),
+            required_author: REQUIRED_AUTHOR.try_with(Clone::clone).ok(),
             run_id: run_id.into(),
             created_at: Instant::now(),
             timeout,
@@ -633,6 +640,15 @@ impl ClarificationManager {
         let mut pending = self.pending.write().await;
         let step = match pending.get_mut(session_key) {
             None => Step::Absent,
+            Some(entry)
+                if entry.required_author.as_ref().is_some_and(|author| {
+                    REPLY_AUTHOR
+                        .try_with(|actual| actual.as_ref() != Some(author))
+                        .unwrap_or(true)
+                }) =>
+            {
+                Step::Absent
+            }
             Some(entry) if entry.is_expired() => Step::Expired,
             // An abandoned waiter (run cancelled) can never be unblocked.
             // Reporting anything but `Stale` would let the caller eat the

@@ -1,16 +1,16 @@
 //! Launch bindings live outside mutable task metadata.
 use super::{CoordTaskId, NewCoordTask};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunKind {
     Workflow,
     Swarm,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunTarget {
     Personal {
@@ -22,7 +22,7 @@ pub enum RunTarget {
     },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunOrigin {
     pub user: String,
     pub session: String,
@@ -30,7 +30,7 @@ pub struct RunOrigin {
     pub reply_to: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpec {
     pub kind: RunKind,
     pub target: RunTarget,
@@ -47,6 +47,12 @@ pub struct StepDraft {
     pub step_id: String,
     pub task: NewCoordTask,
     pub depends_on: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchAction {
+    Prepare,
+    Decline,
 }
 
 #[derive(Debug, PartialEq, Eq)]

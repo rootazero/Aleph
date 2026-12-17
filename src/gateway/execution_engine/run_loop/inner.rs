@@ -1514,6 +1514,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 self.tool_health.clone(),
             )
             .with_session_mode(session_mode)
+            .with_workflow_parent(self.orchestrator.get().and_then(|owner| {
+                crate::workflow::launch::ParentTurn::from_request(
+                    request,
+                    run_id,
+                    false,
+                    cancel_token.clone(),
+                    agent.session_store(),
+                    owner.session_service.clone(),
+                )
+            }))
             .with_remote_clarification(chat_cancellation);
             let tool_service = tool_service.with_shell_ingress(shell_ingress.clone());
             let tool_service = tool_service.with_paired_shell(

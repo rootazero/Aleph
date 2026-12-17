@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod acceptance;
 pub mod dag;
+pub(crate) mod launch;
 pub mod retry;
 pub mod run;
 pub mod runtime;
@@ -856,6 +857,18 @@ pub trait CoordTaskStore: Send + Sync {
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;
+
+    /// Reserve the original human message or retire its outstanding preview.
+    async fn record_launch(
+        &self,
+        spec: &run::RunSpec,
+        action: run::LaunchAction,
+    ) -> crate::error::Result<Option<run::RunReceipt>> {
+        let _ = (spec, action);
+        Err(crate::error::AlephError::invalid_input(
+            "Launch storage unavailable",
+        ))
+    }
 
     /// Bind a request to one graph. Exact replays return the original receipt.
     async fn commit_run(

@@ -11,6 +11,68 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+pub(super) async fn record_launch(
+    store: &SqliteCoordTaskStore,
+    spec: &RunSpec,
+    action: LaunchAction,
+) -> Result<Option<RunReceipt>> {
+    let mut conn = store.conn.lock().await;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    let key = params![
+        spec.origin.user,
+        spec.origin.session,
+        spec.request_id,
+        spec.authorization_digest
+    ];
+    if action == LaunchAction::Decline {
+        tx.execute("UPDATE coord_launch_requests SET state='declined' WHERE principal=?1 AND session=?2 AND request_id=?3 AND authorization_digest=?4 AND state='pending'",key).map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        return Ok(None);
+    }
+    let expires = now_epoch() + crate::clarification::DEFAULT_CLARIFY_TIMEOUT.as_secs();
+    tx.execute(
+        "INSERT OR IGNORE INTO coord_launch_requests VALUES (?1,?2,?3,?4,?5,'pending')",
+        params![
+            spec.origin.user,
+            spec.origin.session,
+            spec.request_id,
+            spec.authorization_digest,
+            expires
+        ],
+    )
+    .map_err(db_err)?;
+    let state:Option<(String,u64)>=tx.query_row("SELECT state,expires_at FROM coord_launch_requests WHERE principal=?1 AND session=?2 AND request_id=?3 AND authorization_digest=?4",key,|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_err)?;
+    let receipt = match state.as_ref().map(|(s, t)| (s.as_str(), *t)) {
+        Some(("pending", deadline)) if deadline > now_epoch() => None,
+        Some(("consumed", _)) => {
+            let run_id:String=tx.query_row("SELECT run_id FROM coord_runs WHERE principal=?1 AND session=?2 AND request_id=?3", params![spec.origin.user,spec.origin.session,spec.request_id],|r|r.get(0)).map_err(db_err)?;
+            let mut stmt = tx
+                .prepare("SELECT task_id FROM coord_run_steps WHERE run_id=?1 ORDER BY position")
+                .map_err(db_err)?;
+            let task_ids = stmt
+                .query_map([&run_id], |r| r.get::<_, String>(0))
+                .map_err(db_err)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(db_err)?;
+            for id in &task_ids {
+                if load_task(&tx, id).map_err(db_err)?.is_none() {
+                    return Err(db_err("Launch receipt refers to a deleted task"));
+                }
+            }
+            Some(RunReceipt { run_id, task_ids })
+        }
+        _ => {
+            return Err(AlephError::invalid_input(
+                "Workflow request changed, expired or declined. Submit a new request.",
+            ))
+        }
+    };
+    tx.commit().map_err(db_err)?;
+    Ok(receipt)
+}
+
 pub(super) async fn commit_run(
     store: &SqliteCoordTaskStore,
     spec: &RunSpec,
@@ -44,6 +106,11 @@ pub(super) async fn commit_run(
             .map(|step| workflow_task_id(&run_id, &step.step_id))
             .collect();
         if fresh {
+            if spec.snapshot.get("launch_version")==Some(&json!(1)) && tx.execute(
+                "UPDATE coord_launch_requests SET state='consumed' WHERE principal=?1 AND session=?2 AND request_id=?3 AND authorization_digest=?4 AND expires_at>?5 AND state='pending'",
+                params![spec.origin.user,spec.origin.session,spec.request_id,spec.authorization_digest,now_epoch()]).map_err(db_err)?!=1 {
+                return Err(AlephError::invalid_input("Launch request unavailable, expired or already consumed"));
+            }
             let order = resolve_graph(&mut steps, &task_ids, team_id)?;
             let now = now_epoch();
             for index in order {
@@ -107,7 +174,11 @@ fn bind_request(tx: &Connection, spec: &RunSpec, digest: &[u8]) -> Result<(Strin
         }
         return Ok((id, false));
     }
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = if spec.snapshot["ordered"] == true && !spec.authorization_digest.is_empty() {
+        spec.request_id.clone()
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
     tx.execute(
         "INSERT INTO coord_workflow_runs(run_id, request_digest) VALUES (?1,?2)",
         params![id, digest],

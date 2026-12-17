@@ -1,0 +1,973 @@
+//! Parent identity is tied to the original journal entry, never a tool argument.
+use super::{WorkflowDef, WorkflowManifest};
+use crate::clarification::{
+    ClarificationDeps, ClarificationManager, ClarificationOption, ClarificationRequest,
+};
+use crate::error::{AlephError, Result};
+use crate::gateway::{
+    channel_registry::ChannelRegistry,
+    execution_engine::{is_human_turn, RunRequest, AUTHOR_USER_KEY},
+    visibility,
+};
+use crate::scope::authority::{FireAuthority, FireSubject};
+use crate::session::events::{SessionEvent, SessionEventRecord};
+use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{
+    launch::{digest, parse_run_command, RunCommand},
+    run::{LaunchAction, RunKind, RunOrigin, RunReceipt, RunSpec, RunTarget},
+    CoordTaskStore,
+};
+use crate::teams::TeamStore;
+use crate::tools::turn_context::{current_turn_context, TurnContext};
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+fn denied() -> AlephError {
+    AlephError::invalid_input("A verified original human turn with current team access is required. Use /workflow run <name> --team <id> [--input <text>]")
+}
+
+tokio::task_local! {static CHANNEL: Option<ClarificationDeps>;}
+pub(crate) async fn with_channel<T>(
+    manager: Option<&Arc<ClarificationManager>>,
+    channels: Option<&Arc<ChannelRegistry>>,
+    call: impl std::future::Future<Output = T>,
+) -> T {
+    CHANNEL
+        .scope(
+            manager
+                .zip(channels)
+                .map(|(m, c)| ClarificationDeps::new(m.clone(), c.clone())),
+            call,
+        )
+        .await
+}
+#[derive(Clone)]
+pub(crate) struct ParentTurn {
+    sessions: Option<std::sync::Arc<dyn crate::gateway::session_store::SessionStore>>,
+    session: String,
+    run_id: String,
+    text: std::sync::Arc<str>,
+    principal: String,
+    room_author: Option<String>,
+    slash: bool,
+    cancel: CancellationToken,
+    service: Option<crate::sync_primitives::Arc<dyn crate::session::service::SessionService>>,
+    #[cfg(test)]
+    events: Option<Vec<SessionEventRecord>>,
+}
+
+tokio::task_local! {
+    pub(crate) static PARENT: Option<ParentTurn>;
+}
+
+impl ParentTurn {
+    pub(crate) fn from_request(
+        request: &RunRequest,
+        run_id: &str,
+        slash: bool,
+        cancel: CancellationToken,
+        sessions: std::sync::Arc<dyn crate::gateway::session_store::SessionStore>,
+        service: crate::sync_primitives::Arc<dyn crate::session::service::SessionService>,
+    ) -> Option<Self> {
+        if !is_human_turn(request) || request.run_id != run_id {
+            return None;
+        }
+        let principal = request
+            .metadata
+            .get(AUTHOR_USER_KEY)
+            .or_else(|| request.metadata.get(crate::scope::OWNER_META_KEY))
+            .filter(|p| !p.is_empty())?
+            .clone();
+        Some(Self {
+            session: request.session_key.to_key_string(),
+            run_id: run_id.into(),
+            text: request.input.as_str().into(),
+            principal,
+            room_author: crate::scope::room_author_from_metadata(&request.metadata),
+            slash,
+            cancel,
+            service: Some(service),
+            sessions: Some(sessions),
+            #[cfg(test)]
+            events: None,
+        })
+    }
+
+    async fn history(&self, turn: &TurnContext) -> Result<Vec<SessionEventRecord>> {
+        #[cfg(test)]
+        if let Some(events) = &self.events {
+            return Ok(events.clone());
+        }
+        let service = self.service.as_ref().ok_or_else(denied)?;
+        let id = &turn.session_key;
+        {
+            let head = service
+                .attach(id.clone())
+                .await
+                .map_err(|_| denied())?
+                .head_seq;
+            let from = head.saturating_sub(15);
+            // Keep the upper bound open to see arrivals after the head read.
+            let tail = service
+                .get_events(id, Some(from), None)
+                .await
+                .map_err(|_| denied())?;
+            if from == 0 || self.current_message(&tail).is_some() {
+                return Ok(tail);
+            }
+        }
+        // Long turns can push the original message out of the tail.
+        service
+            .get_events(id, None, None)
+            .await
+            .map_err(|_| denied())
+    }
+
+    fn current_message(&self, history: &[SessionEventRecord]) -> Option<(usize, Uuid)> {
+        let (index, current) = history
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, r)| match &r.event {
+                SessionEvent::RunStarted {
+                    run_id,
+                    envelope: Some(e),
+                    ..
+                } if run_id == &self.run_id => Some((index, e.human_turn_id?)),
+                _ => None,
+            })?;
+        let message = human_message(&history[..index], current, self.room_author.as_deref())?;
+        (message == self.text.as_ref()).then_some((index, current))
+    }
+}
+fn human_message<'a>(
+    events: &'a [SessionEventRecord],
+    turn_id: Uuid,
+    author: Option<&str>,
+) -> Option<&'a str> {
+    events.iter().find_map(|r| match &r.event {
+        SessionEvent::UserMessage {
+            turn_id: id,
+            synthetic: false,
+            author_user_id,
+            content,
+            ..
+        } if *id == turn_id && author_user_id.as_deref() == author => Some(content.text.as_str()),
+        _ => None,
+    })
+}
+
+#[derive(Clone)]
+struct LaunchProof {
+    message: Uuid,
+    direct: bool,
+    access: Value,
+}
+
+/// A slash grant covers only the workflow selection in the original loop operation.
+pub(crate) fn check_loop_selection(
+    team: &str,
+    selection: &aleph_protocol::loop_wakeups::WorkflowSelection,
+) -> Result<()> {
+    use aleph_protocol::loop_wakeups::{LoopOperation, LoopTrigger};
+    let parent = PARENT
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .ok_or_else(denied)?;
+    if parent.slash {
+        let (_, args) = parent
+            .text
+            .trim()
+            .split_once(char::is_whitespace)
+            .ok_or_else(denied)?;
+        let operation: LoopOperation = serde_json::from_str(args).map_err(|_| denied())?;
+        if !matches!(operation.trigger,Some(LoopTrigger::Workflow{team_id,selection:ref submitted}) if team_id==team && submitted==selection)
+        {
+            return Err(denied());
+        }
+    }
+    Ok(())
+}
+
+impl ParentTurn {
+    async fn verify(
+        &self,
+        teams: &dyn TeamStore,
+        team_id: &str,
+        request: &RunCommand,
+        ordered: bool,
+    ) -> Result<(RunOrigin, LaunchProof)> {
+        let turn = current_turn_context().ok_or_else(denied)?;
+        if turn.unattended
+            || turn.side_question
+            || self.cancel.is_cancelled()
+            || turn.session_key.to_key_string() != self.session
+            || turn.run_id != self.run_id
+            || visibility::ambient_principal().is_some_and(|user| user != self.principal)
+        {
+            return Err(denied());
+        }
+        let events = self.history(&turn).await?;
+        let (index, message) = self.current_message(&events).ok_or_else(denied)?;
+        if events[index + 1..].iter().any(|e| {
+            matches!(
+                e.event,
+                SessionEvent::UserMessage { .. }
+                    | SessionEvent::RunStarted { .. }
+                    | SessionEvent::RunFinished { .. }
+            )
+        }) {
+            return Err(denied());
+        }
+        if self.slash {
+            if ordered {
+                if self.text.split_whitespace().next() != Some("/loop") {
+                    return Err(denied());
+                }
+            } else if parse_run_command(&self.text)?.as_ref() != Some(request) {
+                return Err(denied());
+            }
+        }
+        let row = self
+            .sessions
+            .as_ref()
+            .ok_or_else(denied)?
+            .get_metadata(&turn.session_key)
+            .await
+            .map_err(|_| denied())?
+            .ok_or_else(denied)?;
+        if !visibility::session_visible_to(&row, &self.principal) {
+            return Err(denied());
+        }
+        let auth = crate::scope::authority::resolve(&FireSubject {
+            owner: row.owner_user_id.as_deref(),
+            author: Some(&self.principal),
+            carried_role: turn.caller_role.as_deref(),
+            ..Default::default()
+        });
+        let legacy = match auth {
+            FireAuthority::Granted(g) if g.role_ceiling.is_none() => false,
+            FireAuthority::Legacy => true,
+            _ => return Err(denied()),
+        };
+        let team = teams
+            .get_team(team_id)
+            .await?
+            .filter(|t| t.status == crate::teams::TeamStatus::Active)
+            .ok_or_else(denied)?;
+        let project = row.scope_id.clone().filter(|s| {
+            matches!(
+                crate::scope::ScopeId::parse(s),
+                Some(crate::scope::ScopeId::Project(_))
+            )
+        });
+        if !visibility::owner_and_scope_visible_to(
+            team.owner_user_id.as_deref(),
+            team.scope_id.as_deref(),
+            &self.principal,
+        ) || project.is_some() && project != team.scope_id
+        {
+            return Err(denied());
+        }
+        let mut members = teams.get_members(team_id).await?;
+        members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+        if let RunCommand::Workflow { team, .. } = request {
+            if team.as_deref() != Some(team_id) {
+                return Err(denied());
+            }
+        }
+        let directory = row.identity_meta.as_ref().map(|meta| {
+            digest(json!([
+                meta.custom.get(crate::projects::DIRECTORY_KEY),
+                meta.custom.get("project_root"),
+            ]))
+        });
+        let access = json!({
+            "directory":directory,
+            "legacy":legacy,
+            "owner":row.owner_user_id,
+            "scope":row.scope_id,
+            "role":turn.caller_role,
+            "permissions":turn.channel_tool_permissions,
+            "roster":digest(json!([team,members])),
+        });
+        let origin = RunOrigin {
+            user: self.principal.clone(),
+            session: self.session.clone(),
+            project,
+            reply_to: Some(
+                json!({"channel_id":turn.channel_id,"conversation_id":turn.conversation_id,"session_key":self.session}),
+            ),
+        };
+        Ok((
+            origin,
+            LaunchProof {
+                message,
+                direct: self.slash,
+                access,
+            },
+        ))
+    }
+}
+
+pub(crate) struct LaunchService<'a> {
+    store: &'a dyn CoordTaskStore,
+    teams: Option<&'a dyn TeamStore>,
+    manifest: &'a WorkflowManifest,
+    definition: &'a WorkflowDef,
+    ordered: bool,
+    registered: bool,
+    pub(crate) planner: Option<&'a Arc<dyn crate::providers::AiProvider>>,
+    pending: std::sync::OnceLock<PendingLaunch>,
+}
+
+pub(crate) enum LaunchDecision {
+    Pending(String),
+    Started(RunReceipt),
+    Declined(String),
+    // Ordered loops persist this authorization until the first eligible tick.
+    Scheduled(RunSpec),
+}
+struct PendingLaunch {
+    command: RunCommand,
+    spec: RunSpec,
+    expires: tokio::time::Instant,
+    strategy: tokio::sync::OnceCell<Option<crate::strategy::Strategy>>,
+}
+
+impl<'a> LaunchService<'a> {
+    pub(crate) fn new(
+        store: &'a dyn CoordTaskStore,
+        teams: Option<&'a dyn TeamStore>,
+        manifest: &'a WorkflowManifest,
+        definition: &'a WorkflowDef,
+    ) -> Self {
+        Self {
+            store,
+            teams,
+            manifest,
+            definition,
+            ordered: false,
+            registered: true,
+            planner: None,
+            pending: Default::default(),
+        }
+    }
+    pub(crate) fn ordered(mut self, registered: bool) -> Self {
+        self.ordered = true;
+        self.registered = registered;
+        self
+    }
+    fn specification(
+        &self,
+        origin: &RunOrigin,
+        request: &RunCommand,
+        proof: &LaunchProof,
+    ) -> Result<RunSpec> {
+        let RunCommand::Workflow {
+            team: Some(team_id),
+            ..
+        } = request
+        else {
+            return Err(denied());
+        };
+        let members = self
+            .definition
+            .steps
+            .iter()
+            .filter(|s| s.kind.is_agent())
+            .map(|s| (s.id.clone(), s.agent.clone()))
+            .collect();
+        let target = RunTarget::Team {
+            team_id: team_id.clone(),
+            members,
+        };
+        use sha2::{Digest, Sha256};
+        let revision = hex::encode(Sha256::digest(
+            serde_json::to_vec(&self.manifest).map_err(|_| denied())?,
+        ));
+        let snapshot = json!({
+            "launch_version":1,
+            "revision":revision,
+            "registered":self.registered,
+            "request":request.arguments()?,
+            "definition":self.definition,
+            "ordered":self.ordered,
+            "access":proof.access,
+            "direct":proof.direct,
+            "budget":self.definition.steps.iter().map(|s|json!([s.id,s.timeout_seconds,s.max_retries])).collect::<Vec<_>>(),
+        });
+        let authorization_digest = digest(json!([
+            "workflow.launch.v1",
+            proof.message,
+            origin,
+            target,
+            snapshot
+        ]));
+        Ok(RunSpec {
+            kind: RunKind::Workflow,
+            origin: origin.clone(),
+            target,
+            request_id: proof.message.to_string(),
+            authorization_digest,
+            snapshot,
+            parent_run: None,
+            parent_step: None,
+        })
+    }
+    async fn prepare(
+        &self,
+        origin: &RunOrigin,
+        request: RunCommand,
+        proof: LaunchProof,
+    ) -> Result<LaunchDecision> {
+        let spec = self.specification(origin, &request, &proof)?;
+        if let Some(receipt) = self
+            .store
+            .record_launch(&spec, LaunchAction::Prepare)
+            .await?
+        {
+            return Ok(LaunchDecision::Started(receipt));
+        }
+        let request_id = spec.request_id.clone();
+        let preview = format!(
+            "启动工作流 {}？输入、任务及产出将对团队可见。\n{}\n执行步骤及预算：{}\n结果返回：{}",
+            self.definition.name,
+            request.arguments()?,
+            json!(self.definition.steps),
+            origin.session
+        );
+        self.pending
+            .set(PendingLaunch {
+                command: request,
+                spec,
+                expires: tokio::time::Instant::now()
+                    + crate::clarification::DEFAULT_CLARIFY_TIMEOUT,
+                strategy: Default::default(),
+            })
+            .map_err(|_| denied())?;
+        if proof.direct {
+            return self.confirm(origin, &request_id, true).await;
+        }
+        Ok(LaunchDecision::Pending(preview))
+    }
+
+    fn parent(&self) -> Result<ParentTurn> {
+        PARENT
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+            .ok_or_else(denied)
+    }
+
+    async fn attest(&self, command: &RunCommand) -> Result<(RunOrigin, LaunchProof)> {
+        let RunCommand::Workflow {
+            team: Some(team), ..
+        } = command
+        else {
+            return Err(AlephError::invalid_input("Personal execution is unavailable. Select a team with /workflow run <name> --team <id>"));
+        };
+        self.parent()?
+            .verify(self.teams.ok_or_else(denied)?, team, command, self.ordered)
+            .await
+    }
+
+    pub(crate) async fn launch(&self, command: RunCommand) -> Result<LaunchDecision> {
+        #[cfg(test)]
+        if FIXTURE.try_with(|_| ()).is_ok() {
+            let origin = RunOrigin {
+                user: "tester".into(),
+                session: "test".into(),
+                project: None,
+                reply_to: None,
+            };
+            let spec = self.specification(
+                &origin,
+                &command,
+                &LaunchProof {
+                    message: Uuid::new_v4(),
+                    direct: true,
+                    access: Value::Null,
+                },
+            )?;
+            self.store
+                .record_launch(&spec, LaunchAction::Prepare)
+                .await?;
+            return self.commit(&command, spec, None).await;
+        }
+        let (origin, proof) = self.attest(&command).await?;
+        let request_id = proof.message.to_string();
+        let decision = self.prepare(&origin, command, proof).await?;
+        let LaunchDecision::Pending(preview) = decision else {
+            return Ok(decision);
+        };
+        let deps = CHANNEL
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+            .ok_or_else(denied)?;
+        if !current_turn_context().is_some_and(|t| t.is_channel_routable()) {
+            return Err(denied());
+        }
+        let question = ClarificationRequest::select(
+            &preview,
+            vec![
+                ClarificationOption::new("launch", "确认启动"),
+                ClarificationOption::new("decline", "拒绝"),
+            ],
+        );
+        let answer=crate::clarification::ask::ask_author(&deps,&origin.user,question).await.map_err(|error| AlephError::invalid_input(format!("{error}. To launch explicitly use /workflow run <name> --team <id> [--input <text>]")))?;
+        let accepted = matches!(answer.result.answers.as_slice(),[a] if a.selected_indices==[0] && a.value=="launch");
+        self.confirm(&origin, &request_id, accepted).await
+    }
+
+    async fn confirm(
+        &self,
+        origin: &RunOrigin,
+        request_id: &str,
+        accepted: bool,
+    ) -> Result<LaunchDecision> {
+        let pending = self.pending.get().ok_or_else(denied)?;
+        if pending.spec.request_id != request_id || &pending.spec.origin != origin {
+            return Err(denied());
+        }
+        if !accepted || pending.expires <= tokio::time::Instant::now() {
+            self.store
+                .record_launch(&pending.spec, LaunchAction::Decline)
+                .await?;
+            return Ok(LaunchDecision::Declined(
+                "Workflow launch declined or expired".into(),
+            ));
+        }
+        let RunCommand::Workflow { name, input, .. } = &pending.command else {
+            return Err(denied());
+        };
+        let strategy = pending
+            .strategy
+            .get_or_init(|| plan_workflow_strategy(self.planner, self.definition, input))
+            .await;
+        let (current, proof) = self.attest(&pending.command).await?;
+        let fresh = self.specification(&current, &pending.command, &proof)?;
+        if self.parent()?.cancel.is_cancelled()
+            || fresh != pending.spec
+            || (self.registered && super::store::load(name)? != *self.manifest)
+        {
+            self.store
+                .record_launch(&pending.spec, LaunchAction::Decline)
+                .await?;
+            return Err(denied());
+        }
+        if self.ordered {
+            return Ok(LaunchDecision::Scheduled(fresh));
+        }
+        self.commit(&pending.command, fresh, strategy.as_ref())
+            .await
+    }
+    async fn commit(
+        &self,
+        command: &RunCommand,
+        spec: RunSpec,
+        strategy: Option<&crate::strategy::Strategy>,
+    ) -> Result<LaunchDecision> {
+        let RunCommand::Workflow {
+            team: Some(team),
+            input,
+            args,
+            ..
+        } = command
+        else {
+            return Err(denied());
+        };
+        let inputs = super::RunInputs {
+            input: input.clone(),
+            args: args.clone(),
+        };
+        let pins = self.manifest.step_pins();
+        let origin_session = spec.origin.session.clone();
+        let clarify = current_turn_context()
+            .filter(|t| t.is_channel_routable())
+            .map(|t| super::ClarifyContext {
+                channel_id: t.channel_id,
+                conversation_id: t.conversation_id,
+                session_key: origin_session.clone(),
+            });
+        let mat = super::compile::materialize_bound(
+            self.definition,
+            &inputs,
+            team,
+            self.store,
+            clarify.as_ref(),
+            Some(&pins),
+            strategy,
+            Some(&origin_session),
+            Some(spec),
+        )
+        .await?;
+        Ok(LaunchDecision::Started(RunReceipt {
+            run_id: mat.run_id,
+            task_ids: mat.task_ids,
+        }))
+    }
+}
+
+/// Tool-free planner for a workflow run, fail-soft. Returns `None` when no
+/// provider is injected or the planner self-gates/errs. The objective is the
+/// run input (the user's request for this workflow execution).
+pub(crate) async fn plan_workflow_strategy(
+    provider: Option<&Arc<dyn crate::providers::AiProvider>>,
+    def: &WorkflowDef,
+    input: &str,
+) -> Option<crate::strategy::Strategy> {
+    let provider = provider?;
+    let objective = if input.trim().is_empty() {
+        format!("Run workflow '{}'", def.name)
+    } else {
+        input.to_string()
+    };
+    let ctx = crate::strategy::planner::PlannerContext {
+        tool_descriptions: Vec::new(),
+        env_summary: crate::strategy::planner::env_summary(),
+        lessons: Vec::new(),
+    };
+    crate::strategy::planner::plan_strategy(provider, &objective, &ctx, None).await
+}
+#[cfg(test)]
+tokio::task_local! {pub(crate) static FIXTURE: ();}
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::gateway::router::SessionKey;
+    use crate::session::events::{MessageContent, RunEnvelopeSnapshot, SessionEventRecord};
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    use rusqlite::Connection;
+    use serde_json::json;
+    fn parent(text: &str, slash: bool) -> (TurnContext, ParentTurn) {
+        let turn = TurnContext {
+            session_key: SessionKey::main("main"),
+            run_id: Uuid::new_v4().to_string(),
+            channel_id: String::new(),
+            conversation_id: String::new(),
+            caller_role: None,
+            channel_tool_permissions: None,
+            unattended: false,
+            plan_gate: None,
+            side_question: false,
+            telecom_authority: None,
+        };
+        let id = Uuid::new_v4();
+        let mut envelope = RunEnvelopeSnapshot::from_knobs(None, None, None, None);
+        envelope.human_turn_id = Some(id);
+        let [start, user] = SessionEvent::user_turn(
+            id,
+            MessageContent {
+                text: text.into(),
+                blocks: vec![],
+                thinking: None,
+                thinking_signature: None,
+            },
+            None,
+            1,
+        );
+        let events = [
+            start,
+            user,
+            SessionEvent::RunStarted {
+                workspace_evidence: None,
+                run_id: turn.run_id.clone(),
+                at: 1,
+                project_root: None,
+                envelope: Some(envelope),
+                telecom_provenance: Default::default(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, event)| SessionEventRecord {
+            seq: i as u64 + 1,
+            event,
+            created_at_ms: 1,
+        })
+        .collect();
+        let origin = ParentTurn {
+            session: turn.session_key.to_key_string(),
+            run_id: turn.run_id.clone(),
+            text: text.into(),
+            principal: visibility::owner_or_legacy(None).into(),
+            room_author: None,
+            slash,
+            cancel: CancellationToken::new(),
+            service: None,
+            events: Some(events),
+            sessions: None,
+        };
+        (turn, origin)
+    }
+    pub(crate) async fn human_turn<T>(
+        text: &str,
+        slash: bool,
+        invoke: impl std::future::Future<Output = T>,
+    ) -> T {
+        use crate::gateway::session_store::{
+            file_backend::{FileSessionStore, FileSessionStoreConfig},
+            SessionStore,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = std::sync::Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: tmp.path().to_path_buf(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let (mut turn, mut parent) = parent(text, slash);
+        turn.channel_id = "telegram".into();
+        turn.conversation_id = "test".into();
+        sessions.get_or_create(&turn.session_key).await.unwrap();
+        parent.sessions = Some(sessions);
+        crate::tools::turn_context::TURN_CONTEXT
+            .scope(turn, PARENT.scope(Some(parent), invoke))
+            .await
+    }
+
+    fn definition() -> WorkflowDef {
+        serde_json::from_value(json!({"name":"report","steps":[{"id":"one","agent":"leader","prompt":"summarize {input}"}]})).unwrap()
+    }
+    fn command(team: &str) -> RunCommand {
+        parse_run_command(&format!(
+            "/workflow run report --team {team} --input selected"
+        ))
+        .unwrap()
+        .unwrap()
+    }
+    async fn create_team(store: &dyn TeamStore, name: &str) -> String {
+        store
+            .create_team(crate::teams::types::NewTeam {
+                name: name.into(),
+                description: String::new(),
+                leader_id: "leader".into(),
+            })
+            .await
+            .unwrap()
+            .id
+    }
+    #[tokio::test]
+    async fn launch_requires_original_human() {
+        let (_, mut p) = parent("/workflow run report", true);
+        let mut events = p.events.take().unwrap();
+        assert!(p.current_message(&events).is_some());
+        p.text = "/workflow run other".into();
+        assert!(p.current_message(&events).is_none());
+        p.text = "/workflow run report".into();
+        if let SessionEvent::UserMessage { synthetic, .. } = &mut events[1].event {
+            *synthetic = true;
+        }
+        assert!(p.current_message(&events).is_none());
+        use crate::clarification::session::{REPLY_AUTHOR, REQUIRED_AUTHOR};
+        let manager = ClarificationManager::new();
+        let req = ClarificationRequest::select(
+            "launch?",
+            vec![
+                ClarificationOption::new("launch", "Start"),
+                ClarificationOption::new("decline", "Decline"),
+            ],
+        );
+        let (id, rx): (String, _) = REQUIRED_AUTHOR
+            .scope(
+                "alice".into(),
+                manager.register_with_identity(
+                    "s",
+                    req.clone(),
+                    crate::clarification::DEFAULT_CLARIFY_TIMEOUT,
+                    "r",
+                ),
+            )
+            .await;
+        let reply = || manager.resolve_many_expected("s", &["1"], &id, &req.questions()[0].id);
+        assert!(!REPLY_AUTHOR
+            .scope(Some("bob".into()), reply())
+            .await
+            .consumed());
+        assert!(!reply().await.consumed());
+        assert!(REPLY_AUTHOR
+            .scope(Some("alice".into()), reply())
+            .await
+            .consumed());
+        assert_eq!(rx.await.unwrap().answers[0].value, "launch");
+    }
+    #[tokio::test]
+    async fn launch_confirm_rechecks_snapshot() {
+        use crate::gateway::session_store::{
+            file_backend::{FileSessionStore, FileSessionStoreConfig},
+            SessionStore,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = std::sync::Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: tmp.path().to_path_buf(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let (turn, mut parent) = parent("please run report", false);
+        sessions.get_or_create(&turn.session_key).await.unwrap();
+        parent.sessions = Some(sessions);
+        let teams = crate::teams::SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let a = create_team(&teams, "alpha").await;
+        let b = create_team(&teams, "beta").await;
+        let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        db.migrate().await.unwrap();
+        let def = definition();
+        let manifest = WorkflowManifest::from_def(&def);
+        let make_service = || {
+            let mut service = LaunchService::new(&db, Some(&teams), &manifest, &def);
+            service.registered = false;
+            service
+        };
+        let service = make_service();
+        let verify = async {
+            let (origin, proof) = service.attest(&command(&a)).await.unwrap();
+            let spec = service
+                .specification(&origin, &command(&a), &proof)
+                .unwrap();
+            assert!(
+                matches!(service.prepare(&origin,command(&a),proof.clone()).await.unwrap(),LaunchDecision::Pending(text) if text.contains("selected") && text.contains(&a))
+            );
+            let conn = db.connection_handle();
+            let count = |c: &Connection| {
+                c.query_row(
+                    "SELECT (SELECT count(*) FROM coord_runs),(SELECT count(*) FROM coord_tasks)",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                )
+                .unwrap()
+            };
+            let (runs_before_confirm, tasks_before_confirm) = count(&*conn.lock().await);
+            assert_eq!((runs_before_confirm, tasks_before_confirm), (0, 0));
+            let mut forged = origin.clone();
+            forged.user = "bob".into();
+            assert!(service
+                .confirm(&forged, &spec.request_id, true)
+                .await
+                .is_err());
+            forged = origin.clone();
+            forged.project = Some("new".into());
+            assert!(service
+                .confirm(&forged, &spec.request_id, true)
+                .await
+                .is_err());
+            assert!(service.confirm(&origin, "forged", true).await.is_err());
+            let mut changed = def.clone();
+            changed.steps[0].agent = "other".into();
+            let replaced = WorkflowManifest::from_def(&changed);
+            let changed_service = LaunchService::new(&db, Some(&teams), &replaced, &changed);
+            assert!(changed_service
+                .prepare(&origin, command(&a), proof.clone())
+                .await
+                .is_err());
+            let mut changed_proof = proof.clone();
+            changed_proof.access["role"] = json!("guest");
+            assert!(make_service()
+                .prepare(&origin, command(&a), changed_proof)
+                .await
+                .is_err());
+            let start = || async {
+                let LaunchDecision::Started(receipt) = service
+                    .confirm(&origin, &spec.request_id, true)
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected receipt")
+                };
+                receipt
+            };
+            let (first, replay) = tokio::join!(start(), start());
+            assert_eq!(first.run_id, replay.run_id);
+            assert_eq!(count(&*conn.lock().await), (1, 1));
+            assert!(
+                matches!(make_service().prepare(&origin,command(&a),proof.clone()).await.unwrap(),LaunchDecision::Started(r) if r.run_id==first.run_id)
+            );
+            assert!(make_service()
+                .prepare(&origin, command(&b), proof.clone())
+                .await
+                .is_err());
+            human_turn("switch to beta", false, async {
+                let changed = make_service();
+                let (user, grant) = changed.attest(&command(&b)).await.unwrap();
+                let id = grant.message.to_string();
+                changed.prepare(&user, command(&b), grant).await.unwrap();
+                teams
+                    .add_member(crate::teams::types::NewTeamMember::for_agent(
+                        b.clone(),
+                        "other",
+                        "writer",
+                    ))
+                    .await
+                    .unwrap();
+                assert!(changed.confirm(&user, &id, true).await.is_err());
+                assert_eq!(count(&*conn.lock().await), (1, 1));
+            })
+            .await;
+            human_turn("share selected with beta", false, async {
+                let selected = make_service();
+                let (user, grant) = selected.attest(&command(&b)).await.unwrap();
+                assert_eq!(user.user, origin.user);
+                let id = grant.message.to_string();
+                selected.prepare(&user, command(&b), grant).await.unwrap();
+                let LaunchDecision::Started(receipt) =
+                    selected.confirm(&user, &id, true).await.unwrap()
+                else {
+                    panic!("expected a new run")
+                };
+                assert_ne!(receipt.run_id, first.run_id);
+                let old = db.get_task(&first.task_ids[0]).await.unwrap().unwrap();
+                let new = db.get_task(&receipt.task_ids[0]).await.unwrap().unwrap();
+                assert_eq!(old.team_id.as_deref(), Some(a.as_str()));
+                assert_eq!(new.team_id.as_deref(), Some(b.as_str()));
+                let stored: String = conn
+                    .lock()
+                    .await
+                    .query_row(
+                        "SELECT spec FROM coord_runs WHERE run_id=?1",
+                        [&receipt.run_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(!stored.contains(&first.run_id) && !stored.contains(&a));
+                let spec: RunSpec = serde_json::from_str(&stored).unwrap();
+                assert_eq!(spec.snapshot["request"]["input"], "selected");
+                assert_eq!(count(&*conn.lock().await), (2, 2));
+            })
+            .await;
+            for expire in [false, true] {
+                let mut new_proof = proof.clone();
+                new_proof.message = Uuid::new_v4();
+                let mut next = make_service();
+                let new = next
+                    .specification(&origin, &command(&b), &new_proof)
+                    .unwrap();
+                assert_eq!(new.snapshot["request"]["input"], "selected");
+                assert!(!new.snapshot.to_string().contains(&a));
+                assert!(matches!(
+                    next.prepare(&origin, command(&b), new_proof).await.unwrap(),
+                    LaunchDecision::Pending(_)
+                ));
+                if expire {
+                    next.pending.get_mut().unwrap().expires = tokio::time::Instant::now();
+                }
+                assert!(matches!(
+                    next.confirm(&origin, &new.request_id, expire)
+                        .await
+                        .unwrap(),
+                    LaunchDecision::Declined(_)
+                ));
+                assert!(db.record_launch(&new, LaunchAction::Prepare).await.is_err());
+            }
+        };
+        crate::tools::turn_context::TURN_CONTEXT
+            .scope(turn, PARENT.scope(Some(parent), verify))
+            .await;
+    }
+}

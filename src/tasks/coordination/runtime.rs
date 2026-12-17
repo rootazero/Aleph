@@ -608,6 +608,7 @@ macro_rules! task_operations {
 
 task_operations! {
     create_task(task: NewCoordTask) -> CoordTask => wake;
+    record_launch(spec: &run::RunSpec, action: run::LaunchAction) -> Option<run::RunReceipt>;
     commit_run(spec: &run::RunSpec, steps: Vec<run::StepDraft>) -> run::RunReceipt => wake;
     create_workflow_tasks(run_id: &str, tasks: Vec<NewCoordTask>) -> Vec<CoordTask> => wake;
     get_task(id: &str) -> Option<CoordTask>;

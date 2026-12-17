@@ -188,6 +188,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             return None;
         }
 
+        if let Some(mode) = crate::gateway::inbound_router::unavailable_swarm(trimmed) {
+            return Some(mode);
+        }
         let parser = self.command_parser.read().await.clone()?;
         let parsed = match parser.parse_in_workspace(trimmed, workspace).await {
             Some(parsed) => parsed,
@@ -461,6 +464,17 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .ok_or_else(|| ExecutionError::Failed("Missing tool_id".to_string()))?;
         let args_str = mode["args"].as_str().unwrap_or("");
 
+        let launch_tool = matches!(tool_id, "workflow" | "loop");
+        let verified_slash = launch_tool
+            && mode["source"] == "slash_command"
+            && mode["catalog_command_id"] == format!("builtin:{tool_id}")
+            && request
+                .input
+                .trim()
+                .split_once(char::is_whitespace)
+                .is_some_and(|(name, args)| {
+                    name == format!("/{tool_id}") && args.trim() == args_str.trim()
+                });
         // Build tool arguments — map slash command args to the
         // correct field names for each tool's expected schema.
         let arguments = build_tool_arguments(tool_id, args_str, &request.input)
@@ -487,13 +501,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .as_ref()
             .is_some_and(|binding| binding.selection.is_some());
         let mut journal = super::fast_path::FastPathJournal::new_with_telecom_public(
-            svc,
+            svc.clone(),
             request.session_key.clone(),
             tool_id,
             request.telecom_public.as_ref(),
         );
         journal.workspace_evidence = Some(crate::gateway::busy_queue::workspace_evidence(request));
-        if chat_cancellation.is_some() {
+        if launch_tool && super::is_human_turn(request) {
+            envelope.human_turn_id = Some(journal.turn_id);
+        }
+        if chat_cancellation.is_some() || launch_tool {
             journal.run_id = run_id.to_owned();
         }
         journal
@@ -526,8 +543,20 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();
         let scoped_request =
-            (selected || matches!(tool_id, "cron_manage" | "loop")).then(|| request.clone());
+            (selected || launch_tool || tool_id == "cron_manage").then(|| request.clone());
         let owner_cancel = tokio_util::sync::CancellationToken::new();
+        let workflow_parent = verified_slash
+            .then(|| {
+                crate::workflow::launch::ParentTurn::from_request(
+                    request,
+                    run_id,
+                    true,
+                    owner_cancel.clone(),
+                    agent.session_store(),
+                    svc,
+                )
+            })
+            .flatten();
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
         let execution = async move {
             let owner = crate::tools::fs_scope::with_fs_scope(Some(fs_scope), async move {
@@ -548,6 +577,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     .await
             });
             let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
+            let owner = crate::workflow::launch::PARENT.scope(workflow_parent, owner);
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
                 tokio::spawn(crate::memory::runtime::carry(Box::pin(async move {
@@ -930,6 +960,13 @@ fn build_tool_arguments(
     args_str: &str,
     raw_input: &str,
 ) -> Result<serde_json::Value, String> {
+    if matches!(tool_id, "workflow" | "swarm") {
+        if let Some(command) = crate::tasks::coordination::launch::parse_run_command(raw_input)
+            .map_err(|e| e.to_string())?
+        {
+            return command.arguments().map_err(|e| e.to_string());
+        }
+    }
     if tool_id == "cron_manage" {
         return serde_json::to_value(parse_cron_manage_args(args_str)?)
             .map_err(|error| error.to_string());
@@ -1259,6 +1296,35 @@ fn extract_tool_response(result: &serde_json::Value) -> String {
 #[cfg(test)]
 mod arg_mapping_tests {
     use super::build_tool_arguments;
+    #[test]
+    fn launch_requires_original_human_slash_arguments() {
+        for args in [
+            "run report --team team1 --input “hello world”",
+            "--action run --name report --team_id team1 --input 'hello world'",
+        ] {
+            let value =
+                build_tool_arguments("workflow", args, &format!("/workflow {args}")).unwrap();
+            assert_eq!(value["action"], "run");
+            assert_eq!(value["name"], "report");
+            assert_eq!(value["input"], "hello world");
+            assert_eq!(value["team_id"], "team1");
+        }
+        assert!(build_tool_arguments(
+            "workflow",
+            "run a --confirmed true",
+            "/workflow run a --confirmed true"
+        )
+        .is_err());
+        assert_eq!(
+            build_tool_arguments("workflow", "--action list", "/workflow --action list").unwrap()
+                ["action"],
+            "list"
+        );
+        assert!(build_tool_arguments("swarm", "goal", "/swarm goal")
+            .unwrap_err()
+            .contains("unavailable"));
+    }
+
     use crate::executor::create_tool_boxed;
     use crate::tool_metadata::aliases::SHORTHAND_ALIASES;
 
