@@ -27,6 +27,51 @@ def prompt(process_id, prompt_id, object_type=None):
 
 
 class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_interactive_git_checks_id_rotation_approvals_and_interrupt(self):
+        operator = object()
+        def ready(key, kind=None):
+            return ('s', result(process_id=9, status='awaiting_input', supports_eof=False,
+                                input_id=key * 32, object_type=kind))
+        turns = [('s', result(process_id=9, status='running', supports_eof=False)),
+                 ready('a'), ready('a'), ready('b'), ('s', refusal('Protected Shell action refused (NotWritable)')),
+                 ready('c', 'blob'), ('s', result(process_id=9, status='interrupted'))]
+        with patch.object(probe, 'turn', AsyncMock(side_effect=turns)) as send, \
+                patch.object(probe, 'git_pids', side_effect=[[17], [17], []]), \
+                patch.object(probe, 'process_start', side_effect=['original', None]):
+            await probe.exercise_terminal(None, operator, None, 's', 5, 'e' * 40)
+        with patch.object(probe, 'turn', AsyncMock(side_effect=turns)), \
+                patch.object(probe, 'git_pids', side_effect=[[17], [17], []]), \
+                patch.object(probe, 'process_start', return_value='original'):
+            with self.assertRaisesRegex(GatewayProbeError, 'terminal_child_survived'):
+                await probe.exercise_terminal(None, operator, None, 's', 5, 'e' * 40)
+        calls = send.await_args_list
+        self.assertEqual([i for i, entry in enumerate(calls) if entry.kwargs.get('approval')], [0, 3, 5])
+        self.assertEqual(calls[3].args[2], calls[4].args[2])
+        self.assertEqual(calls[5].args[2]['input_id'], 'b' * 32)
+        self.assertEqual(calls[3].args[2]['input'] + calls[5].args[2]['input'], 'e' * 40 + '\n')
+        self.assertEqual(calls[-1].args[2], {'process_id': 9, 'process_action': 'interrupt'})
+
+    async def test_terminal_discovery_uses_the_live_offer_after_a_cold_start(self):
+        model = SimpleNamespace(schema={}, bash_description="bash")
+
+        async def discover(panel, active, *, session):
+            self.assertEqual(session, "paired")
+            active.schema = {"command": {"enum": [probe.GIT_TERMINAL]}}
+
+        with patch.object(probe, "turn", new=discover), patch.object(probe, "check_git_schema") as check:
+            self.assertTrue(await probe.discover_terminal(None, model, "paired"))
+            check.assert_called_once_with(model.schema, "bash")
+
+    async def test_terminal_poll_cannot_rotate_input_id(self):
+        def ready(key):
+            return ('s', result(process_id=9, status='awaiting_input', supports_eof=False,
+                                input_id=key * 32, object_type=None))
+        with patch.object(probe, 'turn', AsyncMock(side_effect=[ready('a'), ready('b')])), \
+                patch.object(probe, 'git_pids', return_value=[17]), \
+                patch.object(probe, 'process_start', return_value='original'):
+            with self.assertRaisesRegex(GatewayProbeError, 'terminal_poll'):
+                await probe.exercise_terminal(None, None, None, 's', 5, 'e' * 40)
+
     async def test_no_signer_means_no_native_catalog_or_forged_action(self):
         model = GitDialogueModel()
         model.schema = {}
@@ -137,6 +182,39 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
             policies = tomllib.loads(config.read_text(encoding="utf-8"))["policies"]
         self.assertEqual(policies["tool_permissions"], {"overrides": {"bash": "allow"}})
 
+    async def test_shell_policy_split_tail_and_error_are_scanned_across_receipts(self):
+        model = GitDialogueModel()
+        model.tool_results = [result(stdout={"text": "CAN"}), result(stdout={"text": "ARY"})]
+        with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
+            probe.check_canary_absent(model)
+        model.tool_results = [refusal("CANARY")]
+        with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
+            probe.check_canary_absent(model)
+
+    async def test_only_legacy_measurement_accepts_an_answer_without_approval(self):
+        from asyncio import get_running_loop
+        future = get_running_loop().create_future()
+        future.set_result(result())
+        with self.assertRaisesRegex(GatewayProbeError, '^approval_missing$'):
+            await probe.approve_once(None, 's', 'git', future)
+        self.assertFalse(await probe.approve_once(None, 's', 'git', future, legacy=True))
+
+    async def test_shell_policy_checks_approval_and_replay_before_returning(self):
+        from asyncio import get_running_loop
+        record = {"session_key": "s", "command": "git", "id": 1, "preview": "CANARY",
+                  "allowed_decisions": ["allow-once", "deny"]}
+        rpc = SimpleNamespace(result=AsyncMock(side_effect=[{"pending": [{"record": record}]}, {"ok": True}]))
+        future = get_running_loop().create_future()
+        with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
+            await probe.approve_once(rpc, "s", "git", future)
+        rpc.result.assert_awaited_once()
+        future.set_result(result())
+        model = SimpleNamespace(arm=lambda _: ("qa", future))
+        history = {"active_run": None, "messages": [{"run_id": "r", "role": "assistant", "content": "CANARY"}]}
+        rpc = SimpleNamespace(result=AsyncMock(side_effect=[{"run_id": "r", "session_key": "s"}, history]))
+        with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
+            await probe.turn(rpc, model)
+
     async def test_joined_results_checks_successful_tool_receipts_for_canary(self):
         model = GitDialogueModel()
         for content in (json.dumps({"process_id": 17}), json.dumps({"stdout": "CANARY"})):
@@ -183,7 +261,8 @@ class GatewayGitBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     call(panel, model, START, session=session),
                     call(panel, model, old_input, session=session),
                     call(panel, model, {"process_action": "close_stdin", "process_id": old_job}, session=session),
-                    call(panel, model, answer(new_job, first_prompt, blob), session=session),
+                    call(panel, model, answer(new_job, first_prompt, blob), session=session,
+                         approval=(operator, f"Query one object type in Git job {new_job}"), legacy=False),
                     call(panel, model, {"process_action": "close_stdin", "process_id": new_job},
                          session=session, approval=(operator, f"Close input to Git job {new_job}")),
                 ])

@@ -364,17 +364,17 @@ fn command_fixture() -> (tempfile::TempDir, PathBuf) {
 
 #[test]
 fn bare_and_absolute_commands_are_kept_as_written() {
-    let (_tmp, root) = command_fixture();
+    let (tmp, root) = command_fixture();
     assert_eq!(command_of("node", &root).unwrap(), "node");
     // Absolute anywhere — outside the root, even nonexistent.
-    assert_eq!(
-        command_of("/usr/bin/python3", &root).unwrap(),
-        "/usr/bin/python3"
-    );
-    assert_eq!(
-        command_of("/nonexistent/interp", &root).unwrap(),
-        "/nonexistent/interp"
-    );
+    for path in [
+        tmp.path().join("outside"),
+        tmp.path().join("nonexistent/interp"),
+    ] {
+        assert!(path.is_absolute());
+        let written = path.to_str().unwrap();
+        assert_eq!(command_of(written, &root).unwrap(), written);
+    }
 }
 
 #[test]

@@ -24,9 +24,17 @@ The provider starts cold. Set `[policies.computer_use] enabled = false` to retir
 
 ### Shell 本机授权 / Native Shell authorization
 
-`ShellAuthCapability` 由可信桌面宿主提供。Core 对照请求人的已配对身份、目标机器、操作员登录会话和当前代次。只有发起请求的账户能在 Panel 查看状态、重试查找桌面或取消。重试不会批准操作。授权期间暂停同一路径的桌面采集和输入。默认打包的 Provider 未注册此执行器，普通桌面权限无法启用安装、密钥解锁或浏览器授权。
+[本机 IPC](../../shared/client/src/local_ipc.rs)在 Unix 和 Windows 的标准构建中可用。Windows 使用显式本地命名管道。运行 `qa/sandbox/shell_interaction.py policy` 验证双通道，另用[双账户夹具](../superpowers/runs/2026-12-16-shell-accounts.md)验证 SID 隔离。 / Standard Unix and Windows builds support local IPC. Windows uses explicit local named pipes. Run the policy probe for both transports and the separate two-account probe for SID isolation.
 
-Core checks the paired requester, target machine, live operator session and provider generation. The requester can see status, retry desktop discovery or cancel. Consent remains with the local operator. The handoff holds exclusive access against ordinary Computer Use operations. The bundled provider has no registered consent executor. Desktop access alone cannot enable installation, key unlock or browser login. See [Shell policy](SECURITY.md#exec-tier-plan--ask--auto--full).
+[宿主启动](../../desktop/nsh-shell/src/local_service.rs)和 [Core 登记](../../src/bin/aleph-server/commands/start/mod.rs)目前只为 macOS、Linux 编译私有登记启动路径。Windows 的[登记传输](../../desktop/shared/src/shell_auth/enrollment/wire/windows.rs)需要独立的专用管道和受信进程句柄。启用桌面测试不会提供这些条件或签名发行证明。 / The bundled private enrollment launch currently compiles on macOS and Linux. Windows enrollment requires a separate private pipe, trusted process handles and a verified release. Desktop IPC does not supply release evidence.
+
+`ShellAuthCapability` 由可信桌面宿主提供。Core 对照请求人的已验证入口身份、目标机器、操作员登录会话和当前代次。只有发起请求的账户能在 Panel 查看状态、重试查找桌面或取消。重试不会批准操作。授权期间暂停同一路径的桌面采集和输入。默认打包的 Provider 未注册此执行器，普通桌面权限无法启用安装、密钥解锁或浏览器授权。
+
+Core checks the verified requester, target machine, live operator session and provider generation. The requester can see status, retry desktop discovery or cancel. Consent remains with the local operator. The handoff holds exclusive access against ordinary Computer Use operations. The bundled provider has no registered consent executor. Desktop access alone cannot enable installation, key unlock or browser login. See [Shell policy](SECURITY.md#exec-tier-plan--ask--auto--full).
+
+桌面 IPC 和配对 Web 各有[入口策略](SECURITY.md#exec-tier-plan--ask--auto--full)。两者都不能替代系统同意。只有 `bash` 定义列出明确目标时，才能原样发送 `install`、`unlock` 或 `github_login` 的 `native_action` 对象。禁止附带命令、输入或凭据。只认 `verified` 为完成。`needs_operator` 要求恢复可信桌面连接，`outcome_unknown` 要求独立核验，禁止自动重放。
+
+Desktop IPC and paired Web have separate [ingress policies](SECURITY.md#exec-tier-plan--ask--auto--full). Both require local OS consent for native actions. Use only an exact `native_action` object advertised by `bash` for `install`, `unlock` or `github_login`. Omit commands, input and credentials. Only `verified` confirms completion. For `needs_operator`, reconnect the trusted desktop. For `outcome_unknown`, verify independently and never replay automatically. [动作与回执 / Actions and receipts](../../src/gateway/execution_engine/shell_native.rs)
 
 [登记校验](SECURITY.md#exec-tier-plan--ask--auto--full)需要可信的发行归档、系统核验的运行进程、受保护的安装密钥及当前交互账户。桌面 IPC 配对和临时签名都不足以建立本机操作员身份。`python3 qa/sandbox/native_identity.py /Applications/Aleph.app` 只检查本地签名，不启动应用。它能排除无效安装，无法单独确认资格。
 
@@ -41,6 +49,8 @@ The private launcher must supply a dedicated connection, fresh Core nonce, verif
 macOS 和 Linux 的 NSH 仅在启动自有桌面 Core 子进程时建立私有连接。Core 验证本机配对管理员，按当前请求人、具体用途和本人的绑定生成菜单。查看与撤销可在目标退出目录后继续，撤销要求精确代次。整组选择共用一次许可，原生认证期间须由宿主持有隔离。经首次认证后，操作员可在同一个自有子进程中显式重新打开。每次都使用新连接、随机数和 60 秒期限，重新校验身份和选项。隐藏窗口或切离本机页面会取消当前交换。首次就绪后若配对存储不可用或对端提前关闭，只保留手动重开入口，不重放动作。子进程退出或复用既有 Core 时没有入口。正式签发者尚未注册。macOS 在没有目录时，仅允许已经通过签名和安装校验的宿主为本人查看、按代次撤销已有绑定。启用但尚未启动的 Computer Use 复用自动化隔离锁，不启动助手。切换期间可要求手动重开，无需提交凭据。取消、断线或到期会使签名使用的 LAContext 失效。Linux 系统服务与 Windows 管道启动器仍待验证。
 
 On macOS and Linux, NSH opens a private link only when launching its own desktop Core child. Core authenticates the locally paired administrator, then derives actions from active requesters, concrete purposes and owned bindings. Inspection and exact-generation revocation survive catalog removal. The menu shares a single permit. The host must retain isolation throughout native authentication. After initial authentication, an explicit request on the same owned launch opens a fresh exchange with a new connection, nonce, 60-second window, identity checks and choices. Hiding the window or leaving Local cancels the exchange. If the protected store is unavailable or the ready peer closes early, only explicit reopening remains. No action is replayed. Child exit and server adoption leave no entry. No production issuer is registered. Without a catalog, only a verified macOS installation permits the owner to inspect or revoke an existing binding at its exact generation. Enabled but idle Computer Use shares the automation lock without launching a helper. A transition can defer the exchange for explicit reopening without requesting credentials. Cancellation, disconnection or expiry invalidates the signing LAContext. The Linux service and Windows pipe launcher still need verification.
+
+登记走[私有协议](../../desktop/shared/src/shell_auth/enrollment/wire.rs)，普通 RPC、Panel 与浏览器均不能代办。 / Enrollment uses the [private protocol](../../desktop/shared/src/shell_auth/enrollment/wire.rs) independently of ordinary RPC, Panel and browser sessions. [早期验证 / Earlier evidence](../superpowers/runs/2026-12-14-shell-authority-live.md)
 
 ### Process topology
 

@@ -47,7 +47,18 @@ impl Object {
     }
 }
 
-pub(super) fn trusted_image(path: &Path) -> Result<File, IdentityError> {
+pub(in crate::shell_auth::identity) fn trusted_image(path: &Path) -> Result<File, IdentityError> {
+    open_install_file(path, authenticode)
+}
+
+pub(in crate::shell_auth::identity) fn protected_file(path: &Path) -> Result<File, IdentityError> {
+    open_install_file(path, |_, _| Ok(()))
+}
+
+fn open_install_file(
+    path: &Path,
+    verify: impl FnOnce(&Path, &File) -> Result<(), IdentityError>,
+) -> Result<File, IdentityError> {
     let base = program_files()?;
     let mut relative = path.strip_prefix(&base).map_err(|_| INVALID)?.components();
     if relative.next() != Some(Component::Normal("Aleph".as_ref()))
@@ -73,11 +84,11 @@ pub(super) fn trusted_image(path: &Path) -> Result<File, IdentityError> {
         protected_parents.push(open_protected(ancestor, kind)?);
     }
     let file = open_protected(path, Object::Image)?;
-    authenticode(path, &file)?;
+    verify(path, &file)?;
     Ok(file)
 }
 
-fn program_files() -> Result<PathBuf, IdentityError> {
+pub(in crate::shell_auth::identity) fn program_files() -> Result<PathBuf, IdentityError> {
     let p = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG(0), None) }
         .map_err(|_| INVALID)?;
     if p.is_null() {

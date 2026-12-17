@@ -22,7 +22,7 @@ pub(super) async fn get_dependents(
 ) -> crate::error::Result<Vec<CoordTaskId>> {
     let conn = store.conn.lock().await;
     let mut stmt = conn
-        .prepare_cached("SELECT task_id FROM coord_task_dependencies WHERE depends_on = ?1")
+        .prepare_cached("SELECT task_id FROM coord_scoped_edges WHERE depends_on = ?1")
         .map_err(db_err)?;
     let rows = stmt
         .query_map(params![id], |row| row.get(0))
@@ -47,15 +47,15 @@ pub(super) async fn get_newly_unblocked(
     let mut stmt = conn
         .prepare_cached(
             r#"
-            SELECT t.id, t.team_id, t.subject, t.description, t.status, t.owner, t.priority, t.result, t.metadata, t.created_at, t.started_at, t.completed_at, t.locked_by, t.locked_at, t.claim_id,
-              (SELECT COUNT(*) FROM coord_task_dependencies d2
-                 JOIN coord_tasks dep ON dep.id = d2.depends_on
-                 WHERE d2.task_id = t.id AND dep.status NOT IN ('completed', 'skipped')) AS unresolved,
-              (SELECT COUNT(*) FROM coord_task_dependencies d3
+            SELECT t.id, t.team_id, t.subject, t.description, t.status, t.owner, t.priority, t.result, t.metadata, t.created_at, t.started_at, t.completed_at, t.locked_by, t.locked_at, t.claim_id, t.scope_root, t.scope_run, t.scope_step,
+              (SELECT COUNT(*) FROM coord_scoped_edges d2
+                 LEFT JOIN coord_tasks dep ON dep.id = d2.depends_on
+                 WHERE d2.task_id = t.id AND (dep.id IS NULL OR dep.status NOT IN ('completed', 'skipped'))) AS unresolved,
+              (SELECT COUNT(*) FROM coord_scoped_edges d3
                  JOIN coord_tasks dep2 ON dep2.id = d3.depends_on
                  WHERE d3.task_id = t.id AND dep2.status IN ('failed', 'cancelled')) AS dead
             FROM coord_tasks t
-            JOIN coord_task_dependencies d ON d.task_id = t.id
+            JOIN coord_scoped_edges d ON d.task_id = t.id
             WHERE d.depends_on = ?1
               AND t.status = 'pending'
             "#,

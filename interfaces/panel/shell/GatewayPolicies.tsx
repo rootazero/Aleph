@@ -21,7 +21,17 @@ const modeCopy: Record<string, PresetCopy> = {
   design: { title: "Design", description: "Keep canvas, browser preview, and artifact tools ready." },
 };
 const permissionTitle: Record<Permission, string> = { allow: "Allow", ask: "Ask", deny: "Deny" };
+type Ingress = "desktop_ipc" | "gateway_panel";
+type Scope = "global" | Ingress;
+type ToolPolicy = { default: Permission; overrides: Record<string, Permission> };
+type IngressPolicy = {
+  configured: ToolPolicy | null;
+  effective: ToolPolicy;
+  source: "configured" | "inherited";
+  agent_id: string | null;
+};
 type Policies = {
+  panel_ingress?: Record<Ingress, IngressPolicy>;
   exec_tier: string;
   tiers: Preset[];
   mode: string;
@@ -39,7 +49,9 @@ type Grant = {
   granted_by?: string;
   session_key?: string;
 };
-type Patch = Partial<Pick<Policies, "exec_tier" | "mode" | "default" | "overrides">>;
+type Patch = Partial<Pick<Policies, "exec_tier" | "mode" | "default" | "overrides">> & {
+  panel_ingress?: Partial<Record<Ingress, ToolPolicy | null>>;
+};
 
 function PresetOptions(props: {
   title: string;
@@ -71,8 +83,8 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
   const t = (english: string, chineseText: string) => chinese?.() ? chineseText : english;
   const policies = signal<Policies | null>(null);
   const groups = signal<Group[]>([]);
-  const defaultPermission = signal<Permission | null>(null);
-  const overrides = signal<Record<string, Permission>>({});
+  const scope = signal<Scope>("global");
+  const drafts = signal<Partial<Record<Scope, ToolPolicy | null>>>({});
   const pending = signal(false);
   const needsRefresh = signal(false);
   const tierConfirmation = signal<Preset | null>(null);
@@ -87,24 +99,52 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
   const active = () => mounted && sdk.active();
   const canEdit = () => policies()?.default !== undefined;
   const editable = () => canEdit() && !pending() && !needsRefresh();
+  const ingress = () => {
+    const key = scope();
+    return key === "global" ? undefined : policies()?.panel_ingress?.[key];
+  };
+  const saved = (): ToolPolicy | null => {
+    const snapshot = policies();
+    if (scope() !== "global") return ingress()?.configured ?? null;
+    return snapshot?.default ? { default: snapshot.default, overrides: snapshot.overrides ?? {} } : null;
+  };
+  const draft = () => Object.hasOwn(drafts(), scope()) ? drafts()[scope()] ?? null : saved();
+  const overrides = () => draft()?.overrides ?? {};
+  const defaultPermission = () => draft()?.default ?? null;
   const dirty = () => {
-    const saved = policies();
-    if (!saved || saved.default === undefined) return false;
-    const storedOverrides = saved.overrides ?? {};
-    const draft = Object.entries(overrides());
-    return saved.default !== defaultPermission() || draft.length !== Object.keys(storedOverrides).length
-      || draft.some(([tool, permission]) => storedOverrides[tool] !== permission);
+    const stored = saved();
+    const current = draft();
+    if (!stored || !current) return stored !== current;
+    const entries = Object.entries(current.overrides);
+    return stored.default !== current.default || entries.length !== Object.keys(stored.overrides).length
+      || entries.some(([tool, permission]) => stored.overrides[tool] !== permission);
   };
 
+  function setDraft(policy: ToolPolicy | null) {
+    if (editable()) drafts.set({ ...drafts(), [scope()]: policy });
+  }
+
   function resetDraft() {
-    defaultPermission.set(policies()?.default ?? null);
-    overrides.set(policies()?.overrides ?? {});
+    const remaining = { ...drafts() };
+    delete remaining[scope()];
+    drafts.set(remaining);
   }
 
   function show(reply: Policies) {
     policies.set(reply);
-    resetDraft();
+    if (!canEdit() || !reply.panel_ingress) {
+      scope.set("global");
+      drafts.set(canEdit() && drafts().global ? { global: drafts().global } : {});
+    }
     needsRefresh.set(false);
+  }
+
+  function saveDraft() {
+    if (!dirty()) return;
+    const key = scope();
+    const policy = draft();
+    if (key !== "global") void perform({ panel_ingress: { [key]: policy } });
+    else if (policy) void perform(policy);
   }
 
   async function refreshGrants() {
@@ -168,8 +208,8 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
           ...patch, idempotency_key: permissionWrite.key,
         }) as Policies;
         if (active()) {
-          if ((patch.exec_tier || patch.mode) && dirty()) policies.set(reply);
-          else show(reply);
+          if (patch.default || patch.panel_ingress) resetDraft();
+          show(reply);
           permissionWrite = null;
           status.set(t("Policies saved.", "策略已保存。"));
         }
@@ -210,7 +250,8 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
       if (permission === null) delete next[tool];
       else next[tool] = permission;
     }
-    overrides.set(next);
+    const policy = draft();
+    if (policy) setDraft({ default: policy.default, overrides: next });
   }
 
   function permissionSummary(tool: string) {
@@ -266,13 +307,38 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
           <If when={!canEdit()}><PanelStatus message={t("Only administrators can change policies.", "仅管理员可以修改策略。")} /></If>
           <If when={canEdit()}>
             <PanelSection title="Advanced tool permissions" gap="gap-3">
-              <Text class="text-sm text-foreground">{t("Default tool permission", "默认工具权限")}: {permissionTitle[defaultPermission() ?? "ask"]}</Text>
+              <If when={!!policies()?.panel_ingress}>
+                <PanelRow>
+                  <PanelAction label={t("Global", "全局")} selected={scope() === "global"} disabled={!editable()}
+                    onPress={() => scope.set("global")} />
+                  <PanelAction label={t("Desktop IPC", "桌面 IPC")} selected={scope() === "desktop_ipc"} disabled={!editable()}
+                    onPress={() => scope.set("desktop_ipc")} />
+                  <PanelAction label={t("Paired Web", "已配对 Web")} selected={scope() === "gateway_panel"} disabled={!editable()}
+                    onPress={() => scope.set("gateway_panel")} />
+                </PanelRow>
+              </If>
+              <If when={ingress()}>{entry => <View class="gap-1">
+                <Text class="text-sm text-foreground">{entry().source === "inherited"
+                  ? t("Source: Inherited", "来源：继承") : t("Source: Configured", "来源：入口配置")}</Text>
+                <Text class="text-sm text-foreground">{entry().agent_id
+                  ? t(`Default agent: ${entry().agent_id}`, `默认智能体：${entry().agent_id}`)
+                  : t("Global and ingress policies only", "仅全局和入口策略")}</Text>
+                <Text class="text-sm text-muted-foreground">{t("Saved policy before session tiers and role limits.", "已保存的策略，尚未计入会话档位与角色限制。")}</Text>
+                <Text class="text-sm text-foreground">{t("Effective default", "有效默认值")}: {permissionTitle[entry().effective.default]}</Text>
+                <Each of={Object.keys(entry().effective.overrides).sort()}>{tool => <Text class="text-sm text-foreground">
+                  {tool()}: {permissionTitle[entry().effective.overrides[tool()]]}
+                </Text>}</Each>
+                <PanelAction class="self-start" label={t("Inherit permissions", "继承权限")} selected={!draft()}
+                  disabled={!editable()} onPress={() => setDraft(null)} />
+              </View>}</If>
+              <Text class="text-sm text-foreground">{t("Default tool permission", "默认工具权限")}: {defaultPermission()
+                ? permissionTitle[defaultPermission()!] : t("Inherited", "继承")}</Text>
               <PanelRow>
                 <Each of={[...permissionChoices]}>{choice => <PanelAction label={permissionTitle[choice()]} disabled={!editable()}
                   accessibilityLabel={`Default ${choice()}`} selected={defaultPermission() === choice()}
-                  onPress={() => defaultPermission.set(choice())} />}</Each>
+                  onPress={() => setDraft({ default: choice(), overrides: overrides() })} />}</Each>
               </PanelRow>
-              <Each of={groups()} key={group => group.name}>{group => {
+              <Each of={draft() ? groups() : []} key={group => group.name}>{group => {
                 const setAll = (permission: Permission | null) => setGroupPermission(group().tools.map(tool => tool.name), permission);
                 return <View class="gap-2 border-t border-border pt-3">
                   <PanelHeading level={2}>{group().name}</PanelHeading>
@@ -300,10 +366,7 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
                   resetDraft();
                   status.set(t("Draft reset to the last Gateway snapshot.", "已重置为最近一次 Gateway 快照。"));
                 }} />
-                <PanelAction label={t("Save tool permissions", "保存工具权限")} tone="primary" disabled={!editable() || !dirty()} onPress={() => {
-                  const permission = defaultPermission();
-                  if (permission && dirty()) void perform({ default: permission, overrides: overrides() });
-                }} />
+                <PanelAction label={t("Save tool permissions", "保存工具权限")} tone="primary" disabled={!editable() || !dirty()} onPress={saveDraft} />
               </PanelRow>
             </PanelSection>
           </If>

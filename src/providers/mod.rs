@@ -255,6 +255,11 @@ pub trait AiProvider: Send + Sync {
         payload: adapter::RequestPayload<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>>;
 
+    /// Project the actual wire adapter without exposing credentials or endpoint URLs.
+    fn thinking_target(&self, _model: Option<&str>) -> Option<model_catalog::ThinkingTarget> {
+        None
+    }
+
     /// Provider name
     fn name(&self) -> &str;
 

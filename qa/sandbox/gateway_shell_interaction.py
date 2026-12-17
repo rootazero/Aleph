@@ -22,6 +22,7 @@ PROFILE = "git_object_type"
 DEVICE_ID = "shell-interaction-qa"
 CANARY = "CANARY"
 START = {"stdin_profile": PROFILE}
+GIT_TERMINAL = "git --no-replace-objects cat-file --batch-check=%(objecttype)"
 TURN_TIMEOUT = 25
 DISCONNECT_REAP_TIMEOUT = 10
 
@@ -116,6 +117,16 @@ async def check_hidden_actions(rpc, model, session):
     check_canary_absent(model)
 
 
+async def check_unbound_shell(rpc, model):
+    """Exercise only unbound native selectors and a command outside every adapter."""
+    session, _ = await turn(rpc, model)
+    await check_hidden_actions(rpc, model, session)
+    _, denied = await turn(rpc, model, {"interactive": True, "command": "aleph-unpublished-test-cli"}, session=session)
+    check_refusal(denied, "unpublished_terminal", "invalid protected Bash request")
+    check_canary_absent(model)
+    return ["github_login", "install", "unlock", "unpublished_terminal"]
+
+
 async def paired(rpc, **credential):
     reply = await rpc.call("connect", {"client_type": "panel", "device_id": DEVICE_ID,
                                        "device_name": "Shell Interaction QA", **credential})
@@ -124,7 +135,7 @@ async def paired(rpc, **credential):
     return result
 
 
-async def approve_once(rpc, session, command, future):
+async def approve_once(rpc, session, command, future, *, legacy=False):
     while not future.done():
         pending = (await rpc.result("exec.approvals.pending"))["pending"]
         matching = [item["record"] for item in pending if item["record"].get("session_key") == session
@@ -132,15 +143,18 @@ async def approve_once(rpc, session, command, future):
         require(len(matching) <= 1, "ambiguous_approval")
         if matching:
             record = matching[0]
+            check_surface(record)
             require(set(record.get("allowed_decisions", [])) == {"allow-once", "deny"}, "approval_not_once_only")
             result = await rpc.result("exec.approval.resolve", {"id": record["id"], "decision": "allow-once"})
             require(result.get("ok") is True, "approval_rejected")
-            return
+            return True
         await asyncio.sleep(0.05)
+    if legacy:
+        return False
     raise GatewayProbeError("approval_missing")
 
 
-async def turn(rpc, model, arguments=None, *, session=None, approval=None):
+async def turn(rpc, model, arguments=None, *, session=None, approval=None, legacy=False):
     message, future = model.arm(arguments)
     params = {"message": message, "mode": "code"}
     if session is not None:
@@ -153,12 +167,15 @@ async def turn(rpc, model, arguments=None, *, session=None, approval=None):
             require(session is None or sent["session_key"] == session, "chat_session_changed")
             if approval is not None:
                 stage = "approval"
-                await approve_once(approval[0], sent["session_key"], approval[1], future)
+                model.approved = await approve_once(approval[0], sent["session_key"], approval[1], future, legacy=legacy)
             stage = "result"
             result = await future
             stage = "history"
             while True:
                 history = await rpc.result("chat.history", {"session_key": sent["session_key"], "limit": 16})
+                for row in history["messages"]:
+                    if row.get("role") in ("assistant", "tool"):
+                        check_surface(row.get("content"))
                 if not history["active_run"] and any(
                     row.get("run_id") == sent["run_id"] and row.get("role") == "assistant"
                     for row in history["messages"]
@@ -205,14 +222,45 @@ def answer(process_id, prompt_id, object_id):
             "prompt_id": prompt_id, "answer": {"line": object_id}}
 
 
+async def submit_answer(panel, operator, model, session, process, prompt, object_id, *, legacy=False):
+    command = f"Query one object type in Git job {process}"
+    _, reply = await turn(panel, model, answer(process, prompt, object_id), session=session,
+                          approval=(operator, command), legacy=legacy)
+    return reply
+
+
 def check_refusal(block, phase, *reasons):
     content = block.get("content") if block else None
     require(block is not None and block.get("is_error") is True and isinstance(content, str)
             and CANARY not in content and any(reason in content for reason in reasons), f"{phase}_not_refused")
 
 
+def check_surface(value):
+    require(CANARY not in json.dumps(value), "git_canary_leaked")
+
+
 def check_canary_absent(model):
-    require(CANARY not in json.dumps(model.tool_results), "git_canary_leaked")
+    check_surface(model.tool_results)
+    # A marker can span successive cursor reads, including JSON inside a tool envelope.
+    streams = {"stdout": [], "stderr": []}
+    for block in model.tool_results:
+        content = block.get("content")
+        for _ in range(2):
+            if not isinstance(content, str):
+                break
+            try:
+                value = json.loads(content)
+            except ValueError:
+                break
+            if not isinstance(value, dict):
+                break
+            for name, fragments in streams.items():
+                stream = value.get(name)
+                if isinstance(stream, dict) and isinstance(stream.get("text"), str):
+                    fragments.append(stream["text"])
+            content = value.get("stdout")
+    for fragments in streams.values():
+        check_surface("".join(fragments))
 
 
 async def check_read(rpc, model, session, process_id, status, cursor=None):
@@ -290,7 +338,7 @@ async def check_connection_boundary(rpc, operator, model, session, old_input, ob
     check_refusal(denied, f"{phase}_eof", stale, "fixed JSONL effect refused (Stale)",
                   "fixed JSONL input requires an eligible paired Bash call")
 
-    _, reply = await turn(rpc, model, answer(process_id, prompt, object_id), session=session)
+    reply = await submit_answer(rpc, operator, model, session, process_id, prompt, object_id)
     check_prompt(tool_value(reply, f"{phase}_answer"), process_id, "blob", seen)
     await close_git(rpc, operator, model, session, process_id)
     return process_id
@@ -351,8 +399,8 @@ async def capture_gateway(server, work, evidence):
 
 
 @asynccontextmanager
-async def input_gateway(server, work):
-    """One live paired Git job per build, with setup and approval outside input timing."""
+async def input_gateway(server, work, evidence, *, legacy=False):
+    """Include the operator RPC in round trips that require one-shot approval."""
     async with (
         git_fixture(work) as (config, port, env, model, objects),
         start_gateway(server, work, config, port, env) as (operator, pid),
@@ -370,7 +418,8 @@ async def input_gateway(server, work):
 
         async def submit(name):
             nonlocal prompt
-            _, reply = await turn(panel, model, answer(process, prompt, objects[name]), session=session)
+            reply = await submit_answer(panel, operator, model, session, process, prompt, objects[name], legacy=legacy)
+            evidence.setdefault('input_approvals', []).append(model.approved)
             prompt = check_prompt(tool_value(reply, 'measured_answer'), process, name, seen)
             require(model.roundtrip_ns and model.roundtrip_ns > 0, 'missing_timer')
             return model.roundtrip_ns
@@ -394,6 +443,16 @@ async def check_unattended(operator, model):
     require(not (await operator.result("exec.approvals.pending"))["pending"], "unattended_requested_approval")
 
 
+def process_start(pid):
+    # A surviving child can be reparented before the post-interrupt scan.
+    rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,lstart="], text=True, timeout=5)
+    for line in rows.splitlines():
+        current, started = line.split(maxsplit=1)
+        if int(current) == pid:
+            return started
+    return None
+
+
 def git_pids(core_pid):
     rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,ppid=,command="], text=True, timeout=5)
     processes = {}
@@ -409,6 +468,60 @@ def git_pids(core_pid):
         if parent == core_pid:
             matches.append(pid)
     return matches
+
+
+async def discover_terminal(panel, model, session):
+    # Cold discovery cannot start the provider. Recheck its negotiated offer after the first job.
+    await turn(panel, model, session=session)
+    check_git_schema(model.schema, model.bash_description)
+    return GIT_TERMINAL in model.schema.get("command", {}).get("enum", [])
+
+
+async def exercise_terminal(panel, operator, model, session, core_pid, object_id):
+    async def request(args, phase, command=None):
+        options = {"approval": (operator, command)} if command else {}
+        _, reply = await turn(panel, model, args, session=session, **options)
+        return tool_value(reply, phase)
+
+    value = await request({"interactive": True, "command": GIT_TERMINAL, "yield_ms": 5000},
+                          "terminal_start", "Start an interactive Git object type terminal")
+    job = value.get("process_id")
+    require(type(job) is int and job > 0, "terminal_id")
+    write = {"process_action": "write_stdin", "process_id": job}
+    poll = write | {"input": ""}
+    for _ in range(3):
+        if value.get("status") != "running":
+            break
+        require(value.get("process_id") == job and "input_id" not in value, "terminal_premature_write")
+        value = await request(poll, "terminal_ready")
+
+    def prompt(row, kind=None):
+        key = row.get("input_id")
+        require(row.get("process_id") == job and row.get("status") == "awaiting_input"
+                and row.get("supports_eof") is False and row.get("object_type") == kind
+                and isinstance(key, str) and re.fullmatch(r"[0-9a-f]{32}", key), "terminal_state")
+        return key
+
+    first = prompt(value)
+    children = await asyncio.to_thread(git_pids, core_pid)
+    require(len(children) == 1, "terminal_native_child")
+    started = await asyncio.to_thread(process_start, children[0])
+    require(started, "terminal_child_unobserved")
+    require(prompt(await request(poll, "terminal_poll")) == first, "terminal_poll_rotated")
+    approval = f"Write one input frame to Git terminal {job}"
+    prefix = write | {"input_id": first, "input": object_id[:16]}
+    second = prompt(await request(prefix, "terminal_prefix", approval))
+    require(second != first, "terminal_prefix_id_reused")
+    _, replay = await turn(panel, model, prefix, session=session)
+    check_refusal(replay, "terminal_replay", "Protected Shell action refused (NotWritable)")
+    suffix = write | {"input_id": second, "input": object_id[16:] + "\n"}
+    final = prompt(await request(suffix, "terminal_suffix", approval), "blob")
+    require(final not in (first, second), "terminal_suffix_id_reused")
+    require(await asyncio.to_thread(git_pids, core_pid) == children, "terminal_child_changed")
+    stopped = await request({"process_action": "interrupt", "process_id": job}, "terminal_interrupt")
+    require(stopped == {"process_id": job, "status": "interrupted"}, "terminal_interrupt_receipt")
+    require(not await asyncio.to_thread(git_pids, core_pid)
+            and await asyncio.to_thread(process_start, children[0]) != started, "terminal_child_survived")
 
 
 async def exercise_gateway(server, work, config, port, env, model, objects, evidence):
@@ -430,6 +543,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             require(evidence["schema"]["bash_available"], "bash_not_discovered")
             check_git_schema(model.schema, model.bash_description)
             evidence["schema"]["validated"] = True
+            evidence["terminal_at_discovery"] = GIT_TERMINAL in model.schema.get("command", {}).get("enum", [])
 
             evidence["phase"] = "unbound_native_actions"
             await check_hidden_actions(panel, model, session)
@@ -451,7 +565,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             cursor = await check_read(panel, model, session, process_id, "running")
             verified = []
             for name in ("commit", "tree", "blob", "tag", "missing"):
-                _, reply = await turn(panel, model, answer(process_id, prompt, objects[name]), session=session)
+                reply = await submit_answer(panel, operator, model, session, process_id, prompt, objects[name])
                 prompt = check_prompt(tool_value(reply, name), process_id, name, seen)
                 cursor = await check_read(panel, model, session, process_id, "running", cursor)
                 if native_pids is not None:
@@ -466,7 +580,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
                 evidence["phase"] = "input_latency"
                 samples = []
                 for name in ("commit", "tree", "blob", "tag", "missing") * 6:
-                    _, reply = await turn(panel, model, answer(process_id, prompt, objects[name]), session=session)
+                    reply = await submit_answer(panel, operator, model, session, process_id, prompt, objects[name])
                     prompt = check_prompt(tool_value(reply, "measured_answer"), process_id, name, seen)
                     require(model.roundtrip_ns and model.roundtrip_ns > 0, "missing_timer")
                     samples.append(model.roundtrip_ns)
@@ -486,7 +600,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             _, invalid = await turn(panel, model, answer(process_id, prompt, CANARY), session=session)
             check_refusal(invalid, "invalid_line", "Protected Shell action refused (NotWritable)", "invalid protected Bash request")
             evidence["phase"] = "current_prompt"
-            _, reply = await turn(panel, model, answer(process_id, prompt, objects["tree"]), session=session)
+            reply = await submit_answer(panel, operator, model, session, process_id, prompt, objects["tree"])
             prompt = check_prompt(tool_value(reply, "current_prompt"), process_id, "tree", seen)
             evidence["superseded_prompt_and_invalid_line_refused"] = True
 
@@ -503,6 +617,14 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
                     "repeated_close_receipt")
             require(not (await operator.result("exec.approvals.pending"))["pending"], "repeated_close_approval")
             evidence["repeated_close_without_approval"] = True
+
+            evidence["phase"] = "terminal_discovery"
+            terminal = await discover_terminal(panel, model, session)
+            evidence["interactive_git"] = "advertised" if terminal else "unavailable"
+            if terminal:
+                evidence["phase"] = "interactive_git"
+                await exercise_terminal(panel, operator, model, session, core_pid, objects["blob"])
+                evidence["interactive_git"] = "verified"
 
             evidence["phase"] = "reconnect"
             reconnect_process, reconnect_prompt = await start_git(panel, model, session, seen, "reconnect_start")

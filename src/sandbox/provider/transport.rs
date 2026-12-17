@@ -5,11 +5,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aleph_sandbox_provider_ipc::{
+    capabilities::TerminalAdapter,
     execution_modes,
     queue::{outbound, Outbound},
     read_frame, write_frame, ExecutionId, ExecutionMode, ExecutionPlan, NativeExecutionEvidence,
-    NativePreflight, ObservationVersion, OutputStream, SandboxEvent, SandboxRequest,
-    MAX_IN_FLIGHT_JOBS, OBSERVATIONS_ENV, PROTOCOL_VERSION, PROVIDER_ID,
+    NativePreflight, ObservationVersion, OutputStream, PreflightOutcome, SandboxEvent,
+    SandboxRequest, TerminalBinding, TerminalState, MAX_IN_FLIGHT_JOBS, OBSERVATIONS_ENV,
+    PROTOCOL_VERSION, PROVIDER_ID,
 };
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
@@ -40,6 +42,7 @@ pub(super) struct Connection {
     capacity: Arc<Semaphore>,
     jobs: Mutex<HashMap<ExecutionId, JobRoute>>,
     native: Option<Mutex<NativeProviderObservation>>,
+    pub(super) terminal_adapters: Vec<TerminalAdapter>,
     pub closed: CancellationToken,
     cleanup_confirmed: CancellationToken,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -105,12 +108,28 @@ struct JobRoute {
     mode: ExecutionMode,
     eof: [bool; 2],
     managed_reaped: bool,
+    terminal: Option<TerminalRoute>,
     _capacity: OwnedSemaphorePermit,
+}
+
+#[derive(Default)]
+struct TerminalRoute {
+    current: Option<(TerminalBinding, TerminalState)>,
 }
 
 impl JobRoute {
     fn record(&mut self, event: &SandboxEvent) -> io::Result<bool> {
         match event {
+            SandboxEvent::TerminalState { binding, state, .. } => {
+                let route = self
+                    .terminal
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("unnegotiated terminal state"))?;
+                if !binding.follows(route.current.map(|(previous, _)| previous)) {
+                    return Err(io::Error::other("invalid terminal question"));
+                }
+                route.current = Some((*binding, *state));
+            }
             SandboxEvent::OutputEof { stream, .. } => {
                 let eof = &mut self.eof[usize::from(*stream == OutputStream::Stderr)];
                 if std::mem::replace(eof, true) {
@@ -329,7 +348,11 @@ impl Connection {
                 .map_err(execution_error)?,
         };
         let source = crate::sandbox::context::shell_submission();
-        let guarded = source.is_some();
+        // Windows Panel commands commit at queue admission under the live guard.
+        // Messaging channels additionally require a native spawn acknowledgement.
+        let guarded = source
+            .as_ref()
+            .is_some_and(|guard| !cfg!(windows) || !guard.is_panel_submission());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let launch = source
             .map(spawn::Rendezvous::open)
@@ -422,6 +445,7 @@ impl Connection {
                     mode,
                     eof: [false; 2],
                     managed_reaped: false,
+                    terminal: None,
                     _capacity: capacity,
                 },
             );
@@ -446,6 +470,7 @@ impl Connection {
     fn route(&self, event: SandboxEvent) -> io::Result<()> {
         let id = match &event {
             SandboxEvent::Ready { id, .. }
+            | SandboxEvent::TerminalState { id, .. }
             | SandboxEvent::InputRetired { id }
             | SandboxEvent::LiveOutput { id, .. }
             | SandboxEvent::LivePid { id, .. }
@@ -592,7 +617,7 @@ pub(super) async fn serve(
         _ = stop.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "sandbox provider closed during startup")),
         result = handshake(&mut reader, &mut writer, generation, config) => result,
     };
-    let native = match handshake {
+    let (native, terminal_adapters) = match handshake {
         Ok(native) => native,
         Err(error) => {
             drop(writer);
@@ -634,6 +659,7 @@ pub(super) async fn serve(
         capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT_JOBS)),
         jobs: Default::default(),
         native: native.map(|native| Mutex::new(NativeProviderObservation::new(generation, native))),
+        terminal_adapters,
         closed: CancellationToken::new(),
         cleanup_confirmed: CancellationToken::new(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -718,23 +744,24 @@ async fn handshake(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     generation: u64,
     config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
-) -> io::Result<Option<NativePreflight>> {
+) -> io::Result<(Option<NativePreflight>, Vec<TerminalAdapter>)> {
     let hello = time::timeout(HELLO_WAIT, read_frame::<_, SandboxEvent>(reader))
         .await
         .map_err(io::Error::other)??;
-    let observations = match hello {
+    let (observations, offered) = match hello {
         Some(SandboxEvent::Hello {
             provider,
             protocol,
             generation: reported,
             modes,
             observations,
+            terminal_adapters,
         }) if provider == PROVIDER_ID
             && protocol == PROTOCOL_VERSION
             && reported == generation
             && modes == execution_modes() =>
         {
-            observations
+            (observations, terminal_adapters)
         }
         _ => {
             return Err(io::Error::other(
@@ -749,7 +776,21 @@ async fn handshake(
                 generation: reported,
                 native,
             }) if reported == generation && valid_preflight(observations, native.as_ref()) => {
-                Ok(native)
+                let verified = cfg!(all(
+                    debug_assertions,
+                    any(target_os = "linux", target_os = "macos")
+                )) && offered.contains(&TerminalAdapter::GitObjectType)
+                    && native.as_ref().is_some_and(|native| {
+                        native.modes.iter().any(|mode| {
+                            mode.mode == ExecutionMode::GitObjectType
+                                && mode.outcome == PreflightOutcome::PreconditionsChecked
+                        })
+                    });
+                let adapters = verified
+                    .then_some(TerminalAdapter::GitObjectType)
+                    .into_iter()
+                    .collect();
+                Ok((native, adapters))
             }
             _ => Err(io::Error::other(
                 "sandbox provider configuration receipt mismatch",
@@ -794,6 +835,7 @@ pub(super) async fn probe(
                 protocol,
                 generation,
                 modes: execution_modes().to_vec(),
+                terminal_adapters: Vec::new(),
                 observations: native.as_ref().map(|_| ObservationVersion::V1),
             },
         )
@@ -805,7 +847,7 @@ pub(super) async fn probe(
         )
         .await
         .unwrap();
-        let native = handshake(&mut reader, &mut tokio::io::sink(), generation, config)
+        let (native, _) = handshake(&mut reader, &mut tokio::io::sink(), generation, config)
             .await
             .map_err(|error| error.to_string())?;
         return Ok((LaunchTarget::Test(Default::default()), native));
@@ -827,7 +869,7 @@ pub(super) async fn probe(
         biased;
         _ = shutdown.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "sandbox provider admission closed")),
         result = async {
-            let native = handshake(&mut reader, &mut writer, generation, config).await?;
+            let (native,_) = handshake(&mut reader, &mut writer, generation, config).await?;
             time::timeout(STOP_WAIT, async {
                 write_frame(&mut writer, &SandboxRequest::Stop { generation }).await?;
                 match read_frame::<_, SandboxEvent>(&mut reader).await? {
@@ -1006,6 +1048,7 @@ pub(super) fn test_connection(
         sequence: Default::default(),
         capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT_JOBS)),
         jobs: Default::default(),
+        terminal_adapters: Vec::new(),
         native: Some(Mutex::new(NativeProviderObservation::new(
             generation,
             preflight_fixture(aleph_sandbox_provider_ipc::PreflightOutcome::Unknown),
@@ -1051,6 +1094,7 @@ pub(super) async fn connected_test_job() -> (
             mode: ExecutionMode::Managed,
             eof: [false; 2],
             managed_reaped: false,
+            terminal: None,
             _capacity: connection.capacity.clone().try_acquire_owned().unwrap(),
         },
     );
@@ -1095,6 +1139,104 @@ mod tests {
         future::{poll_fn, Future},
         task::Poll,
     };
+
+    #[tokio::test]
+    async fn shell_policy_terminal_requires_offer_and_native_preflight() {
+        for (offer, outcome) in [
+            (false, PreflightOutcome::PreconditionsChecked),
+            (true, PreflightOutcome::Unknown),
+            (true, PreflightOutcome::PreconditionsChecked),
+        ] {
+            let mut wire = Vec::new();
+            write_frame(
+                &mut wire,
+                &SandboxEvent::Hello {
+                    provider: PROVIDER_ID.to_owned(),
+                    protocol: PROTOCOL_VERSION,
+                    generation: 7,
+                    modes: execution_modes().to_vec(),
+                    observations: Some(ObservationVersion::V1),
+                    terminal_adapters: if offer {
+                        vec![
+                            TerminalAdapter::GitObjectType,
+                            TerminalAdapter::DialogueFixture,
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            write_frame(
+                &mut wire,
+                &SandboxEvent::Configured {
+                    generation: 7,
+                    native: Some(preflight_fixture(outcome)),
+                },
+            )
+            .await
+            .unwrap();
+            let (_, adapters) = handshake(
+                &mut &wire[..],
+                &mut tokio::io::sink(),
+                7,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            if cfg!(all(
+                debug_assertions,
+                any(target_os = "linux", target_os = "macos")
+            )) && offer
+                && outcome == PreflightOutcome::PreconditionsChecked
+            {
+                assert_eq!(adapters, [TerminalAdapter::GitObjectType]);
+            } else {
+                assert!(adapters.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_policy_terminal_protected_transition_invalidates_live_binding() {
+        let (job, _requests) = connected_test_job().await;
+        let mut jobs = job.connection.jobs.lock().unwrap();
+        let route = jobs.get_mut(&job.id).unwrap();
+        let binding = TerminalBinding {
+            consumer: 1,
+            generation: 1,
+            sequence: 1,
+        };
+        let state = TerminalState::GitObjectType {
+            object_id_hex_len: 40,
+        };
+        let writable = SandboxEvent::TerminalState {
+            id: job.id,
+            binding,
+            state,
+        };
+        assert!(route.record(&writable).is_err());
+        route.terminal = Some(TerminalRoute::default());
+        route.record(&writable).unwrap();
+        let approved = route.terminal.as_ref().unwrap().current;
+        route
+            .record(&SandboxEvent::TerminalState {
+                id: job.id,
+                binding: TerminalBinding {
+                    sequence: 2,
+                    ..binding
+                },
+                state: TerminalState::Protected,
+            })
+            .unwrap();
+        assert_ne!(approved, route.terminal.as_ref().unwrap().current);
+        assert!(route.record(&writable).is_err());
+        assert!(matches!(
+            route.terminal.as_ref().unwrap().current,
+            Some((_, TerminalState::Protected))
+        ));
+    }
 
     #[test]
     fn bash_interaction_retirement_cannot_cross_card_publication() {
@@ -1453,6 +1595,46 @@ mod tests {
                 send();
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn shell_policy_windows_panel_commits_only_with_current_authority() {
+        struct Panel(Source);
+        impl ShellSubmission for Panel {
+            fn is_panel_submission(&self) -> bool {
+                true
+            }
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                self.0.submit(send);
+            }
+        }
+        let (connection, frames) = test_connection(20);
+        let (writer, mut peer) = tokio::io::duplex(4096);
+        tokio::spawn(frames.write_to(writer));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for source in [
+            Arc::new(Panel(Source(AtomicBool::new(false)))) as Arc<dyn ShellSubmission>,
+            Arc::new(Source(AtomicBool::new(true))),
+        ] {
+            assert!(matches!(
+                SHELL_SUBMISSION
+                    .scope(Some(source), submit(&connection, deadline, || Ok(())))
+                    .await,
+                Err(SandboxError::CapabilityDenied { .. })
+            ));
+        }
+        let source = Arc::new(Panel(Source(AtomicBool::new(true))));
+        let job = SHELL_SUBMISSION
+            .scope(Some(source), submit(&connection, deadline, || Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(job.id.sequence, 1);
+        let frame = time::timeout_at(deadline, read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Some(SandboxRequest::Execute { id, .. }) if id == job.id));
     }
 
     #[tokio::test]

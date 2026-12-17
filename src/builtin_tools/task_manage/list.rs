@@ -123,8 +123,8 @@ fn format_task_board(tasks: &[CoordTask]) -> String {
 impl AlephTool for TaskListTool {
     const NAME: &'static str = "task_list";
     const DESCRIPTION: &'static str =
-        "List coordination tasks with optional filters by team, status, or owner. \
-         Returns a formatted task board showing each task's status, owner, and dependencies.";
+        "List this session's tasks and accessible team tasks. Filter by status or team_id. \
+         The board shows each task's status, owner and dependencies.";
 
     type Args = TaskListArgs;
     type Output = TaskListOutput;
@@ -148,7 +148,13 @@ impl AlephTool for TaskListTool {
             status: parsed_status,
         };
 
-        let listed = self.store.list_tasks(filter).await?;
+        let mut listed = Vec::new();
+        if filter.team_id.is_none() {
+            if let Some(scope) = super::session_scope() {
+                listed = self.store.list_scoped(&scope, filter.clone()).await?;
+            }
+        }
+        listed.extend(self.store.list_team_tasks(filter).await?);
 
         // Both filter fields are optional, so `task_list {}` returned every
         // coord task in the process — team ids, task ids, owners, and the
@@ -163,9 +169,7 @@ impl AlephTool for TaskListTool {
         // own existence oracle.
         let mut tasks = Vec::with_capacity(listed.len());
         for task in listed {
-            if crate::teams::task_team_reachable(self.team_store.as_ref(), task.team_id.as_deref())
-                .await
-            {
+            if super::reachable(self.team_store.as_ref(), &task).await {
                 tasks.push(task);
             }
         }

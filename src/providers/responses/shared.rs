@@ -6,7 +6,7 @@
 
 use tracing::debug;
 
-use crate::agents::thinking::{dispatch_think_level, ThinkLevel};
+use crate::agents::thinking::ThinkLevel;
 use crate::providers::adapter::{NativeToolCall, ToolChoice};
 use crate::providers::message::{dispatch_unified_message, ContentBlock, UnifiedMessage};
 use crate::providers::protocols::openai_common::tools::{
@@ -173,42 +173,27 @@ fn parse_reasoning_signature(sig: &str) -> Vec<InputItem> {
         .collect()
 }
 
-/// Map `ThinkLevel` to Responses API reasoning config, clamped per model.
-///
-/// Mirrors the Chat protocol: every non-`Off` level maps to its faithful effort
-/// value (`minimal`/`xhigh` are real gpt-5-family efforts), then
-/// [`reasoning_effort::clamp_effort`] narrows it to a value the target model's
-/// family accepts (a generic reasoning model rejects `minimal`/`xhigh`; gpt-5
-/// caps at `high`). `summary: "auto"` lets the server decide whether to surface
-/// a reasoning summary. `Off` (and `None`) omit the reasoning block entirely.
-pub(crate) fn build_reasoning(
+#[cfg(test)]
+fn build_reasoning(think_level: Option<ThinkLevel>, model: &str) -> Option<ReasoningConfig> {
+    reasoning_for(
+        think_level,
+        model,
+        &crate::config::ProviderConfig::test_config(model),
+    )
+}
+
+pub(crate) fn reasoning_for(
     think_level: Option<ThinkLevel>,
     model: &str,
+    config: &crate::config::ProviderConfig,
 ) -> Option<ReasoningConfig> {
-    // No directive at all → leave the provider on its own default. This is
-    // the pre-existing behaviour for every request Aleph has ever sent, and
-    // it must stay: `None` is "nobody chose", not "someone chose off".
-    let level = think_level?;
-    let effort = dispatch_think_level(
-        &level,
-        &mut (),
-        // `Off` is a request ("disable reasoning"), not an absence. Omitting the
-        // block does NOT disable reasoning on a reasoning model — it selects the
-        // server default (`medium`), billed at the output rate. `"none"` is a
-        // real value on families that can disable; `clamp_effort` floors it to
-        // their cheapest effort on families that cannot. See the twin fix in
-        // `openai_chat/proto_impl.rs::map_think_level`.
-        |_| "none",
-        |_| "minimal",
-        |_| "low",
-        |_| "medium",
-        |_| "high",
-        |_| "xhigh",
-    );
-    let clamped =
-        crate::providers::protocols::openai_common::reasoning_effort::clamp_effort(model, effort)?;
+    let effort = crate::providers::protocols::openai_common::reasoning_effort::request_effort(
+        config,
+        model,
+        think_level,
+    )?;
     Some(ReasoningConfig {
-        effort: Some(clamped),
+        effort: Some(effort.to_owned()),
         summary: Some("auto".to_string()),
     })
 }

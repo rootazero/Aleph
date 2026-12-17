@@ -808,7 +808,8 @@ const BUDGETED: [&str; 15] = [
 /// 2026-12-11 — Include the local and companion control adapters. Move inline
 /// tests to `tests/` so the line and backend checks read complete source files.
 /// 2026-12-14 — Think shares tool schema accounting with the context budget.
-const CEILING: usize = 5766;
+/// 2026-12-15 — Memo hits reuse the success event, trace and timeline writer.
+const CEILING: usize = 5746;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

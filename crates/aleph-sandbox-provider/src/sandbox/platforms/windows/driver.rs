@@ -16,7 +16,7 @@ use tracing::debug;
 use crate::sandbox::capabilities::SandboxCapabilities;
 use crate::sandbox::command::{SandboxError, SandboxOutput};
 use crate::sandbox::driver::{OsSandboxDriverTrait, OsSandboxProfile};
-use crate::sandbox::platforms::common::run_child_with_drain;
+use crate::sandbox::platforms::common::{run_child, ChildTeardown};
 use crate::sandbox::policy::{FsPolicy, NetworkPolicy, SandboxPolicy};
 use crate::sandbox::windows_init::WindowsInitPolicy;
 
@@ -411,6 +411,23 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 // guarantee for descendant processes when enabled.
                 .kill_on_drop(true);
 
+            // Cancellation kills the init process too. Keep ownership of the
+            // private drive's parent outside the job so forced exits clean up.
+            let _temp_parent = if self.options.use_app_container
+                && profile.windows_init_policy.is_some()
+                && super::is_pwsh(program)
+            {
+                let parent = tempfile::tempdir().map_err(|e| {
+                    SandboxError::ExecutionFailed(format!(
+                        "cannot prepare private temporary root: {e}"
+                    ))
+                })?;
+                cmd.env("TEMP", parent.path()).env("TMP", parent.path());
+                Some(parent)
+            } else {
+                None
+            };
+
             // Job Object is optional — honors
             // WindowsSandboxConfig.use_job_object. When enabled, the
             // active-process ceiling is the configured maximum for a
@@ -483,14 +500,11 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 }
             }
 
-            // `_job` is kept alive across the await: its Drop closes the
-            // job-object handle (auto-killing any surviving children) only
-            // after the helper has reaped the main child process.
-            let _job = job;
+            let teardown = job.map_or(ChildTeardown::Direct, ChildTeardown::WindowsJob);
             if let Some(control) = lifecycle {
                 control.ready().await;
             }
-            run_child_with_drain(child, stdin, timeout, max_output_bytes, lifecycle).await
+            run_child(child, stdin, timeout, max_output_bytes, lifecycle, teardown).await
         }
 
         #[cfg(not(target_os = "windows"))]

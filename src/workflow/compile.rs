@@ -1,32 +1,19 @@
 //! Compile a [`WorkflowDef`] into runnable `coord_tasks`.
 //!
-//! This is the whole point of the workflow layer: a declarative template is
-//! *materialised* into the existing coordination-task DAG, then executed by
-//! the existing [`TeamDispatcher`](crate::teams::dispatcher::TeamDispatcher).
-//! No new scheduler, no reasoning — a pure mapping (R10 / R7 safe):
-//!
-//! - each `WorkflowStepDef` → one `coord_task` owned by `step.agent`
-//! - `step.depends_on` → `coord_task.blocked_by` (cycle-checked by the store)
-//! - tasks are tagged `{"managed_by": "dispatcher"}` so the autonomous loop
-//!   picks them up; upstream step outputs flow into each step automatically
-//!   via the dispatcher's `build_handoff_context`.
-//!
-//! Tasks are created in topological order so each `blocked_by` references an
-//! already-minted task id.
+//! Validate and lower the full graph before issuing a single storage request.
+//! The stored scope selects the scheduler. Metadata describes step behavior.
 
 use std::collections::HashMap;
 
-use futures::future::join_all;
+#[cfg(test)]
+use crate::tasks::coordination::CoordTaskStore;
+pub use crate::tasks::coordination::MaterializedWorkflow;
 use serde_json::json;
-use tracing::warn;
 
 use crate::error::{AlephError, Result};
 use crate::json_canvas_io::sanitise_name;
 use crate::strategy::{render_workflow_global_frame, Strategy};
-use crate::tasks::coordination::{
-    CoordTaskId, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
-    TaskMetadataUpdate,
-};
+use crate::tasks::coordination::{CompiledLaunch, CoordTaskId, NewCoordTask, Priority};
 use crate::teams::dispatcher::{MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 use crate::workflow::clarify::{ClarifyContext, ClarifyTaskMeta, CLARIFY_META_KEY, CLARIFY_OWNER};
 use crate::workflow::def::{render_prompt, RunInputs, WorkflowDef, WorkflowStepDef};
@@ -61,17 +48,8 @@ pub const WORKFLOW_EFFORT_KEY: &str = "workflow_effort";
 /// phase plan round-tripped through `import`/`export` and was invisible to
 /// every runtime face. Absent on steps with no phase (byte-identical rows).
 pub const WORKFLOW_PHASE_KEY: &str = "workflow_phase";
-/// Metadata key carrying a step's requested output contract — the manifest's
-/// opaque `schema` (a JSON Schema). `build_handoff_context` renders it as an
-/// `## Output Contract` section so the member run is *told* what shape to
-/// return.
-///
-/// **This is a request, not an enforcement.** Aleph does not validate the
-/// member's reply against it: doing so would need a structured-output channel
-/// on `RunRequest` and a terminating tool inside the harness (R10's 12-file
-/// budget). The honest contract is "the model was asked"; the previous
-/// contract was "the field is carried and nothing whatsoever happens", which
-/// read the same from the outside. Absent on steps with no schema.
+/// Output schema shown at handoff and checked against the final JSON reply
+/// before either dispatcher can mark an agent step complete.
 pub const WORKFLOW_SCHEMA_KEY: &str = "workflow_schema";
 /// Metadata key carrying the run-global welded strategy frame on every
 /// materialised **agent** step. Stamped once per run (beside [`WORKFLOW_RUN_ID_KEY`])
@@ -117,9 +95,7 @@ pub const WORKFLOW_NOTIFIED_BY_KEY: &str = "workflow_notified_by";
 /// after observing the run fully settled. Any later unsettled task is therefore
 /// a genuine reopen, with no window to protect.
 pub const NOTIFIED_BY_SETTLE: &str = "settle";
-/// Stamped by the `workflow` tool's `cancel` (and by `materialize`'s partial
-/// rollback) BEFORE / INSTEAD OF the status writes, so unsettled tasks may
-/// legitimately linger for a moment. This is the marker the grace is for.
+/// Cancellation may stamp the marker before all task statuses settle.
 pub const NOTIFIED_BY_CANCEL: &str = "cancel";
 /// Metadata key carrying a step's parallel-group label (the manifest's
 /// per-step `parallelGroup`, when set). Sibling steps that share the same
@@ -185,9 +161,8 @@ pub fn workflow_model_override(
 }
 
 /// Read a step's per-step reasoning-effort override off its materialised
-/// `coord_task` metadata and normalise it against the live think-level
-/// vocabulary (`normalize_think_level` — the same table the run-time channel
-/// consumes, so `"max"` maps to `High` here exactly as it would in a turn).
+/// `coord_task` metadata. Workflow effort is unversioned and retains the
+/// original `max` alias for `High`.
 /// Missing / unknown → `None` (the run keeps the session's default depth).
 /// Pure — the dispatcher calls it at launch time.
 #[must_use]
@@ -195,36 +170,19 @@ pub fn workflow_effort_think_level(
     metadata: &serde_json::Value,
 ) -> Option<crate::agents::thinking::ThinkLevel> {
     let raw = metadata.get(WORKFLOW_EFFORT_KEY).and_then(|v| v.as_str())?;
-    crate::agents::thinking::normalize_think_level(raw)
+    crate::agents::thinking::stored_level(raw, None)
 }
 
-/// Every per-step override a template can push past [`WorkflowDef`] into the
-/// materialised task's metadata, as **one** value.
-///
-/// Before this type these were parallel `HashMap<String, String>` arguments to
-/// [`materialize`], and the shape was simple enough that each new override got
-/// copied rather than shared. That copy is what went wrong: `model` grew a
-/// projection (`describe`/`run`/`status` all report it) and `effort` — stamped,
-/// consumed by the dispatcher, and equally executable — grew none, so a
-/// template could pin a step to `max` reasoning and no surface in the product
-/// could say so. A struct makes the next override a field on a type every call
-/// site already threads, and [`StepPins::census`] makes forgetting a face a
-/// test failure rather than an invisible one.
-///
-/// `phase` and `schema` are the two members that were previously
-/// interchange-only: they round-tripped through `import`/`export` and had zero
-/// runtime consumers.
+/// Step overrides carried into task metadata and reported by [`StepPins::census`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepPins {
-    /// `"model"` or `"provider/model"` → `RunRequest.model_override`.
+    /// Per-step model or provider/model override.
     pub model: Option<String>,
-    /// `low`..`max` → the member run's `think_level`.
+    /// Per-step thinking level.
     pub effort: Option<String>,
     /// Phase title this step sits under → grouped `status` reporting.
     pub phase: Option<String>,
-    /// Requested output contract (JSON Schema) → an `## Output Contract`
-    /// section in the member's handoff. Requested, never validated — see
-    /// [`WORKFLOW_SCHEMA_KEY`].
+    /// JSON Schema for handoff and result validation. See [`WORKFLOW_SCHEMA_KEY`].
     pub schema: Option<serde_json::Value>,
 }
 
@@ -311,16 +269,6 @@ impl StepPins {
     }
 }
 
-/// The set of `coord_task` ids minted for one workflow run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MaterializedWorkflow {
-    /// Identity of this run, stamped into every task's metadata under
-    /// [`WORKFLOW_RUN_ID_KEY`].
-    pub run_id: String,
-    /// Task ids in creation (topological) order.
-    pub task_ids: Vec<CoordTaskId>,
-}
-
 /// The normalised parallel-group label of a step, or `None` when the step
 /// declares no group (or an empty / whitespace-only one).
 ///
@@ -384,8 +332,8 @@ pub fn parallel_groups_for(
 /// "labelled group with size 1" (present, index = 0, size = 1).
 ///
 /// The function takes a [`WorkflowDef`] rather than a manifest because
-/// [`materialize`] operates on a def: the manifest interchange lane calls
-/// `to_def()` before `materialize`, so the assignments computed from the
+/// The compiler operates on a def: the manifest interchange lane calls
+/// `to_def()` before lowering, so the assignments computed from the
 /// def match exactly what the materialiser would compute from the same
 /// manifest. The size is computed once up-front (rather than per-step) so
 /// every member of a group reports the SAME size — without this, a step
@@ -424,7 +372,7 @@ fn compute_parallel_assignments(
 
 /// Stamp the parallel-group triple onto a materialised task's metadata.
 ///
-/// Shared by the agent and the collect branch of [`materialize`] so both rows
+/// Shared by the agent and the collect branch of the compiler so both rows
 /// carry the same three keys. `None` (a step outside any labelled group)
 /// writes nothing — byte-identical legacy rows.
 fn stamp_parallel_group(meta: &mut serde_json::Value, assignment: Option<&(String, usize, usize)>) {
@@ -439,40 +387,68 @@ fn stamp_parallel_group(meta: &mut serde_json::Value, assignment: Option<&(Strin
     obj.insert(WORKFLOW_PARALLEL_SIZE_KEY.to_string(), json!(size));
 }
 
-/// Materialise `def` into `coord_tasks` under `team_id`, substituting the run's
-/// [`RunInputs`] into each step's prompt. Returns the created task ids in
-/// topological order.
-///
-/// The caller is responsible for ensuring `team_id` refers to a team whose
-/// members cover every agent step's `step.agent` (create one with `team_create`
-/// first). After this returns, signal the dispatcher (or let its fallback tick
-/// fire) to begin execution.
-///
-/// `clarify_ctx` carries the originating channel address captured at run start;
-/// it is stamped into every clarify step so the dispatcher knows where to push
-/// the question and the inbound router knows which session's reply completes it.
-/// When `None` (e.g. a non-interactive run), clarify steps still materialise but
-/// have no channel to reach — the dispatcher fails them with a clear reason
-/// rather than stalling the DAG.
-///
-/// `pins` maps step-local id → [`StepPins`]: the per-step model / effort /
-/// phase / output-contract overrides the lean [`WorkflowDef`] cannot carry.
-/// Each present pin is stamped onto that **agent** step's task metadata
-/// ([`StepPins::stamp`]) where the dispatcher and `workflow(action='status')`
-/// read it back. A step with no entry (or `None` here) leaves the row
-/// byte-identical to a legacy materialisation. Clarify steps run no agent, so
-/// they are never stamped.
-///
-/// `origin_session` is the launching session's key captured at run start (the
-/// tool's turn context); it is stamped on every task as the `origin_session`
-/// goal-budget anchor so autonomously-dispatched member runs enroll into the
-/// creating session's goal tree budget — the same anchor `task_create` and the
-/// workflow canvas stamp. `None` (non-interactive run) leaves rows
-/// byte-identical and the children run unaccounted, exactly as before.
-/// `inputs` carries both placeholder forms the run substitutes: the anonymous
-/// `{input}` and the named `{{var}}` args. It is one parameter rather than two
-/// because this signature is already at eight, and because the two are one
-/// fact — see [`RunInputs`].
+pub(super) fn lower_session(
+    graph: &mut CompiledLaunch,
+    manifest: &crate::workflow::WorkflowManifest,
+    inputs: &RunInputs,
+    ordered: bool,
+    clarify_ctx: Option<&ClarifyContext>,
+    strategy: Option<&Strategy>,
+) -> Result<()> {
+    manifest.validate()?;
+    let def = manifest.to_def();
+    let order = if ordered {
+        def.ordered_steps()?
+    } else {
+        def.validated_order()?
+    };
+    let missing = def.missing_vars(&inputs.args);
+    if !missing.is_empty() {
+        return Err(AlephError::invalid_input(format!(
+            "Missing workflow arguments: {}",
+            missing.join(", ")
+        )));
+    }
+    if def.steps.iter().any(WorkflowStepDef::is_clarify)
+        && !clarify_ctx.is_some_and(|ctx| {
+            ctx.session_key == graph.root
+                && !ctx.channel_id.trim().is_empty()
+                && !ctx.conversation_id.trim().is_empty()
+        })
+    {
+        return Err(AlephError::invalid_input(
+            "A clarification step needs an interactive channel for its originating session",
+        ));
+    }
+    let pins = manifest.step_pins();
+    let lowering = WorkflowLowering {
+        name: &def.name,
+        inputs,
+        team_id: None,
+        run_id: &graph.run_id,
+        clarify_ctx,
+        // Only the immutable session snapshot carries verified outbound authority.
+        notification_origin: None,
+        pins: Some(&pins),
+        strategy_frame: strategy.map(render_workflow_global_frame),
+        origin_session: Some(&graph.root),
+        parallel_assignments: compute_parallel_assignments(&def),
+    };
+    graph.tasks = order
+        .into_iter()
+        .map(|index| {
+            let step = &def.steps[index];
+            let deps = step.dependencies().cloned().collect();
+            let mut task = lowering.task(step, deps);
+            task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] = json!(graph.revision);
+            task
+        })
+        .collect();
+    Ok(())
+}
+
+/// Reconstruct historical team workflows in compatibility tests only.
+#[cfg(test)]
 pub async fn materialize(
     def: &WorkflowDef,
     inputs: &RunInputs,
@@ -492,7 +468,7 @@ pub async fn materialize(
     let lowering = WorkflowLowering {
         name: &def.name,
         inputs,
-        team_id,
+        team_id: Some(team_id),
         run_id: &run_id,
         clarify_ctx,
         notification_origin: clarify_ctx,
@@ -510,37 +486,11 @@ pub async fn materialize(
     for &idx in &order {
         let step = &def.steps[idx];
 
-        // depends_on resolves to already-created task ids because we iterate
-        // in topological order — a dependency is always materialised first.
-        // De-duplicate: a step listing the same dependency twice would emit a
-        // duplicate `(task_id, depends_on)` edge, which violates the dependency
-        // table's PRIMARY KEY and aborts `create_task`. `validate()` permits
-        // duplicate `depends_on` (semantically a no-op), so collapse them here.
-        let mut blocked_by: Vec<CoordTaskId> = Vec::with_capacity(step.depends_on.len());
-        for dep in &step.depends_on {
-            let Some(dep_id) = id_map.get(dep.as_str()).cloned() else {
-                cancel_partial(store, &task_ids).await;
-                return Err(crate::error::AlephError::invalid_input(format!(
-                    "internal: dependency '{dep}' of step '{}' not yet materialised",
-                    step.id
-                )));
-            };
-            if !blocked_by.contains(&dep_id) {
-                blocked_by.push(dep_id);
-            }
-        }
-
-        let created = match store.create_task(lowering.task(step, blocked_by)).await {
-            Ok(created) => created,
-            Err(e) => {
-                // A mid-loop failure leaves the steps created so far as live,
-                // dispatcher-managed tasks. Cancel them best-effort so a failed
-                // run does not execute a half-materialised workflow.
-                cancel_partial(store, &task_ids).await;
-                return Err(e);
-            }
-        };
-
+        let blocked_by = step
+            .dependencies()
+            .map(|dep| id_map[dep.as_str()].clone())
+            .collect();
+        let created = store.create_task(lowering.task(step, blocked_by)).await?;
         id_map.insert(step.id.as_str(), created.id.clone());
         task_ids.push(created.id);
     }
@@ -548,7 +498,8 @@ pub async fn materialize(
     Ok(MaterializedWorkflow { run_id, task_ids })
 }
 
-/// Stable launch identity and routing information for an ordered workflow.
+#[cfg(test)]
+/// Historical ordered team run fixture.
 #[derive(Debug, Clone, Copy)]
 pub struct OrderedWorkflowTarget<'a> {
     pub run_id: &'a str,
@@ -564,6 +515,7 @@ pub struct OrderedWorkflowTarget<'a> {
 /// Atomically materialize an ordered workflow with a caller-reserved run ID.
 /// An exact replay returns the existing task IDs in the original chain order.
 /// Callers authorize the team, session and principal before creation or replay.
+#[cfg(test)]
 pub async fn materialize_ordered(
     def: &WorkflowDef,
     inputs: &RunInputs,
@@ -591,7 +543,7 @@ pub async fn materialize_ordered(
     let lowering = WorkflowLowering {
         name: &def.name,
         inputs,
-        team_id: target.team_id,
+        team_id: Some(target.team_id),
         run_id: target.run_id,
         clarify_ctx: target.clarify_ctx,
         notification_origin: None,
@@ -619,7 +571,7 @@ pub async fn materialize_ordered(
 struct WorkflowLowering<'a> {
     name: &'a str,
     inputs: &'a RunInputs,
-    team_id: &'a str,
+    team_id: Option<&'a str>,
     run_id: &'a str,
     clarify_ctx: Option<&'a ClarifyContext>,
     // Ordered runs use Loop for terminal delivery and keep the existing
@@ -701,6 +653,9 @@ impl WorkflowLowering<'_> {
                     // tools' existing bounce reads it with zero new plumbing.
                     // `validate()` already refuses grounding without review, so
                     // this is the only place it can be stamped.
+                    if step.human_approval_required {
+                        obj.insert("human_approval_required".into(), json!(true));
+                    }
                     if step.require_grounding {
                         obj.insert(
                             crate::tasks::coordination::acceptance::REQUIRE_GROUNDING_METADATA_KEY
@@ -797,7 +752,7 @@ impl WorkflowLowering<'_> {
         };
 
         NewCoordTask {
-            team_id: Some(self.team_id.to_string()),
+            team_id: self.team_id.map(str::to_owned),
             // Keep the first colon as the downstream name/step boundary.
             subject: format!("{}:{}", sanitise_name(self.name), sanitise_name(&step.id)),
             description: rendered,
@@ -809,71 +764,7 @@ impl WorkflowLowering<'_> {
     }
 }
 
-/// Best-effort rollback: mark already-created tasks `Cancelled` so a failed
-/// partial materialisation leaves no live dispatcher-managed orphans. Errors
-/// are swallowed — we are already on an error path and a terminal status is the
-/// most we can guarantee when creating tasks one at a time.
-async fn cancel_partial(store: &dyn CoordTaskStore, ids: &[CoordTaskId]) {
-    // Stamp the once-only marker FIRST, on the same anchor rule the other two
-    // stampers use (smallest id). Cancelled is a settled status, and these rows
-    // already carry `WORKFLOW_RUN_ID_KEY` + `WORKFLOW_ORIGIN_KEY` — so without
-    // this the settle sweep sees a fully-settled interactive run and pushes
-    // "⚠️ Workflow 'x' finished … cancelled" to the user, seconds after the tool
-    // already returned an error saying the run could not be started. Two
-    // contradictory messages about a run that never executed a step.
-    //
-    // Marked `cancel` for the same reason the `cancel` action is: the status
-    // writes below are not atomic with it.
-    if let Some(anchor) = ids.iter().min() {
-        let patch = serde_json::json!({
-            WORKFLOW_NOTIFIED_KEY: now_epoch_secs(),
-            WORKFLOW_NOTIFIED_BY_KEY: NOTIFIED_BY_CANCEL,
-        });
-        if let Err(e) = store
-            .update_task(
-                anchor,
-                CoordTaskUpdate {
-                    metadata: Some(TaskMetadataUpdate(patch)),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            warn!(anchor = %anchor, error = %e, "cancel_partial: anchor notified-stamp failed");
-        }
-    }
-    // Concurrent status updates: the per-task write is independent (no shared
-    // metadata between these rows), so the N sequential round-trips collapse
-    // to one wall-clock round-trip via `join_all`. We are already on the
-    // error path of `materialise` and these are best-effort cancellations, so
-    // concurrent execution costs nothing and lets the dispatcher observe a
-    // fully-cancelled partial run in a single window instead of a sweep that
-    // may straddle a follow-up user prompt.
-    join_all(ids.iter().map(|id| async move {
-        if let Err(e) = store
-            .update_task(
-                id,
-                CoordTaskUpdate {
-                    status: Some(CoordTaskStatus::Cancelled),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            warn!(task = %id, error = %e, "cancel_partial: status cancel failed");
-        }
-    }))
-    .await;
-}
-
 /// Epoch seconds, the unit [`WORKFLOW_NOTIFIED_KEY`] is stored in.
-///
-/// `pub(crate)` because the key has more than one stamper: `materialize`'s
-/// partial rollback (below) and the `workflow` tool's `cancel` arm both write
-/// it, and the settle sweep then subtracts one from `now` to grace-gate the
-/// re-arm. A unit derived independently at each write site is one edit away
-/// from a comparison between two different units, so the derivation lives with
-/// the key it is the unit of.
 pub(crate) fn now_epoch_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -883,7 +774,9 @@ pub(crate) fn now_epoch_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStatus};
+    use crate::tasks::coordination::{
+        store::SqliteCoordTaskStore, CoordTaskStatus, CoordTaskUpdate,
+    };
     use crate::workflow::def::WorkflowStepDef;
     use rusqlite::Connection;
 
@@ -903,6 +796,7 @@ mod tests {
             kind: crate::workflow::def::WorkflowStepKind::Agent,
             choices: vec![],
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -923,6 +817,7 @@ mod tests {
             kind: crate::workflow::def::WorkflowStepKind::Clarify,
             choices: choices.iter().map(|s| s.to_string()).collect(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -943,6 +838,7 @@ mod tests {
             kind: crate::workflow::def::WorkflowStepKind::Collect,
             choices: Vec::new(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -963,6 +859,106 @@ mod tests {
                 step("write", "writer", &["gather"]),
             ],
         }
+    }
+
+    #[tokio::test]
+    async fn session_collect_edges_reject_cycles_and_propagate_failure() {
+        let mut def = linear_def();
+        let mut join = collect_step("join", &["write", "gather", "write"]);
+        join.depends_on = vec!["gather".into()];
+        def.steps.insert(0, join);
+        def.steps[2].depends_on = vec!["join".into()];
+        assert!(def.validate().unwrap_err().to_string().contains("cycle"));
+        def.steps[2].depends_on.clear();
+        let mut graph = CompiledLaunch::new(
+            "root",
+            "actor",
+            "scope",
+            "message",
+            "r1",
+            ("agent", true),
+            json!({}),
+        )
+        .unwrap();
+        lower_session(
+            &mut graph,
+            &crate::workflow::WorkflowManifest::from_def(&def),
+            &RunInputs::default(),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(graph.tasks[2].blocked_by, ["gather", "write"]);
+        assert_eq!(
+            crate::workflow::collect::collect_task_meta(&graph.tasks[2].metadata)
+                .unwrap()
+                .collect_from,
+            ["write", "gather", "write"]
+        );
+        let store = setup_store().await;
+        let run = store.commit_launch(&graph).await.unwrap();
+        let source = store.get_task(&run.task_ids[1]).await.unwrap().unwrap();
+        crate::workflow::control::cancel_step(&store, &source)
+            .await
+            .unwrap();
+        let join = store.get_task(&run.task_ids[2]).await.unwrap().unwrap();
+        assert_eq!(join.status, CoordTaskStatus::Unsatisfiable);
+    }
+
+    #[tokio::test]
+    async fn launch_loop_equivalence_and_general_dag() {
+        use crate::tasks::coordination::CompiledLaunch;
+        let mut def = linear_def();
+        def.steps[0].human_approval_required = true;
+        assert!(def.validate().is_err());
+        def.steps[0].review = true;
+        let build = |ordered: bool| {
+            let mut graph = CompiledLaunch::new(
+                "root",
+                "actor",
+                "scope",
+                "message",
+                "r1",
+                ("agent", true),
+                json!({}),
+            )
+            .unwrap();
+            lower_session(
+                &mut graph,
+                &crate::workflow::WorkflowManifest::from_def(&def),
+                &RunInputs::from_input("subject"),
+                ordered,
+                None,
+                None,
+            )
+            .unwrap();
+            graph
+        };
+        let ordinary = build(false);
+        let ordered = build(true);
+        assert_eq!(ordinary.run_id, ordered.run_id);
+        assert_eq!(ordinary.tasks[0].metadata["human_approval_required"], true);
+        assert!(ordinary.tasks[1]
+            .metadata
+            .get("human_approval_required")
+            .is_none());
+        assert!(ordinary.tasks.iter().all(|t| t.team_id.is_none()));
+        for (left, right) in ordinary.tasks.iter().zip(&ordered.tasks) {
+            assert_eq!(left.blocked_by, right.blocked_by);
+            assert_eq!(left.description, right.description);
+            assert_eq!(left.metadata, right.metadata);
+            assert_eq!(left.metadata[WORKFLOW_DEFINITION_REVISION_KEY], "r1");
+            assert_eq!(
+                left.metadata[crate::gateway::goal_budget::ORIGIN_SESSION_METADATA_KEY],
+                "root"
+            );
+        }
+        let store = setup_store().await;
+        assert_eq!(
+            store.commit_launch(&ordinary).await.unwrap(),
+            store.commit_launch(&ordered).await.unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1683,7 +1679,7 @@ mod tests {
             "listed step carries its effort override"
         );
         // The dispatcher-side reader normalises the .workflow.js vocabulary
-        // through the live think-level table ("max" → High).
+        // through the unversioned workflow vocabulary ("max" → High).
         assert_eq!(
             workflow_effort_think_level(&gather.metadata),
             Some(crate::agents::thinking::ThinkLevel::High)
@@ -1706,6 +1702,10 @@ mod tests {
         assert_eq!(
             workflow_effort_think_level(&json!({ WORKFLOW_EFFORT_KEY: "xhigh" })),
             Some(ThinkLevel::XHigh)
+        );
+        assert_eq!(
+            workflow_effort_think_level(&json!({ WORKFLOW_EFFORT_KEY: "max" })),
+            Some(ThinkLevel::High)
         );
         // Missing / unknown → None (run keeps the default depth).
         assert!(workflow_effort_think_level(&json!({})).is_none());
@@ -2291,25 +2291,8 @@ mod tests {
         .await
         .unwrap();
         // The collect step's row carries the sentinel owner + meta.
-        // We look it up by its `workflow_step` metadata key because the
-        // collect step has no `depends_on` (its blockers live in
-        // `collect_from`, not the DAG) — so a topological `last()` would
-        // land on `c`, an agent step, not the synth itself.
-        let mut synth_id = None;
-        for id in &mat.task_ids {
-            let task = store.get_task(id).await.unwrap().unwrap();
-            if task
-                .metadata
-                .get(WORKFLOW_STEP_KEY)
-                .and_then(|v| v.as_str())
-                == Some("synth")
-            {
-                synth_id = Some(id.clone());
-                break;
-            }
-        }
-        let synth_id = synth_id.expect("collect step in task_ids");
-        let synth = store.get_task(&synth_id).await.unwrap().unwrap();
+        let synth_id = mat.task_ids.last().unwrap();
+        let synth = store.get_task(synth_id).await.unwrap().unwrap();
         assert_eq!(synth.owner.as_deref(), Some(COLLECT_OWNER));
         let meta = collect_task_meta(&synth.metadata).expect("collect meta present");
         assert_eq!(meta.collect_from, vec!["b".to_string(), "c".to_string()]);

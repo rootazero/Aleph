@@ -4,13 +4,17 @@ use super::{
     is_unattended, slash_skill_scope, RunRequest, CHANNEL_TOOL_PERMISSIONS_KEY,
     RESUME_TIER_CEILING_KEY,
 };
-use crate::config::types::{agents_def::agent_admits_user, policies::EXEC_TIER_SESSION_KEY};
+use crate::config::types::policies::exec_tier::ShellEffect;
+use crate::config::types::{
+    agents_def::agent_admits_user,
+    policies::{PanelIngress, ToolPermissionsConfig, EXEC_TIER_SESSION_KEY},
+};
 use crate::extension::PermissionAction;
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::busy_queue::paired_shell_owners_for_run;
 use crate::gateway::router::SessionKey;
 use crate::gateway::security::store::Binding;
-use crate::gateway::server::connection::dispatch::PairedShellOrigin;
+use crate::gateway::server::connection::dispatch::PanelShellOrigin;
 use crate::gateway::session_store::file_backend::{ShellSessionGuard, ShellSessionIdentity};
 use crate::gateway::session_store::SessionStore;
 use crate::sandbox::shell_lifecycle::ShellEffectDenied;
@@ -26,7 +30,8 @@ pub(super) struct ChannelShellSnapshot {
 pub(super) struct ChannelShellPolicy {
     config: Arc<RwLock<crate::Config>>,
     tier: crate::config::types::policies::ExecTier,
-    permissions: crate::config::types::policies::ToolPermissionsConfig,
+    permissions: ToolPermissionsConfig,
+    panel: Option<(PanelIngress, Option<ToolPermissionsConfig>, u64)>,
 }
 
 impl ChannelShellPolicy {
@@ -39,17 +44,154 @@ impl ChannelShellPolicy {
             config: config.clone(),
             tier,
             permissions,
+            panel: None,
         }
     }
 
+    pub(super) fn for_panel(
+        mut self,
+        key: PanelIngress,
+        policy: Option<ToolPermissionsConfig>,
+        epoch: u64,
+    ) -> Self {
+        self.panel = Some((key, policy, epoch));
+        self
+    }
+
     fn with_current<T>(&self, apply: impl FnOnce() -> Option<T>) -> Option<T> {
-        let config = self.config.try_read().ok()?;
+        let _policy = self.pin().ok()?;
+        apply()
+    }
+
+    fn pin(&self) -> Result<tokio::sync::RwLockReadGuard<'_, crate::Config>, PanelRefusal> {
+        let config = self
+            .config
+            .try_read()
+            .map_err(|_| PanelRefusal::PolicyBusy)?;
         if config.policies.exec_tier != self.tier
             || config.policies.tool_permissions != self.permissions
+            || self.panel.as_ref().is_some_and(|(key, expected, epoch)| {
+                config.policies.shell_epoch(*key) != *epoch
+                    || config.policies.panel_ingress.get(*key) != expected.as_ref()
+            })
         {
-            return None;
+            return Err(PanelRefusal::Changed("policy"));
         }
-        apply()
+        Ok(config)
+    }
+}
+
+/// Recheck ordinary Panel calls without manufacturing a messaging receipt.
+pub(crate) struct PanelShellSubmission {
+    origin: PanelShellOrigin,
+    agents: Arc<AgentRegistry>,
+    agent: Arc<AgentInstance>,
+    snapshot: Result<Arc<ChannelShellSnapshot>, &'static str>,
+}
+
+enum PanelRefusal {
+    Busy,
+    PolicyBusy,
+    Changed(&'static str),
+}
+
+impl PanelRefusal {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Busy => "account busy",
+            Self::PolicyBusy => "policy busy",
+            Self::Changed(stage) => stage,
+        }
+    }
+}
+
+// Only a read-only preflight can wait. Never retain a guard across an await
+// or retry a submission or a publication, even if its delivery is uncertain.
+async fn check_panel_authority(
+    mut check: impl FnMut() -> Result<(), PanelRefusal>,
+) -> Result<(), &'static str> {
+    for delay in [1, 2, 4, 8] {
+        match check() {
+            Err(PanelRefusal::Busy | PanelRefusal::PolicyBusy) => {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await
+            }
+            result => return result.map_err(PanelRefusal::stage),
+        }
+    }
+    check().map_err(PanelRefusal::stage)
+}
+
+impl PanelShellSubmission {
+    pub(super) fn capture(
+        request: &RunRequest,
+        agent: &Arc<AgentInstance>,
+        snapshot: Option<Arc<ChannelShellSnapshot>>,
+    ) -> Option<Arc<Self>> {
+        let (origin, owners) = paired_shell_owners_for_run(request)?;
+        let snapshot = snapshot.ok_or("session snapshot").and_then(|snapshot| {
+            if !snapshot
+                .policy
+                .panel
+                .as_ref()
+                .is_some_and(|(key, ..)| *key == origin.ingress())
+            {
+                return Err("origin");
+            }
+            if !Arc::ptr_eq(&snapshot.policy.config, &owners.config) {
+                return Err("policy owner");
+            }
+            if !Arc::ptr_eq(&owners.sessions, &agent.session_store()) {
+                return Err("session store");
+            }
+            Ok(snapshot)
+        });
+        Some(Arc::new(Self {
+            origin,
+            agents: owners.agents,
+            agent: agent.clone(),
+            snapshot,
+        }))
+    }
+
+    pub(crate) async fn preflight(&self) -> Result<(), &'static str> {
+        check_panel_authority(|| self.try_admit(|| ())).await
+    }
+
+    pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Result<T, &'static str> {
+        self.try_admit(apply).map_err(PanelRefusal::stage)
+    }
+
+    fn try_admit<T>(&self, apply: impl FnOnce() -> T) -> Result<T, PanelRefusal> {
+        use PanelRefusal::Changed;
+        let snapshot = self.snapshot.as_ref().map_err(|stage| Changed(stage))?;
+        let _session = snapshot
+            .session
+            .try_pin_for_panel(self.origin.user_id())
+            .ok_or(Changed("session or membership"))?;
+        let _policy = snapshot.policy.pin()?;
+        let _agent = self
+            .agents
+            .try_shell_agent_guard(&self.agent)
+            .map_err(|_| Changed("agent"))?;
+        let account = self
+            .origin
+            .try_effect_guard()
+            .map_err(|error| match error {
+                ShellEffectDenied::Busy => PanelRefusal::Busy,
+                _ => Changed("connection or account"),
+            })?;
+        account.role_at_effect().ok_or(Changed("account expiry"))?;
+        Ok(apply())
+    }
+}
+
+impl crate::sandbox::context::ShellSubmission for PanelShellSubmission {
+    fn is_panel_submission(&self) -> bool {
+        true
+    }
+
+    fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+        let _ = self.admit(send);
     }
 }
 
@@ -161,7 +303,8 @@ impl ShellIngress {
 #[derive(Clone)]
 pub(crate) struct PairedShellRoute {
     pub(super) native_offer: Arc<std::sync::OnceLock<super::shell_native::NativeOffer>>,
-    pub(super) origin: PairedShellOrigin,
+    pub(super) origin: PanelShellOrigin,
+    requested_tier: Option<crate::config::types::policies::ExecTier>,
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) agent: Arc<AgentInstance>,
     pub(super) config: Arc<RwLock<crate::Config>>,
@@ -181,7 +324,6 @@ impl PairedShellRoute {
             || request.telecom_public.is_some()
             || request.telecom_authority.is_some()
             || request.workspace_override.is_some()
-            || request.metadata.contains_key(EXEC_TIER_SESSION_KEY)
             || request.metadata.contains_key(RESUME_TIER_CEILING_KEY)
             || request.metadata.contains_key(CHANNEL_TOOL_PERMISSIONS_KEY)
             || request
@@ -196,9 +338,14 @@ impl PairedShellRoute {
         {
             return None;
         }
+        let requested_tier = match request.metadata.get(EXEC_TIER_SESSION_KEY) {
+            Some(value) => Some(crate::config::types::policies::ExecTier::from_id(value)?),
+            None => None,
+        };
         Some(Self {
             native_offer: Arc::default(),
             origin,
+            requested_tier,
             agents: owners.agents,
             agent,
             config: owners.config,
@@ -207,6 +354,12 @@ impl PairedShellRoute {
             sandbox: owners.sandbox,
             session: request.session_key.clone(),
         })
+    }
+
+    pub(crate) fn terminal_adapters(
+        &self,
+    ) -> Vec<aleph_sandbox_provider_ipc::capabilities::TerminalAdapter> {
+        self.sandbox.terminal_adapters()
     }
 
     pub(crate) fn can_offer_git(&self) -> bool {
@@ -235,11 +388,21 @@ impl PairedShellRoute {
         &self,
         expected: Option<&ShellSessionIdentity>,
     ) -> Result<ShellSessionGuard, ShellEffectDenied> {
-        self.store
+        let guard = self
+            .store
             .prepare_shell_session(&self.session, expected)
             .await
             .map_err(|_| ShellEffectDenied::Stale)?
-            .ok_or(ShellEffectDenied::Stale)
+            .ok_or(ShellEffectDenied::Stale)?;
+        if expected.is_none() && self.requested_tier.is_some() {
+            // A first-turn selection is usable only after Core has persisted it.
+            let stored = super::turn_permissions::stored_exec_tier(self.check_session(&guard)?)
+                .map_err(|_| ShellEffectDenied::Stale)?;
+            if stored != self.requested_tier {
+                return Err(ShellEffectDenied::Stale);
+            }
+        }
+        Ok(guard)
     }
 
     pub(super) fn check_session<'a>(
@@ -275,6 +438,7 @@ pub(crate) struct ShellAuthority {
     facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
     lease: crate::capability::facade::BackendLease,
     original: PermissionAction,
+    policy_epoch: u64,
     deadline: std::time::Instant,
 }
 
@@ -282,6 +446,7 @@ pub(crate) struct ShellAuthority {
 pub(crate) struct Attempt<'a> {
     authority: &'a ShellAuthority,
     session: ShellSessionGuard,
+    effect: ShellEffect,
     cancellation: &'a tokio_util::sync::CancellationToken,
     deadline: std::time::Instant,
     current: PermissionAction,
@@ -319,6 +484,12 @@ impl ShellAuthority {
         let route = service.shell_route()?.clone();
         let (facade, lease) = service.capture_paired_shell()?;
         let original = service.original_shell_permission();
+        let policy_epoch = route
+            .config
+            .read()
+            .await
+            .policies
+            .shell_epoch(route.origin.ingress());
         let path = route.agent.workspace().to_owned();
         let workspace =
             tokio::task::spawn_blocking(move || crate::sandbox::ShellWorkspace::pin(&path))
@@ -336,6 +507,7 @@ impl ShellAuthority {
             facade,
             lease,
             original,
+            policy_epoch,
             deadline,
         })
     }
@@ -357,13 +529,23 @@ impl ShellAuthority {
         &'a self,
         service: &crate::tools::ScopedToolService,
         launch: &crate::sandbox::provider::GitLaunch,
+        interactive: bool,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &'a tokio_util::sync::CancellationToken,
     ) -> Result<Attempt<'a>, ShellEffectDenied> {
         self.prepare_effect(
             service,
-            "Start a read-only Git object type query".to_owned(),
-            false,
+            if interactive {
+                "Start an interactive Git object type terminal"
+            } else {
+                "Start a read-only Git object type query"
+            }
+            .to_owned(),
+            if interactive {
+                ShellEffect::InteractiveLaunch
+            } else {
+                ShellEffect::Launch
+            },
             None,
             approval,
             cancellation,
@@ -382,17 +564,32 @@ impl ShellAuthority {
     ) -> Result<Attempt<'a>, ShellEffectDenied> {
         use crate::builtin_tools::bash_interaction::Interaction;
 
-        let (summary, require_once) = match action {
-            Interaction::Answer { id, .. } => {
-                (format!("Query one object type in Git job {id}"), false)
+        let (summary, effect) = match action {
+            Interaction::Answer { id, .. } => (
+                format!("Query one object type in Git job {id}"),
+                ShellEffect::Write,
+            ),
+            Interaction::Close { id } => (
+                format!("Close input to Git job {id}"),
+                ShellEffect::FirstEof,
+            ),
+            Interaction::Input { id, .. } => (
+                format!("Write one input frame to Git terminal {id}"),
+                ShellEffect::Write,
+            ),
+            Interaction::Observe { id } => {
+                (format!("Observe Git terminal {id}"), ShellEffect::Observe)
             }
-            Interaction::Close { id } => (format!("Close input to Git job {id}"), true),
+            Interaction::Interrupt { id } => (
+                format!("Interrupt Git terminal {id}"),
+                ShellEffect::Interrupt,
+            ),
             _ => return Err(ShellEffectDenied::UnverifiedPolicy),
         };
         self.prepare_effect(
             service,
             summary,
-            require_once,
+            effect,
             None,
             approval,
             cancellation,
@@ -416,7 +613,7 @@ impl ShellAuthority {
         self.prepare_effect(
             service,
             summary,
-            true,
+            ShellEffect::Native,
             Some((binding, host)),
             approval,
             cancellation,
@@ -454,6 +651,7 @@ impl ShellAuthority {
         let attempt = Attempt {
             authority: self,
             session: self.route.session_guard(Some(&self.session)).await?,
+            effect: ShellEffect::Launch,
             cancellation,
             deadline,
             current,
@@ -466,7 +664,7 @@ impl ShellAuthority {
         &'a self,
         service: &crate::tools::ScopedToolService,
         summary: String,
-        require_once: bool,
+        effect: ShellEffect,
         native: Option<(
             &Binding,
             &crate::gateway::desktop_capability::ReadyShellHost,
@@ -478,7 +676,9 @@ impl ShellAuthority {
         use crate::sandbox::exec_approval::{
             gate::record_gate_decision, ApprovalAction, ApprovalOutcome,
         };
-        let admission = self.admission(service, cancellation).await?;
+        let mut admission = self.admission(service, cancellation).await?;
+        admission.effect = effect;
+        admission.current = service.shell_effect_permission(effect);
         let current = admission.current;
         let deadline = self.deadline.min(
             std::time::Instant::now()
@@ -488,7 +688,7 @@ impl ShellAuthority {
         let mut enter = Some(enter);
         let pending = retry_admission(|| {
             admission.with_authority(native.map(|(binding, _)| binding), |needs| {
-                if !needs && !require_once {
+                if !needs && native.is_none() {
                     return Ok(Ok(None));
                 }
                 let mut publish = || {
@@ -530,6 +730,7 @@ impl ShellAuthority {
             cancellation,
             deadline,
             current,
+            effect,
             approved: true,
         })
     }
@@ -538,6 +739,7 @@ impl ShellAuthority {
 /// A completed Git effect can only be followed by a checked result publication.
 /// No session guard is retained across the provider wait.
 pub(super) struct GitPublication<'a> {
+    effect: ShellEffect,
     authority: &'a ShellAuthority,
     cancellation: &'a tokio_util::sync::CancellationToken,
     deadline: std::time::Instant,
@@ -560,6 +762,7 @@ impl GitPublication<'_> {
             cancellation: self.cancellation,
             deadline: self.deadline,
             current: self.current,
+            effect: self.effect,
             approved: self.approved,
         };
         let mut publish = Some(publish);
@@ -587,6 +790,7 @@ impl<'a> Attempt<'a> {
             cancellation,
             deadline,
             current,
+            effect,
             approved,
             ..
         } = self;
@@ -599,7 +803,7 @@ impl<'a> Attempt<'a> {
             action_id: uuid::Uuid::new_v4().to_string(),
             session_key: route.session.to_key_string(),
             paired_requester: route.origin.user_id().to_owned(),
-            origin: NativeOrigin::PairedPanel,
+            origin: NativeOrigin::from(route.origin.ingress()),
             binding: target.binding,
             operation: target.operation,
         };
@@ -611,6 +815,7 @@ impl<'a> Attempt<'a> {
                 cancellation,
                 deadline,
                 current,
+                effect,
                 approved,
             })
         };
@@ -673,6 +878,7 @@ impl<'a> Attempt<'a> {
                 cancellation: self.cancellation,
                 deadline: self.deadline,
                 current: self.current,
+                effect: self.effect,
                 approved: self.approved,
             },
         ))
@@ -713,6 +919,9 @@ impl<'a> Attempt<'a> {
             .config
             .try_read()
             .map_err(|_| ShellEffectDenied::Busy)?;
+        if config.policies.shell_epoch(route.origin.ingress()) != auth.policy_epoch {
+            return Err(ShellEffectDenied::Stale);
+        }
         let _agent = route.agents.try_shell_agent_guard(&route.agent)?;
         if !route.agent.is_tool_allowed("bash")
             || !auth
@@ -724,8 +933,10 @@ impl<'a> Attempt<'a> {
         }
         let account = route.origin.try_effect_guard()?;
         let role = account.role_at_effect().ok_or(ShellEffectDenied::Expired)?;
-        let live = super::turn_permissions::paired_shell_permission(
+        let live = super::turn_permissions::panel_shell_permission(
             &config,
+            route.origin.ingress(),
+            self.effect,
             metadata,
             &route.agent,
             role,
@@ -737,7 +948,8 @@ impl<'a> Attempt<'a> {
             {
                 return Err(ShellEffectDenied::Expired);
             }
-            let needs = require_permission([auth.original, self.current, live])?;
+            let needs = require_permission([auth.original, self.current, live])?
+                && self.effect != ShellEffect::Observe;
             let effect = || apply(needs);
             match binding {
                 None => effect(),
@@ -777,6 +989,26 @@ fn require_permission(policies: [PermissionAction; 3]) -> Result<bool, ShellEffe
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn shell_policy_contention_only_rechecks_uncommitted_authority() {
+        let mut checks = 0;
+        let result = check_panel_authority(|| {
+            checks += 1;
+            match checks {
+                1 => Err(PanelRefusal::PolicyBusy),
+                2 => Err(PanelRefusal::Changed("policy")),
+                _ => Ok(()),
+            }
+        })
+        .await;
+        assert_eq!(result, Err("policy"));
+        assert_eq!(checks, 2);
+        assert_eq!(
+            check_panel_authority(|| Err(PanelRefusal::Busy)).await,
+            Err("account busy")
+        );
+    }
+
     #[test]
     fn shell_channel_rechecks_global_policy_under_the_change_lock() {
         use crate::config::types::policies::ExecTier;
@@ -796,6 +1028,7 @@ mod tests {
         );
         {
             let mut current = config.try_write().unwrap();
+            assert!(matches!(expected.pin(), Err(PanelRefusal::PolicyBusy)));
             assert!(expected.with_current::<()>(|| panic!()).is_none());
             current.policies.exec_tier = ExecTier::Plan;
         }
@@ -810,6 +1043,39 @@ mod tests {
                 .insert("bash".into(), PermissionAction::Deny);
         }
         assert!(expected.with_current::<()>(|| panic!()).is_none());
+    }
+
+    #[test]
+    fn shell_policy_pending_approval_rechecks_only_its_ingress() {
+        use crate::config::types::policies::{ExecTier, PanelIngress, ToolPermissionsConfig};
+        let config = Arc::new(RwLock::new(crate::Config::default()));
+        config.try_write().unwrap().policies.exec_tier = ExecTier::Ask;
+        let expected =
+            ChannelShellPolicy::new(&config, ExecTier::Ask, ToolPermissionsConfig::default())
+                .for_panel(PanelIngress::DesktopIpc, None, 0);
+        let mut denied = ToolPermissionsConfig::default();
+        denied
+            .overrides
+            .insert("bash".into(), PermissionAction::Deny);
+        config
+            .try_write()
+            .unwrap()
+            .policies
+            .panel_ingress
+            .gateway_panel = Some(denied.clone());
+        assert_eq!(expected.with_current(|| Some(true)), Some(true));
+        config
+            .try_write()
+            .unwrap()
+            .policies
+            .panel_ingress
+            .desktop_ipc = Some(denied);
+        assert_eq!(expected.with_current(|| Some(true)), None);
+        let mut restored = config.try_read().unwrap().policies.clone();
+        restored.panel_ingress.desktop_ipc = None;
+        restored.inherit_shell_epochs(&config.try_read().unwrap().policies);
+        config.try_write().unwrap().policies = restored;
+        assert_eq!(expected.with_current(|| Some(true)), None);
     }
 
     #[tokio::test]

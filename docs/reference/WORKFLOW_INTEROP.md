@@ -9,8 +9,8 @@ Aleph 的 `workflow` 子系统(声明式静态 DAG)与 Claude Code `.workflow.js
 ## 设计原则
 
 - **声明式 manifest (AWI) 是唯一真相**。`.workflow.js` 是它的渲染视图。
-- **执行核心零改动**:`WorkflowDef` / `compile` / dispatcher 不变;额外元数据不入执行
-  schema(避免死配置,R10)。
+- 导入只解析模板。用户明确启动后，Core 核验计划、原子写入任务图，再由[工作流调度器](../../src/workflow/scheduler.rs)派发子代理。[启动与权限](WORKFLOW_TEMPLATES.md)说明会话归属。
+- Import only parses a template. On explicit user launch, Core verifies the plan and commits the graph atomically. The workflow scheduler dispatches Subagents. Keep the embedded manifest to preserve partial joins and edges that skip layers.
 - **无 JS 引擎**(R3):导入裸 `.workflow.js` 用手写轻量扫描;schema 用 `consts.rs` 的
   **有界数据字面量归一化器**(只认纯数据形状、遇表达式即弃权,从不求值/插值)。无法映射
   的命令式构造与未解析 schema、动态 prompt 皆经 `dropped[]` 透明上报,绝不静默吞掉。
@@ -52,20 +52,19 @@ JSON,camelCase 键(贴合 `.workflow.js` 的 `meta`)。
   `.workflow.js`)。
 - **步骤 `model` 与 `effort` 是可执行覆盖**(2026-07-24 起 `effort` 兑现旧文
   "留作后续 PR"):两者都**不进** `WorkflowDef`,而在 `run` 时由 workflow 工具从
-  manifest 取出、经 `materialize` 盖进任务元数据(`WORKFLOW_MODEL_KEY` /
-  `WORKFLOW_EFFORT_KEY`,byte-identical-when-absent 同款盖章模式),dispatcher
-  转成成员 run 的 `model_override` / `think_level`。`effort` 取值
+  manifest 取出，经 `lower_session` 写入任务元数据和运行快照。调度器把模型与推理强度传给子代理。
+  The scheduler forwards step model and effort pins from the snapshot to the child. `effort` 取值
   `low`/`medium`/`high`/`xhigh`/`max`(贴合动态 workflow 的 `agent(..,{effort})`),
   经活表 `normalize_think_level` 归一——`max`≡High 与全仓一致(不为 workflow
   fork 档位词表);`validate()` 在 save/import 边界拒未知 effort 值。
-- **可执行扩展(2026-07-16 起)**:步骤 `review`(lead 审查门)/ `timeoutSecs`(每步运行
+- **可执行扩展(2026-07-16 起)**:步骤 `review`(主会话代理或用户审核 / parent agent or user review)/ `timeoutSecs`(每步运行
   超时秒)/ `maxRetries`(每步重试上限,`0`=首败即终)——三者进 `WorkflowDef` 可执行核心,
-  materialize 时盖进任务元数据由 dispatcher 现有消费者执行;`.workflow.js` 侧渲染/解析为
+  编译后由工作流调度器执行。`.workflow.js` 侧渲染/解析为
   agent() 的 bare-literal opts(非字符串),header-stripped 的 bare 路径同样往返。
 - **`tolerateFailedDeps`(2026-09-03 起,bare literal opt)**:同族的第四个可执行扩展——
   置 `true` 的步骤在它**直接依赖**的上游 `Failed`/`Cancelled` 时仍然运行,而不是留在
   `Unsatisfiable`(用于 synthesis / 报告 / 收尾这类少一个输入仍有活干的步骤)。进 `WorkflowDef`
-  (`tolerate_failed_deps`,别名接受 snake_case),`materialize` **只在置位时**盖
+  (`tolerate_failed_deps`,别名接受 snake_case),`lower_session` **只在置位时**盖
   `TOLERATE_FAILED_DEPS_METADATA_KEY`(未置位的行字节不变);export 渲染 `tolerateFailedDeps: true`,
   import 经 `opts.rs::assign_bare_opt` 还原,`false` 不上 wire。`validate()` 拒绝 clarify 步骤带它
   (没有 agent run 可以容错)。语义与任务存储侧的判定见
@@ -89,7 +88,7 @@ JSON,camelCase 键(贴合 `.workflow.js` 的 `meta`)。
 | `parallel([agent, agent])` | ↔ | 同拓扑层、彼此无 `dependsOn` 的兄弟步骤 |
 | `agent()` fan-in | ↔ | 一步 `dependsOn` 多个上游 |
 | `opts.{label,model,phase,schema,isolation,agentType,effort}` | ↔ 无损(经内嵌块 + bare 路径) | 存 manifest,不入 `WorkflowDef`;其中 `model`/`effort` 在 `run` 时盖任务元数据成为**可执行覆盖**(见上);`effort` 亦渲染为 bare-scan 可还原的 `effort: "…"` |
-| `opts.{review,requireGrounding,timeoutSecs,maxRetries,tolerateFailedDeps}`(bare literal) | ↔ 无损(bare 路径亦对称) | **可执行核心**:进 `WorkflowDef`,materialize 盖任务元数据。`requireGrounding`(2026-08-03)让声明式路径也能要求复审**碰一次现实**——`workflow_step_review.approve` 缺 `grounding` 即 bounce,证据词表与 loop_graph 锚点同一套(exit_code/numeric/line_count) |
+| `opts.{review,requireGrounding,timeoutSecs,maxRetries,tolerateFailedDeps}`(bare literal) | ↔ 无损(bare 路径亦对称) | **可执行核心**:进 `WorkflowDef`，编译时写入任务元数据。`requireGrounding`(2026-08-03)让声明式路径也能要求复审**碰一次现实**——`workflow_step_review.approve` 缺 `grounding` 即 bounce,证据词表与 loop_graph 锚点同一套(exit_code/numeric/line_count) |
 | `const NAME_SCHEMA = { … }` + `schema: NAME_SCHEMA` | → 导入解析 | 工程格式把 schema hoist 成顶层 `const` 再按名引用;裸扫描经 `src/workflow/interop/consts.rs` 的**有界数据字面量归一化器**解析 hoisted const(及 inline schema),把 JS-lax 写法(裸键 / 单引号 / 尾逗号)归一为 JSON;遇任何表达式值(标识符 / 函数调用 / 模板串 / 计算键)整个 schema **弃权**并记 `dropped`(R3:非 JS 引擎,只认纯数据) |
 | `agent(buildPrompt(u))` / `agent(promptVar)` 动态 prompt | → 计数入 `dropped` | 非字面量 prompt 不可静态导入(R7/R10);裸扫描计数并报 "N agent()/clarify() call(s) with dynamic prompts not imported",全动态时空步骤错误也带计数 |
 | `pipeline(items, s1, s2)` | → 导入近似 | 运行时 item 列表未知 → 记 `dropped`;导出不生成 |

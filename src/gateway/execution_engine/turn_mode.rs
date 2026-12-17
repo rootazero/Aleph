@@ -178,6 +178,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         &self,
         request: &RunRequest,
     ) -> Result<Selection, ExecutionError> {
+        if request
+            .metadata
+            .contains_key(crate::research::runtime::CONTINUATION)
+        {
+            return Ok(Selection::Resume(SessionMode::Research));
+        }
         if request.is_resume() {
             return Ok(Selection::Resume(
                 concrete(request, MODE_SESSION_KEY)?.unwrap_or_default(),

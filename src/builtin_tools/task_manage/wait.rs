@@ -82,14 +82,26 @@ impl TaskWaitTool {
 
 /// True for the CoordTask lifecycle events the store broadcasts to GlobalBus —
 /// the only events that can change a `task_wait` answer.
-fn is_task_event(event: &AlephEvent) -> bool {
-    matches!(
-        event,
-        AlephEvent::TeamTaskAssigned { .. }
-            | AlephEvent::TeamTaskUpdated { .. }
-            | AlephEvent::TeamTaskCompleted { .. }
-            | AlephEvent::TeamTaskFailed { .. }
-    )
+fn is_task_event(event: &AlephEvent, visible: &[CoordTask]) -> bool {
+    match event {
+        AlephEvent::TeamTaskAssigned {
+            team_id, task_id, ..
+        }
+        | AlephEvent::TeamTaskUpdated {
+            team_id, task_id, ..
+        }
+        | AlephEvent::TeamTaskCompleted {
+            team_id, task_id, ..
+        }
+        | AlephEvent::TeamTaskFailed {
+            team_id, task_id, ..
+        } => visible.iter().any(|task| {
+            // A parent can change the child's derived status without a child event.
+            task.team_id.as_ref() == Some(team_id)
+                && (&task.id == task_id || task.dependencies.contains(task_id))
+        }),
+        _ => false,
+    }
 }
 
 /// Check if all target tasks are settled (terminal, or structurally dead).
@@ -115,7 +127,9 @@ fn missing_ids(requested: &Option<Vec<String>>, found: &[CoordTask]) -> Vec<Stri
         .collect()
 }
 
-fn build_summary(tasks: &[CoordTask], timed_out: bool) -> TaskWaitOutput {
+fn build_summary(tasks: &[CoordTask], deadline_elapsed: bool) -> TaskWaitOutput {
+    // The last read can see a settlement that raced the deadline.
+    let timed_out = deadline_elapsed && !all_terminal(tasks);
     let mut completed = Vec::new();
     let mut failed = Vec::new();
     let mut pending = Vec::new();
@@ -191,12 +205,16 @@ async fn fetch_tasks(
             team_id: team_id.clone(),
             ..Default::default()
         };
-        store.list_tasks(filter).await?
+        store.list_team_tasks(filter).await?
     };
 
     let mut visible = Vec::with_capacity(candidates.len());
     for task in candidates {
-        if crate::teams::task_team_reachable(teams, task.team_id.as_deref()).await {
+        if super::reachable(teams, &task).await
+            && team_id
+                .as_ref()
+                .is_none_or(|team| task.team_id.as_ref() == Some(team))
+        {
             visible.push(task);
         }
     }
@@ -209,9 +227,8 @@ impl AlephTool for TaskWaitTool {
     const DESCRIPTION: &'static str =
         "Wait for specific coordination tasks or all tasks in a team to complete. \
          Returns when all target tasks reach a terminal state (completed, failed, \
-         cancelled) or when the timeout expires. Works for workflow runs too: \
-         pass the task_ids returned by workflow(action='run') (or its team_id) \
-         to block until the run settles.";
+         cancelled) or when the timeout expires. Supply task_ids for this \
+         session's progress or team_id for an authorized team.";
 
     type Args = TaskWaitArgs;
     type Output = TaskWaitOutput;
@@ -282,14 +299,15 @@ impl AlephTool for TaskWaitTool {
                 return Ok(out);
             }
 
-            // Wait for a task-state change or the deadline. GlobalBus carries the
-            // whole system's events, so drain the unrelated ones here rather than
-            // re-querying the store on each — only a `TeamTask*` event (or a lag,
-            // where one may have been missed) can change the answer.
+            // Session progress stays off the team bus. Re-read only the visible
+            // session rows periodically, including changes from other connections.
+            let poll = tasks.iter().any(|t| t.team_id.is_none());
+            let refresh = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
             let timed_out = loop {
                 tokio::select! {
+                    _ = tokio::time::sleep_until(refresh), if poll && refresh < deadline => break false,
                     event = receiver.recv() => match event {
-                        Ok(ev) if is_task_event(&ev.event) => {
+                        Ok(ev) if is_task_event(&ev.event, &tasks) => {
                             debug!("Task wait: task event received, re-checking task states");
                             break false; // re-check at the outer loop
                         }
@@ -328,5 +346,73 @@ impl AlephTool for TaskWaitTool {
             }
             // A task event (or a lag) landed — loop to re-check the store.
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::coordination::{
+        store::SqliteCoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
+    };
+    use tokio::time::{Duration, Instant};
+
+    #[tokio::test(start_paused = true)]
+    async fn scope_wait_for_child_wakes_on_same_team_parent_failure() {
+        let store = Arc::new(SqliteCoordTaskStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        store.migrate().await.unwrap();
+        let input = |blocked_by| NewCoordTask {
+            team_id: Some("team".into()),
+            subject: "task".into(),
+            description: String::new(),
+            owner: None,
+            priority: Priority::Normal,
+            blocked_by,
+            metadata: serde_json::json!({}),
+        };
+        let parent = store.create_task(input(vec![])).await.unwrap();
+        let child = store
+            .create_task(input(vec![parent.id.clone()]))
+            .await
+            .unwrap();
+        let foreign = AlephEvent::TeamTaskFailed {
+            team_id: "foreign".into(),
+            task_id: parent.id.clone(),
+            error: String::new(),
+        };
+        assert!(!is_task_event(&foreign, std::slice::from_ref(&child)));
+        assert!(build_summary(std::slice::from_ref(&child), true).timed_out);
+
+        let wait = TaskWaitTool::new(store.clone());
+        let start = Instant::now();
+        let (answer, ()) = tokio::join!(
+            wait.call(TaskWaitArgs {
+                task_ids: Some(vec![child.id.clone()]),
+                team_id: None,
+                timeout_seconds: Some(30),
+            }),
+            async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                store
+                    .update_task(
+                        &parent.id,
+                        CoordTaskUpdate {
+                            status: Some(CoordTaskStatus::Failed),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+        );
+        let answer = answer.unwrap();
+        assert!(start.elapsed() < Duration::from_secs(30));
+        assert!(!answer.timed_out);
+        assert_eq!(answer.failed, [child.id.clone()]);
+        let settled = store.get_task(&child.id).await.unwrap().unwrap();
+        assert_eq!(settled.status, CoordTaskStatus::Unsatisfiable);
+        assert!(!build_summary(&[settled], true).timed_out);
     }
 }

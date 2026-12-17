@@ -101,7 +101,7 @@ pub struct BashExecArgs {
     /// Wake the conversation on job exit or configured inactivity.
     #[serde(default)]
     pub monitor: Option<BashWakeupMonitor>,
-    /// Launch observation window (ms), independent of timeout.
+    /// Launch or incremental read observation window (ms), independent of timeout.
     #[serde(default)]
     #[schemars(range(min = 1, max = 10000))]
     pub yield_ms: Option<u64>,
@@ -373,7 +373,7 @@ ceiling: with no explicit `timeout` they get a generous 1-hour default
   after the wait window (default 60s, set `timeout` to extend up to 170s).
   Prefer `wait` over a tight `poll` loop — it costs no round-trips while
   the job runs.
-- `{"process_action": "read", "process_id": N, "cursor": "..."}` → read bounded output without consuming it. Omit the cursor initially, then pass `next_cursor`. Inspect each stream's `lost`, `withheld`, and `pending` fields.
+- `{"process_action": "read", "process_id": N, "cursor": "..."}` → read bounded output without consuming it. Omit the cursor initially, then pass `next_cursor`. Inspect each stream's `lost`, `withheld`, and `pending` fields. Use `yield_ms` to wait for new output or exit instead of repeating an empty read.
 - `{"process_action": "kill", "process_id": N}` → request cancellation. `stopping` is not cleanup confirmation.
 - `{"process_action": "list"}` → enumerate this session's background processes.
 Background processes are scoped to your session; you cannot see or kill
@@ -410,6 +410,11 @@ impl AlephTool for BashExecTool {
     type Output = super::code_exec::CodeExecOutput;
 
     fn validate_json_args(&self, args: &serde_json::Value) -> Result<()> {
+        if super::bash_interaction::has_terminal_fields(args) {
+            return Err(crate::error::AlephError::Validation(
+                "interactive input requires a negotiated Shell terminal".into(),
+            ));
+        }
         if crate::tools::protected_input::is_protected(Self::NAME, args) {
             return Err(crate::error::AlephError::Validation(
                 "fixed JSONL input requires an eligible paired Bash call".into(),
@@ -421,12 +426,12 @@ impl AlephTool for BashExecTool {
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
         let yield_window = match args.yield_ms {
             None => None,
-            Some(1..=10_000) if args.process_action.is_none() => {
+            Some(1..=10_000) if matches!(args.process_action.as_deref(), None | Some("read")) => {
                 args.yield_ms.map(Duration::from_millis)
             }
             Some(_) => {
                 return Ok(error_output(
-                    "bash: `yield_ms` must be 1–10000 and is only accepted on launch",
+                    "bash: `yield_ms` must be 1–10000 and is only accepted on launch or read",
                 ))
             }
         };
@@ -439,7 +444,12 @@ impl AlephTool for BashExecTool {
             return Ok(error_output("bash: `monitor` requires a background launch"));
         }
         if args.process_action.as_deref() == Some("read") {
-            return Ok(read_process(args.process_id, args.cursor.as_deref()));
+            return Ok(read_process(
+                args.process_id,
+                args.cursor.as_deref(),
+                yield_window.unwrap_or_default(),
+            )
+            .await);
         }
         // Background-process management never runs a command — handle first.
         if let Some(action) = args.process_action.as_deref() {
@@ -750,26 +760,37 @@ impl Drop for UnstartedShell {
     }
 }
 
-fn read_process(id: Option<u64>, cursor: Option<&str>) -> CodeExecOutput {
+async fn read_process(id: Option<u64>, cursor: Option<&str>, window: Duration) -> CodeExecOutput {
     let Some(id) = id else {
         return error_output("bash: process_action=read requires `process_id`");
     };
     let Some(session) = current_session() else {
         return error_output("bash: no readable shell process with that id");
     };
-    match process_registry().read(id, &session, cursor) {
+    match process_registry()
+        .read_for(id, &session, cursor, window)
+        .await
+    {
         ReadOutcome::View {
             status,
             next_cursor,
+            merged_pty,
             stdout,
             stderr,
-        } => info_output(serde_json::json!({
-            "process_id": id,
-            "status": status,
-            "next_cursor": next_cursor,
-            "stdout": stdout,
-            "stderr": stderr,
-        })),
+        } => {
+            let mut payload = serde_json::json!({
+                "process_id": id,
+                "status": status,
+                "next_cursor": next_cursor,
+                "stdout": stdout,
+            });
+            if merged_pty {
+                payload["merged_pty"] = serde_json::json!(true);
+            } else {
+                payload["stderr"] = serde_json::json!(stderr);
+            }
+            info_output(payload)
+        }
         ReadOutcome::InvalidCursor => {
             error_output("bash: invalid shell cursor; omit it to restart the read")
         }
@@ -1230,18 +1251,29 @@ fn running_payload(
         obj.insert("message".into(), serde_json::json!(msg));
     }
     if let Some(snap) = partial {
+        let merged_pty = process_registry().merged_pty(id);
+        if merged_pty {
+            obj.insert("merged_pty".into(), serde_json::json!(true));
+        }
+        let counts = |stdout: u64, stderr: u64| {
+            if merged_pty {
+                serde_json::json!({ "stdout": stdout })
+            } else {
+                serde_json::json!({ "stdout": stdout, "stderr": stderr })
+            }
+        };
         // Full byte counts, ring-independent: `bytes_so_far` minus what the
         // tail shows is what scrolled past.
         obj.insert(
             "bytes_so_far".into(),
-            serde_json::json!({ "stdout": snap.stdout_total, "stderr": snap.stderr_total }),
+            counts(snap.stdout_total, snap.stderr_total),
         );
         let out_elided = snap.stdout_total.saturating_sub(snap.stdout.len() as u64);
         let err_elided = snap.stderr_total.saturating_sub(snap.stderr.len() as u64);
         if out_elided > 0 || err_elided > 0 {
             obj.insert(
                 "partial_elided_bytes".into(),
-                serde_json::json!({ "stdout": out_elided, "stderr": err_elided }),
+                counts(out_elided, err_elided),
             );
         }
         match partial_output::gate(&snap) {

@@ -182,6 +182,8 @@ pub enum ApprovalSource {
 /// arrives in the same commit as the producer that emits it — a variant is a
 /// claim about what the log can contain, and an unproduced one is false.
 pub enum ErrorKind {
+    /// Terminal failure of a registered workflow child.
+    Subagent,
     /// A guardrail refused the run's input. Produced by
     /// [`crate::orchestrator::harness_bridge`] when a run finishes having
     /// screened its input and said nothing.

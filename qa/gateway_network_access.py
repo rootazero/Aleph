@@ -3,10 +3,12 @@
 
 import argparse
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -33,7 +35,8 @@ SET = 'capabilities.settings.set'
 def fixture_env(home):
     env = {key: value for key, value in desktop_env(home).items()
            if not key.startswith('ALEPH_') and not key.lower().endswith('_proxy')}
-    env.update(ALEPH_HOME=str(home), NO_PROXY='localhost,127.0.0.1,::1',
+    # Probing cargo --version in a disposable HOME must not install a toolchain.
+    env.update(ALEPH_HOME=str(home), RUSTUP_AUTO_INSTALL='0', NO_PROXY='localhost,127.0.0.1,::1',
                RUST_LOG='aleph_server=info,alephcore=info')
     if sys.platform == 'win32':
         roaming, local = home / 'AppData' / 'Roaming', home / 'AppData' / 'Local'
@@ -45,26 +48,33 @@ def fixture_env(home):
 
 
 @contextmanager
-def boot(binary, home, evidence, name, *options, tmpdir=None):
+def boot(binary, home, evidence, name, *options, tmpdir=None, isolate_helpers=False):
+    own_group = isolate_helpers and os.name == 'posix'
     env = fixture_env(home)
     if tmpdir is not None:
         env['TMPDIR'] = str(tmpdir)
     log_path = evidence / f'{name}.log'
     with log_path.open('wb') as log, subprocess.Popen(
         [str(binary), '--bundled-content-only', *options, 'start'],
-        env=env, stdin=subprocess.PIPE, stdout=log, stderr=log,
+        env=env, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=own_group,
     ) as process:
         try:
             yield process, log_path
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-                    raise
+            try:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+                        raise
+            finally:
+                if own_group:
+                    # A killed Core cannot drop its Linux sleep inhibitor guard.
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
 
 
 def status(binary, home):
