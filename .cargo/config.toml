@@ -1,8 +1,0 @@
-# Shared build settings for the main repo and every .worktrees/* checkout
-# (cargo discovers this file by walking up parent directories from each worktree).
-
-[profile.dev]
-# Speed up repeated edit-build cycles with incremental compilation.
-incremental = true
-# Line tables only: full debuginfo (2) is what pushed rustc peaks to ~7GB.
-debug = 1
