@@ -72,26 +72,22 @@ struct Offloads {
 // reference. Recognize only complete markers for this invocation's blobs.
 fn is_call_marker(fragment: &str, call_id: &str, tool: &str) -> bool {
     use crate::tools::result_store::blob_file_name;
-    // A directory component can itself contain the closing delimiter.
-    let mut parts = fragment.split(")]").peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
+    // Only continue past a directory component, never into another JSON field.
+    let mut rest = fragment;
+    while let Some((part, suffix)) = rest.split_once(")]") {
+        if let Some((path, details)) = part.rsplit_once(" (") {
+            if let Some((tokens, name)) = details.split_once(" tokens, ") {
+                return tokens.parse::<usize>().is_ok()
+                    && offload_step(tool, name).is_some()
+                    && path
+                        .rsplit_once(['/', '\\'])
+                        .is_some_and(|(_, file)| file == blob_file_name(call_id, name));
+            }
+        }
+        if !suffix.starts_with(['/', '\\']) {
             break;
         }
-        let Some((path, details)) = part.rsplit_once(" (") else {
-            continue;
-        };
-        let Some((tokens, name)) = details.split_once(" tokens, ") else {
-            continue;
-        };
-        if tokens.parse::<usize>().is_ok()
-            && offload_step(tool, name).is_some()
-            && path
-                .rsplit_once(['/', '\\'])
-                .is_some_and(|(_, file)| file == blob_file_name(call_id, name))
-        {
-            return true;
-        }
+        rest = suffix;
     }
     false
 }
@@ -1443,7 +1439,16 @@ mod tests {
         let file = crate::tools::result_store::blob_file_name("call", "file_read");
         let fragment = format!("/tmp/[cache (1)]/{file} (42 tokens, file_read)]");
         assert!(is_call_marker(&fragment, "call", "file_read"));
+        assert!(is_call_marker(
+            &format!(r"{fragment}\n"),
+            "call",
+            "file_read"
+        ));
         assert!(!is_call_marker(&fragment, "other", "file_read"));
+        for unrelated in [r#"malformed)]","other":"/tmp/"#, "malformed)] see /tmp/"] {
+            let forged = format!("{unrelated}{file} (42 tokens, file_read)]");
+            assert!(!is_call_marker(&forged, "call", "file_read"));
+        }
         assert!(!is_call_marker(
             fragment.trim_end_matches(")]"),
             "call",
@@ -1466,7 +1471,12 @@ mod tests {
             store.marker_for("other", "file_read", 42),
         );
         for tool in ["file_read", "web_fetch"] {
-            let value = serde_json::json!({"content": code, "title":"示例"});
+            let value = serde_json::json!({
+                "content": code,
+                "literal": format!("{PERSISTED_REF_PREFIX}malformed)]"),
+                "other": format!("/tmp/{} (42 tokens, {tool})]", crate::tools::result_store::blob_file_name("call", tool)),
+                "title": "示例"
+            });
             let (result, _) =
                 with_result_source(Some(store.clone()), "session", "call", tool, async {
                     let mut original = value.clone();
