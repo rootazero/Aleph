@@ -1,7 +1,10 @@
 //! A retry is a fresh authorized projection of the same run. Only overflow
 //! retries spend a slot and require a measured reduction of the failed input.
 
-use super::{compactor::ContextCompactor, request::RequestHistory};
+use super::{
+    compactor::ContextCompactor,
+    request::{Preflight, RequestHistory},
+};
 use crate::context::budget::ContextBudget;
 use crate::context::fabric::{ContextFabric, ContextFabricError};
 use crate::error::AlephError;
@@ -164,9 +167,22 @@ impl RescueCx<'_> {
                     anyhow::bail!("input guardrail blocked retry: {reason}");
                 }
             }
-            history
-                .notify_prepared(self.fabric, self.session_id, cancel)
-                .await?;
+            let (mut messages, transient) = history.render();
+            messages.extend_from_slice(&self.suffix);
+            let tail = transient + self.suffix.len();
+            if let Preflight::Reload = history
+                .preflight(
+                    &mut messages,
+                    tail,
+                    self.budget.map(Arc::as_ref),
+                    self.system_prompt,
+                    self.budget_tool_tokens,
+                    cancel,
+                )
+                .await?
+            {
+                continue;
+            }
             anyhow::ensure!(!cancel.is_cancelled(), "context retry cancelled");
             if overflow && !compacted && history.can_fold() {
                 if history
@@ -183,9 +199,7 @@ impl RescueCx<'_> {
                     continue;
                 }
             }
-            let (mut messages, transient) = history.render();
-            let persisted = messages.len() - transient;
-            messages.extend_from_slice(&self.suffix);
+            let persisted = messages.len() - tail;
             let mut ceiling = self.overflow_ceiling;
             let candidate = if let Some(budget) = self.budget {
                 let guard = budget.lock().await;

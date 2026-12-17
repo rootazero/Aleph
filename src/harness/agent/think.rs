@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use super::phases::{PhaseGate, TurnPhase};
 use super::AgentHarness;
 use crate::context::budget::{pressure::estimate_tokens_aware, LoopDirective};
-use crate::context::compact::request::RequestHistory;
+use crate::context::compact::request::{estimate_tool_schema_tokens, Preflight, RequestHistory};
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
 use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::{HarnessError, TurnStep};
@@ -386,27 +386,6 @@ fn may_stream_deltas(
     has_http_seam && !output_guarded
 }
 
-/// Estimate the token cost of the tool schema sent to the provider.
-///
-/// Mirrors the wire shape — name + description + JSON-serialized parameters —
-/// so the context-budget sensor accounts for the per-request overhead the tool
-/// definitions add on top of the conversation messages. Pure arithmetic
-/// scaffolding (R10): no reasoning, no decision.
-fn estimate_tool_schema_tokens(
-    tools: &[crate::tool_metadata::ToolDefinition],
-    ratio: f64,
-) -> usize {
-    use crate::memory::session_compactor::context_window::estimate_tokens;
-    tools
-        .iter()
-        .map(|t| {
-            estimate_tokens(&t.name, ratio)
-                + estimate_tokens(&t.description, ratio)
-                + estimate_tokens(&t.parameters.to_string(), ratio)
-        })
-        .sum()
-}
-
 /// Build a fresh `RequestPayload` borrowing the current message vec, system
 /// prompt, and tool schema. Extracted to a free function (was a stack-local
 /// closure capturing `&messages`) so the reactive-compaction rescue can take
@@ -688,13 +667,22 @@ impl AgentHarness {
                     messages.push(UnifiedMessage::user(MAX_STEPS_HINT));
                     transient_tail += 1;
                 }
-                history
-                    .notify_prepared(fabric, session_id, parent_cancel)
-                    .await
-                    .map_err(failed)?;
+                let prepared = history
+                    .preflight(
+                        &mut messages,
+                        transient_tail,
+                        self.deps.context_budget.as_deref(),
+                        system_prompt,
+                        budget_tool_tokens,
+                        parent_cancel,
+                    )
+                    .await;
                 if parent_cancel.is_cancelled() {
                     return Err(HarnessError::Cancelled);
                 }
+                let Preflight::Ready(measurement) = prepared.map_err(failed)? else {
+                    continue;
+                };
                 let mut tracker = self
                     .fold_nudge_tracker
                     .lock()
@@ -702,8 +690,12 @@ impl AgentHarness {
                     .clone();
                 if let Some(budget) = self.deps.context_budget.as_ref() {
                     let mut guard = budget.lock().await;
-                    let mut measured =
-                        guard.measure_prompt(&messages, system_prompt, budget_tool_tokens);
+                    let mut measured = guard.reuse_measurement(
+                        measurement,
+                        &messages,
+                        system_prompt,
+                        budget_tool_tokens,
+                    );
                     if history.can_fold() {
                         let used = guard.pressure_from(&measured).used_tokens as u64;
                         if tracker.is_unseeded() {
@@ -1496,23 +1488,19 @@ impl AgentHarness {
                         .await
                         .map_err(anyhow::Error::msg)?;
                 }
-                history
-                    .notify_prepared(fabric, session_id, parent_cancel)
-                    .await?;
-                let (mut messages, tail) = history.render();
-                messages.push(UnifiedMessage::user(reason.nudge()));
-                let candidate = if let Some(budget) = &self.deps.context_budget {
-                    let guard = budget.lock().await;
-                    let system = self.budget_system_prompt();
-                    let tools =
-                        estimate_tool_schema_tokens(&grace_tools, guard.token_estimate_ratio());
-                    let persisted = messages.len() - tail - 1;
-                    history.fit_retry(&guard, &system, tools, messages, persisted, usize::MAX)
-                } else {
-                    Ok(messages)
-                };
-                if history.current(service, session_id).await? {
-                    return Ok(Some((super::current_turn_id(&history.events), candidate?)));
+                if let Some(messages) = history
+                    .prepare_grace(
+                        service,
+                        session_id,
+                        reason.nudge(),
+                        self.deps.context_budget.as_deref(),
+                        &self.budget_system_prompt(),
+                        &grace_tools,
+                        parent_cancel,
+                    )
+                    .await?
+                {
+                    return Ok(Some((super::current_turn_id(&history.events), messages)));
                 }
             }
         };

@@ -815,7 +815,9 @@ const BUDGETED: [&str; 15] = [
 /// the verified boundary. The same 15 files now measure 5684 lines (−15).
 /// 2026-12-16 — Share automatic fold recovery with overflow retries.
 /// The same 15 files now measure 5676 lines (−8).
-const CEILING: usize = 5676;
+/// 2026-12-17 — Share schema estimation and grace fitting with request preflight.
+/// The same 15 files now measure 5664 lines (−12).
+const CEILING: usize = 5664;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

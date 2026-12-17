@@ -780,6 +780,208 @@ async fn check_projection(retry: RetryProbe) {
     }
 }
 
+#[tokio::test]
+async fn view_preflight_transforms_provider_payloads_without_compaction_grants() {
+    use crate::context::budget::{preflight::default_pipeline, ContextBudget, ContextBudgetConfig};
+    use crate::context::fabric::{
+        runtime_task3_tests::{descriptor, handler, registry_for},
+        AuthenticatedCaller,
+        ContextCapabilityMode::{Compose, Interceptor, Observer, Replace},
+        ContextFabric, ContextLifecycleEvent,
+        ContextMode::{BuiltinAllowed, Off, PluginOnly},
+        ContextPhase, ContextQuality, ContextTransformResult,
+    };
+    use crate::providers::message::UnifiedMessage;
+    use crate::thinker::nudges::GRACE_NUDGE_MAX_ITERATIONS;
+
+    fn result(output: serde_json::Value) -> ContextTransformResult {
+        let encoded = output.to_string();
+        ContextTransformResult {
+            input_fingerprint: String::new(),
+            output,
+            output_bytes: encoded.len() as u64,
+            output_tokens: crate::context::budget::pressure::estimate_tokens_smart(&encoded) as u64,
+            strategy: "test".into(),
+            continuation: None,
+            quality: ContextQuality::Exact,
+            degraded: None,
+        }
+    }
+
+    for (mode, owner, retry, grace, fail) in [
+        (PluginOnly, Replace, RetryProbe::Overflow, false, false),
+        (PluginOnly, Compose, RetryProbe::First, true, false),
+        (BuiltinAllowed, Interceptor, RetryProbe::First, false, false),
+        (PluginOnly, Replace, RetryProbe::First, false, true),
+        (Off, Replace, RetryProbe::First, false, false),
+    ] {
+        let (session, id) = fresh_session("preflight-only").await;
+        let store = session
+            .raw_store(crate::session::service::RawStoreAccess(()))
+            .unwrap();
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+        store.set_context_mode(&caller, mode).await.unwrap();
+        let mut observer = descriptor("events", ContextPhase::Lifecycle, Observer);
+        observer.lifecycle = vec![
+            ContextLifecycleEvent::BeforePreflight,
+            ContextLifecycleEvent::AfterPreflight,
+        ];
+        let lifecycle = Arc::new(Mutex::new(Vec::new()));
+        let notifications = lifecycle.clone();
+        let registry = registry_for(
+            &caller,
+            vec![
+                ("view", descriptor("edit", ContextPhase::Preflight, owner)),
+                ("observer", observer),
+            ],
+        );
+        let llm = Arc::new(RequestProbe {
+            retry,
+            append: (session.clone(), id.clone()),
+            reply: "finished",
+            payloads: Mutex::new(vec![]),
+        });
+        let config = ContextBudgetConfig {
+            token_budget: 4300,
+            warning_threshold: 0.7,
+            critical_threshold: 0.85,
+            token_estimate_ratio: 3.5,
+            fresh_tail_count: 1,
+            summarizer_input_budget: 48000,
+            circuit_breaker_max: 3,
+            max_splits: 3,
+            fold_nudge_growth_tokens: 50000,
+        };
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let seen = inputs.clone();
+        let fabric = ContextFabric::builder(registry)
+            .policy_store(store)
+            .native_pipeline(default_pipeline(&config, llm.as_ref()))
+            .handler(
+                "observer:events",
+                handler(move |request| {
+                    notifications
+                        .lock()
+                        .unwrap()
+                        .push(request.snapshot.unwrap().payload);
+                    Ok(result(serde_json::Value::Null))
+                }),
+            )
+            .handler(
+                "view:edit",
+                handler(move |request| {
+                    let mut calls = seen.lock().unwrap();
+                    calls.push(request.snapshot.unwrap().payload.to_string());
+                    if fail {
+                        return Err("preflight unavailable".into());
+                    }
+                    // The overflow retry must shrink even after the new steering input.
+                    let text = if calls.len() == 1 {
+                        format!("edited-first {}", "short ".repeat(120))
+                    } else {
+                        "edited-retry".into()
+                    };
+                    let output = serde_json::json!([UnifiedMessage::user(text)]);
+                    Ok(result(output))
+                }),
+            )
+            .build();
+        session
+            .emit_event(
+                &id,
+                user_event(format!("old-marker late-secret {}", "detail ".repeat(1750))),
+            )
+            .await
+            .unwrap();
+        session
+            .emit_event(&id, user_event("current-target"))
+            .await
+            .unwrap();
+        let mut synthetic = user_event("current-followup");
+        if let SessionEvent::UserMessage { synthetic, .. } = &mut synthetic {
+            *synthetic = true;
+        }
+        session.emit_event(&id, synthetic).await.unwrap();
+        let mut deps = minimal_deps(
+            session.clone(),
+            super::stability::hanging_tool_service(),
+            llm.clone(),
+        );
+        deps.recall_context = Some("transient-recall".into());
+        deps.guardrails = Some(Arc::new(
+            crate::guardrails::GuardrailRegistry::builder()
+                .with_input(Arc::new(RetryRedaction))
+                .build(),
+        ));
+        let budget = Arc::new(tokio::sync::Mutex::new(ContextBudget::new(&config)));
+        deps.context_budget = Some(budget.clone());
+        deps.context_fabric = Some(Arc::new(fabric));
+        let harness = AgentHarness::new(deps);
+        let cancel = CancellationToken::new();
+        if grace {
+            harness
+                .fire_boundary_grace_turn(
+                    &id,
+                    &mut ReceiptCallback(None),
+                    2,
+                    crate::harness::agent::think::GraceReason::MaxIterations,
+                    &cancel,
+                )
+                .await;
+        } else {
+            harness
+                .run(&id, &mut ReceiptCallback(None), &cancel)
+                .await
+                .unwrap();
+        }
+        if owner == Interceptor {
+            assert!(budget.lock().await.last_pressure().unwrap().ratio < config.preventive_floor());
+        }
+        let payloads = llm.payloads.lock().unwrap();
+        let inputs = inputs.lock().unwrap();
+        assert_eq!(
+            payloads.len(),
+            1 + usize::from(retry == RetryProbe::Overflow)
+        );
+        assert_eq!(inputs.len(), if mode == Off { 0 } else { payloads.len() });
+        let events = lifecycle.lock().unwrap();
+        assert_eq!(events.len(), 2 * inputs.len());
+        for pair in events.chunks_exact(2) {
+            assert_eq!(pair[0], serde_json::json!({"event": "before_preflight"}));
+            assert_eq!(pair[1], serde_json::json!({"event": "after_preflight"}));
+        }
+        for input in inputs.iter() {
+            assert!(input.contains("old-marker late-correction"));
+            assert!(!input.contains("late-secret"));
+            assert!(!input.contains("transient-recall"));
+            assert!(!input.contains(GRACE_NUDGE_MAX_ITERATIONS));
+        }
+        if let Some(first) = inputs.first() {
+            assert!(!first.contains("current-target"));
+            assert!(!first.contains("current-followup"));
+        }
+        let first = &payloads[0];
+        assert!(first.contains("current-target") && first.contains("current-followup"));
+        assert!(first.contains(if grace {
+            GRACE_NUDGE_MAX_ITERATIONS
+        } else {
+            "transient-recall"
+        }));
+        assert!(!first.contains("late-secret"));
+        assert_eq!(first.contains("edited-first"), mode != Off && !fail);
+        assert_eq!(
+            first.contains("old-marker late-correction"),
+            mode == Off || fail
+        );
+        if retry == RetryProbe::Overflow {
+            let second = &payloads[1];
+            assert!(second.contains("edited-retry") && second.contains("late-correction"));
+            assert!(second.contains("transient-recall"));
+            assert!(!second.contains("edited-first") && !second.contains("old-marker"));
+        }
+    }
+}
+
 struct AppendAfterPreflight {
     session: Arc<dyn SessionService>,
     id: SessionId,
