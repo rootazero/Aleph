@@ -604,8 +604,9 @@ impl ExtensionManager {
         if registry.active_plugin(plugin_id).is_none() {
             return Err(reject("plugin is no longer active"));
         }
+        let current = now.max(super::context_adapter::now_seconds());
         registry
-            .register_current_context_bundle(registrations, now, policy.session_epoch, &lease)
+            .register_current_context_bundle(registrations, current, policy.session_epoch, &lease)
             .map_err(|e| ExtensionError::Runtime(e.to_string()))?;
         drop(registry);
         drop(_guard);

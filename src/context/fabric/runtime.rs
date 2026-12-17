@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 pub struct ContextDelivery {
     session: String,
     epoch: u64,
-    policy: CancellationToken,
+    policy: Arc<CancellationToken>,
     cancel: CancellationToken,
 }
 
