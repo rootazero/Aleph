@@ -18,12 +18,28 @@ use crate::config::types::policies::SessionMode;
 use crate::error::{AlephError, Result};
 
 /// How agent names in the template are resolved at launch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkflowBinding {
     #[default]
     Members,
     Roles,
+}
+
+// Serde's externally tagged unit variants also accept objects such as {"roles": null}.
+impl<'de> Deserialize<'de> for WorkflowBinding {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "members" => Ok(Self::Members),
+            "roles" => Ok(Self::Roles),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["members", "roles"],
+            )),
+        }
+    }
 }
 
 /// A reusable multi-step workflow template.

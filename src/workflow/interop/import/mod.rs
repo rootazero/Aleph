@@ -262,6 +262,7 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
     })?;
     // A whole-file fallback could silently rebind a legacy workflow to roles.
     let binding = lexer::meta_binding(src)
+        .map_err(AlephError::invalid_input)?
         .map(serde_json::from_value)
         .transpose()
         .map_err(|err| AlephError::invalid_input(format!("invalid workflow binding: {err}")))?
@@ -656,6 +657,90 @@ await agent('first step')
                 WorkflowBinding::Roles
             );
         }
+    }
+
+    fn check_manifest_binding(embed: bool) {
+        use crate::workflow::def::WorkflowBinding::{Members, Roles};
+        let import = |binding: &str| {
+            let json = format!(
+                r#"{{"name":"legacy",{binding}"steps":[{{"id":"one","agent":"a","prompt":"work"}}]}}"#
+            );
+            if embed {
+                parse_workflow_js(&format!(
+                    "{EMBED_PREFIX}{json}{EMBED_SUFFIX}\nawait agent('work')"
+                ))
+            } else {
+                parse_workflow_js(&json)
+            }
+        };
+        for (field, expected) in [
+            ("", Members),
+            (r#""binding":"members","#, Members),
+            (r#""binding":"roles","#, Roles),
+        ] {
+            assert_eq!(import(field).unwrap().manifest.binding, expected);
+        }
+        for value in [
+            r#"{"roles":null}"#,
+            r#"{"members":null}"#,
+            "null",
+            r#""Roles""#,
+            "false",
+        ] {
+            assert!(
+                import(&format!(r#""binding":{value},"#)).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_manifest_binding_requires_lowercase_strings() {
+        check_manifest_binding(false);
+    }
+
+    #[test]
+    fn embedded_manifest_binding_requires_lowercase_strings() {
+        check_manifest_binding(true);
+    }
+
+    #[test]
+    fn bare_binding_rejects_enum_objects() {
+        for value in [
+            "{ roles: null }",
+            "{ members: null }",
+            "'Roles'",
+            "'MEMBERS'",
+        ] {
+            for phases in ["[]", "makePhases()"] {
+                let src = format!("export const meta = {{ name: 'legacy', binding: {value}, phases: {phases} }}\nawait agent('first step')");
+                let err =
+                    parse_workflow_js(&src).expect_err("only lowercase strings bind a workflow");
+                assert!(err.to_string().contains("binding"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn bare_binding_survives_unrelated_regex_literals() {
+        use crate::workflow::def::WorkflowBinding;
+        for src in [
+            "const pattern = /[)]/\nexport const meta = { name: 'mixed', binding: 'roles' }",
+            "export const meta = { name: 'mixed', binding: 'roles' }\nconst pattern = /[)]/",
+            "export const meta = { name: 'mixed', pattern: /[},)]/, binding: 'roles' }",
+            "export const meta = { name: 'mixed', binding: 'roles', pattern: /[)]/ }",
+            r#"const p = /a\/[)'"/]/gi; const q = 8 / 2; export const meta = {name:'mixed', phases: dynamic(), binding:'roles'}"#,
+        ] {
+            let out = parse_workflow_js(&format!("{src}\nawait agent('first step')")).unwrap();
+            assert_eq!(out.manifest.binding, WorkflowBinding::Roles, "{src}");
+        }
+    }
+
+    #[test]
+    fn bare_binding_scan_failure_does_not_default_to_members() {
+        let src = "export const meta = {name: 'mixed', binding: 'roles', phases: makePhases()\nawait agent('first step')";
+        let err = parse_workflow_js(src).unwrap_err();
+        assert!(err.to_string().contains("binding"), "{err}");
     }
 
     #[test]
