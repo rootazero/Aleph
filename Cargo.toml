@@ -728,10 +728,11 @@ required-features = ["test-helpers"]
 
 # Development profile
 #
-# `incremental = false` keeps the multi-gigabyte `target/debug/incremental`
-# tree off the data volume.
+# Keep incremental compilation enabled for day-to-day development. The large
+# root crate otherwise repeats substantial frontend work after local edits.
+# Incremental artifacts use additional disk space under target/debug/incremental.
 [profile.dev]
-incremental = false
+incremental = true
 # Keep debug info, but only line tables.
 #
 # Cargo's default (`debug = 2`, full debug info) made this workspace's dev
