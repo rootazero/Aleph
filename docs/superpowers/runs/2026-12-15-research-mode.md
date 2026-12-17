@@ -2,9 +2,27 @@
 
 2026-12-15 · `feat/research-mode` · [设计](../specs/2026-12-15-research-mode-design.md) · [计划](../plans/2026-12-15-research-mode.md) · [入口](../../reference/MODE_SYSTEM.md#research)
 
-## 交付边界 / Scope
+## 2026-12-17 合入前验收 / Pre-merge verification
 
-基线 `2fade89bb831f4e6e19912d30029a12a11dcc42e`。最后一笔产品变更 `0058bbf5db74b38bca6ea63dccb4f5ca943b449b`。后续只修改测试与文档。**服务端集成与性能数字截至 `ecaa99990d`**。其后的两项 Core 修订阻止无类型的旧授权生效，并将 Shell 实验标为未核实。二者通过独立测试，最终服务端构建受内存限制未完成。Panel 使用含 `84bdb26222` 的版本。测试使用 Linux、本地脚本模型和受控资料。模型路由回放验证协议行为，不代表线上模型准确率。 / Baseline and last product revision are listed above. Server integration and performance numbers apply to `ecaa99990d` only. The final Core changes to untyped grants and experiment interpretation passed focused tests only. The final build hit its memory limit. Panel includes `84bdb26222`. Local scripted replies on Linux exercise the protocol. No live model accuracy is inferred.
+实测提交 `f7bad638680b476f2de1dd50e65b2cda20579819` 已包含本地 `main` 的 `d5331f6a68aa3da65ed94f3cb91249d1ba4b0eee`。以下结果覆盖 Linux Core 和脚本化客户端。后文的界面与性能测量保留原始版本。 / The tested commit includes the local main revision above. These results cover Linux Core and scripted clients. UI and performance measurements below retain their original revisions.
+
+| 检查 / Check | 结果 / Result |
+|---|---|
+| aleph-server | 72 min 18 s · 42 warnings · SHA-256 `0dd42dfe70eb92ab8da8a7922a4fc66ac5dffe66ef039b724e24b80564344518` |
+| alephcore --lib | 201 min 16 s build · 372.38 s run · 22,507 passed · 0 failed · 47 ignored · 0 filtered |
+| Desktop IPC + Gateway WebSocket | 11/11 · Research × 9, Auto, Workflow · Python fixtures 11 + 5 |
+
+首轮在旧基线上运行，22,499 通过、1 失败、47 忽略。侧会话增量读取前的隐私查询只执行 `SELECT EXISTS`。`65f8db6d18` 将该调用补入测试清单，保留唯一写回路径断言。同步主线新增 7 项测试。最终全量通过后，又单独复跑侧会话和注册表大小检查，2/2 通过。 / The first run had one failure. The test census now includes the read-only privacy query and still enforces a single write path. Main added seven tests. The side-session guard and registry size check also passed a separate rerun.
+
+实服测试使用同一服务和配套 Sandbox、Subagents。两轮并发修改各有一次成功，跨会话拒绝 2 次，关闭网络后 IPC 继续可用。批准后仅发出确认的查询，拒绝和历史恢复各发出 0 次。实验报告显示均值 10 和 8，输入隔离未经验证，状态为部分完成，无胜者。 / Both concurrent edits produced a single winner per race. Two cross-session requests were rejected and IPC remained usable after network shutdown. Only the approved query was sent. Denial and history recovery sent none. The experiment reported means of 10 and 8 with partial status and no winner because input isolation was unverified.
+
+执行 `cargo build --locked --release -j1 -p alephcore --bin aleph-server` 和 `cargo test --locked --release -j1 -p alephcore --lib --no-run`，在隔离 HOME 中运行测试程序 `--test-threads=2 --quiet`。关闭 LTO、调试信息和增量编译，依赖使用优化级别 1 和 128 个代码生成单元。KVM 内的 Core 和服务端使用级别 0 和 512 个单元。宿主进程组上限 7 GiB，峰值 6,083,362,816 字节，宿主交换峰值 0，虚拟机另有 24 GiB 独立交换空间。 / This functional build used the commands above with release overrides, LTO, debug info and incremental compilation disabled. Dependencies used opt-level 1 with 128 codegen units. Core and server used level 0 with 512 units in KVM. The host group peaked at 6,083,362,816 bytes under a 7 GiB cap with zero host swap. The guest had 24 GiB of private swap.
+
+本地证据 / Local evidence in `.superpowers/research/acceptance/` · `resumed.log` · `resources` · `first/full.log` · `full.log` · `focused.log` · `live3/`
+
+## 2026-12-15 交付边界 / Original scope
+
+基线 `2fade89bb831f4e6e19912d30029a12a11dcc42e`。当日最后一笔产品变更 `0058bbf5db74b38bca6ea63dccb4f5ca943b449b`。后续只修改测试与文档。**服务端集成与性能数字截至 `ecaa99990d`**。其后的两项 Core 修订阻止无类型的旧授权生效，并将 Shell 实验标为未核实。二者通过独立测试，当日服务端构建受内存限制未完成。Panel 使用含 `84bdb26222` 的版本。测试使用 Linux、本地脚本模型和受控资料。模型路由回放验证协议行为，不代表线上模型准确率。 / Baseline and last product revision are listed above. Server integration and performance numbers apply to `ecaa99990d` only. The final Core changes to untyped grants and experiment interpretation passed focused tests only. The initial build hit its memory limit. Panel includes `84bdb26222`. Local scripted replies on Linux exercise the protocol. No live model accuracy is inferred.
 
 - Core 在现有模式目录中注册 Research，保持 Auto、个人偏好、任务声明与授权分离。沿用既有搜索、正文读取、文件、实验执行与产物工具，保留 `research-paper` 团队模板。 / Core uses the existing catalog, tool dispatch and team template. Auto routing, user preference, task declarations and permissions remain separate.
 - 会话内的独立研究记录用修订号和命令 ID 处理并发。来源正文变化后保留旧版证据，依赖旧版的结论和报告需要复核。暂停和恢复保留预算。 / Each study persists separately. Revisions and command IDs handle races and retries. Superseded text remains available for review. Pausing preserves usage.
@@ -124,13 +142,13 @@ Python 测试通过 Research 11 项和 Auto 5 项。 / Research and Auto Python 
 
 初次 IPC 和 Web 各有 1/8 对失败。第二次 IPC 有 1/8 对失败，Web 为 0/8。两次 IPC 失败均发生在 8 轮结束后，日志脱敏将运行 ID 的连续数字组替换为 `[CREDIT_CARD]`。用实际 [日志组件](../../../shared/logging/src/pii.rs) 和两个 ID 复现，见 `timer-mask.log`。修正 [采集器](../../../qa/auto_mode_gateway.py) 仅接受唯一对应的计时。Web 基线首次配对时超时，未确定原因。保留 `bench5`、`web5`、`bench6`、`web6`，未将缺失样本当成零。 / Initial IPC and Web series each lost one pair. The second IPC series lost one pair to redacted IDs. The second Web series passed. The first baseline Web timeout remains unexplained. Earlier runs are retained separately and missing measurements never count as zero.
 
-## 验证缺口与对照 / Verification limits and controls
+## 2026-12-15 验证缺口与对照 / Original verification limits and controls
 
-- 最终服务端构建单次并发，物理内存上限 8 GiB，交换空间上限 3.5 GiB。首次在持续换页、读取 443,043,979,264 字节后停止。重试开启分配器即时回收和 60 GB 读取上限，内存峰值 8,589,934,592 字节，交换峰值 3,082,960,896 字节，系统报告一次 OOM 终止。 / Under the same hard limits we stopped one build due to paging. A retry with aggressive allocator reclamation and a read watchdog reached the memory cap and was killed. See `core12.io`, `core13.resources`.
-- 全量 Core 库测试没有结果。单任务编译达到 8 GiB 限额附近，系统交换空间耗尽，11 分 03 秒内磁盘读取达到 57,469,767,680 字节。主动终止这次构建，未继续提高上限。早期编译试验中有进程被杀，磁盘映射试验因写入过高而停止。交付对照均未使用磁盘映射。 / The full Core library test target did not finish compiling. We stopped it after 11m03s under memory and swap pressure. Earlier killed builds and the abandoned file-backed compiler experiment supplied no comparison results. See `lib10.resources`.
+- 早期服务端构建单次并发，物理内存上限 8 GiB，交换空间上限 3.5 GiB。首次在持续换页、读取 443,043,979,264 字节后停止。重试开启分配器即时回收和 60 GB 读取上限，内存峰值 8,589,934,592 字节，交换峰值 3,082,960,896 字节，系统报告一次 OOM 终止。 / Under the same hard limits we stopped one build due to paging. A retry with aggressive allocator reclamation and a read watchdog reached the memory cap and was killed. See `core12.io`, `core13.resources`.
+- 12 月 15 日的全量 Core 库测试没有结果。单任务编译达到 8 GiB 限额附近，系统交换空间耗尽，11 分 03 秒内磁盘读取达到 57,469,767,680 字节。主动终止这次构建，未继续提高上限。早期编译试验中有进程被杀，磁盘映射试验因写入过高而停止。交付对照均未使用磁盘映射。 / The full Core library test target did not finish compiling. We stopped it after 11m03s under memory and swap pressure. Earlier killed builds and the abandoned file-backed compiler experiment supplied no comparison results. See `lib10.resources`.
 - 相同目录条件下的文档审计两端均有 650 项失败、24 项提示，输出逐字节相同。事件审计均报告 SubAgentTreeUpdate 缺少生产端，能力审计各有 2 项既有断连。文档和事件审计返回非零，能力审计列出断连后返回 0。 / Matched source snapshots yielded identical documentation diagnostics. Both event audits lack a SubAgentTreeUpdate producer. Both capability audits report the same two disconnected entries. The capability script returned 0 despite the findings. See `doc12.log`, `event_wire.12` and `capability_wiring.12`.
 - 未运行 macOS、Windows、托管 CI、外部搜索服务或线上模型。 / macOS, Windows, hosted CI, external search providers and live models remain untested.
-- 新增追问操作后，独立测试测得 `research_contribute` 参数结构 1,832 字节，较初版 1,625 字节多 207 字节。描述 318 字节。未运行只统计无条件工具的全量注册表断言。 / The measured contribution schema grew from 1,625 to 1,832 bytes after adding the reference operation. The description has 318 bytes. The unconditional registry ceiling test did not run. See `schema11.log`, `units13.log` and `check-reg2.log`.
+- 新增追问操作后，独立测试测得 `research_contribute` 参数结构 1,832 字节，较初版 1,625 字节多 207 字节。描述 318 字节。该轮未运行注册表断言，12 月 17 日已通过。 / The measured contribution schema grew from 1,625 to 1,832 bytes after adding the reference operation. The description has 318 bytes. The registry ceiling test passed on December 17. See `schema11.log`, `units13.log` and `check-reg2.log`.
 
 ## 复现 / Reproduction
 
