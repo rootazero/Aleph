@@ -703,10 +703,28 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
     let session = SessionKey::from_key_string(key).unwrap();
     session_key.send(key.to_owned()).unwrap();
 
+    // Member launches require their own approval. The demotion case starts
+    // as an admin, whose first card must still concern the positive write.
+    if !matches!(mutation, Some(Revocation::Demote)) {
+        let launch = next_approval(&mut events).await;
+        assert_eq!(approvals.list_pending().len(), 1);
+        assert_eq!(
+            approvals.get_pending(&launch).unwrap().record.command,
+            "Start a fixed JSONL inspection job"
+        );
+        assert!(approvals.resolve(&launch, ApprovalDecisionType::AllowOnce, None));
+    }
+
     if let Some(mutation) = mutation {
         // Deliver one positive record, then approve the pending operation
         // while its future is parked at the runner's barrier.
         let first = next_approval(&mut events).await;
+        assert!(approvals
+            .get_pending(&first)
+            .unwrap()
+            .record
+            .command
+            .contains("to Shell job "));
         assert!(approvals.resolve(&first, ApprovalDecisionType::AllowOnce, None));
         let card = next_approval(&mut events).await;
         assert_ne!(card, first);
