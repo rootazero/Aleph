@@ -1,14 +1,15 @@
 //! Lazy stores owned by the collaboration sources. A published entry never
 //! moves to a replacement provider, even if the replacement has the same id.
+use super::scheduler::TaskScheduler;
 use super::{store::SqliteCoordTaskStore, *};
 use crate::capability::provider::ProviderHandle;
 use crate::error::{AlephError, Result};
 use crate::gateway::event_bus::GatewayEventBus;
+use crate::teams::sessions::SessionCoordinator;
 use crate::teams::{
     artifacts::SqliteArtifactStore, messages::SqliteMessageStore, sessions::SqliteSessionStore,
     SqliteEventLogStore, SqliteTeamStore,
 };
-use crate::teams::{dispatcher::TeamDispatcher, sessions::SessionCoordinator};
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -217,7 +218,7 @@ pub struct CoordRuntime {
     teams: Arc<TeamsRuntime>,
     bus: Arc<GatewayEventBus>,
     owner: Weak<Self>,
-    dispatcher: OnceLock<Weak<TeamDispatcher>>,
+    dispatcher: OnceLock<Weak<TaskScheduler>>,
     notifier: OnceLock<Weak<crate::teams::messages::Aggregator>>,
     worker: Mutex<Option<Worker>>,
 }
@@ -281,7 +282,7 @@ impl CoordRuntime {
         });
     }
 
-    pub fn install_dispatcher(&self, dispatcher: &Arc<TeamDispatcher>) {
+    pub fn install_dispatcher(&self, dispatcher: &Arc<TaskScheduler>) {
         let _ = dispatcher.runtime.set(self.owner.clone());
         let _ = self.dispatcher.set(Arc::downgrade(dispatcher));
     }
@@ -313,7 +314,7 @@ impl CoordRuntime {
                 _ = retired.cancelled() => (),
                 _ = dispatcher.run_loop(stop) => (),
             }
-            tracing::info!("TeamDispatcher loop stopped");
+            tracing::info!("TaskScheduler loop stopped");
         });
         *worker = Some(Worker { cancel, join });
     }
@@ -335,6 +336,10 @@ impl CoordRuntime {
         }
         *current = Some(source);
         Ok(())
+    }
+    pub(super) fn member_dispatch_available(&self) -> bool {
+        self.task.source().is_ok_and(|s| s.available())
+            && self.teams.db.source().is_ok_and(|s| s.available())
     }
     pub(crate) fn workflow_available(&self) -> bool {
         self.workflow.source().is_ok_and(|s| s.available())

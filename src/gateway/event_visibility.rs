@@ -3121,8 +3121,8 @@ mod tests {
                 "publish_team_event(",
             ),
             (
-                "src/teams/dispatcher/schedule/settle.rs",
-                include_str!("../teams/dispatcher/schedule/settle.rs"),
+                "src/tasks/coordination/scheduler/settle.rs",
+                include_str!("../tasks/coordination/scheduler/settle.rs"),
                 "publish_team_event(",
             ),
             (

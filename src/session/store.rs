@@ -3251,7 +3251,7 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
          nothing to retire",
     ),
     (
-        "src/teams/dispatcher/schedule/reclaim.rs",
+        "src/tasks/coordination/scheduler/reclaim.rs",
         "the crashed attempt's member-session repair is skipped with no log line; the reclaim \
          to `Pending` itself still happens",
     ),

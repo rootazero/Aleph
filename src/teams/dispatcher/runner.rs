@@ -592,7 +592,7 @@ pub(crate) async fn execute_member_task(
             //
             // This arm is one of TWO producers of that "here is what it had"
             // slot, and it is the one that gets to run: a timeout leaves the
-            // dispatcher alive. The other is `schedule::reclaim`, which stamps
+            // dispatcher alive. The other is `tasks::coordination::scheduler::reclaim`, which stamps
             // the same slot (`stamp_abandoned_run_summary`) for the attempt
             // whose whole daemon died — the case where no arm here executes at
             // all. Read them together: "no partial" means neither producer had

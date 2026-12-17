@@ -8,15 +8,15 @@
 //! completes it with the user's answer, after which the dumb loop unblocks the
 //! dependents on its next tick (R10 — no new scheduler, no reasoning).
 
-use super::TeamDispatcher;
 use crate::gateway::channel::{ChannelId, OutboundMessage};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::scheduler::TaskScheduler;
 use crate::tasks::coordination::{CoordTask, CoordTaskUpdate, ScheduledClaim, TaskMetadataUpdate};
 use crate::workflow::clarify::{
     ClarifyTaskMeta, CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY,
 };
 
-impl TeamDispatcher {
+impl TaskScheduler {
     /// Deliver a clarify step's question and park the task awaiting the reply.
     ///
     /// Failure modes all end in a terminal `Failed` status (with a clear reason)

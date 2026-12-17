@@ -50,7 +50,7 @@ use crate::workflow::{
     WORKFLOW_NOTIFIED_KEY, WORKFLOW_STEP_KEY,
 };
 
-use super::TeamDispatcher;
+use super::TaskScheduler;
 
 const WORKFLOW_SETTLEMENT_PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 
@@ -207,7 +207,7 @@ fn render_run_summary(name: &str, run_id: &str, team_id: &str, tasks: &[CoordTas
     out
 }
 
-impl TeamDispatcher {
+impl TaskScheduler {
     /// One settle pass: notify the origin channel of every workflow run whose
     /// tasks have all settled and that has not been notified yet. Best-effort
     /// end to end — a failed send is logged and claimed in-process (no retry

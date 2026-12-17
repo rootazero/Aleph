@@ -57,7 +57,7 @@ pub fn orphan_reset_status(task: &CoordTask) -> CoordTaskStatus {
 }
 
 /// Pure predicate: should `task` be reaped as a zombie given the current
-/// running set, wall-clock, and TTL? Extracted from `TeamDispatcher::reclaim_zombies`
+/// running set, wall-clock, and TTL? Extracted from `TaskScheduler::reclaim_zombies`
 /// so the decision logic can be exercised without spinning up a full
 /// dispatcher.
 ///
@@ -65,7 +65,7 @@ pub fn orphan_reset_status(task: &CoordTask) -> CoordTaskStatus {
 /// process isn't running, have a recorded `started_at`, and whose elapsed
 /// time exceeds the task's **effective** zombie threshold. A `zombie_ttl_secs`
 /// of 0 disables detection (matches the runtime fast-path in
-/// `TeamDispatcher::reclaim_zombies`).
+/// `TaskScheduler::reclaim_zombies`).
 ///
 /// The effective threshold is `max(zombie_ttl_secs, per-task timeout)`. The
 /// global config already guarantees `zombie_ttl_secs >= task_timeout_secs` so a
@@ -106,7 +106,7 @@ pub fn is_zombie(
 /// run and then waits for `workflow_step_review` / `task_review`. Unlike an
 /// `InProgress` task, **no janitor pass reaps it** — so if the lead never
 /// reviews (its run ended, or it forgot), the task and its whole downstream DAG
-/// branch stall silently. This predicate lets [`TeamDispatcher::warn_stale_reviews`]
+/// branch stall silently. This predicate lets [`TaskScheduler::warn_stale_reviews`]
 /// surface that stall. It deliberately does **not** resolve the review: the
 /// approve/reject verdict is the lead LLM's call (R7), so the dispatcher only
 /// makes the wait visible, never auto-completes it.
@@ -169,68 +169,91 @@ pub fn select_schedulable(
     available_slots: usize,
     max_per_owner: usize,
 ) -> Vec<CoordTask> {
-    if available_slots == 0 {
-        return Vec::new();
-    }
-
-    let mut candidates: Vec<&CoordTask> = tasks
-        .iter()
-        .filter(|t| t.status == CoordTaskStatus::Pending)
-        .filter(|t| is_dispatcher_managed(t))
-        .filter(|t| t.owner.is_some())
-        .filter(|t| t.locked_by.is_none())
-        .filter(|t| !running.contains_key(&t.id))
-        .collect();
-
-    // Base order: leader-set priority first, then FIFO. Within one owner this
-    // is the exact consumption order; across owners it is the tiebreaker.
-    candidates.sort_by(|a, b| {
-        b.priority
-            .cmp(&a.priority)
-            .then(a.created_at.cmp(&b.created_at))
-    });
-
-    // Per-owner concurrency load, seeded from tasks already in flight in this
-    // process. Owned `String` keys keep the fill free of borrow gymnastics —
-    // owner ids are short and the candidate set per tick is small.
-    let mut load: HashMap<&str, usize> = HashMap::new();
-    for owner in running.values() {
-        *load.entry(owner.as_str()).or_insert(0) += 1;
-    }
-
-    let mut picked: Vec<CoordTask> = Vec::with_capacity(available_slots);
-    let mut consumed = vec![false; candidates.len()];
-
+    let mut queue = FairQueue::new(tasks, running, max_per_owner);
+    let mut picked = Vec::new();
     while picked.len() < available_slots {
-        // Pick the eligible candidate whose owner is least loaded; ties resolve
-        // to the earliest in priority/FIFO order (first un-consumed wins).
-        let mut best: Option<usize> = None;
-        let mut best_load = usize::MAX;
-        for (i, task) in candidates.iter().enumerate() {
-            if consumed[i] {
-                continue;
-            }
-            let owner = task.owner.as_deref().unwrap_or("");
-            let owner_load = *load.get(owner).unwrap_or(&0);
-            if max_per_owner > 0 && owner_load >= max_per_owner {
-                continue; // hard per-owner cap reached
-            }
-            if owner_load < best_load {
-                best_load = owner_load;
-                best = Some(i);
+        let Some(task) = queue.next() else { break };
+        queue.admit(task.owner.as_deref().unwrap());
+        picked.push(task);
+    }
+    picked
+}
+
+/// Only a successful claim consumes owner capacity. Rejected candidates leave
+/// the rest of the current load level eligible for the same slot.
+pub(super) struct FairQueue<'a> {
+    candidates: Vec<&'a CoordTask>,
+    load: HashMap<String, usize>,
+    max_per_owner: usize,
+}
+
+impl<'a> FairQueue<'a> {
+    pub(super) fn new(
+        tasks: &'a [CoordTask],
+        running: &HashMap<String, String>,
+        max_per_owner: usize,
+    ) -> Self {
+        let mut candidates: Vec<&CoordTask> = tasks
+            .iter()
+            .filter(|t| t.status == CoordTaskStatus::Pending)
+            .filter(|t| is_dispatcher_managed(t))
+            .filter(|t| t.owner.is_some())
+            .filter(|t| t.locked_by.is_none())
+            .filter(|t| !running.contains_key(&t.id))
+            .collect();
+
+        // Base order: leader-set priority first, then FIFO. Within one owner this
+        // is the exact consumption order; across owners it is the tiebreaker.
+        candidates.sort_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then(a.created_at.cmp(&b.created_at))
+        });
+
+        // Per-owner concurrency load, seeded from tasks already in flight in this
+        // process. Owned `String` keys keep the fill free of borrow gymnastics —
+        // owner ids are short and the candidate set per tick is small.
+        let mut load: HashMap<String, usize> = HashMap::new();
+        for owner in running.values() {
+            *load.entry(owner.clone()).or_insert(0) += 1;
+        }
+
+        Self {
+            candidates,
+            load,
+            max_per_owner,
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Option<CoordTask> {
+        let index = self
+            .candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(index, task)| {
+                let load = self.load.get(task.owner.as_ref()?).copied().unwrap_or(0);
+                (self.max_per_owner == 0 || load < self.max_per_owner).then_some((index, load))
+            })
+            .min_by_key(|(_, load)| *load)?
+            .0;
+        Some(self.candidates.remove(index).clone())
+    }
+
+    pub(super) fn next_target(
+        &mut self,
+        resolve: impl Fn(&CoordTask) -> Option<super::StepTarget>,
+    ) -> Option<(CoordTask, super::StepTarget)> {
+        while let Some(task) = self.next() {
+            if let Some(target) = resolve(&task) {
+                return Some((task, target));
             }
         }
-        let Some(i) = best else {
-            break; // nothing left that is both un-consumed and under cap
-        };
-        consumed[i] = true;
-        let task = candidates[i];
-        let owner = task.owner.as_deref().unwrap_or("");
-        *load.entry(owner).or_insert(0) += 1;
-        picked.push((*task).clone());
+        None
     }
 
-    picked
+    pub(super) fn admit(&mut self, owner: &str) {
+        *self.load.entry(owner.to_owned()).or_default() += 1;
+    }
 }
 
 #[cfg(test)]
@@ -815,5 +838,72 @@ mod tests {
         assert!(!is_stale_review(&t, 1_000_500, 60));
         // Past even the per-task budget → finally stale.
         assert!(is_stale_review(&t, 1_001_001, 60));
+    }
+    #[tokio::test]
+    async fn one_scheduler_preserves_fairness() {
+        use crate::tasks::coordination::{
+            store::SqliteCoordTaskStore, CoordTaskStore, NewCoordTask, ScheduledClaim,
+        };
+        let store = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        let mut pending = Vec::new();
+        for (team, owner, priority) in [
+            (Some("revoked"), "gone", Priority::Critical),
+            (None, "full-session", Priority::High),
+            (None, "idle-session", Priority::Normal),
+            (Some("idle-team"), "legacy", Priority::Low),
+        ] {
+            pending.push(
+                store
+                    .create_task(NewCoordTask {
+                        team_id: team.map(str::to_owned),
+                        subject: owner.into(),
+                        description: String::new(),
+                        owner: Some(owner.into()),
+                        priority,
+                        blocked_by: vec![],
+                        metadata: serde_json::json!({MANAGED_BY_KEY: MANAGED_BY_DISPATCHER}),
+                    })
+                    .await
+                    .unwrap(),
+            );
+        }
+        pending.push(task(
+            "review",
+            CoordTaskStatus::WaitingReview,
+            Some("reviewer"),
+            true,
+            Priority::Critical,
+            0,
+        ));
+        let running = HashMap::from([("active".into(), "full-session".into())]);
+        // No team store is installed. The fixture supplies only the verified personal binding.
+        use super::super::StepTarget;
+        let pin = crate::agents::RolePin {
+            id: "reviewer".into(),
+            source: "fixture".into(),
+            digest: [7; 32],
+        };
+        let mut queue = FairQueue::new(&pending, &running, 1);
+        let pins = HashMap::from([
+            (pending[1].id.clone(), pin.clone()),
+            (pending[2].id.clone(), pin.clone()),
+        ]);
+        let resolve = |row: &CoordTask| StepTarget::for_task(row, false, pins.get(&row.id));
+        let (selected, target) = queue.next_target(resolve).unwrap();
+        assert_eq!(selected.id, pending[2].id);
+        assert_eq!(target, StepTarget::Personal(pin));
+        assert!(queue.next_target(resolve).is_none());
+        assert!(StepTarget::for_task(&pending[2], true, None).is_none());
+        let idle = &pending[3];
+        let (timer, event) = tokio::join!(
+            store.claim_scheduled_task(idle, ScheduledClaim::Run),
+            store.claim_scheduled_task(idle, ScheduledClaim::Run)
+        );
+        let distinct_claims = [timer.unwrap(), event.unwrap()]
+            .into_iter()
+            .flatten()
+            .count();
+        assert_eq!(distinct_claims, 1);
     }
 }

@@ -79,7 +79,7 @@ pub(in crate::commands::start) struct AgentHandlersResult {
     pub dispatch_signal: Option<Arc<tokio::sync::Notify>>,
     /// Dispatcher whose first dispatch is deferred until the team event
     /// logger and notifier have completed their GlobalBus subscriptions.
-    pub team_dispatcher: Option<Arc<alephcore::teams::dispatcher::TeamDispatcher>>,
+    pub team_dispatcher: Option<Arc<alephcore::tasks::coordination::scheduler::TaskScheduler>>,
     /// Snapshot store for `teams.snapshot.*` RPC handlers. Shares the coord
     /// connection — None if coord init failed.
     pub snapshot_store: Option<Arc<alephcore::teams::SqliteSnapshotStore>>,
@@ -1205,15 +1205,15 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             }
             let gateway_ctx = Arc::new(gateway_ctx_inner);
 
-            // Autonomous team dispatcher — drives the coordination-task DAG to
+            // The shared scheduler drives the coordination-task DAG to
             // completion. Constructed here because it needs the GatewayContext
             // (agent registry + execution adapter), which only now exists.
-            if let (Some(cs), Some(ts)) = (coord_store.clone(), team_store.clone()) {
+            if let Some(cs) = coord_store.clone() {
+                use alephcore::tasks::coordination::scheduler::{DispatcherConfig, TaskScheduler};
                 use alephcore::teams::context::TeamInboxContextProvider;
-                use alephcore::teams::dispatcher::{DispatcherConfig, TeamDispatcher};
 
-                let inbox_provider = inbox.as_ref().map(|ib| {
-                    let mut p = TeamInboxContextProvider::new(Arc::clone(ib), Arc::clone(&ts));
+                let inbox_provider = inbox.as_ref().zip(team_store.as_ref()).map(|(ib, ts)| {
+                    let mut p = TeamInboxContextProvider::new(Arc::clone(ib), Arc::clone(ts));
                     if let Some(ss) = team_session_store.clone() {
                         p = p.with_session_store(ss);
                     }
@@ -1265,9 +1265,9 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                         }
                     }
                 };
-                let mut dispatcher = TeamDispatcher::new(
+                let mut dispatcher = TaskScheduler::new(
                     cs,
-                    ts,
+                    team_store.clone(),
                     artifact_store.clone(),
                     inbox_provider,
                     (*gateway_ctx).clone(),

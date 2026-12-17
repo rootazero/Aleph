@@ -122,7 +122,7 @@ pub(super) async fn task_fire_facts(
 /// A claim the fire-time authority admitted. The only way to launch the
 /// member run: the carrier is private, so `dispatch_once` cannot build,
 /// swap or shadow it — it can only spawn what [`authorize_claim`] resolved.
-pub(super) struct AuthorizedLaunch {
+pub(crate) struct AuthorizedLaunch {
     /// `Some` re-establishes the granted attribution around the spawn;
     /// `None` (Legacy) spawns bare, byte-identical to before round 11.
     carried: Option<crate::scope::CarriedAttribution>,
@@ -130,7 +130,7 @@ pub(super) struct AuthorizedLaunch {
 
 impl AuthorizedLaunch {
     /// Spawn `fut` under the resolved authority.
-    pub(super) fn spawn<F, T>(self, fut: F) -> tokio::task::JoinHandle<T>
+    pub(crate) fn spawn<F, T>(self, fut: F) -> tokio::task::JoinHandle<T>
     where
         F: std::future::Future<Output = T> + Send + 'static,
         T: Send + 'static,
@@ -151,7 +151,7 @@ impl AuthorizedLaunch {
 ///   no dependents; it stays `Pending` and is asked about again next tick.
 /// - `Refused`: parked `Paused`, with the reason and the checked principal
 ///   named (§14).
-pub(super) async fn authorize_claim<R>(
+pub(crate) async fn authorize_claim<R>(
     resolve: R,
     teams: &dyn crate::teams::TeamStore,
     sessions: &dyn crate::gateway::session_store::SessionStore,
@@ -851,42 +851,40 @@ mod tests {
     ///
     /// What goes red here, and nothing wider: in `dispatch_once`'s body a
     /// bare `tokio::spawn` (the N1 shape), a direct `spawn_under_authority`,
-    /// or a second `authority::resolve(` call; anywhere in `schedule/mod.rs`'s
+    /// or a second `authority::resolve(` call; anywhere in `scheduler.rs`'s
     /// production code a second `authorize_claim(` call, whatever resolver it
     /// passes; and a caller of `authorize_claim` in any other file of this
-    /// module (`pub(super)`, so `schedule/` is everywhere it is visible). The
-    /// body checks strip whitespace first so formatting cannot move the pin.
+    /// crate. The body checks strip whitespace so formatting cannot move the pin.
     #[test]
     fn dispatch_once_launches_every_claimed_task_under_its_resolved_authority() {
-        let src = include_str!("mod.rs");
+        let src = include_str!("../../../tasks/coordination/scheduler.rs");
         let production = crate::utils::source_scan::code_text(
             &crate::utils::source_scan::production_prefix(src),
         );
         assert_eq!(
             production.matches("authorize_claim(").count(),
             1,
-            "schedule/mod.rs must authorize a claim at exactly one site — a second \
+            "scheduler.rs must authorize a claim at exactly one site — a second \
              `authorize_claim(` call can pass any resolver it likes"
         );
-        let schedule_dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/teams/dispatcher/schedule");
+        let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         assert_eq!(
             crate::utils::source_scan::files_whose_production_code_reads(
-                &schedule_dir,
+                &source_dir,
                 "authorize_claim"
             )
             .into_iter()
             .collect::<Vec<_>>(),
-            vec!["src/teams/dispatcher/schedule/mod.rs".to_string()],
+            vec!["src/tasks/coordination/scheduler.rs".to_string()],
             "only the claim loop may call authorize_claim"
         );
         let start = src
             .find("pub(crate) async fn dispatch_once")
             .expect("dispatch_once present");
         let end = src[start..]
-            .find("async fn resolve_dispatch_target")
+            .find("async fn collect_workflow")
             .map(|i| start + i)
-            .expect("dispatch_once is followed by resolve_dispatch_target");
+            .expect("dispatch_once is followed by collect_workflow");
         let body: String = src[start..end]
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))

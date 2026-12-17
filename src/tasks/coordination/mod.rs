@@ -13,6 +13,7 @@ pub mod dag;
 pub mod retry;
 pub mod run;
 pub mod runtime;
+pub mod scheduler;
 pub mod store;
 pub mod timeout;
 
@@ -518,7 +519,7 @@ pub const PAUSED_FROM_KEY: &str = "paused_from";
 /// step after a restart (it parks it `Paused` instead); resume clears it.
 ///
 /// A single source because writer (`builtin_tools::workflow_tool`) and reader
-/// (`teams::dispatcher::schedule::reclaim`) live in different subsystems and a
+/// (`tasks::coordination::scheduler::reclaim`) live in different subsystems and a
 /// typo on either side fails **silently** — the pause is just quietly undone,
 /// which is the exact bug the stamp exists to fix.
 pub const PAUSED_FROM_IN_PROGRESS: &str = "in_progress";

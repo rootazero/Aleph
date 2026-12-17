@@ -16,10 +16,10 @@ use crate::tasks::coordination::{
 };
 
 use super::select::{is_dispatcher_managed, is_stale_review, is_zombie, orphan_reset_status};
-use super::TeamDispatcher;
-use crate::teams::dispatcher::MAX_TASK_RECOVERIES;
+use super::TaskScheduler;
+use super::MAX_TASK_RECOVERIES;
 
-impl TeamDispatcher {
+impl TaskScheduler {
     /// Force-fail tasks that have been `InProgress` for longer than
     /// `zombie_ttl_secs` and are not running in this process.
     ///
@@ -90,7 +90,7 @@ impl TeamDispatcher {
     ///   it is not the task's fault) and the reset re-stamps `started_at`, so
     ///   `zombie_ttl_secs` never sees the age accumulate. A task that reliably
     ///   kills its worker was therefore re-dispatched without any bound.
-    ///   [`MAX_TASK_RECOVERIES`](crate::teams::dispatcher::MAX_TASK_RECOVERIES)
+    ///   [`MAX_TASK_RECOVERIES`](super::MAX_TASK_RECOVERIES)
     ///   is that bound; past it the task is failed terminally **with the
     ///   reason spelled out**, because this is the first path from which
     ///   [`fail_task`](Self::fail_task) is reachable at boot — the settle sweep
@@ -553,7 +553,7 @@ impl TeamDispatcher {
     }
 }
 
-/// Free predicate for [`TeamDispatcher::fail_unanswered_clarify`] — a row is
+/// Free predicate for [`TaskScheduler::fail_unanswered_clarify`] — a row is
 /// eligible to be failed for no-answer timeout iff it carries the
 /// `clarify_delivered_at` stamp AND that stamp is at least `grace_secs`
 /// seconds in the past. Rows without the stamp are either still in the

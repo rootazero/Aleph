@@ -2837,7 +2837,7 @@ mod tests {
         let t = WorkflowTool::new(store.clone(), None).with_team_store(Some(team_store.clone()));
         let (mut dispatcher, _) =
             crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
-        Arc::get_mut(&mut dispatcher).unwrap().team_store = team_store;
+        Arc::get_mut(&mut dispatcher).unwrap().team_store = Some(team_store);
         for (tolerate, status, result, expected) in [
             (false, Failed, Some("failure"), Unsatisfiable),
             (true, Failed, Some("failure"), Completed),
@@ -2937,13 +2937,27 @@ mod tests {
         store.migrate().await.unwrap();
         let (mut dispatcher, _) =
             crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
-        Arc::get_mut(&mut dispatcher).unwrap().team_store = team_store.clone();
+        Arc::get_mut(&mut dispatcher).unwrap().team_store = Some(team_store.clone());
         let _permits = dispatcher
             .semaphore
             .acquire_many(dispatcher.semaphore.available_permits() as u32)
             .await
             .unwrap();
         tokio::join!(dispatcher.dispatch_once(), dispatcher.dispatch_once());
+        assert_eq!(dispatcher.semaphore.available_permits(), 0);
+        let completed = store.get_task(&ids[2]).await.unwrap().unwrap();
+        assert_eq!(completed.status, CoordTaskStatus::Completed);
+        assert_eq!(completed.result.as_deref(), Some("乙\n\n甲"));
+        let settlement_count = || {
+            audit
+                .query_row(
+                    "SELECT COUNT(*) FROM settled WHERE task_id=?1",
+                    [&ids[2]],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(settlement_count(), 1);
         drop(_permits);
         drop(dispatcher);
         drop(store);
@@ -2951,16 +2965,9 @@ mod tests {
         store.migrate().await.unwrap();
         let (mut restarted, _) =
             crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
-        Arc::get_mut(&mut restarted).unwrap().team_store = team_store;
+        Arc::get_mut(&mut restarted).unwrap().team_store = Some(team_store);
         restarted.dispatch_once().await;
-        let settlements: i64 = audit
-            .query_row(
-                "SELECT COUNT(*) FROM settled WHERE task_id=?1",
-                [&ids[2]],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(settlements, 1);
+        assert_eq!(settlement_count(), 1);
         let summary = store.get_task(&ids[2]).await.unwrap().unwrap();
         assert_eq!(summary.status, CoordTaskStatus::Completed);
         let concat = summary.result.unwrap();
