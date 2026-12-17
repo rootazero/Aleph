@@ -1415,6 +1415,7 @@ Panel 和 TUI 的会话模式命令使用 Core 的模式目录，入口见 §5.1
 ### 3.7 Shell/Bash 工具 (Shell Execution)
 
 - [分阶段复测、失败记录与二进制哈希 / Staged trials, failures and binary hashes](../superpowers/runs/2026-12-16-mode-recovery/README.md)
+- [Windows 全量复验、双会话延迟与集成记录 / Windows inventory, dual-session latency and integration](../superpowers/runs/2026-12-17-windows-acceptance/README.md)
 - [配对输入撤销时序 / Paired input revocation](SANDBOX.md#配对-shell-输入撤销--paired-shell-input-revocation) · [Panel 审批与终态断言 / Panel approval and terminal assertions](../../tests/paired_shell_gateway.rs) · [正反序验证 / Forward and reverse matrix](../../qa/sandbox/paired_panel_linux.sh)
 - **Windows** — [Shell 解析](../../src/utils/shell.rs)和[终端启动](../../crates/aleph-terminal-provider/src/process/mod.rs)优先选择 PowerShell 7。通用请求保留 Windows PowerShell、cmd 回退。显式请求 PowerShell 7 时，缺失或版本不符会返回错误。 / Both paths prefer PowerShell 7. Generic requests retain Windows PowerShell and cmd fallbacks. Explicit PowerShell 7 requires a matching executable.
 - **Windows 工作目录 / Windows working directory** — `ALEPH_SANDBOX=token` 下 PowerShell 的位置偏离进程工作目录时，Shell 在进程内创建 `Aleph:` 驱动器，将相对路径解析到该目录。启动诊断仍出现在 stderr。 / If PowerShell starts in the wrong location inside the Windows sandbox, the process-local `Aleph:` drive roots relative paths at the inherited working directory. Startup diagnostics remain on stderr.

@@ -1,4 +1,21 @@
-# Windows 安装权限对照 / Windows installation permissions
+# Windows 验收与集成 / Windows acceptance and integration
+
+## 首轮响应时间 / First content
+
+[双会话复测](dual.md)有一批首轮 p95 增加 8.33 ms，95% 区间为 [0.47, 12.44] ms。以下[校准](calibration.json)用同一增量版本的普通 release 和计时版比较，不能证明产品提速。[36 条进程记录](calibration.jsonl.gz)保留第 0 组预热和第 3 组的握手超时。剔除这两组后，AB、BA 各 8 对。每组顺序运行两个会话，每会话八轮。按进程对重采样，首轮各有 16 对，最近秩 p95 即样本最大值。
+
+[Dual-session trials](dual.md) included a batch with first-content p95 up 8.33 ms, 95% interval [0.47, 12.44] ms. The [calibration](calibration.json) compares an ordinary release with an instrumented build of the same incremental version. It establishes no product speedup. The [36 process records](calibration.jsonl.gz) retain handshake failures in warmup group 0 and group 3. Excluding both groups leaves eight AB and eight BA pairs. Each process ran two sequential sessions of eight turns. Bootstrap units were process pairs. With 16 first turns per arm, nearest-rank p95 is the maximum.
+
+|会话 / Session|p50 A → B (ms)|p95 A → B (ms)|Δ p95 95% CI (ms)|AB / BA Δ p95 (ms)|
+|---|---:|---:|---:|---:|
+|1|136.45 → 124.10|158.54 → 151.41|[−16.72, 3.20]|+1.21 / −16.72|
+|2|110.47 → 112.56|133.75 → 713.72|[−7.08, 590.75]|+1.42 / +585.00|
+
+启动中位数 3427.89 → 3493.22 ms，进程峰值内存中位数 100.45 → 100.87 MiB。第二会话最慢样本有 516.501 ms 位于 `admit_run` 内。两个会话顺序执行，无法据此确认锁竞争。256 轮计时未记录 `manifest_parse` 或 `package_wait`。每轮三次定义读取跨越工具注册和可见性过滤，首会话首轮区间并集中位数 8.637 ms。没有证据支持复用同一输入或移动临界区，未引入对应优化。尾延迟仍有不确定性。
+
+Median startup was 3427.89 → 3493.22 ms and median process peak memory was 100.45 → 100.87 MiB. The slowest second session spent 516.501 ms inside `admit_run`. Sequential sessions cannot establish lock contention. No `manifest_parse` or `package_wait` event appeared across 256 timed turns. Three definition reads per turn span registration and visibility filtering. Their median interval union for the first session's first turn was 8.637 ms. The evidence did not justify reuse or moving critical sections. Tail latency remains unresolved.
+
+## 安装权限对照 / Installation permissions
 
 本机 Windows x64 复用[三份固定程序](../2026-12-16-mode-recovery/candidate/windows-control.json)，保持生产信任检查、原断言和超时不变。以下均为首次运行结果。[逐项记录](focus.json)按 `names` 的零基下标对应 `sha256`。每组列出失败下标、断言位置和进程退出码，同一进程的成功用例不计入失败。每组 25 个名称逐一解析，拒绝遗漏、重复、忽略和空输出。
 
