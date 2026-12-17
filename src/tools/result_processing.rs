@@ -122,13 +122,12 @@ fn is_call_marker(fragment: &str, call_id: &str, tool: &str) -> bool {
     while let Some((part, suffix)) = rest.split_once(")]") {
         if let Some((path, details)) = part.rsplit_once(" (") {
             if let Some((tokens, name)) = details.split_once(" tokens, ") {
-                if tokens.parse::<usize>().is_ok()
-                    && offload_step(tool, name).is_some()
-                    && path
-                        .rsplit_once(['/', '\\'])
-                        .is_some_and(|(_, file)| file == blob_file_name(call_id, name))
-                {
-                    return true;
+                if tokens.parse::<usize>().is_ok() {
+                    // A complete marker ends here, even if it belongs to another call.
+                    return offload_step(tool, name).is_some()
+                        && path
+                            .rsplit_once(['/', '\\'])
+                            .is_some_and(|(_, file)| file == blob_file_name(call_id, name));
                 }
             }
         }
@@ -1483,6 +1482,8 @@ mod tests {
         ));
         assert!(!is_call_marker(&fragment, "other", "file_read"));
         let prefix = crate::tools::result_store::PERSISTED_REF_PREFIX;
+        let foreign = format!("{prefix}/tmp/other_file_read.txt (1 tokens, file_read)] see /tmp/{file} (42 tokens, file_read)]");
+        assert_eq!(count_call_markers(&foreign.into(), "call", "file_read"), 0);
         for unrelated in ["malformed)]", "malformed)]/x", "/tmp/malformed)]/x"] {
             let value = serde_json::json!({
                 "literal": format!("{prefix}{unrelated}"),
@@ -1524,6 +1525,7 @@ mod tests {
             let value = serde_json::json!({
                 "content": code,
                 "literal": format!("{PERSISTED_REF_PREFIX}malformed)]/x"),
+                "example": format!("{} see /tmp/{} (42 tokens, {tool})]", store.marker_for("other", tool, 1), crate::tools::result_store::blob_file_name("call", tool)),
                 "other": format!("/tmp/{} (42 tokens, {tool})]", crate::tools::result_store::blob_file_name("call", tool)),
                 "title": "示例"
             });
