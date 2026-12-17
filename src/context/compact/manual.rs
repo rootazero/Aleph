@@ -2082,6 +2082,58 @@ mod tests {
         assert_eq!(service.raw_snapshot(&sid).await.unwrap().revision, current);
     }
     #[tokio::test]
+    async fn context_status_excludes_legacy_gaps_after_reset() {
+        use crate::builtin_tools::ContextStatusTool;
+        use crate::context::fabric::tool_admission::with_tool_admission;
+        use crate::session::events::Retire;
+        use crate::tools::AlephTool;
+        use serde_json::json;
+        let (service, store, id) =
+            seed_connection(1, rusqlite::Connection::open_in_memory().unwrap()).await;
+        service
+            .emit_batch(
+                &id,
+                vec![SessionEvent::FoldRecorded {
+                    fold_id: "legacy".into(),
+                    from_seq: 1,
+                    to_seq: 2,
+                    summary_ref: uuid::Uuid::new_v4().to_string(),
+                    strategy: "manual".into(),
+                    trigger: "manual-command".into(),
+                    folded_tokens: 8,
+                    summary_tokens: 1,
+                    owner: None,
+                    at: 2,
+                }],
+                Some(Retire::Through {
+                    through: 2,
+                    live: 2,
+                }),
+            )
+            .await
+            .unwrap();
+        store.retire_from(&id, 1).await.unwrap();
+        service
+            .emit_event(&id, user(0, "new conversation").event)
+            .await
+            .unwrap();
+        with_tool_admission(
+            Some(Arc::new(test_fabric(&store))),
+            id.to_key_string(),
+            tokio_util::sync::CancellationToken::new(),
+            async {
+                let status = ContextStatusTool
+                    .call(serde_json::from_value(json!({})).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(status["gaps"], json!([]));
+                assert_eq!(status["folds"], json!([]));
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn view_tool_contract_rechecks_delivery_and_branch() {
         use crate::builtin_tools::{
             decompress::BEFORE_DELIVERY, ContextStatusTool, SessionDecompressTool,
