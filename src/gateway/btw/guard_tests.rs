@@ -780,6 +780,10 @@ fn promote_is_the_only_crossing_back_into_the_main_conversation() {
         // that merely names the main one in its payload.
         "src/gateway/btw/seed/mod.rs: get_events(main)",
         "src/gateway/btw/seed/mod.rs: mark_forked(main)",
+        // Cold seed and warm top-up both recheck the live main log and read
+        // its tool sources. Both archive and emit exclusively into the side.
+        "src/gateway/btw/seed/mod.rs: seed_events(main)",
+        "src/gateway/btw/seed/mod.rs: seed_events(main)",
         "src/gateway/btw/seed/mod.rs: snapshot(main)",
     ]
     .into_iter()
