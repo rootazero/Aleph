@@ -347,7 +347,7 @@ impl ToolResultStore {
         hex::encode(hash.finalize())
     }
 
-    fn protected_body(body: &str) -> bool {
+    pub(crate) fn protected_body(body: &str) -> bool {
         const MAX_DEPTH: usize = 64;
         // A file or web response can itself be JSON encoded inside a string.
         // Check decoded fields as well as text fragments and legacy raw bytes.
