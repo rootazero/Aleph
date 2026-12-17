@@ -402,8 +402,25 @@ impl ContextFabric {
         caller: &AuthenticatedCaller,
         cancel: Option<&CancellationToken>,
     ) -> Result<PreflightOutcome, ContextFabricError> {
+        self.preflight_for_policy(messages, pressure, fresh_tail, caller, cancel, None)
+            .await
+    }
+
+    /// A projected request may only be processed under its original policy.
+    pub(crate) async fn preflight_for_policy(
+        &self,
+        messages: &mut Vec<UnifiedMessage>,
+        pressure: &ContextPressure,
+        fresh_tail: usize,
+        caller: &AuthenticatedCaller,
+        cancel: Option<&CancellationToken>,
+        expected: Option<&PolicySnapshot>,
+    ) -> Result<PreflightOutcome, ContextFabricError> {
         check_cancel(cancel)?;
         let policy = &self.policy_for(caller).await?;
+        if expected.is_some_and(|p| p != policy) {
+            return Err(ContextFabricError::PolicyChanged);
+        }
         if policy.mode == ContextMode::Off {
             return Ok(PreflightOutcome {
                 prompt_unchanged: true,

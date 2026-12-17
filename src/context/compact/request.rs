@@ -1,7 +1,8 @@
 //! Request-local history. Execution and follow-up detection always use the live log.
 use super::{
     commit::{read_model_folds, CommittedFolds},
-    compactor::ContextCompactor,
+    compactor::{CompactorConfig, ContextCompactor},
+    event_snap::{child_calls, replies_for},
     folds::FoldTrigger,
     manual::{compact_ranges_with_trigger, view_cost, view_revision, ManualCompactOptions},
     summary_utils::SUMMARIZER_INPUT_TOKEN_BUDGET,
@@ -9,7 +10,7 @@ use super::{
 };
 use crate::{
     context::{
-        budget::ContextBudget,
+        budget::{ContextBudget, ContextPressure, PromptMeasurement},
         fabric::{
             AuthenticatedCaller, ContextCapabilityMode, ContextFabric, ContextFabricError,
             ContextMode, ContextPhase, PolicySnapshot,
@@ -27,9 +28,28 @@ use crate::{
 };
 use tokio_util::sync::CancellationToken;
 
-struct Durable<'a> {
-    fabric: Option<&'a ContextFabric>,
-    caller: AuthenticatedCaller,
+/// Estimate the token cost of the tool schema sent to the provider.
+///
+/// Mirrors the wire shape — name + description + JSON-serialized parameters —
+/// so the context-budget sensor accounts for the per-request overhead the tool
+/// definitions add on top of the conversation messages. Pure arithmetic
+/// scaffolding (R10): no reasoning, no decision.
+pub(crate) fn estimate_tool_schema_tokens(
+    tools: &[crate::tool_metadata::ToolDefinition],
+    ratio: f64,
+) -> usize {
+    use crate::memory::session_compactor::context_window::estimate_tokens;
+    tools
+        .iter()
+        .map(|t| {
+            estimate_tokens(&t.name, ratio)
+                + estimate_tokens(&t.description, ratio)
+                + estimate_tokens(&t.parameters.to_string(), ratio)
+        })
+        .sum()
+}
+
+struct Durable {
     policy: Option<PolicySnapshot>,
     token: Option<String>,
     raw: HydratedSnapshot,
@@ -37,7 +57,7 @@ struct Durable<'a> {
     folds: Vec<ViewFold>,
 }
 
-impl Durable<'_> {
+impl Durable {
     fn budget<'a>(
         &'a self,
         available: u64,
@@ -64,7 +84,7 @@ async fn policy_current(
     }
 }
 
-fn enabled(policy: &PolicySnapshot) -> bool {
+fn enabled(policy: &PolicySnapshot, phase: ContextPhase) -> bool {
     match policy.mode {
         ContextMode::Off => false,
         ContextMode::BuiltinAllowed => true,
@@ -72,15 +92,22 @@ fn enabled(policy: &PolicySnapshot) -> bool {
             !matches!(
                 mode,
                 ContextCapabilityMode::Observer | ContextCapabilityMode::Builtin
-            ) && phases.contains(&ContextPhase::Compaction)
+            ) && phases.contains(&phase)
         }),
     }
+}
+
+pub(crate) enum Preflight {
+    Ready(Option<PromptMeasurement>),
+    Reload,
 }
 
 pub(crate) struct RequestHistory<'a> {
     pub(crate) events: Vec<SessionEventRecord>,
     rows: Vec<SessionEventRecord>,
-    durable: Option<Durable<'a>>,
+    fabric: Option<&'a ContextFabric>,
+    caller: AuthenticatedCaller,
+    durable: Option<Durable>,
     rewritten: bool,
 }
 
@@ -134,6 +161,8 @@ impl<'a> RequestHistory<'a> {
                 return Ok(Self {
                     rows: events.clone(),
                     events,
+                    fabric,
+                    caller,
                     durable: None,
                     rewritten: false,
                 });
@@ -154,7 +183,7 @@ impl<'a> RequestHistory<'a> {
         let revision = snapshot.revision.clone();
         let read = async {
             let (committed, token) = match (fabric, policy.as_ref()) {
-                (Some(f), Some(p)) if enabled(p) => {
+                (Some(f), Some(p)) if enabled(p, ContextPhase::Compaction) => {
                     let mut committed = read_model_folds(f, &caller, id, p, &revision).await?;
                     if originals_only {
                         // Keep verified tool receipts, but hydrate every original and
@@ -192,8 +221,6 @@ impl<'a> RequestHistory<'a> {
         }
         let (raw, live, events, folds, token) = read?;
         let source = Durable {
-            fabric,
-            caller,
             policy,
             token,
             raw,
@@ -205,6 +232,8 @@ impl<'a> RequestHistory<'a> {
         Ok(Self {
             events,
             rows,
+            fabric,
+            caller,
             durable: Some(source),
             rewritten: false,
         })
@@ -218,9 +247,9 @@ impl<'a> RequestHistory<'a> {
         let Some(source) = &self.durable else {
             return Ok(true);
         };
-        let snapshot = authorized_snapshot(service, &source.caller, id).await?;
+        let snapshot = authorized_snapshot(service, &self.caller, id).await?;
         Ok(&snapshot.revision == source.raw.revision()
-            && policy_current(source.fabric, &source.caller, source.policy.as_ref()).await?)
+            && policy_current(self.fabric, &self.caller, source.policy.as_ref()).await?)
     }
 
     fn tail(&self) -> usize {
@@ -328,26 +357,107 @@ impl<'a> RequestHistory<'a> {
         Ok(())
     }
 
-    /// Keep the read-only lifecycle hook without running mutating preflight stages.
-    pub(crate) async fn notify_prepared(
+    /// Run only on the screened model view. A policy race invalidates the
+    /// whole projection, including any folds loaded under the old grants.
+    pub(crate) async fn preflight(
         &self,
-        fabric: Option<&ContextFabric>,
-        id: &SessionId,
+        messages: &mut Vec<UnifiedMessage>,
+        transient: usize,
+        budget: Option<&tokio::sync::Mutex<ContextBudget>>,
+        system: &str,
+        tools: usize,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<()> {
-        if self.durable.is_none() || self.can_fold() {
-            if let Some(fabric) = fabric {
-                let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string())?;
-                fabric
-                    .notify_lifecycle(
-                        crate::context::fabric::ContextLifecycleEvent::AfterPreflight,
-                        &caller,
-                        Some(cancel),
-                    )
-                    .await;
+    ) -> anyhow::Result<Preflight> {
+        let Some(fabric) = self.fabric else {
+            return Ok(Preflight::Ready(None));
+        };
+        let policy = self.durable.as_ref().and_then(|s| s.policy.as_ref());
+        if policy.is_some_and(|p| !enabled(p, ContextPhase::Preflight)) {
+            return Ok(Preflight::Ready(None));
+        }
+        // Release the budget before invoking any plugin. Only reuse the
+        // measurement if Fabric guarantees the original payload survived.
+        let (pressure, fresh, measurement) = if let Some(budget) = budget {
+            let guard = budget.lock().await;
+            let measured = guard.measure_prompt(messages, system, tools);
+            (
+                guard.pressure_from(&measured),
+                guard.fresh_tail_count(),
+                Some(measured),
+            )
+        } else {
+            (
+                ContextPressure {
+                    used_tokens: 0,
+                    budget_tokens: 0,
+                    ratio: 1.0,
+                    overhead_tokens: 0,
+                    available_for_messages: 0,
+                },
+                CompactorConfig::default().fresh_tail,
+                None,
+            )
+        };
+        let protected = transient + fresh.max(self.latest_exchange_len(messages.len() - transient));
+        match fabric
+            .preflight_for_policy(
+                messages,
+                &pressure,
+                protected,
+                &self.caller,
+                Some(cancel),
+                policy,
+            )
+            .await
+        {
+            Ok(outcome) => Ok(Preflight::Ready(if outcome.prompt_unchanged {
+                measurement
+            } else {
+                None
+            })),
+            Err(ContextFabricError::PolicyChanged) => Ok(Preflight::Reload),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    // A steering message can land between parallel replies. Preserve the
+    // entire owning exchange even though rendering moves replies ahead of it.
+    fn latest_exchange_len(&self, persisted: usize) -> usize {
+        let Some(mut start) = self.rows.iter().rposition(|row| {
+            matches!(
+                row.event,
+                SessionEvent::UserMessage {
+                    synthetic: false,
+                    ..
+                }
+            )
+        }) else {
+            return persisted;
+        };
+        if let Some((idx, turn_id)) =
+            self.rows[..start]
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(idx, row)| match row.event {
+                    SessionEvent::AssistantMessage { turn_id, .. } => Some((idx, turn_id)),
+                    _ => None,
+                })
+        {
+            if replies_for(&self.rows, idx, turn_id, &child_calls(&self.rows))
+                .values()
+                .any(|(reply, _)| *reply >= start)
+            {
+                start = idx;
             }
         }
-        Ok(())
+        if start == 0 {
+            return persisted;
+        }
+        let rows = &self.rows[start..];
+        let (exchange, notices) =
+            build_projected_prompt(rows, rows.len(), &self.events, latest_turn_id(&self.events));
+        exchange.len() - notices
     }
 
     pub(crate) fn render(&self) -> (Vec<UnifiedMessage>, usize) {
@@ -420,10 +530,10 @@ impl<'a> RequestHistory<'a> {
             return Ok(false);
         };
         let outcome = compact_ranges_with_trigger(
-            &s.caller,
+            &self.caller,
             service,
             compactor,
-            s.fabric,
+            self.fabric,
             id,
             &ManualCompactOptions::default(),
             Some(&[span]),
@@ -433,6 +543,41 @@ impl<'a> RequestHistory<'a> {
         )
         .await?;
         Ok(outcome.compacted)
+    }
+
+    pub(crate) async fn prepare_grace(
+        &self,
+        service: &dyn SessionService,
+        id: &SessionId,
+        nudge: &str,
+        budget: Option<&tokio::sync::Mutex<ContextBudget>>,
+        system: &str,
+        schema: &[crate::tool_metadata::ToolDefinition],
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<Option<Vec<UnifiedMessage>>> {
+        let (mut messages, tail) = self.render();
+        messages.push(UnifiedMessage::user(nudge));
+        let tools = match budget {
+            Some(b) => estimate_tool_schema_tokens(schema, b.lock().await.token_estimate_ratio()),
+            None => 0,
+        };
+        if let Preflight::Reload = self
+            .preflight(&mut messages, tail + 1, budget, system, tools, cancel)
+            .await?
+        {
+            return Ok(None);
+        }
+        let candidate = if let Some(budget) = budget {
+            let guard = budget.lock().await;
+            let persisted = messages.len() - tail - 1;
+            self.fit_retry(&guard, system, tools, messages, persisted, usize::MAX)
+        } else {
+            Ok(messages)
+        };
+        if !self.current(service, id).await? {
+            return Ok(None);
+        }
+        candidate.map(Some)
     }
 
     /// Fit a retry or terminal grace request, preserving the entire transient suffix.
