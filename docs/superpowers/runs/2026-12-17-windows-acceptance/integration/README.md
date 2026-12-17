@@ -47,6 +47,12 @@ The live replay pinned one server and CLI for the initial and integrated bridges
 
 Client IPC passed 13/13. TUI passed 680 with two ignored. The isolated NSH 0.8.0 CLI matched the project, passing seven module tests and 17 application tests. The system 0.10 CLI was incompatible. Python mode and directory suites passed 81 and 21 tests and the wiring audit passed.
 
+## 构建与失败记录 / Build and failure records
+
+`Cargo.lock` 的 Git / Debian SHA-256 为 `3d5001899877cb85285b4bce92d5a6aac90e9709d7e39d8f2722cbcdcfa0ace9`，Windows 工作副本为 `a48c5fc34bdddc8d5c74a3d29d13604ab6786bee4a400776cbf37382d16d7d37`。独立检出的 `plugins`、`skills` 均与 Git 链接一致，分别为 `b35ad47fe8eec3196b2dee70e51eadeacf3a620c`、`eaf2d59234501b91021bd826a0f8a941b7a94da3`。两端使用 `CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 RUST_MIN_STACK=134217728`，Cargo 使用 `--offline --locked`。三个临时交换文件均已移除。线上进程 01-B 等待消息超时，03-B、04-B、07-A、11-B 握手超时。Windows-test 复查一次在 SSH 建连时关闭，一次超过 25 秒，缺少 RDP 前台交互证据。
+
+The lockfile hashes above distinguish repository bytes from the Windows checkout. Both independent plugin and skill clones matched their gitlinks. Builds used the listed environment and locked offline dependencies. All three temporary swap files were removed. Live trial 01-B exceeded the message deadline. Four other trials failed the handshake. Windows-test closed one SSH connection and another check timed out after 25 seconds. Interactive RDP foreground evidence remains missing.
+
 ## 复算 / Recompute
 
 在仓库根使用下列命令。生产行数见 `sizes.json`，同主线变更并集 9,268 → 9,401，固定 57 个文件 26,082 不变，Core 加共享协议 577,955 → 578,088。没有达到减半或 100 倍目标。
