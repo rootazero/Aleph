@@ -553,6 +553,12 @@ impl HarnessRunner for AgentHarnessRunner {
                 let mut builder = crate::context::fabric::ContextFabric::builder(registry)
                     .native_pipeline(pipeline)
                     .compactor(compactor.clone());
+                if let Some(store) = self
+                    .session_service
+                    .raw_store(crate::session::service::RawStoreAccess(()))
+                {
+                    builder = builder.policy_store(store);
+                }
                 if let Some(manager) = crate::extension::try_extension_manager() {
                     builder = builder.handler_resolver(manager.context_handler_resolver());
                 }

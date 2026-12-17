@@ -621,9 +621,19 @@ impl<'a> RequestHistory<'a> {
             budget.peek_pressure(&messages, "", 0).used_tokens as u64
         };
         let screened = self.rewritten.then_some(self.rows.as_slice());
+        let mut rejected_usage = None;
         loop {
             let limit = s.budget(available, &cost);
-            let mut view = project_screened(&s.raw, &s.folds, &limit, screened).map_err(|e| {
+            let projected = project_screened(&s.raw, &s.folds, &limit, screened);
+            // Dropping a group can also drop its wrapper. Retry the cheapest
+            // projection if the measured excess overshot that lower bound.
+            if let Err(super::view::ViewError::RequiredOverCapacity { required, .. }) = &projected {
+                if rejected_usage.is_some_and(|last| *required < last) {
+                    available = *required;
+                    continue;
+                }
+            }
+            let mut view = projected.map_err(|e| {
                 anyhow::anyhow!(
                     "{e}. Recover originals with session_decompress or use a larger context window"
                 )
@@ -638,9 +648,9 @@ impl<'a> RequestHistory<'a> {
             }
             // Wrapping and reasoning replay can differ for an isolated group.
             // Strictly lower the last candidate cost to make progress.
-            available = view.usage.checked_sub((used - ceiling) as u64).ok_or_else(|| {
-                anyhow::anyhow!("required history exceeds context capacity; use session_decompress or a larger window")
-            })?;
+            anyhow::ensure!(view.usage > 0, "required history exceeds context capacity; use session_decompress or a larger window");
+            rejected_usage = Some(view.usage);
+            available = view.usage.saturating_sub((used - ceiling) as u64);
         }
     }
 }
