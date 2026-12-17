@@ -172,10 +172,49 @@ pub(super) struct Job {
     pub connection: Arc<Connection>,
     _spawn: Option<tokio_util::sync::DropGuard>,
     pending_ack: Option<SandboxRequest>,
+    cancel_sent: bool,
     finished: bool,
 }
 
 impl Job {
+    pub fn cancel_sent(&self) -> bool {
+        self.cancel_sent
+    }
+
+    pub async fn next_execution(
+        &mut self,
+        lifecycle: Option<&super::ShellLifecycle>,
+    ) -> io::Result<JobEvent> {
+        if let Some(control) = lifecycle.filter(|_| !self.cancel_sent) {
+            tokio::select! {
+                biased;
+                _ = control.cancelled() => {
+                    if let Err(error) = self.send_cancel().await {
+                        // Retirement may follow an already validated terminal frame.
+                        // Drain only received evidence; never wait for a failed writer.
+                        return self.events.try_recv().map_err(|_| error);
+                    }
+                }
+                frame = self.next() => return frame,
+            }
+        }
+        self.next().await
+    }
+
+    pub async fn send_cancel(&mut self) -> io::Result<()> {
+        if !self.cancel_sent {
+            tokio::select! {
+                biased;
+                _ = self.connection.closed.cancelled() => return Err(closed()),
+                sent = self.connection.out.control.send(SandboxRequest::Cancel { id: self.id }) => {
+                    sent.map_err(|_| closed())?;
+                    self.cancel_sent = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn acknowledge(&mut self, request: SandboxRequest) -> io::Result<()> {
         // The job owns acknowledgements for consumed events, including while
         // waiting for room in the control queue.
@@ -213,13 +252,16 @@ impl Drop for Job {
         let connection = self.connection.clone();
         let mut events = std::mem::replace(&mut self.events, mpsc::channel(1).1);
         let pending_ack = self.pending_ack.take();
+        let cancel_sent = self.cancel_sent;
         self._spawn.take();
         // Keep the admitted route until terminal evidence. Drain its stream
         // credits and any attached descriptor even after the caller leaves.
         tokio::spawn(async move {
-            tokio::select! {
-                _ = connection.closed.cancelled() => return,
-                _ = connection.out.control.send(SandboxRequest::Cancel { id }) => {},
+            if !cancel_sent {
+                tokio::select! {
+                    _ = connection.closed.cancelled() => return,
+                    _ = connection.out.control.send(SandboxRequest::Cancel { id }) => {},
+                }
             }
             if let Some(ack) = pending_ack {
                 tokio::select! {
@@ -459,6 +501,7 @@ impl Connection {
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 _spawn: None,
                 pending_ack: None,
+                cancel_sent: false,
                 finished: false,
             })
         })
@@ -1105,6 +1148,7 @@ pub(super) async fn connected_test_job() -> (
             events: receiver,
             _spawn: None,
             pending_ack: None,
+            cancel_sent: false,
             finished: false,
         },
         frames,
@@ -1472,6 +1516,77 @@ mod tests {
             Poll::Ready(())
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_after_disconnect_preserves_only_received_terminal_evidence() {
+        for stopped in [Some(false), Some(true), None] {
+            let (mut job, _frames) = connected_test_job().await;
+            let id = job.id;
+            let connection = job.connection.clone();
+            connection.jobs.lock().unwrap().get_mut(&id).unwrap().mode =
+                ExecutionMode::ControlledShell;
+            for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+                connection
+                    .route(SandboxEvent::OutputEof { id, stream })
+                    .unwrap();
+            }
+            if let Some(stopped) = stopped {
+                connection
+                    .route(SandboxEvent::Finished {
+                        id,
+                        completion: Completion {
+                            spawned: true,
+                            reaped: true,
+                            stopped,
+                            ..Completion::default()
+                        },
+                    })
+                    .unwrap();
+            }
+            let control = super::super::ShellLifecycle::default();
+            control.request_cancel();
+            connection.retire();
+            for expected in [OutputStream::Stdout, OutputStream::Stderr] {
+                assert!(
+                    matches!(job.next_execution(Some(&control)).await.unwrap().event,
+                    SandboxEvent::OutputEof { stream, .. } if stream == expected)
+                );
+            }
+            let last = job.next_execution(Some(&control)).await;
+            match stopped {
+                Some(expected) => assert!(matches!(last.unwrap().event,
+                    SandboxEvent::Finished { completion, .. } if completion.reaped && completion.stopped == expected)),
+                None => assert!(last.is_err()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_cancelled_job_drains_without_a_second_cancel() {
+        let (mut job, frames) = connected_test_job().await;
+        let id = job.id;
+        let connection = job.connection.clone();
+        job.send_cancel().await.unwrap();
+        job.send_cancel().await.unwrap();
+        job.pending_ack = Some(SandboxRequest::InputClosed { id });
+        drop(job);
+        let (writer, mut peer) = tokio::io::duplex(1024);
+        let task = tokio::spawn(frames.write_to(writer));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for cancel in [true, false] {
+            let event: Option<SandboxRequest> = time::timeout_at(deadline, read_frame(&mut peer))
+                .await
+                .unwrap()
+                .unwrap();
+            match event.unwrap() {
+                SandboxRequest::Cancel { id: got } if cancel => assert_eq!(got, id),
+                SandboxRequest::InputClosed { id: got } if !cancel => assert_eq!(got, id),
+                _ => panic!("expected exactly one cancel before the outstanding acknowledgement"),
+            }
+        }
+        connection.retire();
+        task.abort();
     }
 
     #[tokio::test]

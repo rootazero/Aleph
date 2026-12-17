@@ -33,12 +33,17 @@ pub(crate) enum ShellEffectDenied {
 struct ShellFence {
     #[cfg(target_os = "linux")]
     input: Option<ShellPipe>,
+    #[cfg(target_os = "linux")]
+    retired: bool,
 }
 
 impl ShellFence {
     fn discard_input(&mut self) {
         #[cfg(target_os = "linux")]
-        drop(self.input.take());
+        {
+            self.retired = true;
+            drop(self.input.take());
+        }
     }
 }
 
@@ -59,12 +64,13 @@ pub struct ShellLifecycle {
 
 impl ShellLifecycle {
     pub(crate) fn request_cancel(&self) {
-        let mut fence = self
+        let _fence = self
             .spawn_fence
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        // This token fences both admission and commit. Closing the writer here
+        // would let EOF win the native wait before the provider observes Cancel.
         self.cancel.cancel();
-        fence.discard_input();
     }
 
     pub(crate) fn with_live_shell<T>(
@@ -75,11 +81,19 @@ impl ShellLifecycle {
         effect()
     }
 
+    fn try_fence(&self) -> Result<std::sync::MutexGuard<'_, ShellFence>, ShellEffectDenied> {
+        self.spawn_fence.try_lock().map_err(|_| {
+            // Retirement may hold the fence after cancellation has returned.
+            if self.cancellation_requested() {
+                ShellEffectDenied::Stale
+            } else {
+                ShellEffectDenied::Busy
+            }
+        })
+    }
+
     pub(crate) fn live_guard(&self) -> Result<impl Sized + '_, ShellEffectDenied> {
-        let fence = self
-            .spawn_fence
-            .try_lock()
-            .map_err(|_| ShellEffectDenied::Busy)?;
+        let fence = self.try_fence()?;
         if self.cancellation_requested()
             || !matches!(self.phase.load(Ordering::Acquire), PREPARING | RUNNING)
         {
@@ -145,13 +159,17 @@ impl ShellLifecycle {
             .spawn_fence
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        if self.cancellation_requested() || self.phase.load(Ordering::Acquire) != SPAWNED {
+        if self.phase.load(Ordering::Acquire) != SPAWNED || fence.retired || fence.input.is_some() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 "shell not starting",
             ));
         }
+        // A late descriptor must survive until retirement without reopening admission.
         fence.input = Some(input);
+        if self.cancellation_requested() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         self.ready();
         Ok(())
     }
@@ -181,10 +199,7 @@ impl ShellLifecycle {
         &self,
         inspect: impl FnOnce(&ShellPipe) -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
-        let fence = self
-            .spawn_fence
-            .try_lock()
-            .map_err(|_| ShellEffectDenied::Busy)?;
+        let fence = self.try_fence()?;
         if self.cancellation_requested() || self.phase.load(Ordering::Acquire) != RUNNING {
             return Err(ShellEffectDenied::Stale);
         }
@@ -211,10 +226,7 @@ impl ShellLifecycle {
         attempt_cancel: &CancellationToken,
         action: ShellInputAction,
     ) -> Result<ShellEffectResult, ShellEffectDenied> {
-        let mut fence = self
-            .spawn_fence
-            .try_lock()
-            .map_err(|_| ShellEffectDenied::Busy)?;
+        let mut fence = self.try_fence()?;
         if attempt_cancel.is_cancelled()
             || std::time::Instant::now() >= deadline
             || account_expiry.is_some_and(|expiry| std::time::SystemTime::now() >= expiry)
@@ -259,6 +271,9 @@ impl ShellLifecycle {
             .spawn_fence
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        if matches!(self.phase.load(Ordering::Acquire), REAPED | CANCELLED) {
+            return;
+        }
         fence.discard_input();
         let phase = if cancelled { CANCELLED } else { REAPED };
         self.phase.store(phase, Ordering::Release);
@@ -277,5 +292,86 @@ impl ShellLifecycle {
 
     pub(crate) fn stopped(&self) -> bool {
         self.phase.load(Ordering::Acquire) == CANCELLED
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::sandbox::shell_input::{nonblocking_test_pipe, JsonlFrame};
+    use std::io::{ErrorKind, Read};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn retired_input_rejects_first_late_descriptor() {
+        let (mut reader, writer) = nonblocking_test_pipe();
+        let job = ShellLifecycle::default();
+        job.spawn(|| Ok(())).unwrap();
+        job.retire_input();
+        assert_eq!(
+            job.ready_with_input(writer).unwrap_err().kind(),
+            ErrorKind::Interrupted
+        );
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        assert!(job.input_snapshot().is_err());
+        assert!(!job.settled());
+    }
+
+    #[test]
+    fn cancel_fences_before_close() {
+        let (mut reader, writer) = nonblocking_test_pipe();
+        let job = ShellLifecycle::default();
+        job.spawn(|| Ok(())).unwrap();
+        job.ready_with_input(writer).unwrap();
+        let (prefix, _) = job.input_snapshot().unwrap();
+        let queued =
+            ShellInputAction::Write(JsonlFrame::from_record(&serde_json::Value::Null).unwrap());
+        job.request_cancel();
+        job.request_cancel();
+        assert_eq!(job.input_snapshot(), Err(ShellEffectDenied::Stale));
+        // Retirement may still hold the fence after cancellation has returned.
+        let retirement = job.spawn_fence.lock().unwrap();
+        assert!(matches!(job.live_guard(), Err(ShellEffectDenied::Stale)));
+        assert_eq!(job.input_snapshot(), Err(ShellEffectDenied::Stale));
+        for action in [queued, ShellInputAction::Close] {
+            assert_eq!(
+                job.commit_input(
+                    prefix.len(),
+                    Instant::now() + Duration::from_secs(5),
+                    None,
+                    &CancellationToken::new(),
+                    action
+                ),
+                Err(ShellEffectDenied::Stale)
+            );
+        }
+        drop(retirement);
+        assert_eq!(
+            reader.read(&mut [0]).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        job.retire_input();
+        job.retire_input();
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        assert!(!job.settled());
+        job.reaped(true);
+        job.reaped(false);
+        assert!(job.stopped());
+
+        let (mut late, writer) = nonblocking_test_pipe();
+        let job = ShellLifecycle::default();
+        job.dispatched_to_provider();
+        job.request_cancel();
+        assert_eq!(
+            job.ready_with_input(writer).unwrap_err().kind(),
+            ErrorKind::Interrupted
+        );
+        assert_eq!(job.input_snapshot(), Err(ShellEffectDenied::Stale));
+        assert_eq!(
+            late.read(&mut [0]).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        job.retire_input();
+        assert_eq!(late.read(&mut [0]).unwrap(), 0);
     }
 }

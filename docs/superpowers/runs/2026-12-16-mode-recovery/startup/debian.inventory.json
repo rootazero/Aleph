@@ -1,0 +1,146 @@
+{
+ "others": {
+  "exit": 101,
+  "failed": 10,
+  "failures": [
+   "browser::cdp_backend::recording::tests::a_destroyed_event_for_another_tab_leaves_the_recording_running",
+   "browser::cdp_backend::recording::tests::a_second_start_on_the_same_tab_is_refused_with_the_existing_id",
+   "browser::cdp_backend::recording::tests::a_target_destroyed_event_finalizes_the_recording_while_the_engine_lives",
+   "browser::cdp_backend::recording::tests::resolve_ffmpeg_finds_the_one_on_this_machines_path",
+   "browser::cdp_backend::recording::tests::start_on_an_unwritable_path_fails_fast_without_residue",
+   "browser::cdp_backend::recording::tests::start_then_frames_then_stop_produces_a_playable_file_and_an_honest_receipt",
+   "browser::cdp_backend::recording::tests::start_without_extension_is_refused_before_any_engine_call",
+   "browser::cdp_backend::recording::tests::tab_death_mid_recording_auto_finalizes_a_truncated_receipt",
+   "connection::local_ipc_tests::local_panel_voice_abort_uses_exact_wire_lane_and_timeout_retires_socket",
+   "help_returns_before_the_native_event_loop"
+  ],
+  "ignored": 34,
+  "passed": 5274,
+  "sha256": "a1cf7a7e97ea945fcc201c4f017fbc1d98918e4d707f6cc10472ff334b5f8fda",
+  "suites": 137
+ },
+ "intdefault0": {
+  "exit": 0,
+  "failed": 0,
+  "failures": [],
+  "ignored": 1,
+  "passed": 65,
+  "sha256": "0cd4eb492de50f31014ac9a06061899542653f81ac871c9890dc6f9bd42daf80",
+  "suites": 16
+ },
+ "intdefault1": {
+  "exit": 0,
+  "failed": 0,
+  "failures": [],
+  "ignored": 0,
+  "passed": 51,
+  "sha256": "22ef6f0d414de6d3cb07d6284e4fd69571e256d81431f283b448e5d9566e63f0",
+  "suites": 16
+ },
+ "intdefault2": {
+  "exit": 101,
+  "failed": 1,
+  "failures": [
+   "ready_returns_503_before_flag_flip_then_200_after"
+  ],
+  "ignored": 0,
+  "passed": 35,
+  "sha256": "b64326c65b3ea3e29e5515dcbbdb8ab0e83db3e3dc29505f4b069d2905ef883e",
+  "suites": 16
+ },
+ "intdefault3": {
+  "exit": 0,
+  "failed": 0,
+  "failures": [],
+  "ignored": 0,
+  "passed": 147,
+  "sha256": "8835e3ef8b29b56ba38c151073ed0afd10ace4bb6854fda0ed2b414e0c1b74d1",
+  "suites": 16
+ },
+ "intdefault4": {
+  "exit": 0,
+  "failed": 0,
+  "failures": [],
+  "ignored": 7,
+  "passed": 103,
+  "sha256": "c34433d4743838d616aad62aac8bae0162e61127da4f7c31ad42ad0072bd5897",
+  "suites": 16
+ },
+ "intdefault5": {
+  "exit": 101,
+  "failed": 5,
+  "failures": [
+   "manifest_and_resolved_package_ids_have_only_approved_normal_edges",
+   "test_nostr_test_mode_refuses_dm",
+   "test_nostr_protocol_refuses_dm",
+   "authenticated_canonical_publication_through_the_production_router",
+   "authenticated_project_selection_controls_real_rpc_discovery"
+  ],
+  "ignored": 0,
+  "passed": 97,
+  "sha256": "cc17f2aa92bfba693d66e8116f0db43e6991384ab2542dc71f6227b54f0b7ff6",
+  "suites": 16
+ },
+ "intdefault6": {
+  "exit": 101,
+  "failed": 2,
+  "failures": [
+   "every_qa_fixture_is_named_in_the_readme",
+   "no_qa_fixture_hand_rolls_the_scratch_home"
+  ],
+  "ignored": 0,
+  "passed": 69,
+  "sha256": "b72cbf78a0ec9c3308b594f27cc3e9542c8ae9fba526a82f1a36aa94a30ddff1",
+  "suites": 16
+ },
+ "intdefault7": {
+  "exit": 0,
+  "failed": 0,
+  "failures": [],
+  "ignored": 0,
+  "passed": 96,
+  "sha256": "935bb8feda2f04aa4b53cdd4803a0b5b8bf7d55c3ddfae1a2acceba73ca7b0be",
+  "suites": 16
+ },
+ "intdefault8": {
+  "exit": 101,
+  "failed": 2,
+  "failures": [
+   "sqlite_opens_go_through_the_safe_helper",
+   "the_singleton_lock_has_exactly_one_owner"
+  ],
+  "ignored": 0,
+  "passed": 82,
+  "sha256": "821c1bb74d0789a67de83cb2f54ce247ef6db811a4d627dc8c2d415d552a6aab",
+  "suites": 16
+ },
+ "intdefault9": {
+  "exit": 101,
+  "failed": 1,
+  "failures": [
+   "scenario_inbound_message_propagates_to_channel"
+  ],
+  "ignored": 0,
+  "passed": 65,
+  "sha256": "439e124fc25e08604feafa540edea685b14ca973760a4ba049d207c0977da8e5",
+  "suites": 16
+ },
+ "inthelpers0": {
+  "exit": 0,
+  "failed": 0,
+  "failures": [],
+  "ignored": 10,
+  "passed": 114,
+  "sha256": "07e6b0eb9f15bdd79d64408987aeb4948016edd3d86376e8114c1b29341b5d1a",
+  "suites": 9
+ },
+ "coredoctests": {
+  "exit": 0,
+  "failed": 0,
+  "failures": [],
+  "ignored": 72,
+  "passed": 30,
+  "sha256": "8712e9cbccc9465ffbb3150ac91ed7fdd4b2f32c757e64cc0a9d8c2bc67031fc",
+  "suites": 1
+ }
+}

@@ -1,0 +1,559 @@
+{
+ "02cd0daac0": {
+  "adapted_measure": {
+   "n": 21,
+   "patch": "85496540c6",
+   "sha256": "77d443628cbbebffe4916431644c201416fc08e37c30275fd27c89349edbde70"
+  },
+  "blobs": {
+   "Cargo.lock": "c6e53b81364b7bdf7e585358ab83dd07a971f50a",
+   "qa/auto_mode_gateway.py": "cb9d6d0e53fd66db062c9dcc3b62e4ff863f329e",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "e3f374047613e08b3b50328a962a0d1ea41dc646",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "34ad74e326dcdfe3c57ad41633498ef69fa451c1",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "cf3405e4b34c87feb00c73e414c6a8278ef5cb14",
+   "src/gateway/execution_engine/turn_mode.rs": "fd8775f6eaff9855f7d4141932cde47751072c60",
+   "src/sandbox/provider/mod.rs": "3355c64270b92083decbaa387df251bf8d31eab4",
+   "src/sandbox/shell_lifecycle.rs": "034bcb598a8cdd5f3201775c8fd0ebc912006168",
+   "src/tools/scoped/dispatch.rs": "2718e8efea4d2d42863d63763282da2f3c6b9869"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "9da8006f9650f4de2c3dd742342f4c5425d2b8c1e0dbc89a45654471eb91711b",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "6318b47f0931f919a2451133a392ef2f6ad402acdea88bd115234010cad5eb37",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "f16c83ea9c3748aa9a3960236be070bd7e746ec76cf611fccd2343d0fac061d9",
+    "skipped": false
+   },
+   "cwd": {
+    "exit": 1,
+    "n": 21,
+    "sha256": "f624498748ccbb49a6aa7f757e796d4aecd2703d079b7c0c587f6a8471da5f8d",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 9,
+    "sha256": "186e584e5bef9998111903d99987ae037269b3e31ffef52542504226a747452f",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "02cd0daac0f4586da6baa53b7a4f72d0700c9a49",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "06640928c1": {
+  "blobs": {
+   "Cargo.lock": "c786076f995dbf5281276e8859991beed109ab7a",
+   "qa/auto_mode_gateway.py": "08cd6b3332f8fe9a3d5cc9e0b9a9075c3637fcd9",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "a2437b03a33d142db6d0e759f689e0867a022187",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "32b2677eabd83083ea93b2b5a917d0472e06e21d",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "0d581f3b80b11fb3187412754fefe00ce4cb7338",
+   "src/gateway/execution_engine/turn_mode.rs": "3eeb8512e73c55dd81c5648c585ae129731df620",
+   "src/sandbox/provider/mod.rs": "29193687f1929092bf43160fe46c2afae997c139",
+   "src/sandbox/shell_lifecycle.rs": "349e273e39ac662e26553da929182c6e6fef5bdf",
+   "src/tools/scoped/dispatch.rs": "ae7108780afa266f0181244867a0dc621921f480"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "44f515fe5f70112e726f79a32dd7f9fb81154e0c37943bb567b0ed07ee613fdd",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "13f4e061867afa825d19964cb11c360d1ad6bc4992361806e83605403bf59129",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "4032a042b6b05066aff094fadfc23c1da35512c96cc306a07fc15bd0d509437b",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 22,
+    "sha256": "d62e7b9d6cc0421f0d88c3101d8650ad12cae5ae6b5ee65e5e70beb49adb18dc",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "06640928c1e64bbfc3c9196052a9c334b1127cd0",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "1be7f66c26": {
+  "blobs": {
+   "Cargo.lock": "c786076f995dbf5281276e8859991beed109ab7a",
+   "qa/auto_mode_gateway.py": "08cd6b3332f8fe9a3d5cc9e0b9a9075c3637fcd9",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "a2437b03a33d142db6d0e759f689e0867a022187",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "32b2677eabd83083ea93b2b5a917d0472e06e21d",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "0d581f3b80b11fb3187412754fefe00ce4cb7338",
+   "src/gateway/execution_engine/turn_mode.rs": "3eeb8512e73c55dd81c5648c585ae129731df620",
+   "src/sandbox/provider/mod.rs": "29193687f1929092bf43160fe46c2afae997c139",
+   "src/sandbox/shell_lifecycle.rs": "349e273e39ac662e26553da929182c6e6fef5bdf",
+   "src/tools/scoped/dispatch.rs": "ae7108780afa266f0181244867a0dc621921f480"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "44f515fe5f70112e726f79a32dd7f9fb81154e0c37943bb567b0ed07ee613fdd",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "c3e95f9c1c712ab80a85a663c6a86622ff8b0fdc161d7ec7825a6559808c6690",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "05d4ec3f188d0a3a16dc745bcd831ef9dd09c6769cd108713ff2984c6989af82",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 20,
+    "sha256": "728c374d032617a55683816bd1a7732e93ba3be41b48bfeb362323da33ffc8a4",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "1be7f66c264bf2b9273e057bb5cb7cf36c15940f",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "37cf5edf84": {
+  "blobs": {
+   "Cargo.lock": "c786076f995dbf5281276e8859991beed109ab7a",
+   "qa/auto_mode_gateway.py": "08cd6b3332f8fe9a3d5cc9e0b9a9075c3637fcd9",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "a2437b03a33d142db6d0e759f689e0867a022187",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "32b2677eabd83083ea93b2b5a917d0472e06e21d",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "0d581f3b80b11fb3187412754fefe00ce4cb7338",
+   "src/gateway/execution_engine/turn_mode.rs": "3eeb8512e73c55dd81c5648c585ae129731df620",
+   "src/sandbox/provider/mod.rs": "29193687f1929092bf43160fe46c2afae997c139",
+   "src/sandbox/shell_lifecycle.rs": "349e273e39ac662e26553da929182c6e6fef5bdf",
+   "src/tools/scoped/dispatch.rs": "ae7108780afa266f0181244867a0dc621921f480"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "44f515fe5f70112e726f79a32dd7f9fb81154e0c37943bb567b0ed07ee613fdd",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "20d2f0d8539160152f65b4700cb7bc5af859f36bfaeab7316ba1e9985131f8e1",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "6df3f410a19fcb55dd89b4df1c488d27cd9efc3067577fc5928268a0f669b53e",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 22,
+    "sha256": "b216339af50c666704f8bf9a117678c910c1439e5ea21eca7cc3834adafbd489",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "37cf5edf84ac0bbea2dfc6c3c4bbf6625f1de805",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "85496540c6": {
+  "blobs": {
+   "Cargo.lock": "c6e53b81364b7bdf7e585358ab83dd07a971f50a",
+   "qa/auto_mode_gateway.py": "cb9d6d0e53fd66db062c9dcc3b62e4ff863f329e",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "e3f374047613e08b3b50328a962a0d1ea41dc646",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "34ad74e326dcdfe3c57ad41633498ef69fa451c1",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "cf3405e4b34c87feb00c73e414c6a8278ef5cb14",
+   "src/gateway/execution_engine/turn_mode.rs": "3eeb8512e73c55dd81c5648c585ae129731df620",
+   "src/sandbox/provider/mod.rs": "3355c64270b92083decbaa387df251bf8d31eab4",
+   "src/sandbox/shell_lifecycle.rs": "034bcb598a8cdd5f3201775c8fd0ebc912006168",
+   "src/tools/scoped/dispatch.rs": "2718e8efea4d2d42863d63763282da2f3c6b9869"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "9da8006f9650f4de2c3dd742342f4c5425d2b8c1e0dbc89a45654471eb91711b",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "5b775c88b2ca7ee3bea5da5ef6e6ca975f6bbd93c92b87b57f40ff2f4c8307f8",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "254586b2245c6b074063776d285dd8e05272aafbebc089b5b389e332413f611a",
+    "skipped": false
+   },
+   "cwd": {
+    "exit": 0,
+    "n": 21,
+    "sha256": "dff42b8977bb60408cfee1533b4795e5af12d772a011de91f225476545bae922",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 22,
+    "sha256": "cebe45524f11c3f88aec09b43584880ad17f44f911b0115e761e4507fe533f0a",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "85496540c614976b2faf340f037af66ed539afa5",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "8d90ae21d0": {
+  "blobs": {
+   "Cargo.lock": "c6e53b81364b7bdf7e585358ab83dd07a971f50a",
+   "qa/auto_mode_gateway.py": "cb9d6d0e53fd66db062c9dcc3b62e4ff863f329e",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "e3f374047613e08b3b50328a962a0d1ea41dc646",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "32b2677eabd83083ea93b2b5a917d0472e06e21d",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "cf3405e4b34c87feb00c73e414c6a8278ef5cb14",
+   "src/gateway/execution_engine/turn_mode.rs": "3eeb8512e73c55dd81c5648c585ae129731df620",
+   "src/sandbox/provider/mod.rs": "3355c64270b92083decbaa387df251bf8d31eab4",
+   "src/sandbox/shell_lifecycle.rs": "034bcb598a8cdd5f3201775c8fd0ebc912006168",
+   "src/tools/scoped/dispatch.rs": "a02735611113c5c9bd6ec154e6990ceb6949258e"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "9da8006f9650f4de2c3dd742342f4c5425d2b8c1e0dbc89a45654471eb91711b",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "475c9eaa0d5db75c49025d612b015d59697940827dabceabedb225e10c84872a",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "16f145812320a19e1621d3463e9298636d7621f08afe4c8a260b9526cd7a2820",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 22,
+    "sha256": "cc6d521113ab333fc79bba5fefbdf6752473ccbd26e954ee2016fc2ae89a5960",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "8d90ae21d0c779dce959cc8ff36669ce665ded6e",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "9b4680d629": {
+  "blobs": {
+   "Cargo.lock": "c6e53b81364b7bdf7e585358ab83dd07a971f50a",
+   "qa/auto_mode_gateway.py": "cb9d6d0e53fd66db062c9dcc3b62e4ff863f329e",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "e3f374047613e08b3b50328a962a0d1ea41dc646",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "34ad74e326dcdfe3c57ad41633498ef69fa451c1",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "cf3405e4b34c87feb00c73e414c6a8278ef5cb14",
+   "src/gateway/execution_engine/turn_mode.rs": "3eeb8512e73c55dd81c5648c585ae129731df620",
+   "src/sandbox/provider/mod.rs": "3355c64270b92083decbaa387df251bf8d31eab4",
+   "src/sandbox/shell_lifecycle.rs": "034bcb598a8cdd5f3201775c8fd0ebc912006168",
+   "src/tools/scoped/dispatch.rs": "2718e8efea4d2d42863d63763282da2f3c6b9869"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "9da8006f9650f4de2c3dd742342f4c5425d2b8c1e0dbc89a45654471eb91711b",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "7e180baa11c6f198ee9bb5ff08df7a88c13d7753a50e9af0a1dd6f212e9bef6b",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "ba10ca5e33606da79b4af58a2c6be30bcdb6f76986370dac0814d1bdd106ab71",
+    "skipped": false
+   },
+   "cwd": {
+    "exit": 0,
+    "n": 21,
+    "sha256": "c2538ca87d01da4cfd0813d23a42ee4b7f484183ad6244c743784e0dfa114886",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 22,
+    "sha256": "c852bf3865aae77b51f4eb3386229de6d450f233b5069a330fc77ed79e34fae4",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "9b4680d629501444657f6cbc3a170be1f0bda725",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "b787a486e3": {
+  "blobs": {
+   "Cargo.lock": "c6e53b81364b7bdf7e585358ab83dd07a971f50a",
+   "qa/auto_mode_gateway.py": "a994f168126b687981283fc390c02d7061eb65c4",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "8a24ac1917c38eaf94eca296eb8c1c3f5ae1d71e",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "34ad74e326dcdfe3c57ad41633498ef69fa451c1",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "061750d09c9e5cce6609ce6cf1b5e6e76e67f33c",
+   "src/gateway/execution_engine/turn_mode.rs": "3eeb8512e73c55dd81c5648c585ae129731df620",
+   "src/sandbox/provider/mod.rs": "c02968e2f51113f13d492169ba773644047d6aa9",
+   "src/sandbox/shell_lifecycle.rs": "0c1a23365056b475dbd1d707eac412858eabc96b",
+   "src/tools/scoped/dispatch.rs": "2718e8efea4d2d42863d63763282da2f3c6b9869"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "9da8006f9650f4de2c3dd742342f4c5425d2b8c1e0dbc89a45654471eb91711b",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "10ef5195a288217d8b26fafa1b49c3449ccb9113e3248f9367a86f352c5c1dad",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "e8631f650b94c042a2e22cef661f0800e2430d449e47e65b0859c639594ffb09",
+    "skipped": false
+   },
+   "cwd": {
+    "exit": 0,
+    "n": 21,
+    "sha256": "95c89dbac20f9864687dd5f79ba5531d81ba93d0e8d2422d30c889068a6566c8",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 69,
+    "sha256": "4c1868a28eeb34441a8cb5a46f2b5f7d31a35958333eb3d27962d34449323dd5",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "b787a486e3fe8e4ba77bcbc80b0057dc78950f38",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "c1253ed882": {
+  "blobs": {
+   "Cargo.lock": "c6e53b81364b7bdf7e585358ab83dd07a971f50a",
+   "qa/auto_mode_gateway.py": "cb9d6d0e53fd66db062c9dcc3b62e4ff863f329e",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "e3f374047613e08b3b50328a962a0d1ea41dc646",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "32b2677eabd83083ea93b2b5a917d0472e06e21d",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "cf3405e4b34c87feb00c73e414c6a8278ef5cb14",
+   "src/gateway/execution_engine/turn_mode.rs": "fd8775f6eaff9855f7d4141932cde47751072c60",
+   "src/sandbox/provider/mod.rs": "3355c64270b92083decbaa387df251bf8d31eab4",
+   "src/sandbox/shell_lifecycle.rs": "034bcb598a8cdd5f3201775c8fd0ebc912006168",
+   "src/tools/scoped/dispatch.rs": "a02735611113c5c9bd6ec154e6990ceb6949258e"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "9da8006f9650f4de2c3dd742342f4c5425d2b8c1e0dbc89a45654471eb91711b",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "1305342477b5756e8a02c7e633fc1f1758fa740f7c28a4ca7b2f8db74fef6413",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "4ee9875e6c5566a7dc0ea1143ad4c54fa77f87838af41f4399a74ddfbdc41626",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 9,
+    "sha256": "b02350d0c18831d6f642fd66bed7f59b508d8f942cbf28e9ec65a7b0f5468baf",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "c1253ed88237fe5c12aae940f23c0d25a340b544",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "dc13659a00": {
+  "blobs": {
+   "Cargo.lock": "c786076f995dbf5281276e8859991beed109ab7a",
+   "qa/auto_mode_gateway.py": "08cd6b3332f8fe9a3d5cc9e0b9a9075c3637fcd9",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "a2437b03a33d142db6d0e759f689e0867a022187",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "32b2677eabd83083ea93b2b5a917d0472e06e21d",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "0d581f3b80b11fb3187412754fefe00ce4cb7338",
+   "src/gateway/execution_engine/turn_mode.rs": "fd8775f6eaff9855f7d4141932cde47751072c60",
+   "src/sandbox/provider/mod.rs": "29193687f1929092bf43160fe46c2afae997c139",
+   "src/sandbox/shell_lifecycle.rs": "349e273e39ac662e26553da929182c6e6fef5bdf",
+   "src/tools/scoped/dispatch.rs": "ae7108780afa266f0181244867a0dc621921f480"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "44f515fe5f70112e726f79a32dd7f9fb81154e0c37943bb567b0ed07ee613fdd",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "6ffbdc06d8df284bc98867b1456bde5ece312b3a2efb50da7f6831b03e39e8c1",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "927151f8586e465b2a407ebcc550126bb503f969320faa33f3a45c83d496d982",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 9,
+    "sha256": "2c05a4b1ec807c7eda7fb70c63d87f582e3eafd14d6ff884caeec4759c61304e",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "dc13659a00f330c2cd88b5ebfa7c58a1504bd9f4",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ },
+ "f2d0323a35": {
+  "adapted_measure": {
+   "n": 21,
+   "patch": "85496540c6",
+   "sha256": "bfad7d0c9672ed15b5588806e9f9657d35bc393fe4928f053b515b7378dcab5a"
+  },
+  "blobs": {
+   "Cargo.lock": "c6e53b81364b7bdf7e585358ab83dd07a971f50a",
+   "qa/auto_mode_gateway.py": "cb9d6d0e53fd66db062c9dcc3b62e4ff863f329e",
+   "qa/test_auto_mode_ipc.py": "b0d599e4d3e8879bd10ab403a77d10534405a5fe",
+   "qa/test_mode_profiles_bench.py": "fa13a8bb0a56adbff27d61a0fc1ae0089ff1d5a3",
+   "scripts/capability_wiring_audit.py": "b3814b88dcfcdf85e48a5354d807eb843e0556eb",
+   "src/builtin_tools/process_registry.rs": "e3f374047613e08b3b50328a962a0d1ea41dc646",
+   "src/capability/mode.rs": "e2d94105b098e8ab98a51aba3f48d9968c24344b",
+   "src/extension/lifecycle.rs": "34ad74e326dcdfe3c57ad41633498ef69fa451c1",
+   "src/gateway/execution_engine/run_loop/project_context.rs": "2eddc66544e6d6bc4434e33e8bf3d571e3bf4d42",
+   "src/gateway/execution_engine/shell_effect.rs": "cf3405e4b34c87feb00c73e414c6a8278ef5cb14",
+   "src/gateway/execution_engine/turn_mode.rs": "3eeb8512e73c55dd81c5648c585ae129731df620",
+   "src/sandbox/provider/mod.rs": "3355c64270b92083decbaa387df251bf8d31eab4",
+   "src/sandbox/shell_lifecycle.rs": "034bcb598a8cdd5f3201775c8fd0ebc912006168",
+   "src/tools/scoped/dispatch.rs": "2718e8efea4d2d42863d63763282da2f3c6b9869"
+  },
+  "jobs": {
+   "cap": {
+    "exit": 0,
+    "n": null,
+    "sha256": "9da8006f9650f4de2c3dd742342f4c5425d2b8c1e0dbc89a45654471eb91711b",
+    "skipped": false
+   },
+   "common1": {
+    "exit": 0,
+    "n": 4,
+    "sha256": "cc084806f8140a72e466fed7a1b77f408e6d7cc1492db9edcedd91a449ec5043",
+    "skipped": false
+   },
+   "common2": {
+    "exit": 0,
+    "n": 5,
+    "sha256": "5deb81944b1f7fec3d01189c876a3af4de7ba77094085ea4a0a18288df9d6909",
+    "skipped": false
+   },
+   "cwd": {
+    "exit": 1,
+    "n": 21,
+    "sha256": "8dbc163082a448b9b420d9da173722bbb736dfbe76c7f0f1ea044bf95677f1d0",
+    "skipped": false
+   },
+   "mode": {
+    "exit": 0,
+    "n": 22,
+    "sha256": "c0b84eb6f863b54dd7217c2b9dee345b8f05f57d985966d28988f36442d53893",
+    "skipped": false
+   }
+  },
+  "plugins": "b35ad47fe8eec3196b2dee70e51eadeacf3a620c",
+  "sha": "f2d0323a35726708005d3bab951890b9051506b1",
+  "skills": "eaf2d59234501b91021bd826a0f8a941b7a94da3"
+ }
+}

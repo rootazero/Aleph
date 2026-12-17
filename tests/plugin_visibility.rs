@@ -33,6 +33,9 @@
 //! statics (`OnceLock` / cached `DirectoryScanner`) — so a second test in the
 //! same binary would race on them.
 
+#[path = "common/project_trust.rs"]
+mod project_trust;
+
 use std::sync::Arc;
 
 use alephcore::agents::AgentRegistry;
@@ -106,6 +109,10 @@ async fn a_project_plugin_is_invisible_without_the_project_and_visible_inside_it
         .add(project.path(), Some("vis".into()))
         .expect("register the project the way the Panel picker does");
 
+    let config = home.path().join("plugins.toml");
+    let grants = ["vis-proj", "vis-other"]
+        .map(|id| project_trust::trusted_project_instance(project.path(), id));
+    std::fs::write(&config, grants.concat()).unwrap();
     let cfg = ExtensionConfig {
         discovery: DiscoveryConfig {
             working_dir: home.path().to_path_buf(),
@@ -113,7 +120,7 @@ async fn a_project_plugin_is_invisible_without_the_project_and_visible_inside_it
             scan_project_dirs: false,
             max_upward_depth: 0,
         },
-        plugins_config_path: Some(home.path().join("plugins.toml")),
+        plugins_config_path: Some(config),
     };
     let manager = Arc::new(ExtensionManager::new(cfg).await.expect("manager"));
     assert!(init_extension_manager(Arc::clone(&manager)).is_ok());

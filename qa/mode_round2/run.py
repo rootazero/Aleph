@@ -69,7 +69,11 @@ def run(args):
                     failures.append(folder.name)
                 assert sha256(servers[side]) == hashes[side]
                 result.update(
-                    group=group, side=side, position=position, exe=hashes[side]
+                    group=group,
+                    side=side,
+                    position=position,
+                    exe=hashes[side],
+                    transport="web-v1",
                 )
                 print(
                     json.dumps(result, separators=(",", ":")), file=stream, flush=True

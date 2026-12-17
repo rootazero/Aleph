@@ -26,6 +26,17 @@ use super::config::{explicit_provider_revision, DEFAULT_PROVIDER_SELECTOR};
 use super::driver::{ExecutionPolicy, OsSandboxDriverTrait};
 use super::managed::{ManagedChild, ManagedExit, ManagedProcess, ManagedStdio};
 use super::shell_lifecycle::ShellLifecycle;
+
+// The driver can disappear before InputRetired on disconnect or task abort.
+#[cfg(target_os = "linux")]
+struct RetireOnDrop<'a>(&'a ShellLifecycle);
+
+#[cfg(target_os = "linux")]
+impl Drop for RetireOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.retire_input();
+    }
+}
 use super::{SandboxConfig, SandboxError, SandboxOutput};
 
 pub use transport::dialogue::GitLaunch;
@@ -687,17 +698,10 @@ impl SandboxProvider {
         let tail = super::context::current_live_tail();
         let mut captured = [Vec::new(), Vec::new()];
         let mut eof = [false; 2];
-        let mut cancel_sent = false;
+        #[cfg(target_os = "linux")]
+        let _retire_on_drop = lifecycle.map(RetireOnDrop);
         loop {
-            let frame = tokio::select! {
-                biased;
-                _ = async { lifecycle.expect("guarded lifecycle").cancelled().await }, if lifecycle.is_some() && !cancel_sent => {
-                    job.connection.out.control.send(SandboxRequest::Cancel { id: job.id }).await.map_err(execution_error)?;
-                    cancel_sent = true;
-                    continue;
-                }
-                frame = job.next() => frame.map_err(execution_error)?,
-            };
+            let frame = job.next_execution(lifecycle).await.map_err(execution_error)?;
             match frame.event {
                 SandboxEvent::StdinCredit { .. } => {
                     let request = match input.as_mut().and_then(Iterator::next) {
@@ -709,7 +713,7 @@ impl SandboxProvider {
                     };
                     tokio::select! {
                         biased;
-                        _ = async { lifecycle.expect("guarded lifecycle").cancelled().await }, if lifecycle.is_some() && !cancel_sent => {},
+                        _ = async { lifecycle.expect("guarded lifecycle").cancelled().await }, if lifecycle.is_some() && !job.cancel_sent() => {},
                         _ = job.connection.closed.cancelled() => return Err(execution_error("sandbox provider disconnected")),
                         sent = job.connection.out.data.send(request) => { sent.map_err(execution_error)?; }
                     }
@@ -1306,38 +1310,49 @@ async fn supervise(
         }
     });
     let outcome = async {
-        let mut cancel_sent = false;
         loop {
             let frame = tokio::select! {
                 biased;
-                _ = cancel.cancelled(), if !cancel_sent => {
-                    job.connection.out.control.send(SandboxRequest::Cancel { id }).await.map_err(io::Error::other)?;
-                    cancel_sent = true;
+                _ = cancel.cancelled(), if !job.cancel_sent() => {
+                    job.send_cancel().await?;
                     continue;
                 }
                 frame = job.next() => frame?,
             };
             match frame.event {
-                SandboxEvent::StdinCredit { .. } => { let _ = input.try_send(()); }
-                SandboxEvent::Output { stream, chunk, .. } => {
-                    senders[stream_index(stream)].as_ref().ok_or_else(|| io::Error::other("sandbox output arrived after EOF"))?.try_send(chunk).map_err(|_| io::Error::other("sandbox exceeded managed output credits"))?;
+                SandboxEvent::StdinCredit { .. } => {
+                    let _ = input.try_send(());
                 }
-                SandboxEvent::OutputEof { stream, .. } => { senders[stream_index(stream)].take(); }
+                SandboxEvent::Output { stream, chunk, .. } => {
+                    senders[stream_index(stream)]
+                        .as_ref()
+                        .ok_or_else(|| io::Error::other("sandbox output arrived after EOF"))?
+                        .try_send(chunk)
+                        .map_err(|_| io::Error::other("sandbox exceeded managed output credits"))?;
+                }
+                SandboxEvent::OutputEof { stream, .. } => {
+                    senders[stream_index(stream)].take();
+                }
                 SandboxEvent::ManagedReaped { exit_code, .. } if exited.borrow().is_none() => {
                     exited.send_replace(Some(Ok(ManagedExit { code: exit_code })));
                 }
                 SandboxEvent::Finished { completion, .. } => {
                     job.finish();
                     if !completion.reaped || exited.borrow().is_none() {
-                        return Err(io::Error::other("provider did not report managed process exit"));
+                        return Err(io::Error::other(
+                            "provider did not report managed process exit",
+                        ));
                     }
-                    if senders.iter().any(Option::is_some) { return Err(io::Error::other("sandbox child finished before output EOF")); }
+                    if senders.iter().any(Option::is_some) {
+                        return Err(io::Error::other("sandbox child finished before output EOF"));
+                    }
                     return Ok(());
                 }
                 _ => return Err(io::Error::other("unexpected sandbox managed event")),
             }
         }
-    }.await;
+    }
+    .await;
     stdin_task.abort();
     if outcome.is_err() {
         for task in output_tasks {

@@ -16,13 +16,15 @@ use alephcore::gateway::GatewayServer;
 use alephcore::projects::ProjectStore;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+#[path = "common/project_trust.rs"]
+mod project_trust;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 const SELECT: &str = "panel.project.select";
 const SNAPSHOT: &str = "panel.capabilities.snapshot";
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-fn write_named_panel(parent: &Path, name: &str) {
+fn write_named_panel(parent: &Path, name: &str) -> String {
     let directory = parent.join(".aleph");
     common::write_panel(&directory, "1.0.0", b"export const passive = true;");
     let old = directory.join("plugins/community-live");
@@ -35,6 +37,8 @@ fn write_named_panel(parent: &Path, name: &str) {
     )
     .unwrap();
     std::fs::rename(old, directory.join("plugins").join(name)).unwrap();
+
+    project_trust::trusted_project_instance(parent, name)
 }
 
 fn device_token(tokens: &DeviceTokenManager, user: &str, device: &str) -> String {
@@ -132,10 +136,13 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
     projects.create_schema().unwrap();
     let a_root = root.path().join("A");
     let b_root = root.path().join("B");
-    write_named_panel(&a_root, "project-a");
-    write_named_panel(&b_root, "project-b");
     let c_root = root.path().join("C");
-    write_named_panel(&c_root, "project-c");
+    let instances = [
+        write_named_panel(&a_root, "project-a"),
+        write_named_panel(&b_root, "project-b"),
+        write_named_panel(&c_root, "project-c"),
+    ];
+    std::fs::write(root.path().join("plugins.toml"), instances.concat()).unwrap();
     projects.create("C", Some("alice"), Some(&c_root)).unwrap();
     let a = projects.create("A", Some("bob"), Some(&a_root)).unwrap();
     let b = projects.create("B", Some("bob"), Some(&b_root)).unwrap();
@@ -184,7 +191,7 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
     let mut bob = connect(address, Some(&bob_token)).await;
     assert_eq!(
         plugins(&rpc(&mut alice, SNAPSHOT, Value::Null).await),
-        ["community-live"]
+        ["aleph", "community-live"]
     );
     for claim in [
         json!({"project_id": b.id}),
@@ -210,7 +217,7 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
         "a verified project member must select A: {selected}"
     );
     let scoped = rpc(&mut alice, SNAPSHOT, Value::Null).await;
-    assert_eq!(plugins(&scoped), ["community-live", "project-a"]);
+    assert_eq!(plugins(&scoped), ["aleph", "community-live", "project-a"]);
     assert_eq!(scoped["result"]["project_context"], selected["result"]);
     let a_entry = entry(&scoped, "project-a");
     let delivered = asset(address, &alice_token, &a_entry).await;
@@ -252,12 +259,12 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
     );
     assert_eq!(
         plugins(&rpc(&mut bob, SNAPSHOT, Value::Null).await),
-        ["community-live"]
+        ["aleph", "community-live"]
     );
     let mut same_device = connect(address, Some(&alice_token)).await;
     assert_eq!(
         plugins(&rpc(&mut same_device, SNAPSHOT, Value::Null).await),
-        ["community-live", "project-a"]
+        ["aleph", "community-live", "project-a"]
     );
     let denied = rpc(
         &mut alice,
@@ -281,7 +288,7 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
         assert!(rpc(&mut alice, SELECT, claim).await.get("error").is_some());
         assert_eq!(
             plugins(&rpc(&mut alice, SNAPSHOT, Value::Null).await),
-            ["community-live", "project-a"]
+            ["aleph", "community-live", "project-a"]
         );
     }
     projects.add_member(&b.id, "alice").unwrap();
@@ -296,7 +303,7 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
     );
     assert_eq!(
         plugins(&rpc(&mut same_device, SNAPSHOT, Value::Null).await),
-        ["community-live", "project-b"]
+        ["aleph", "community-live", "project-b"]
     );
     let b_snapshot = rpc(&mut alice, SNAPSHOT, Value::Null).await;
     let b_entry = entry(&b_snapshot, "project-b");
@@ -315,7 +322,7 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
     );
     assert_eq!(
         plugins(&rpc(&mut alice, SNAPSHOT, Value::Null).await),
-        ["community-live", "project-a"]
+        ["aleph", "community-live", "project-a"]
     );
     assert_eq!(asset(address, &alice_token, &a_entry).await.status(), 200);
     assert_eq!(asset(address, &alice_token, &b_entry).await.status(), 404);
@@ -331,7 +338,7 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
         .is_some());
     projects.bind_workspace(&a.id, Some(&c_root)).unwrap();
     let rebound = rpc(&mut alice, SNAPSHOT, Value::Null).await;
-    assert_eq!(plugins(&rebound), ["community-live", "project-c"]);
+    assert_eq!(plugins(&rebound), ["aleph", "community-live", "project-c"]);
     assert_eq!(
         rebound["result"]["revision"], scoped["result"]["revision"],
         "project placement is re-read without inventing a Core revision"
@@ -370,12 +377,12 @@ async fn authenticated_project_selection_controls_real_rpc_discovery() {
     );
     assert_eq!(
         plugins(&rpc(&mut alice, SNAPSHOT, Value::Null).await),
-        ["community-live"]
+        ["aleph", "community-live"]
     );
     let mut compatibility = connect(address, None).await;
     assert_eq!(
         plugins(&rpc(&mut compatibility, SNAPSHOT, Value::Null).await),
-        ["community-live"]
+        ["aleph", "community-live"]
     );
     assert!(rpc(
         &mut compatibility,

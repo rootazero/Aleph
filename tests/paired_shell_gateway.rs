@@ -76,6 +76,7 @@ async fn rpc(
 
 #[derive(Clone, Copy, Debug)]
 enum Revocation {
+    Reactivate,
     Demote,
     Device,
     Disconnect,
@@ -93,17 +94,19 @@ enum Revocation {
     Cancelled,
 }
 
-async fn resolve_next_approval(
-    events: &mut tokio::sync::broadcast::Receiver<GatewayEventFrame>,
-    approvals: &ExecApprovalManager,
-    decision: ApprovalDecisionType,
-) {
+async fn next_approval(events: &mut tokio::sync::broadcast::Receiver<GatewayEventFrame>) -> String {
     loop {
-        if let GatewayEventFrame::ApprovalRequested { approval_id, .. } =
-            events.recv().await.unwrap()
+        if let GatewayEventFrame::ApprovalRequested {
+            approval_id,
+            session_key,
+            ..
+        } = events.recv().await.unwrap()
         {
-            assert!(approvals.resolve(&approval_id, decision, None));
-            return;
+            assert!(
+                session_key.is_empty(),
+                "operator-only card exposed a session"
+            );
+            return approval_id;
         }
     }
 }
@@ -153,6 +156,7 @@ async fn run_paired_shell_fixture() {
         std::env::var("ALEPH_TEST_SHELL_MUTATION")
             .ok()
             .map(|name| match name.as_str() {
+                "reactivate" => Revocation::Reactivate,
                 "demote" => Revocation::Demote,
                 "device" => Revocation::Device,
                 "disconnect" => Revocation::Disconnect,
@@ -287,15 +291,20 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
     let (completed, mut results) = mpsc::channel(1);
     let (session_key, session_key_rx) = oneshot::channel::<String>();
     let session_key_rx = Arc::new(Mutex::new(Some(session_key_rx)));
+    let published = Arc::new(tokio::sync::Notify::new());
+    let (parked, mut parked_rx) = mpsc::channel(1);
     let approval_and_revocation = Arc::new(Barrier::new(2));
     let denied = Arc::new(Barrier::new(2));
     let reactivated = Arc::new(Barrier::new(2));
     let runner = common::StubHarnessRunner::new(Arc::new({
+        let published = published.clone();
         let approval_and_revocation = approval_and_revocation.clone();
         let denied = denied.clone();
         let reactivated = reactivated.clone();
         move |ctx| {
             let completed = completed.clone();
+            let published = published.clone();
+            let parked = parked.clone();
             let session_key_rx = session_key_rx.clone();
             let approval_and_revocation = approval_and_revocation.clone();
             let denied = denied.clone();
@@ -303,6 +312,8 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
             Box::pin(async move {
                 let service = ctx.tool_service_override.as_ref().unwrap();
                 let scoped = service.paired_shell_test_service().unwrap();
+                use alephcore::event::{AlephEvent, GlobalBus};
+                let mut notices = GlobalBus::global().subscribe_broadcast();
                 let id = if mutation.is_none() {
                     let schema = service.metadata_schema();
                     let bash = schema
@@ -349,18 +360,7 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                         _ => panic!("fixed jq did not start"),
                     }
                 }
-                if mutation.is_none() {
-                    let mut write = Box::pin(scoped.test_fixed_shell_input(
-                        id,
-                        &ctx.cancel,
-                        Some(json!({"must_not_deliver": true})),
-                    ));
-                    assert!(futures::poll!(&mut write).is_pending());
-                    approval_and_revocation.wait().await;
-                    assert_eq!(write.await, Err("Stale".into()));
-                    denied.wait().await;
-                    reactivated.wait().await;
-                }
+
                 if mutation.is_none() {
                     let refused = service.execute_protected_input(
                         "bash",
@@ -417,6 +417,14 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                         initial.is_pending(),
                         "{mutation:?} preapproval: {initial:?}"
                     );
+                    tokio::select! {
+                        result = &mut pending => panic!("settled before approval: {result:?}"),
+                        _ = published.notified() => {}
+                    }
+                    parked
+                        .send((ctx.run_id.clone(), key.clone(), id))
+                        .await
+                        .unwrap();
                     approval_and_revocation.wait().await;
                     match mutation {
                         Revocation::Cancelled => attempt.cancel(),
@@ -434,8 +442,14 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                             else {
                                 panic!("fixed jq did not settle after its native exit");
                             };
-                            assert_ne!(output.exit_code, 0);
+                            assert_eq!(output.exit_code, 137);
                             assert_eq!(output.stdout.as_bytes(), expected);
+                            let PollOutcome::Done(repeated) = processes.poll(id, Some(&caller))
+                            else {
+                                panic!("native exit must remain available");
+                            };
+                            assert_eq!(repeated.exit_code, output.exit_code);
+                            assert_eq!(repeated.stdout.as_bytes(), expected);
                         }
                         _ => {}
                     }
@@ -450,6 +464,16 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                         Err(expected_denial.into()),
                         "{mutation:?}, EOF={revoke_eof}"
                     );
+                    if matches!(mutation, Revocation::Reactivate) {
+                        denied.wait().await;
+                        reactivated.wait().await;
+                        for record in [Some(json!([0])), None] {
+                            assert_eq!(
+                                scoped.test_fixed_shell_input(id, &ctx.cancel, record).await,
+                                Err("Stale".into())
+                            );
+                        }
+                    }
                     if matches!(mutation, Revocation::Busy) {
                         denied.wait().await;
                     }
@@ -473,6 +497,10 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                                 .wait(id, Some(&caller), Duration::from_secs(5))
                                 .await,
                             WaitOutcome::Killed
+                        ));
+                        assert!(matches!(
+                            processes.poll(id, Some(&caller)),
+                            PollOutcome::Killed
                         ));
                     }
                 } else {
@@ -532,20 +560,7 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
                     expected.extend_from_slice(next_line);
-                    let mut close = Box::pin(scoped.test_fixed_shell_input(id, &ctx.cancel, None));
-                    assert!(futures::poll!(&mut close).is_pending());
-                    approval_and_revocation.wait().await;
-                    assert_eq!(close.await, Err("Stale".into()));
-                    match processes.poll(id, Some(&caller)) {
-                        PollOutcome::Running {
-                            state: LiveProcessState::Running,
-                            partial: Some(tail),
-                            ..
-                        } => assert_eq!(tail.stdout, expected),
-                        _ => panic!("revoked EOF closed the live consumer"),
-                    }
-                    denied.wait().await;
-                    reactivated.wait().await;
+
                     let close = || {
                         service.execute_with_cancel(
                             "bash",
@@ -564,6 +579,25 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                     assert_eq!(output.exit_code, 0);
                     assert_eq!(output.stdout.as_bytes(), expected);
                     assert!(output.stderr.is_empty());
+                }
+                // Registry waiters can wake before the publisher sends its event.
+                processes.join_shell_publisher(id).await;
+                if matches!(mutation, None | Some(Revocation::ChildExit)) {
+                    loop {
+                        let notice = notices.try_recv().unwrap();
+                        if let AlephEvent::ProcessCompleted(event) = notice.event {
+                            assert_eq!(notice.source_session_id, session.to_key_string());
+                            assert_eq!(event.process_id, id);
+                            assert_eq!(event.exit_code, if mutation.is_none() { 0 } else { 137 });
+                            break;
+                        }
+                    }
+                }
+                while !notices.is_empty() {
+                    assert!(!matches!(
+                        notices.try_recv().unwrap().event,
+                        AlephEvent::ProcessCompleted(_)
+                    ));
                 }
                 let outcome = FlowOutcome {
                     final_text: "finished".into(),
@@ -672,14 +706,30 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
     if let Some(mutation) = mutation {
         // Deliver one positive record, then approve the pending operation
         // while its future is parked at the runner's barrier.
-        resolve_next_approval(&mut events, &approvals, ApprovalDecisionType::AllowOnce).await;
-        resolve_next_approval(&mut events, &approvals, ApprovalDecisionType::AllowOnce).await;
+        let first = next_approval(&mut events).await;
+        assert!(approvals.resolve(&first, ApprovalDecisionType::AllowOnce, None));
+        let card = next_approval(&mut events).await;
+        assert_ne!(card, first);
+        published.notify_one();
+        let (parked_run, parked_key, job) = parked_rx.recv().await.unwrap();
+        assert_eq!(parked_run, run);
+        assert_eq!(parked_key, key);
+        assert_eq!(approvals.list_pending().len(), 1);
+        let record = approvals.get_pending(&card).unwrap().record;
+        assert!(record.command.ends_with(&format!("to Shell job {job}")));
+        assert_eq!(record.command.starts_with("Close input"), revoke_eof);
+        assert!(approvals.resolve(&card, ApprovalDecisionType::AllowOnce, None));
         let busy_guard = if matches!(mutation, Revocation::Busy) {
             Some(mutation_config.write().await)
         } else {
             None
         };
         match mutation {
+            Revocation::Reactivate => {
+                security
+                    .update_user("alice", None, None, Some(UserStatus::Deactivated))
+                    .unwrap();
+            }
             Revocation::Demote => {
                 security
                     .update_user("alice", None, Some(UserRole::Member), None)
@@ -788,33 +838,36 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
             }
         }
         approval_and_revocation.wait().await;
+        if matches!(mutation, Revocation::Reactivate) {
+            denied.wait().await;
+            security
+                .update_user("alice", None, None, Some(UserStatus::Active))
+                .unwrap();
+            reactivated.wait().await;
+        }
         if busy_guard.is_some() {
             denied.wait().await;
             drop(busy_guard);
         }
     } else {
-        for operation in 0..6 {
-            let revoke = matches!(operation, 0 | 4);
-            let decision = if operation == 1 {
-                ApprovalDecisionType::Deny
-            } else {
-                ApprovalDecisionType::AllowOnce
-            };
-            resolve_next_approval(&mut events, &approvals, decision).await;
-            if revoke {
-                security
-                    .update_user("alice", None, None, Some(UserStatus::Deactivated))
-                    .unwrap();
-                approval_and_revocation.wait().await;
-                denied.wait().await;
-                security
-                    .update_user("alice", None, None, Some(UserStatus::Active))
-                    .unwrap();
-                reactivated.wait().await;
-            }
+        for decision in [
+            ApprovalDecisionType::Deny,
+            ApprovalDecisionType::AllowOnce,
+            ApprovalDecisionType::AllowOnce,
+            ApprovalDecisionType::AllowOnce,
+        ] {
+            let card = next_approval(&mut events).await;
+            assert!(approvals.resolve(&card, decision, None));
         }
     }
     assert_eq!(results.recv().await.as_deref(), Some(run));
+    assert!(approvals.list_pending().is_empty());
+    while !events.is_empty() {
+        assert!(!matches!(
+            events.try_recv().unwrap(),
+            GatewayEventFrame::ApprovalRequested { .. }
+        ));
+    }
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
     host.close_and_await().await;

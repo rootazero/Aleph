@@ -142,7 +142,7 @@ impl PairedShellRoute {
         let originator = crate::tools::turn_context::current_originator();
         let launch_journal = ExecutionJournal::in_handler();
         let session = self.session.clone();
-        tokio::spawn(async move {
+        let _publisher = tokio::spawn(async move {
             use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace, SESSION_ID};
             use crate::tools::turn_context::{with_originator, TURN_CONTEXT};
 
@@ -209,6 +209,8 @@ impl PairedShellRoute {
                 process_completion::broadcast(&session, event).await;
             }
         });
+        #[cfg(feature = "test-helpers")]
+        process_registry().track_shell_publisher(id, _publisher);
         Ok(id)
     }
 
@@ -628,7 +630,16 @@ pub(super) mod tests {
         tokio::time::timeout(Duration::from_secs(5), job.cancelled())
             .await
             .expect("unclaimed receipt must stop the stream");
+        // The test pipe has no provider. Verify the writer stays open but
+        // fenced until the missing peer's InputRetired boundary is modeled.
         let mut delivered = Vec::new();
+        assert_eq!(
+            reader.read_to_end(&mut delivered).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        assert_eq!(delivered, b"null\n");
+        assert!(matches!(job.live_guard(), Err(ShellEffectDenied::Stale)));
+        job.retire_input();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match reader.read_to_end(&mut delivered) {

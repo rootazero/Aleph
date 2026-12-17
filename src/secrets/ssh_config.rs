@@ -69,15 +69,14 @@ pub(crate) fn resolve_ssh_config(
 mod unix {
     use super::{SshConfigError as Error, SshConnectionMetadata};
     use std::collections::BTreeMap;
-    use std::ffi::{CStr, CString, OsStr, OsString};
+    use std::ffi::{CStr, CString, OsStr};
     use std::fs::File;
     use std::io::{self, Read, Seek, SeekFrom};
     use std::mem::MaybeUninit;
     use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path, PathBuf};
     use std::ptr::NonNull;
-    use std::rc::Rc;
 
     const MAX_BYTES: usize = 512 * 1024;
     const MAX_LINE_BYTES: usize = 8 * 1024;
@@ -161,10 +160,13 @@ mod unix {
             if self.active_files.contains(&identity) {
                 return Err(Error::IncludeCycle);
             }
-            let bytes = Rc::clone(entry.contents.as_ref().ok_or(Error::SourceChanged)?);
+            let Some(Observation::Bytes(bytes)) = &entry.observation else {
+                return Err(Error::SourceChanged);
+            };
             if bytes.len() > MAX_BYTES - self.bytes {
                 return Err(Error::LimitExceeded);
             }
+            let bytes = bytes.clone();
             let config = std::str::from_utf8(&bytes).map_err(|_| Error::InvalidConfig)?;
             self.bytes += bytes.len();
             self.files += 1;
@@ -466,18 +468,47 @@ mod unix {
         }
     }
 
+    fn read_bytes(mut file: &File, limit: usize) -> Result<Vec<u8>, Error> {
+        let mut bytes = Vec::new();
+        file.take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(unavailable)?;
+        file.seek(SeekFrom::Start(0)).map_err(unavailable)?;
+        if bytes.len() > limit {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(bytes)
+    }
+
+    fn read_names(dir: &File, limit: usize) -> Result<Vec<CString>, Error> {
+        let mut names = Vec::new();
+        let mut directory = DirectoryStream::open(dir).map_err(unavailable)?;
+        while let Some(name) = directory.next().map_err(unavailable)? {
+            if names.len() == limit {
+                return Err(Error::LimitExceeded);
+            }
+            names.push(name.to_owned());
+        }
+        names.sort_unstable();
+        Ok(names)
+    }
+
+    enum Observation {
+        Bytes(std::rc::Rc<[u8]>),
+        Names(Vec<CString>),
+    }
+
     struct Entry {
         stamp: Option<libc::stat>,
         file: Option<File>,
-        watch_contents: bool,
-        contents: Option<Rc<[u8]>>,
+        observation: Option<Observation>,
     }
 
     #[derive(Default)]
     struct FileTree {
         entries: BTreeMap<PathBuf, Entry>,
-        pinned_bytes: usize,
         glob_entries: usize,
+        pinned_bytes: usize,
     }
 
     impl FileTree {
@@ -500,8 +531,7 @@ mod unix {
                     Entry {
                         stamp,
                         file: None,
-                        watch_contents: false,
-                        contents: None,
+                        observation: None,
                     },
                 );
             }
@@ -536,14 +566,9 @@ mod unix {
                     return Err(Error::SourceChanged);
                 }
                 if kind == Kind::Regular {
-                    let bytes = read_config_bytes(&file, MAX_BYTES - self.pinned_bytes)?;
-                    let after_read = stat_fd(&file).map_err(unavailable)?;
-                    if !unchanged(&opened, &after_read, true) {
-                        return Err(Error::SourceChanged);
-                    }
+                    let bytes = read_bytes(&file, MAX_BYTES - self.pinned_bytes)?;
                     self.pinned_bytes += bytes.len();
-                    entry.contents = Some(bytes.into());
-                    entry.watch_contents = true;
+                    entry.observation = Some(Observation::Bytes(bytes.into()));
                 }
                 entry.file = Some(file);
             }
@@ -563,22 +588,35 @@ mod unix {
         }
 
         fn verify(&self) -> Result<(), Error> {
+            // Recheck only what resolution consumed, bounded by the first observations.
+            for entry in self.entries.values() {
+                let Some(observation) = &entry.observation else {
+                    continue;
+                };
+                let file = entry.file.as_ref().ok_or(Error::SourceChanged)?;
+                let matches = match observation {
+                    Observation::Bytes(bytes) => {
+                        read_bytes(file, bytes.len()).is_ok_and(|current| current == bytes.as_ref())
+                    }
+                    Observation::Names(names) => {
+                        read_names(file, names.len()).is_ok_and(|current| current == *names)
+                    }
+                };
+                if !matches {
+                    return Err(Error::SourceChanged);
+                }
+            }
             // Check each binding through its pinned parent, including absent includes.
             for (path, entry) in &self.entries {
-                if let Some(contents) = &entry.contents {
-                    let file = entry.file.as_ref().ok_or(Error::SourceChanged)?;
-                    let live = read_config_bytes(file, contents.len())
-                        .map_err(|_| Error::SourceChanged)?;
-                    if live.as_slice() != contents.as_ref() {
-                        return Err(Error::SourceChanged);
-                    }
-                }
                 let live = stat_at(self.parent_fd(path)?, &path_name(path)?)
                     .map_err(|_| Error::SourceChanged)?;
                 match (entry.stamp.as_ref(), live.as_ref()) {
                     (None, None) => {}
-                    (Some(before), Some(after))
-                        if unchanged(before, after, entry.watch_contents) => {}
+                    (Some(before), Some(after)) => {
+                        if !unchanged(before, after, entry.observation.is_some()) {
+                            return Err(Error::SourceChanged);
+                        }
+                    }
                     _ => return Err(Error::SourceChanged),
                 }
             }
@@ -607,16 +645,18 @@ mod unix {
             let pattern = CString::new(component.as_bytes()).map_err(|_| Error::InvalidConfig)?;
             let entry = self.entries.get_mut(root).ok_or(Error::SourceChanged)?;
             let dir = entry.file.as_ref().ok_or(Error::SourceChanged)?;
-            if !entry.watch_contents {
+            if entry.observation.is_none() {
                 entry.stamp = Some(stat_fd(dir).map_err(unavailable)?);
-                entry.watch_contents = true;
             }
-            let mut directory = DirectoryStream::open(dir).map_err(unavailable)?;
-            while let Some(name) = directory.next().map_err(unavailable)? {
-                self.glob_entries += 1;
-                if self.glob_entries > MAX_GLOB_ENTRIES {
-                    return Err(Error::LimitExceeded);
-                }
+            let names = read_names(dir, MAX_GLOB_ENTRIES - self.glob_entries)?;
+            self.glob_entries += names.len();
+            match &entry.observation {
+                None => entry.observation = Some(Observation::Names(names.clone())),
+                Some(Observation::Names(previous)) if previous == &names => {}
+                _ => return Err(Error::SourceChanged),
+            }
+            for name in names {
+                let name = name.as_c_str();
                 if name == c"." || name == c".." {
                     continue;
                 }
@@ -626,7 +666,7 @@ mod unix {
                     libc::FNM_NOMATCH => continue,
                     _ => return Err(Error::InvalidConfig),
                 }
-                let child = root.join(OsString::from_vec(name.to_bytes().to_vec()));
+                let child = root.join(OsStr::from_bytes(name.to_bytes()));
                 if child.as_os_str().len() > MAX_PATH_BYTES {
                     return Err(Error::LimitExceeded);
                 }
@@ -634,18 +674,6 @@ mod unix {
             }
             Ok(())
         }
-    }
-
-    fn read_config_bytes(mut file: &File, limit: usize) -> Result<Vec<u8>, Error> {
-        let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(0)).map_err(unavailable)?;
-        file.take((limit + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(unavailable)?;
-        if bytes.len() > limit {
-            return Err(Error::LimitExceeded);
-        }
-        Ok(bytes)
     }
 
     fn path_name(path: &Path) -> Result<CString, Error> {
@@ -1009,6 +1037,28 @@ mod unix {
         }
 
         #[test]
+        fn replacement_of_an_authorized_parent_cannot_redirect_a_pinned_lookup() {
+            let fixture = Fixture::new();
+            let source = fixture.write("allowed/nested/config", "User fixture-approved\n");
+            let mut tree = FileTree::default();
+            assert!(tree
+                .pin(source.parent().unwrap(), Kind::Directory, false)
+                .unwrap());
+            fs::rename(fixture.root.join("allowed"), fixture.root.join("moved")).unwrap();
+            fixture.write("allowed/nested/config", "User fixture-replacement\n");
+            assert!(tree.pin(&source, Kind::Regular, false).unwrap());
+            let mut read = String::new();
+            tree.entries[&source]
+                .file
+                .as_ref()
+                .unwrap()
+                .read_to_string(&mut read)
+                .unwrap();
+            assert_eq!(read, "User fixture-approved\n");
+            assert_eq!(tree.verify(), Err(Error::SourceChanged));
+        }
+
+        #[test]
         fn pinned_files_reject_different_bytes_when_metadata_matches() {
             let fixture = Fixture::new();
             let source = fixture.write("config", "User fixture-one\n");
@@ -1024,21 +1074,44 @@ mod unix {
         }
 
         #[test]
-        fn replacement_of_an_authorized_parent_cannot_redirect_a_pinned_lookup() {
+        fn equal_stat_does_not_hide_changed_config_bytes() {
             let fixture = Fixture::new();
-            let source = fixture.write("allowed/nested/config", "User fixture-approved\n");
+            let source = fixture.write("config", "Port 1234\n");
+            let mut resolver = Resolver {
+                alias: "svc",
+                roots: vec![fixture.root.clone()],
+                tree: FileTree::default(),
+                metadata: SshConnectionMetadata::default(),
+                canonicalization_set: false,
+                proxy_set: false,
+                active_files: Vec::new(),
+                bytes: 0,
+                files: 0,
+            };
+            resolver.pin_sources(std::slice::from_ref(&source)).unwrap();
+            resolver.read_config(&source, &fixture.root, 0).unwrap();
+            resolver.tree.verify().unwrap();
+            fixture.write("config", "Port 5678\n");
+            // Simulate a filesystem reporting identical metadata for both reads.
+            let entry = resolver.tree.entries.get_mut(&source).unwrap();
+            entry.stamp = Some(stat_fd(entry.file.as_ref().unwrap()).unwrap());
+            assert_eq!(resolver.tree.verify(), Err(Error::SourceChanged));
+        }
+
+        #[test]
+        fn equal_stat_does_not_hide_changed_glob_names() {
+            let fixture = Fixture::new();
+            fixture.write("parts/first.tmp", "");
             let mut tree = FileTree::default();
-            assert!(tree
-                .pin(source.parent().unwrap(), Kind::Directory, false)
-                .unwrap());
-            fs::rename(fixture.root.join("allowed"), fixture.root.join("moved")).unwrap();
-            fixture.write("allowed/nested/config", "User fixture-replacement\n");
-            assert!(tree.pin(&source, Kind::Regular, false).unwrap());
-            let mut file = tree.entries[&source].file.as_ref().unwrap();
-            file.seek(SeekFrom::Start(0)).unwrap();
-            let mut read = String::new();
-            file.read_to_string(&mut read).unwrap();
-            assert_eq!(read, "User fixture-approved\n");
+            let mut paths = Vec::new();
+            tree.expand(&fixture.root, Path::new("parts/*.conf"), &mut paths)
+                .unwrap();
+            assert!(paths.is_empty());
+            tree.verify().unwrap();
+            let parts = fixture.root.join("parts");
+            fs::rename(parts.join("first.tmp"), parts.join("first.conf")).unwrap();
+            let entry = tree.entries.get_mut(&parts).unwrap();
+            entry.stamp = Some(stat_fd(entry.file.as_ref().unwrap()).unwrap());
             assert_eq!(tree.verify(), Err(Error::SourceChanged));
         }
 

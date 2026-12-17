@@ -317,6 +317,60 @@ async fn mode_route_failure_is_visible_and_cancel_is_terminal() {
     assert_eq!(model.1.load(Ordering::Relaxed), 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn cancellation_then_deadline_win_when_the_model_is_also_ready() {
+    struct Held {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl ModeModel for Held {
+        async fn decide(&self, _: &str) -> Result<String, String> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok("work".into())
+        }
+    }
+    for (millis, stop) in [(4900, false), (5000, false), (5000, true)] {
+        let request = human();
+        let choice = test_engine().resolve_turn_mode(&request).await.unwrap();
+        let model = Held {
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        };
+        let cancel = CancellationToken::new();
+        let route = decide(
+            crate::capability::mode::active(),
+            &request,
+            choice,
+            None,
+            &model,
+            &cancel,
+            Instant::now() + Duration::from_secs(10),
+        );
+        tokio::pin!(route);
+        tokio::select! {
+            _ = model.entered.notified() => {},
+            _ = &mut route => panic!("route exited before model entry"),
+        }
+        // Keep the route unpolled until all competing events are ready.
+        tokio::time::advance(Duration::from_millis(millis)).await;
+        model.release.notify_one();
+        if stop {
+            cancel.cancel();
+            assert!(matches!(route.await, Err(ExecutionError::Cancelled)));
+        } else {
+            let decision = route.await.unwrap();
+            let expected = if millis < 5000 {
+                (SessionMode::Work, Some("model"))
+            } else {
+                (SessionMode::Chat, Some("timeout"))
+            };
+            assert_eq!((decision.mode, decision.reason.as_deref()), expected);
+        }
+    }
+}
+
 #[test]
 fn mode_route_continuation_cannot_inherit_human_provenance() {
     let request = human();

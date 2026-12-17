@@ -23,7 +23,7 @@ use std::time::Duration;
 use alephcore::gateway::channel::{Channel, ChannelStatus};
 use alephcore::gateway::interfaces::whatsapp::pairing::PairingState;
 use alephcore::gateway::interfaces::whatsapp::wa_runtime::fake::FakeWaRuntime;
-use alephcore::gateway::interfaces::whatsapp::WhatsAppChannel;
+use alephcore::gateway::interfaces::whatsapp::{WhatsAppChannel, WhatsAppConfig};
 
 /// Poll `Channel::status()` until it equals `expected` or `timeout`
 /// elapses. Polling is the only safe alternative to fixed `sleep(...)`
@@ -123,7 +123,11 @@ async fn scenario_pair_success_marks_connected() {
 /// → event loop → mapper → inbound broadcast → subscriber.
 #[tokio::test]
 async fn scenario_inbound_message_propagates_to_channel() {
-    let (mut channel, fake) = WhatsAppChannel::for_test_with_fake("wa-test", Default::default());
+    let config = WhatsAppConfig {
+        paired_numbers: vec!["+15550001111".into()],
+        ..Default::default()
+    };
+    let (mut channel, fake) = WhatsAppChannel::for_test_with_fake("wa-test", config);
 
     channel
         .start()
@@ -131,7 +135,11 @@ async fn scenario_inbound_message_propagates_to_channel() {
         .expect("start should succeed in fake mode");
 
     let mut rx = channel.inbound_subscribe();
-    fake.emit_text_message("1234@s.whatsapp.net", "alice", "hello from fake")
+    // Events are processed in order, so the first broadcast must be the paired DM.
+    fake.emit_text_message("1234@s.whatsapp.net", "15550000000", "unpaired")
+        .await
+        .expect("emit unpaired message");
+    fake.emit_text_message("1234@s.whatsapp.net", "15550001111", "hello from fake")
         .await
         .expect("emit_text_message");
 
@@ -143,7 +151,7 @@ async fn scenario_inbound_message_propagates_to_channel() {
     assert_eq!(received.text, "hello from fake");
     assert_eq!(
         received.sender_id.as_str(),
-        "alice@s.whatsapp.net",
+        "15550001111@s.whatsapp.net",
         "sender id is the JID the mapper saw in Event::Message"
     );
     assert_eq!(received.conversation_id.as_str(), "1234@s.whatsapp.net");

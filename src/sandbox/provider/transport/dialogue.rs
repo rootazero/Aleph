@@ -350,6 +350,7 @@ impl GitLaunch {
             connection: c.clone(),
             _spawn: None,
             pending_ack: None,
+            cancel_sent: false,
             finished: false,
         })
     }
@@ -483,12 +484,7 @@ impl Job {
         let id = self.id;
         let closed = self.connection.closed.clone();
         let drain = async {
-            self.connection
-                .out
-                .control
-                .send(SandboxRequest::Cancel { id })
-                .await
-                .ok()?;
+            self.send_cancel().await.ok()?;
             loop {
                 match self.next().await.ok()?.event {
                     SandboxEvent::Output { stream, .. } => self

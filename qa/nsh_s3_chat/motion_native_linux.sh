@@ -99,7 +99,9 @@ sqlite_version=$(awk '/^#define SQLITE_VERSION / {gsub(/"/, "", $3); print $3; e
 cc -O1 -fPIC -shared -Wl,-soname,libsqlite3.so.0 -o "$run/libsqlite3.so.0" "$sqlite_source/sqlite3.c" -lm -ldl -lpthread
 [[ $(LD_PRELOAD="$run/libsqlite3.so.0" /usr/bin/python3 -c 'import sqlite3; print(sqlite3.sqlite_version)') == "$sqlite_version" ]]
 printf 'SQLite matched to Core: %s\n' "$sqlite_version"
-export HOME="$run/home" ALEPH_HOME="$run/aleph" XDG_CONFIG_HOME="$run/config" XDG_DATA_HOME="$run/data" XDG_CACHE_HOME="$private_runtime/cache" XDG_RUNTIME_DIR="$private_runtime/runtime" TMPDIR="$private_runtime/tmp"
+source "$script_dir/../lib/scratch_home.sh"
+qa_redirect_home "$run"
+export ALEPH_HOME="$run/aleph" XDG_CONFIG_HOME="$run/config" XDG_DATA_HOME="$run/data" XDG_CACHE_HOME="$private_runtime/cache" XDG_RUNTIME_DIR="$private_runtime/runtime" TMPDIR="$private_runtime/tmp"
 export ALEPH_SHELL_HOTKEY=disabled NO_AT_BRIDGE=0 GTK_MODULES=gail:atk-bridge GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
 export PYTHONPATH="$script_dir"
 unset IBUS_ADDRESS

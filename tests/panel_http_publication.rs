@@ -12,19 +12,11 @@ use alephcore::gateway::GatewayServer;
 use axum::body::{to_bytes, Body};
 use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
-use axum::Router;
 use tower::ServiceExt;
 
 const FIRST: &[u8] = b"export const revision = 1;";
 const SECOND: &[u8] = b"export const revision = 2;";
 const ENTRY: &str = "/tabs/community-live/1.0.0/ui/panel.mjs";
-
-fn router(tokens: Arc<DeviceTokenManager>, config: GatewayConfig) -> Router {
-    let mut gateway = GatewayServer::with_config("127.0.0.1:0".parse().unwrap(), config);
-    gateway.set_security_store(tokens.store().clone());
-    gateway.set_device_token_manager(tokens);
-    gateway.build_router()
-}
 
 fn request(path: &str, token: Option<&str>, peer: &str) -> Request<Body> {
     let mut request = Request::builder()
@@ -72,7 +64,19 @@ async fn authenticated_canonical_publication_through_the_production_router() {
             None,
         )
         .unwrap();
-    let gateway = router(tokens.clone(), GatewayConfig::default());
+    let shared = Arc::new(SharedTokenManager::with_secret(
+        store.clone(),
+        [7; 32],
+        root.path().join("vault"),
+    ));
+    let router = |config| {
+        let mut gateway = GatewayServer::with_config("127.0.0.1:0".parse().unwrap(), config);
+        gateway.set_security_store(store.clone());
+        gateway.set_device_token_manager(tokens.clone());
+        gateway.set_shared_token_manager(shared.clone());
+        gateway.build_router()
+    };
+    let gateway = router(GatewayConfig::default());
     let missing = gateway
         .clone()
         .oneshot(request(ENTRY, Some(&issued.device_token), "127.0.0.1:4000"))
@@ -171,13 +175,10 @@ async fn authenticated_canonical_publication_through_the_production_router() {
         gateway.clone().oneshot(spoof).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
-    let secure = router(
-        tokens.clone(),
-        GatewayConfig {
-            tls_enabled: true,
-            ..GatewayConfig::default()
-        },
-    );
+    let secure = router(GatewayConfig {
+        tls_enabled: true,
+        ..GatewayConfig::default()
+    });
     assert_eq!(
         secure
             .oneshot(request(
@@ -190,13 +191,10 @@ async fn authenticated_canonical_publication_through_the_production_router() {
             .status(),
         StatusCode::OK
     );
-    let proxy = router(
-        tokens.clone(),
-        GatewayConfig {
-            trusted_proxy_enabled: true,
-            ..GatewayConfig::default()
-        },
-    );
+    let proxy = router(GatewayConfig {
+        trusted_proxy_enabled: true,
+        ..GatewayConfig::default()
+    });
     let mut forwarded = request(ENTRY, Some(&issued.device_token), "127.0.0.1:4000");
     forwarded
         .headers_mut()
@@ -216,7 +214,7 @@ async fn authenticated_canonical_publication_through_the_production_router() {
         proxy.oneshot(forwarded).await.unwrap().status(),
         StatusCode::OK
     );
-    let limited = router(tokens.clone(), GatewayConfig::default());
+    let limited = router(GatewayConfig::default());
     for _ in 0..120 {
         assert_eq!(
             limited
@@ -261,12 +259,6 @@ async fn authenticated_canonical_publication_through_the_production_router() {
             .status(),
         StatusCode::NOT_FOUND
     );
-    let shared = Arc::new(SharedTokenManager::with_secret(
-        store,
-        [7; 32],
-        root.path().join("vault"),
-    ));
-    SharedTokenManager::set_global(shared.clone());
     let first = shared.generate_token().unwrap();
     assert_eq!(
         gateway

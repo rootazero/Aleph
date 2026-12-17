@@ -1,0 +1,4982 @@
+[
+ {
+  "name": "demote",
+  "rc": 101,
+  "passed": 0,
+  "sha": "9baabcf67af87e7325cc053ac0652870209624c6552d99268fda70bf98e26064",
+  "marks": [
+   [
+    1,
+    43,
+    "start"
+   ],
+   [
+    2,
+    110805,
+    "projected"
+   ],
+   [
+    3,
+    226101,
+    "runner"
+   ],
+   [
+    4,
+    231347,
+    "process 1"
+   ],
+   [
+    5,
+    248744,
+    "run f0a9dc3a-7f53-4334-a6c4-1e3c9bc97dd0"
+   ],
+   [
+    6,
+    248790,
+    "first"
+   ],
+   [
+    7,
+    248800,
+    "approval_wait"
+   ],
+   [
+    8,
+    311590,
+    "running"
+   ],
+   [
+    9,
+    325955,
+    "approval b59048e3-2b5a-4164-8a46-00c2d8efdd83"
+   ],
+   [
+    10,
+    326031,
+    "second"
+   ],
+   [
+    11,
+    326040,
+    "approval_wait"
+   ],
+   [
+    12,
+    328668,
+    "prefix_ok"
+   ],
+   [
+    13,
+    358634,
+    "jq 15214"
+   ],
+   [
+    14,
+    358656,
+    "output_ok"
+   ],
+   [
+    15,
+    359077,
+    "pending"
+   ],
+   [
+    16,
+    359099,
+    "drive"
+   ],
+   [
+    17,
+    361079,
+    "approval 869fe9e8-ba3c-4631-9984-55ba259179ac"
+   ],
+   [
+    18,
+    361129,
+    "published"
+   ],
+   [
+    19,
+    361218,
+    "parked"
+   ],
+   [
+    20,
+    361288,
+    "mutate"
+   ],
+   [
+    21,
+    361551,
+    "mutation_done"
+   ],
+   [
+    22,
+    361589,
+    "result_wait"
+   ],
+   [
+    23,
+    361732,
+    "unblocked"
+   ],
+   [
+    24,
+    363009,
+    "denial_ok"
+   ],
+   [
+    25,
+    363042,
+    "kill"
+   ],
+   [
+    26,
+    363072,
+    "wait"
+   ],
+   [
+    27,
+    487944,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    488108,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (15203) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (15202) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "device",
+  "rc": 0,
+  "passed": 1,
+  "sha": "d0e0ff8be91f9f48c167c4e056c0aa2ef1dce188dbad0fa7bcb6f638a3293628",
+  "marks": [
+   [
+    1,
+    39,
+    "start"
+   ],
+   [
+    2,
+    109100,
+    "projected"
+   ],
+   [
+    3,
+    232616,
+    "run 78383590-a6f7-48f7-bb86-5ada7e1c3276"
+   ],
+   [
+    4,
+    232655,
+    "first"
+   ],
+   [
+    5,
+    232665,
+    "approval_wait"
+   ],
+   [
+    6,
+    244841,
+    "runner"
+   ],
+   [
+    7,
+    247902,
+    "process 1"
+   ],
+   [
+    8,
+    331484,
+    "running"
+   ],
+   [
+    9,
+    339836,
+    "approval 4047c3db-407b-4746-ba88-1eaed61395c6"
+   ],
+   [
+    10,
+    339908,
+    "second"
+   ],
+   [
+    11,
+    339917,
+    "approval_wait"
+   ],
+   [
+    12,
+    343652,
+    "prefix_ok"
+   ],
+   [
+    13,
+    372458,
+    "jq 15337"
+   ],
+   [
+    14,
+    372494,
+    "output_ok"
+   ],
+   [
+    15,
+    372894,
+    "pending"
+   ],
+   [
+    16,
+    372908,
+    "drive"
+   ],
+   [
+    17,
+    374786,
+    "approval e902c6c4-fcb5-4e7d-b0c9-92b982a1ccba"
+   ],
+   [
+    18,
+    374804,
+    "published"
+   ],
+   [
+    19,
+    374890,
+    "parked"
+   ],
+   [
+    20,
+    375040,
+    "mutate"
+   ],
+   [
+    21,
+    375351,
+    "mutation_done"
+   ],
+   [
+    22,
+    375397,
+    "result_wait"
+   ],
+   [
+    23,
+    375538,
+    "unblocked"
+   ],
+   [
+    24,
+    376822,
+    "denial_ok"
+   ],
+   [
+    25,
+    376857,
+    "kill"
+   ],
+   [
+    26,
+    376885,
+    "wait"
+   ],
+   [
+    27,
+    498899,
+    "confirmed_killed"
+   ],
+   [
+    28,
+    499039,
+    "stable true remaining 0"
+   ],
+   [
+    29,
+    499048,
+    "killed"
+   ],
+   [
+    30,
+    499085,
+    "complete"
+   ],
+   [
+    31,
+    499191,
+    "result"
+   ],
+   [
+    32,
+    499518,
+    "host_close"
+   ],
+   [
+    33,
+    499986,
+    "provider_close"
+   ],
+   [
+    34,
+    702463,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "disconnect",
+  "rc": 101,
+  "passed": 0,
+  "sha": "d0000ba23f323c845ad490d5b1179026b41ad85334c53fdc513c9352faee2318",
+  "marks": [
+   [
+    1,
+    34,
+    "start"
+   ],
+   [
+    2,
+    106085,
+    "projected"
+   ],
+   [
+    3,
+    224414,
+    "run 2a60aa22-0122-4749-9141-bc33079b16b7"
+   ],
+   [
+    4,
+    224440,
+    "first"
+   ],
+   [
+    5,
+    224449,
+    "approval_wait"
+   ],
+   [
+    6,
+    237993,
+    "runner"
+   ],
+   [
+    7,
+    241136,
+    "process 1"
+   ],
+   [
+    8,
+    339208,
+    "running"
+   ],
+   [
+    9,
+    353467,
+    "approval 0a8d6c97-40a3-463e-beaf-a53af602c48e"
+   ],
+   [
+    10,
+    353537,
+    "second"
+   ],
+   [
+    11,
+    353547,
+    "approval_wait"
+   ],
+   [
+    12,
+    359162,
+    "prefix_ok"
+   ],
+   [
+    13,
+    385852,
+    "jq 15365"
+   ],
+   [
+    14,
+    385875,
+    "output_ok"
+   ],
+   [
+    15,
+    386315,
+    "pending"
+   ],
+   [
+    16,
+    386329,
+    "drive"
+   ],
+   [
+    17,
+    388467,
+    "approval d8690011-7e0c-4784-9ad6-8da4a171080d"
+   ],
+   [
+    18,
+    388487,
+    "published"
+   ],
+   [
+    19,
+    388652,
+    "parked"
+   ],
+   [
+    20,
+    388792,
+    "mutate"
+   ],
+   [
+    21,
+    389541,
+    "mutation_done"
+   ],
+   [
+    22,
+    389594,
+    "result_wait"
+   ],
+   [
+    23,
+    389713,
+    "unblocked"
+   ],
+   [
+    24,
+    390931,
+    "denial_ok"
+   ],
+   [
+    25,
+    390974,
+    "kill"
+   ],
+   [
+    26,
+    391006,
+    "wait"
+   ],
+   [
+    27,
+    514386,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    514525,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (15355) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (15353) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "permission",
+  "rc": 0,
+  "passed": 1,
+  "sha": "62923c4d517180766973f3a9c3cd0a58051d67ce40b56d47fa8798425fdcb53d",
+  "marks": [
+   [
+    1,
+    38,
+    "start"
+   ],
+   [
+    2,
+    200298,
+    "projected"
+   ],
+   [
+    3,
+    609139,
+    "run 5636c3bb-2160-4b04-a7fa-10fbe17e4811"
+   ],
+   [
+    4,
+    609185,
+    "first"
+   ],
+   [
+    5,
+    609194,
+    "approval_wait"
+   ],
+   [
+    6,
+    632108,
+    "runner"
+   ],
+   [
+    7,
+    642363,
+    "process 1"
+   ],
+   [
+    8,
+    754767,
+    "running"
+   ],
+   [
+    9,
+    771264,
+    "approval e6c0f6a8-403a-4d6f-8738-ed58b46c18e7"
+   ],
+   [
+    10,
+    771351,
+    "second"
+   ],
+   [
+    11,
+    771361,
+    "approval_wait"
+   ],
+   [
+    12,
+    776309,
+    "prefix_ok"
+   ],
+   [
+    13,
+    855330,
+    "jq 16288"
+   ],
+   [
+    14,
+    855358,
+    "output_ok"
+   ],
+   [
+    15,
+    855786,
+    "pending"
+   ],
+   [
+    16,
+    855805,
+    "drive"
+   ],
+   [
+    17,
+    858112,
+    "approval d19b7f9b-23d7-48e8-b94d-c44cfbcb648c"
+   ],
+   [
+    18,
+    858136,
+    "published"
+   ],
+   [
+    19,
+    858454,
+    "parked"
+   ],
+   [
+    20,
+    858538,
+    "mutate"
+   ],
+   [
+    21,
+    883511,
+    "mutation_done"
+   ],
+   [
+    22,
+    883718,
+    "unblocked"
+   ],
+   [
+    23,
+    885287,
+    "denial_ok"
+   ],
+   [
+    24,
+    885347,
+    "kill"
+   ],
+   [
+    25,
+    885666,
+    "wait"
+   ],
+   [
+    26,
+    886085,
+    "result_wait"
+   ],
+   [
+    27,
+    1051429,
+    "confirmed_killed"
+   ],
+   [
+    28,
+    1051578,
+    "stable true remaining 0"
+   ],
+   [
+    29,
+    1051589,
+    "killed"
+   ],
+   [
+    30,
+    1051644,
+    "complete"
+   ],
+   [
+    31,
+    1051730,
+    "result"
+   ],
+   [
+    32,
+    1051939,
+    "host_close"
+   ],
+   [
+    33,
+    1055061,
+    "provider_close"
+   ],
+   [
+    34,
+    1061541,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "policy-reload",
+  "rc": 101,
+  "passed": 0,
+  "sha": "e41f9fe354001157149cea510af815758eb723bb84558e780ef300b2f11a0b4f",
+  "marks": [
+   [
+    1,
+    38,
+    "start"
+   ],
+   [
+    2,
+    181379,
+    "projected"
+   ],
+   [
+    3,
+    455304,
+    "run f9030646-6050-403f-971f-9887f2e5d159"
+   ],
+   [
+    4,
+    455343,
+    "first"
+   ],
+   [
+    5,
+    455352,
+    "approval_wait"
+   ],
+   [
+    6,
+    497846,
+    "runner"
+   ],
+   [
+    7,
+    501336,
+    "process 1"
+   ],
+   [
+    8,
+    623058,
+    "running"
+   ],
+   [
+    9,
+    638909,
+    "approval 2d365254-439f-4bb5-b26a-83011872d898"
+   ],
+   [
+    10,
+    639031,
+    "second"
+   ],
+   [
+    11,
+    639041,
+    "approval_wait"
+   ],
+   [
+    12,
+    647377,
+    "prefix_ok"
+   ],
+   [
+    13,
+    703970,
+    "jq 16370"
+   ],
+   [
+    14,
+    703995,
+    "output_ok"
+   ],
+   [
+    15,
+    704354,
+    "pending"
+   ],
+   [
+    16,
+    704371,
+    "drive"
+   ],
+   [
+    17,
+    714251,
+    "approval fe542008-f51b-4318-852b-8f2cb786f4f4"
+   ],
+   [
+    18,
+    714282,
+    "published"
+   ],
+   [
+    19,
+    714541,
+    "parked"
+   ],
+   [
+    20,
+    714689,
+    "mutate"
+   ],
+   [
+    21,
+    754266,
+    "mutation_done"
+   ],
+   [
+    22,
+    754349,
+    "result_wait"
+   ],
+   [
+    23,
+    756830,
+    "unblocked"
+   ],
+   [
+    24,
+    759939,
+    "denial_ok"
+   ],
+   [
+    25,
+    760022,
+    "kill"
+   ],
+   [
+    26,
+    760333,
+    "wait"
+   ],
+   [
+    27,
+    1025982,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    1026139,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (16338) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (16337) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "agent",
+  "rc": 0,
+  "passed": 1,
+  "sha": "952c13017bca718e027f88a303dfb76bcbc96ea862e4afb89b64b4ed30b826ee",
+  "marks": [
+   [
+    1,
+    39,
+    "start"
+   ],
+   [
+    2,
+    110078,
+    "projected"
+   ],
+   [
+    3,
+    215241,
+    "run 75a531a2-b16e-4fdb-9cf7-b0ac6252e692"
+   ],
+   [
+    4,
+    215267,
+    "first"
+   ],
+   [
+    5,
+    215275,
+    "approval_wait"
+   ],
+   [
+    6,
+    228290,
+    "runner"
+   ],
+   [
+    7,
+    231036,
+    "process 1"
+   ],
+   [
+    8,
+    323629,
+    "running"
+   ],
+   [
+    9,
+    331773,
+    "approval cc272912-e9e2-4f23-a685-1622002037af"
+   ],
+   [
+    10,
+    331824,
+    "second"
+   ],
+   [
+    11,
+    331833,
+    "approval_wait"
+   ],
+   [
+    12,
+    343050,
+    "prefix_ok"
+   ],
+   [
+    13,
+    365236,
+    "jq 17299"
+   ],
+   [
+    14,
+    365272,
+    "output_ok"
+   ],
+   [
+    15,
+    365594,
+    "pending"
+   ],
+   [
+    16,
+    365607,
+    "drive"
+   ],
+   [
+    17,
+    368351,
+    "approval cee86afc-65ab-4522-84d9-d4eb937a77c6"
+   ],
+   [
+    18,
+    368375,
+    "published"
+   ],
+   [
+    19,
+    368596,
+    "parked"
+   ],
+   [
+    20,
+    368656,
+    "mutate"
+   ],
+   [
+    21,
+    368689,
+    "mutation_done"
+   ],
+   [
+    22,
+    368737,
+    "unblocked"
+   ],
+   [
+    23,
+    369001,
+    "result_wait"
+   ],
+   [
+    24,
+    370553,
+    "denial_ok"
+   ],
+   [
+    25,
+    370619,
+    "kill"
+   ],
+   [
+    26,
+    370661,
+    "wait"
+   ],
+   [
+    27,
+    496154,
+    "confirmed_killed"
+   ],
+   [
+    28,
+    496294,
+    "stable true remaining 0"
+   ],
+   [
+    29,
+    496304,
+    "killed"
+   ],
+   [
+    30,
+    496339,
+    "complete"
+   ],
+   [
+    31,
+    496406,
+    "result"
+   ],
+   [
+    32,
+    496647,
+    "host_close"
+   ],
+   [
+    33,
+    497082,
+    "provider_close"
+   ],
+   [
+    34,
+    699113,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "agent-replace",
+  "rc": 101,
+  "passed": 0,
+  "sha": "16dd0a993f888ec9f660dad43897a93d9294c1ba93f6ef6a4c9257317d0e07c2",
+  "marks": [
+   [
+    1,
+    35,
+    "start"
+   ],
+   [
+    2,
+    114633,
+    "projected"
+   ],
+   [
+    3,
+    227480,
+    "run 8985149e-8876-4954-afbe-156f2fb06f64"
+   ],
+   [
+    4,
+    227509,
+    "first"
+   ],
+   [
+    5,
+    227518,
+    "approval_wait"
+   ],
+   [
+    6,
+    242752,
+    "runner"
+   ],
+   [
+    7,
+    247217,
+    "process 1"
+   ],
+   [
+    8,
+    330378,
+    "running"
+   ],
+   [
+    9,
+    344314,
+    "approval acb2ae2c-bf25-45ca-8828-cc5ce232f677"
+   ],
+   [
+    10,
+    344455,
+    "second"
+   ],
+   [
+    11,
+    344469,
+    "approval_wait"
+   ],
+   [
+    12,
+    346526,
+    "prefix_ok"
+   ],
+   [
+    13,
+    384396,
+    "jq 17324"
+   ],
+   [
+    14,
+    384420,
+    "output_ok"
+   ],
+   [
+    15,
+    384750,
+    "pending"
+   ],
+   [
+    16,
+    384763,
+    "drive"
+   ],
+   [
+    17,
+    387826,
+    "approval 92f73473-a7d7-4ab9-8d78-1c3a8aae85bb"
+   ],
+   [
+    18,
+    387851,
+    "published"
+   ],
+   [
+    19,
+    387973,
+    "parked"
+   ],
+   [
+    20,
+    388086,
+    "mutate"
+   ],
+   [
+    21,
+    388171,
+    "mutation_done"
+   ],
+   [
+    22,
+    388234,
+    "result_wait"
+   ],
+   [
+    23,
+    388341,
+    "unblocked"
+   ],
+   [
+    24,
+    389191,
+    "denial_ok"
+   ],
+   [
+    25,
+    389229,
+    "kill"
+   ],
+   [
+    26,
+    389271,
+    "wait"
+   ],
+   [
+    27,
+    516298,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    516440,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (17312) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (17311) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "session-tier",
+  "rc": 101,
+  "passed": 0,
+  "sha": "67895c073cc947dda71f853c6c99c2b04c14abf3cb250c46953b61df17cb2836",
+  "marks": [
+   [
+    1,
+    36,
+    "start"
+   ],
+   [
+    2,
+    112201,
+    "projected"
+   ],
+   [
+    3,
+    225784,
+    "run 345e32ac-15e7-4c03-983b-e9bb26d2c305"
+   ],
+   [
+    4,
+    225826,
+    "first"
+   ],
+   [
+    5,
+    225841,
+    "approval_wait"
+   ],
+   [
+    6,
+    239224,
+    "runner"
+   ],
+   [
+    7,
+    242321,
+    "process 1"
+   ],
+   [
+    8,
+    326201,
+    "running"
+   ],
+   [
+    9,
+    340598,
+    "approval d80218b3-fb68-4085-b2e2-c48172deca47"
+   ],
+   [
+    10,
+    340676,
+    "second"
+   ],
+   [
+    11,
+    340686,
+    "approval_wait"
+   ],
+   [
+    12,
+    343339,
+    "prefix_ok"
+   ],
+   [
+    13,
+    373239,
+    "jq 17813"
+   ],
+   [
+    14,
+    373263,
+    "output_ok"
+   ],
+   [
+    15,
+    373691,
+    "pending"
+   ],
+   [
+    16,
+    373703,
+    "drive"
+   ],
+   [
+    17,
+    375457,
+    "approval 76e58b9b-3671-4e47-9107-5bf6a6d96144"
+   ],
+   [
+    18,
+    375481,
+    "published"
+   ],
+   [
+    19,
+    375550,
+    "parked"
+   ],
+   [
+    20,
+    375699,
+    "mutate"
+   ],
+   [
+    21,
+    388023,
+    "mutation_done"
+   ],
+   [
+    22,
+    388120,
+    "result_wait"
+   ],
+   [
+    23,
+    388389,
+    "unblocked"
+   ],
+   [
+    24,
+    390344,
+    "denial_ok"
+   ],
+   [
+    25,
+    390398,
+    "kill"
+   ],
+   [
+    26,
+    390430,
+    "wait"
+   ],
+   [
+    27,
+    513900,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    514073,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (17802) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (17801) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "archive",
+  "rc": 101,
+  "passed": 0,
+  "sha": "3afafc400b0eb8a27f0be5b158a175b7cbbc1dc254a2e699a2a11dfa53116d77",
+  "marks": [
+   [
+    1,
+    38,
+    "start"
+   ],
+   [
+    2,
+    121683,
+    "projected"
+   ],
+   [
+    3,
+    336569,
+    "run 6504e082-036b-4367-8fca-f57f4e9f04ff"
+   ],
+   [
+    4,
+    336605,
+    "first"
+   ],
+   [
+    5,
+    336614,
+    "approval_wait"
+   ],
+   [
+    6,
+    349979,
+    "runner"
+   ],
+   [
+    7,
+    353304,
+    "process 1"
+   ],
+   [
+    8,
+    432110,
+    "running"
+   ],
+   [
+    9,
+    447313,
+    "approval d16c586e-45dc-4fe3-b403-2355efdb70f6"
+   ],
+   [
+    10,
+    447401,
+    "second"
+   ],
+   [
+    11,
+    447410,
+    "approval_wait"
+   ],
+   [
+    12,
+    450332,
+    "prefix_ok"
+   ],
+   [
+    13,
+    485825,
+    "jq 17984"
+   ],
+   [
+    14,
+    485845,
+    "output_ok"
+   ],
+   [
+    15,
+    486174,
+    "pending"
+   ],
+   [
+    16,
+    486187,
+    "drive"
+   ],
+   [
+    17,
+    489587,
+    "approval f8c26103-65fc-4ea4-94a7-1f240edbd5d8"
+   ],
+   [
+    18,
+    489614,
+    "published"
+   ],
+   [
+    19,
+    489820,
+    "parked"
+   ],
+   [
+    20,
+    489940,
+    "mutate"
+   ],
+   [
+    21,
+    490807,
+    "mutation_done"
+   ],
+   [
+    22,
+    490877,
+    "result_wait"
+   ],
+   [
+    23,
+    491016,
+    "unblocked"
+   ],
+   [
+    24,
+    491495,
+    "denial_ok"
+   ],
+   [
+    25,
+    491531,
+    "kill"
+   ],
+   [
+    26,
+    491568,
+    "wait"
+   ],
+   [
+    27,
+    627229,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    627394,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (17973) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (17972) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "workspace",
+  "rc": 101,
+  "passed": 0,
+  "sha": "7ca6c10bd8917603b5783a076b23a9de51f9e771c329eb80fc6a11ab38e57f68",
+  "marks": [
+   [
+    1,
+    51,
+    "start"
+   ],
+   [
+    2,
+    113890,
+    "projected"
+   ],
+   [
+    3,
+    221766,
+    "run 0ec39a7d-f9f3-431c-880f-152f1f0ae9d2"
+   ],
+   [
+    4,
+    221796,
+    "first"
+   ],
+   [
+    5,
+    221806,
+    "approval_wait"
+   ],
+   [
+    6,
+    235923,
+    "runner"
+   ],
+   [
+    7,
+    241059,
+    "process 1"
+   ],
+   [
+    8,
+    327141,
+    "running"
+   ],
+   [
+    9,
+    341140,
+    "approval b5900c51-1ca9-4757-8e2f-a317beb04828"
+   ],
+   [
+    10,
+    341212,
+    "second"
+   ],
+   [
+    11,
+    341221,
+    "approval_wait"
+   ],
+   [
+    12,
+    349074,
+    "prefix_ok"
+   ],
+   [
+    13,
+    374390,
+    "jq 18188"
+   ],
+   [
+    14,
+    374414,
+    "output_ok"
+   ],
+   [
+    15,
+    374804,
+    "pending"
+   ],
+   [
+    16,
+    374817,
+    "drive"
+   ],
+   [
+    17,
+    376783,
+    "approval d64363fe-49d2-4f3e-9a0b-5df2a3842967"
+   ],
+   [
+    18,
+    376809,
+    "published"
+   ],
+   [
+    19,
+    376885,
+    "parked"
+   ],
+   [
+    20,
+    376972,
+    "mutate"
+   ],
+   [
+    21,
+    507294,
+    "mutation_done"
+   ],
+   [
+    22,
+    507360,
+    "result_wait"
+   ],
+   [
+    23,
+    507508,
+    "unblocked"
+   ],
+   [
+    24,
+    508751,
+    "denial_ok"
+   ],
+   [
+    25,
+    508795,
+    "kill"
+   ],
+   [
+    26,
+    508826,
+    "wait"
+   ],
+   [
+    27,
+    641136,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    641280,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (18177) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (18175) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "capability",
+  "rc": 0,
+  "passed": 1,
+  "sha": "011eeedb32d851b91a394ce220d10c131372d90d08a18e6639904bfae412921f",
+  "marks": [
+   [
+    1,
+    48,
+    "start"
+   ],
+   [
+    2,
+    111712,
+    "projected"
+   ],
+   [
+    3,
+    278295,
+    "run dbb68631-8c9c-4e23-adec-f92d0b51408a"
+   ],
+   [
+    4,
+    278325,
+    "first"
+   ],
+   [
+    5,
+    278334,
+    "approval_wait"
+   ],
+   [
+    6,
+    290169,
+    "runner"
+   ],
+   [
+    7,
+    293407,
+    "process 1"
+   ],
+   [
+    8,
+    381813,
+    "running"
+   ],
+   [
+    9,
+    390181,
+    "approval c27df0c3-bf14-4048-95ab-151e565d3db9"
+   ],
+   [
+    10,
+    390249,
+    "second"
+   ],
+   [
+    11,
+    390258,
+    "approval_wait"
+   ],
+   [
+    12,
+    393015,
+    "prefix_ok"
+   ],
+   [
+    13,
+    425628,
+    "jq 18355"
+   ],
+   [
+    14,
+    425652,
+    "output_ok"
+   ],
+   [
+    15,
+    426019,
+    "pending"
+   ],
+   [
+    16,
+    426034,
+    "drive"
+   ],
+   [
+    17,
+    429794,
+    "approval 5c851b2b-0d39-488a-85db-5566975a48eb"
+   ],
+   [
+    18,
+    429817,
+    "published"
+   ],
+   [
+    19,
+    430133,
+    "parked"
+   ],
+   [
+    20,
+    430259,
+    "mutate"
+   ],
+   [
+    21,
+    431606,
+    "mutation_done"
+   ],
+   [
+    22,
+    431655,
+    "result_wait"
+   ],
+   [
+    23,
+    431800,
+    "unblocked"
+   ],
+   [
+    24,
+    434056,
+    "denial_ok"
+   ],
+   [
+    25,
+    434102,
+    "kill"
+   ],
+   [
+    26,
+    434147,
+    "wait"
+   ],
+   [
+    27,
+    566664,
+    "confirmed_killed"
+   ],
+   [
+    28,
+    566820,
+    "stable true remaining 0"
+   ],
+   [
+    29,
+    566830,
+    "killed"
+   ],
+   [
+    30,
+    566872,
+    "complete"
+   ],
+   [
+    31,
+    567597,
+    "result"
+   ],
+   [
+    32,
+    567886,
+    "host_close"
+   ],
+   [
+    33,
+    569770,
+    "provider_close"
+   ],
+   [
+    34,
+    798764,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "stop",
+  "rc": 101,
+  "passed": 0,
+  "sha": "27941520030ff8477a4a16d1010aae79fdb819060b369953f4d1e65b4a662ff4",
+  "marks": [
+   [
+    1,
+    35,
+    "start"
+   ],
+   [
+    2,
+    113305,
+    "projected"
+   ],
+   [
+    3,
+    221251,
+    "run 3042e8ae-334a-475c-b4cd-82eff9b98a18"
+   ],
+   [
+    4,
+    221281,
+    "first"
+   ],
+   [
+    5,
+    221290,
+    "approval_wait"
+   ],
+   [
+    6,
+    233058,
+    "runner"
+   ],
+   [
+    7,
+    235991,
+    "process 1"
+   ],
+   [
+    8,
+    331989,
+    "running"
+   ],
+   [
+    9,
+    340343,
+    "approval a9eb5fbf-29ee-4482-934f-bf3066b8cdf8"
+   ],
+   [
+    10,
+    340414,
+    "second"
+   ],
+   [
+    11,
+    340424,
+    "approval_wait"
+   ],
+   [
+    12,
+    347770,
+    "prefix_ok"
+   ],
+   [
+    13,
+    374200,
+    "jq 18386"
+   ],
+   [
+    14,
+    374225,
+    "output_ok"
+   ],
+   [
+    15,
+    374577,
+    "pending"
+   ],
+   [
+    16,
+    374591,
+    "drive"
+   ],
+   [
+    17,
+    376484,
+    "approval 65ae06ca-b1f9-4aae-af46-3ece79aa12cd"
+   ],
+   [
+    18,
+    376526,
+    "published"
+   ],
+   [
+    19,
+    376593,
+    "parked"
+   ],
+   [
+    20,
+    376691,
+    "mutate"
+   ],
+   [
+    21,
+    376701,
+    "mutation_done"
+   ],
+   [
+    22,
+    376739,
+    "result_wait"
+   ],
+   [
+    23,
+    376845,
+    "unblocked"
+   ],
+   [
+    24,
+    376863,
+    "kill_stop"
+   ],
+   [
+    25,
+    378771,
+    "denial_ok"
+   ],
+   [
+    26,
+    378792,
+    "wait"
+   ],
+   [
+    27,
+    502011,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    502158,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (18373) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (18372) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "child-exit",
+  "rc": 0,
+  "passed": 1,
+  "sha": "d2c7d4eccae435d9598e8f1aa11324f0177bbbfdd4ef5dd7cef3e60279aa030f",
+  "marks": [
+   [
+    1,
+    37,
+    "start"
+   ],
+   [
+    2,
+    111799,
+    "projected"
+   ],
+   [
+    3,
+    226899,
+    "run 8141d929-5ace-45eb-82df-7013d935c49f"
+   ],
+   [
+    4,
+    226933,
+    "first"
+   ],
+   [
+    5,
+    226943,
+    "approval_wait"
+   ],
+   [
+    6,
+    239372,
+    "runner"
+   ],
+   [
+    7,
+    242606,
+    "process 1"
+   ],
+   [
+    8,
+    328665,
+    "running"
+   ],
+   [
+    9,
+    343117,
+    "approval 9b86282c-d76e-496d-81a0-392a7e12c437"
+   ],
+   [
+    10,
+    343189,
+    "second"
+   ],
+   [
+    11,
+    343198,
+    "approval_wait"
+   ],
+   [
+    12,
+    346145,
+    "prefix_ok"
+   ],
+   [
+    13,
+    378520,
+    "jq 18517"
+   ],
+   [
+    14,
+    378551,
+    "output_ok"
+   ],
+   [
+    15,
+    378918,
+    "pending"
+   ],
+   [
+    16,
+    378939,
+    "drive"
+   ],
+   [
+    17,
+    382060,
+    "approval b47eb01e-7090-4dff-acb5-f24a0cf937c7"
+   ],
+   [
+    18,
+    382106,
+    "published"
+   ],
+   [
+    19,
+    382208,
+    "parked"
+   ],
+   [
+    20,
+    382334,
+    "mutate"
+   ],
+   [
+    21,
+    382354,
+    "mutation_done"
+   ],
+   [
+    22,
+    382398,
+    "result_wait"
+   ],
+   [
+    23,
+    382436,
+    "unblocked"
+   ],
+   [
+    24,
+    382459,
+    "child_exit_requested"
+   ],
+   [
+    25,
+    508544,
+    "done 137 27 178"
+   ],
+   [
+    26,
+    508700,
+    "stable true remaining 0"
+   ],
+   [
+    27,
+    510435,
+    "denial_ok"
+   ],
+   [
+    28,
+    510489,
+    "complete"
+   ],
+   [
+    29,
+    510594,
+    "result"
+   ],
+   [
+    30,
+    510917,
+    "host_close"
+   ],
+   [
+    31,
+    511457,
+    "provider_close"
+   ],
+   [
+    32,
+    716481,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "busy",
+  "rc": 101,
+  "passed": 0,
+  "sha": "159685dd39b6b914e6ab3723ed3b723cef97f2d545c4636229803bda19884224",
+  "marks": [
+   [
+    1,
+    36,
+    "start"
+   ],
+   [
+    2,
+    110620,
+    "projected"
+   ],
+   [
+    3,
+    229539,
+    "run dcd8454e-2704-490f-a037-ab7d2f741d17"
+   ],
+   [
+    4,
+    229572,
+    "first"
+   ],
+   [
+    5,
+    229582,
+    "approval_wait"
+   ],
+   [
+    6,
+    242531,
+    "runner"
+   ],
+   [
+    7,
+    246054,
+    "process 1"
+   ],
+   [
+    8,
+    334517,
+    "running"
+   ],
+   [
+    9,
+    350675,
+    "approval fd02e418-648c-4c73-b61b-1c2286f5a071"
+   ],
+   [
+    10,
+    350759,
+    "second"
+   ],
+   [
+    11,
+    350769,
+    "approval_wait"
+   ],
+   [
+    12,
+    355772,
+    "prefix_ok"
+   ],
+   [
+    13,
+    386231,
+    "jq 18544"
+   ],
+   [
+    14,
+    386256,
+    "output_ok"
+   ],
+   [
+    15,
+    386614,
+    "pending"
+   ],
+   [
+    16,
+    386629,
+    "drive"
+   ],
+   [
+    17,
+    388689,
+    "approval 160d21a0-5f8c-4c2e-8362-fe3759019532"
+   ],
+   [
+    18,
+    388724,
+    "published"
+   ],
+   [
+    19,
+    388834,
+    "parked"
+   ],
+   [
+    20,
+    388960,
+    "mutate"
+   ],
+   [
+    21,
+    388974,
+    "mutation_done"
+   ],
+   [
+    22,
+    389050,
+    "unblocked"
+   ],
+   [
+    23,
+    389984,
+    "denial_ok"
+   ],
+   [
+    24,
+    390045,
+    "kill"
+   ],
+   [
+    25,
+    390085,
+    "wait"
+   ],
+   [
+    26,
+    390108,
+    "result_wait"
+   ],
+   [
+    27,
+    520857,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    521005,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (18533) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (18531) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "cancelled",
+  "rc": 101,
+  "passed": 0,
+  "sha": "9fcf464710ae7f5d460adeca1a947d9c2f66ecf96a6c7f04cbfb57b99442ef5a",
+  "marks": [
+   [
+    1,
+    35,
+    "start"
+   ],
+   [
+    2,
+    111407,
+    "projected"
+   ],
+   [
+    3,
+    232675,
+    "run 6f03d3d2-d5c4-4dfc-87c1-03961275f817"
+   ],
+   [
+    4,
+    232708,
+    "first"
+   ],
+   [
+    5,
+    232717,
+    "approval_wait"
+   ],
+   [
+    6,
+    243733,
+    "runner"
+   ],
+   [
+    7,
+    247151,
+    "process 1"
+   ],
+   [
+    8,
+    331587,
+    "running"
+   ],
+   [
+    9,
+    340028,
+    "approval 72c98b8f-815f-4c61-a569-4db2ad791e5c"
+   ],
+   [
+    10,
+    340099,
+    "second"
+   ],
+   [
+    11,
+    340109,
+    "approval_wait"
+   ],
+   [
+    12,
+    348425,
+    "prefix_ok"
+   ],
+   [
+    13,
+    374317,
+    "jq 18681"
+   ],
+   [
+    14,
+    374340,
+    "output_ok"
+   ],
+   [
+    15,
+    374686,
+    "pending"
+   ],
+   [
+    16,
+    374700,
+    "drive"
+   ],
+   [
+    17,
+    376614,
+    "approval d57d1d26-77bf-4aef-ab84-246a1d16529b"
+   ],
+   [
+    18,
+    376642,
+    "published"
+   ],
+   [
+    19,
+    376766,
+    "parked"
+   ],
+   [
+    20,
+    376850,
+    "mutate"
+   ],
+   [
+    21,
+    376861,
+    "mutation_done"
+   ],
+   [
+    22,
+    376888,
+    "result_wait"
+   ],
+   [
+    23,
+    377011,
+    "unblocked"
+   ],
+   [
+    24,
+    377164,
+    "denial_ok"
+   ],
+   [
+    25,
+    377197,
+    "kill"
+   ],
+   [
+    26,
+    377224,
+    "wait"
+   ],
+   [
+    27,
+    512051,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    512196,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (18670) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (18669) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-demote",
+  "rc": 101,
+  "passed": 0,
+  "sha": "77440279d9cbb51a334c9ab21c0176a69ae410aa33ac5918935b50be5b09ae66",
+  "marks": [
+   [
+    1,
+    36,
+    "start"
+   ],
+   [
+    2,
+    110276,
+    "projected"
+   ],
+   [
+    3,
+    237004,
+    "runner"
+   ],
+   [
+    4,
+    240790,
+    "process 1"
+   ],
+   [
+    5,
+    256653,
+    "run d44ea100-6c95-4908-8f27-fcbf0d30dcaa"
+   ],
+   [
+    6,
+    256716,
+    "first"
+   ],
+   [
+    7,
+    256726,
+    "approval_wait"
+   ],
+   [
+    8,
+    321890,
+    "running"
+   ],
+   [
+    9,
+    335893,
+    "approval 4c765f0c-45dc-4fdb-9951-a082d9878b04"
+   ],
+   [
+    10,
+    335970,
+    "second"
+   ],
+   [
+    11,
+    335980,
+    "approval_wait"
+   ],
+   [
+    12,
+    344718,
+    "prefix_ok"
+   ],
+   [
+    13,
+    370565,
+    "jq 18827"
+   ],
+   [
+    14,
+    370605,
+    "output_ok"
+   ],
+   [
+    15,
+    370941,
+    "pending"
+   ],
+   [
+    16,
+    370957,
+    "drive"
+   ],
+   [
+    17,
+    372251,
+    "approval c1aa69a7-ebda-4419-ac6c-dc8f9b8a1460"
+   ],
+   [
+    18,
+    372310,
+    "published"
+   ],
+   [
+    19,
+    372430,
+    "parked"
+   ],
+   [
+    20,
+    372547,
+    "mutate"
+   ],
+   [
+    21,
+    372807,
+    "mutation_done"
+   ],
+   [
+    22,
+    372853,
+    "result_wait"
+   ],
+   [
+    23,
+    372959,
+    "unblocked"
+   ],
+   [
+    24,
+    374391,
+    "denial_ok"
+   ],
+   [
+    25,
+    374430,
+    "kill"
+   ],
+   [
+    26,
+    374459,
+    "wait"
+   ],
+   [
+    27,
+    507427,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    507625,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (18816) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (18815) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-device",
+  "rc": 101,
+  "passed": 0,
+  "sha": "2a9e3ca6397468798acdd780c01d34a6426c5f08b3961aa45338c8b7f133ea4e",
+  "marks": [
+   [
+    1,
+    40,
+    "start"
+   ],
+   [
+    2,
+    116300,
+    "projected"
+   ],
+   [
+    3,
+    295572,
+    "run 836cb928-9c64-4421-a490-8e8b41535aab"
+   ],
+   [
+    4,
+    295640,
+    "first"
+   ],
+   [
+    5,
+    295650,
+    "approval_wait"
+   ],
+   [
+    6,
+    314160,
+    "runner"
+   ],
+   [
+    7,
+    317929,
+    "process 1"
+   ],
+   [
+    8,
+    414460,
+    "running"
+   ],
+   [
+    9,
+    423921,
+    "approval 992029df-d0df-425e-ac9c-94c50db48783"
+   ],
+   [
+    10,
+    423999,
+    "second"
+   ],
+   [
+    11,
+    424009,
+    "approval_wait"
+   ],
+   [
+    12,
+    427011,
+    "prefix_ok"
+   ],
+   [
+    13,
+    463266,
+    "jq 19144"
+   ],
+   [
+    14,
+    463303,
+    "output_ok"
+   ],
+   [
+    15,
+    463604,
+    "pending"
+   ],
+   [
+    16,
+    463643,
+    "drive"
+   ],
+   [
+    17,
+    464806,
+    "approval 1e148652-d28c-4bf7-a89a-27f8d6cf213f"
+   ],
+   [
+    18,
+    464831,
+    "published"
+   ],
+   [
+    19,
+    464912,
+    "parked"
+   ],
+   [
+    20,
+    465035,
+    "mutate"
+   ],
+   [
+    21,
+    465399,
+    "mutation_done"
+   ],
+   [
+    22,
+    465457,
+    "result_wait"
+   ],
+   [
+    23,
+    465654,
+    "unblocked"
+   ],
+   [
+    24,
+    467260,
+    "denial_ok"
+   ],
+   [
+    25,
+    467302,
+    "kill"
+   ],
+   [
+    26,
+    467348,
+    "wait"
+   ],
+   [
+    27,
+    599980,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    600150,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (19134) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (19132) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-disconnect",
+  "rc": 101,
+  "passed": 0,
+  "sha": "0b5f355f9add2ea58874bf36b01099923dab85eee2bd45e04c2a6a8b672a8fd9",
+  "marks": [
+   [
+    1,
+    35,
+    "start"
+   ],
+   [
+    2,
+    109465,
+    "projected"
+   ],
+   [
+    3,
+    229943,
+    "run 25d31cf7-13f5-4b17-92bf-6d8d9f1b7910"
+   ],
+   [
+    4,
+    229975,
+    "first"
+   ],
+   [
+    5,
+    229985,
+    "approval_wait"
+   ],
+   [
+    6,
+    244971,
+    "runner"
+   ],
+   [
+    7,
+    248468,
+    "process 1"
+   ],
+   [
+    8,
+    337230,
+    "running"
+   ],
+   [
+    9,
+    345568,
+    "approval 72727428-0ac8-4a3e-a3c0-ecb60b38789a"
+   ],
+   [
+    10,
+    345640,
+    "second"
+   ],
+   [
+    11,
+    345650,
+    "approval_wait"
+   ],
+   [
+    12,
+    348369,
+    "prefix_ok"
+   ],
+   [
+    13,
+    379266,
+    "jq 19310"
+   ],
+   [
+    14,
+    379291,
+    "output_ok"
+   ],
+   [
+    15,
+    379664,
+    "pending"
+   ],
+   [
+    16,
+    379679,
+    "drive"
+   ],
+   [
+    17,
+    380816,
+    "approval f3d8b45c-a05f-44d9-af63-3871df8c152d"
+   ],
+   [
+    18,
+    380850,
+    "published"
+   ],
+   [
+    19,
+    380940,
+    "parked"
+   ],
+   [
+    20,
+    381056,
+    "mutate"
+   ],
+   [
+    21,
+    381483,
+    "mutation_done"
+   ],
+   [
+    22,
+    381546,
+    "result_wait"
+   ],
+   [
+    23,
+    381646,
+    "unblocked"
+   ],
+   [
+    24,
+    382901,
+    "denial_ok"
+   ],
+   [
+    25,
+    382939,
+    "kill"
+   ],
+   [
+    26,
+    382967,
+    "wait"
+   ],
+   [
+    27,
+    508309,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    508450,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (19299) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (19298) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-permission",
+  "rc": 101,
+  "passed": 0,
+  "sha": "f61820ce139ae21f6b691eee26040b4fff9a88e4c4206c16f750b6edbe49a323",
+  "marks": [
+   [
+    1,
+    46,
+    "start"
+   ],
+   [
+    2,
+    114548,
+    "projected"
+   ],
+   [
+    3,
+    232793,
+    "run c26513c4-7ea2-4d84-bdc2-5eaeb39406c6"
+   ],
+   [
+    4,
+    232845,
+    "first"
+   ],
+   [
+    5,
+    232855,
+    "approval_wait"
+   ],
+   [
+    6,
+    245737,
+    "runner"
+   ],
+   [
+    7,
+    249224,
+    "process 1"
+   ],
+   [
+    8,
+    338904,
+    "running"
+   ],
+   [
+    9,
+    347221,
+    "approval 24942d38-5952-4844-a60f-e80fb2f6e990"
+   ],
+   [
+    10,
+    347300,
+    "second"
+   ],
+   [
+    11,
+    347310,
+    "approval_wait"
+   ],
+   [
+    12,
+    349819,
+    "prefix_ok"
+   ],
+   [
+    13,
+    380912,
+    "jq 19552"
+   ],
+   [
+    14,
+    380936,
+    "output_ok"
+   ],
+   [
+    15,
+    382173,
+    "approval b179a4c1-e4b5-4b12-bcdb-76a50db2f6fb"
+   ],
+   [
+    16,
+    382207,
+    "pending"
+   ],
+   [
+    17,
+    382224,
+    "drive"
+   ],
+   [
+    18,
+    382248,
+    "published"
+   ],
+   [
+    19,
+    382380,
+    "parked"
+   ],
+   [
+    20,
+    382492,
+    "mutate"
+   ],
+   [
+    21,
+    412626,
+    "mutation_done"
+   ],
+   [
+    22,
+    412693,
+    "result_wait"
+   ],
+   [
+    23,
+    412845,
+    "unblocked"
+   ],
+   [
+    24,
+    414310,
+    "denial_ok"
+   ],
+   [
+    25,
+    414373,
+    "kill"
+   ],
+   [
+    26,
+    414438,
+    "wait"
+   ],
+   [
+    27,
+    537338,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    537485,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (19541) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (19540) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-policy-reload",
+  "rc": 101,
+  "passed": 0,
+  "sha": "11aed4dd2d5cd5a36c17d2035ff540196f82d34642675dd8460f625d49ec46b2",
+  "marks": [
+   [
+    1,
+    44,
+    "start"
+   ],
+   [
+    2,
+    109806,
+    "projected"
+   ],
+   [
+    3,
+    243269,
+    "run 268d99b9-9213-4b59-8b2b-fadc8ea7ae70"
+   ],
+   [
+    4,
+    243310,
+    "first"
+   ],
+   [
+    5,
+    243319,
+    "approval_wait"
+   ],
+   [
+    6,
+    267071,
+    "runner"
+   ],
+   [
+    7,
+    272674,
+    "process 1"
+   ],
+   [
+    8,
+    355081,
+    "running"
+   ],
+   [
+    9,
+    363377,
+    "approval 1ffeecc9-8038-48c6-88e2-336664fa1d21"
+   ],
+   [
+    10,
+    363458,
+    "second"
+   ],
+   [
+    11,
+    363467,
+    "approval_wait"
+   ],
+   [
+    12,
+    366858,
+    "prefix_ok"
+   ],
+   [
+    13,
+    397685,
+    "jq 19643"
+   ],
+   [
+    14,
+    397710,
+    "output_ok"
+   ],
+   [
+    15,
+    398065,
+    "pending"
+   ],
+   [
+    16,
+    398078,
+    "drive"
+   ],
+   [
+    17,
+    399480,
+    "approval 277bcd3c-96fd-47d2-a99b-bb089343b95c"
+   ],
+   [
+    18,
+    399501,
+    "published"
+   ],
+   [
+    19,
+    399695,
+    "parked"
+   ],
+   [
+    20,
+    399801,
+    "mutate"
+   ],
+   [
+    21,
+    460864,
+    "mutation_done"
+   ],
+   [
+    22,
+    460934,
+    "result_wait"
+   ],
+   [
+    23,
+    461107,
+    "unblocked"
+   ],
+   [
+    24,
+    462197,
+    "denial_ok"
+   ],
+   [
+    25,
+    462241,
+    "kill"
+   ],
+   [
+    26,
+    462272,
+    "wait"
+   ],
+   [
+    27,
+    587252,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    587396,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (19630) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (19629) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-agent",
+  "rc": 101,
+  "passed": 0,
+  "sha": "cf72dcdb36233bdc6844a0894dc05c3058e4f5eacde386b61d3598ed8e9e54d6",
+  "marks": [
+   [
+    1,
+    38,
+    "start"
+   ],
+   [
+    2,
+    107303,
+    "projected"
+   ],
+   [
+    3,
+    219973,
+    "run b47d1132-4275-4752-84f4-2e02c7d30c04"
+   ],
+   [
+    4,
+    220007,
+    "first"
+   ],
+   [
+    5,
+    220017,
+    "approval_wait"
+   ],
+   [
+    6,
+    233359,
+    "runner"
+   ],
+   [
+    7,
+    236714,
+    "process 1"
+   ],
+   [
+    8,
+    321544,
+    "running"
+   ],
+   [
+    9,
+    335515,
+    "approval e39b3aa3-cbfb-416d-b573-baeb17016a01"
+   ],
+   [
+    10,
+    335587,
+    "second"
+   ],
+   [
+    11,
+    335597,
+    "approval_wait"
+   ],
+   [
+    12,
+    342089,
+    "prefix_ok"
+   ],
+   [
+    13,
+    374771,
+    "jq 19736"
+   ],
+   [
+    14,
+    374795,
+    "output_ok"
+   ],
+   [
+    15,
+    375127,
+    "pending"
+   ],
+   [
+    16,
+    375143,
+    "drive"
+   ],
+   [
+    17,
+    376728,
+    "approval 70419129-76e0-46b7-b7b3-3515da6dbb57"
+   ],
+   [
+    18,
+    376757,
+    "published"
+   ],
+   [
+    19,
+    376912,
+    "parked"
+   ],
+   [
+    20,
+    377048,
+    "mutate"
+   ],
+   [
+    21,
+    377107,
+    "mutation_done"
+   ],
+   [
+    22,
+    377134,
+    "result_wait"
+   ],
+   [
+    23,
+    377155,
+    "unblocked"
+   ],
+   [
+    24,
+    378152,
+    "denial_ok"
+   ],
+   [
+    25,
+    378198,
+    "kill"
+   ],
+   [
+    26,
+    378241,
+    "wait"
+   ],
+   [
+    27,
+    504755,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    504901,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (19724) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (19723) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-agent-replace",
+  "rc": 101,
+  "passed": 0,
+  "sha": "251faf8f7ea0f776e08184212fe48b194f8cd856e8865f7cb9bd5dba91465b7a",
+  "marks": [
+   [
+    1,
+    36,
+    "start"
+   ],
+   [
+    2,
+    108966,
+    "projected"
+   ],
+   [
+    3,
+    225040,
+    "run ecaf457d-dff3-4f2f-9d00-eb8c9af604c9"
+   ],
+   [
+    4,
+    225081,
+    "first"
+   ],
+   [
+    5,
+    225090,
+    "approval_wait"
+   ],
+   [
+    6,
+    237663,
+    "runner"
+   ],
+   [
+    7,
+    240953,
+    "process 1"
+   ],
+   [
+    8,
+    343109,
+    "running"
+   ],
+   [
+    9,
+    357107,
+    "approval ec6e942d-3236-41fd-8289-b12401ff62ce"
+   ],
+   [
+    10,
+    357208,
+    "second"
+   ],
+   [
+    11,
+    357217,
+    "approval_wait"
+   ],
+   [
+    12,
+    363784,
+    "prefix_ok"
+   ],
+   [
+    13,
+    393758,
+    "jq 19825"
+   ],
+   [
+    14,
+    393784,
+    "output_ok"
+   ],
+   [
+    15,
+    394126,
+    "pending"
+   ],
+   [
+    16,
+    394140,
+    "drive"
+   ],
+   [
+    17,
+    395368,
+    "approval 248dc008-1aec-4292-8e40-385320b7f08b"
+   ],
+   [
+    18,
+    395402,
+    "published"
+   ],
+   [
+    19,
+    395568,
+    "parked"
+   ],
+   [
+    20,
+    395659,
+    "mutate"
+   ],
+   [
+    21,
+    395767,
+    "mutation_done"
+   ],
+   [
+    22,
+    395801,
+    "result_wait"
+   ],
+   [
+    23,
+    395905,
+    "unblocked"
+   ],
+   [
+    24,
+    396890,
+    "denial_ok"
+   ],
+   [
+    25,
+    396950,
+    "kill"
+   ],
+   [
+    26,
+    396980,
+    "wait"
+   ],
+   [
+    27,
+    529534,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    529684,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (19815) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (19813) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-session-tier",
+  "rc": 0,
+  "passed": 1,
+  "sha": "2a2b2795c342c0f4cae5803a2a34621f4d7e60717ac7dd8c91f243b9f63f1572",
+  "marks": [
+   [
+    1,
+    38,
+    "start"
+   ],
+   [
+    2,
+    108261,
+    "projected"
+   ],
+   [
+    3,
+    220103,
+    "run 47335c85-618c-4ae5-abac-65a57997a4d7"
+   ],
+   [
+    4,
+    220132,
+    "first"
+   ],
+   [
+    5,
+    220142,
+    "approval_wait"
+   ],
+   [
+    6,
+    231787,
+    "runner"
+   ],
+   [
+    7,
+    235223,
+    "process 1"
+   ],
+   [
+    8,
+    319334,
+    "running"
+   ],
+   [
+    9,
+    333279,
+    "approval 1b0fecdd-6483-42e0-8644-5d88d12d12b4"
+   ],
+   [
+    10,
+    333350,
+    "second"
+   ],
+   [
+    11,
+    333359,
+    "approval_wait"
+   ],
+   [
+    12,
+    336125,
+    "prefix_ok"
+   ],
+   [
+    13,
+    366266,
+    "jq 19975"
+   ],
+   [
+    14,
+    366289,
+    "output_ok"
+   ],
+   [
+    15,
+    366640,
+    "pending"
+   ],
+   [
+    16,
+    366653,
+    "drive"
+   ],
+   [
+    17,
+    367875,
+    "approval ff3e93a9-8a5c-46cc-99ad-21b188f49f43"
+   ],
+   [
+    18,
+    367914,
+    "published"
+   ],
+   [
+    19,
+    367998,
+    "parked"
+   ],
+   [
+    20,
+    368111,
+    "mutate"
+   ],
+   [
+    21,
+    370934,
+    "mutation_done"
+   ],
+   [
+    22,
+    370989,
+    "result_wait"
+   ],
+   [
+    23,
+    371127,
+    "unblocked"
+   ],
+   [
+    24,
+    372487,
+    "denial_ok"
+   ],
+   [
+    25,
+    372548,
+    "kill"
+   ],
+   [
+    26,
+    372598,
+    "wait"
+   ],
+   [
+    27,
+    508238,
+    "confirmed_killed"
+   ],
+   [
+    28,
+    508379,
+    "stable true remaining 0"
+   ],
+   [
+    29,
+    508389,
+    "killed"
+   ],
+   [
+    30,
+    508425,
+    "complete"
+   ],
+   [
+    31,
+    508564,
+    "result"
+   ],
+   [
+    32,
+    508870,
+    "host_close"
+   ],
+   [
+    33,
+    509856,
+    "provider_close"
+   ],
+   [
+    34,
+    724901,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "eof-archive",
+  "rc": 0,
+  "passed": 1,
+  "sha": "f2a517f3c5e7effb4ed590b9aaf72f491fac53f713550c3107b7334a0b78eab1",
+  "marks": [
+   [
+    1,
+    35,
+    "start"
+   ],
+   [
+    2,
+    107847,
+    "projected"
+   ],
+   [
+    3,
+    227246,
+    "run 79e68fb2-8df3-4e69-a29c-4bb1d476d255"
+   ],
+   [
+    4,
+    227291,
+    "first"
+   ],
+   [
+    5,
+    227300,
+    "approval_wait"
+   ],
+   [
+    6,
+    239328,
+    "runner"
+   ],
+   [
+    7,
+    242412,
+    "process 1"
+   ],
+   [
+    8,
+    332258,
+    "running"
+   ],
+   [
+    9,
+    345630,
+    "approval fb5a36eb-ca15-4a0d-a04f-868cbf6e2bcb"
+   ],
+   [
+    10,
+    345700,
+    "second"
+   ],
+   [
+    11,
+    345710,
+    "approval_wait"
+   ],
+   [
+    12,
+    347892,
+    "prefix_ok"
+   ],
+   [
+    13,
+    378984,
+    "jq 20001"
+   ],
+   [
+    14,
+    379007,
+    "output_ok"
+   ],
+   [
+    15,
+    380240,
+    "pending"
+   ],
+   [
+    16,
+    380256,
+    "drive"
+   ],
+   [
+    17,
+    380345,
+    "approval bef75e28-e745-46e9-972e-15f720afac3c"
+   ],
+   [
+    18,
+    380355,
+    "published"
+   ],
+   [
+    19,
+    380438,
+    "parked"
+   ],
+   [
+    20,
+    380490,
+    "mutate"
+   ],
+   [
+    21,
+    381338,
+    "mutation_done"
+   ],
+   [
+    22,
+    381390,
+    "result_wait"
+   ],
+   [
+    23,
+    381506,
+    "unblocked"
+   ],
+   [
+    24,
+    381924,
+    "denial_ok"
+   ],
+   [
+    25,
+    381959,
+    "kill"
+   ],
+   [
+    26,
+    381988,
+    "wait"
+   ],
+   [
+    27,
+    508282,
+    "confirmed_killed"
+   ],
+   [
+    28,
+    508422,
+    "stable true remaining 0"
+   ],
+   [
+    29,
+    508432,
+    "killed"
+   ],
+   [
+    30,
+    508474,
+    "complete"
+   ],
+   [
+    31,
+    508600,
+    "result"
+   ],
+   [
+    32,
+    508892,
+    "host_close"
+   ],
+   [
+    33,
+    509325,
+    "provider_close"
+   ],
+   [
+    34,
+    713845,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "eof-workspace",
+  "rc": 0,
+  "passed": 1,
+  "sha": "eaa6fadfe57f4c9ab82bd18a03c6a9c24f20e8fb2328b17ab569f0252e3ae1cf",
+  "marks": [
+   [
+    1,
+    35,
+    "start"
+   ],
+   [
+    2,
+    107405,
+    "projected"
+   ],
+   [
+    3,
+    223827,
+    "run ced276f3-7e03-4ada-b571-2c341bcc7888"
+   ],
+   [
+    4,
+    223859,
+    "first"
+   ],
+   [
+    5,
+    223868,
+    "approval_wait"
+   ],
+   [
+    6,
+    235535,
+    "runner"
+   ],
+   [
+    7,
+    238632,
+    "process 1"
+   ],
+   [
+    8,
+    322131,
+    "running"
+   ],
+   [
+    9,
+    330418,
+    "approval d04b5cfd-77b8-4f67-a2f1-f37bb431c5d2"
+   ],
+   [
+    10,
+    330493,
+    "second"
+   ],
+   [
+    11,
+    330502,
+    "approval_wait"
+   ],
+   [
+    12,
+    333786,
+    "prefix_ok"
+   ],
+   [
+    13,
+    364558,
+    "jq 20028"
+   ],
+   [
+    14,
+    364583,
+    "output_ok"
+   ],
+   [
+    15,
+    364929,
+    "pending"
+   ],
+   [
+    16,
+    364942,
+    "drive"
+   ],
+   [
+    17,
+    366275,
+    "approval b2a4aad0-6f54-4ea3-94bc-01a67b472d4a"
+   ],
+   [
+    18,
+    366317,
+    "published"
+   ],
+   [
+    19,
+    366431,
+    "parked"
+   ],
+   [
+    20,
+    366547,
+    "mutate"
+   ],
+   [
+    21,
+    381226,
+    "mutation_done"
+   ],
+   [
+    22,
+    381292,
+    "result_wait"
+   ],
+   [
+    23,
+    381452,
+    "unblocked"
+   ],
+   [
+    24,
+    382554,
+    "denial_ok"
+   ],
+   [
+    25,
+    382595,
+    "kill"
+   ],
+   [
+    26,
+    382623,
+    "wait"
+   ],
+   [
+    27,
+    508693,
+    "confirmed_killed"
+   ],
+   [
+    28,
+    508873,
+    "stable true remaining 0"
+   ],
+   [
+    29,
+    508884,
+    "killed"
+   ],
+   [
+    30,
+    508923,
+    "complete"
+   ],
+   [
+    31,
+    509033,
+    "result"
+   ],
+   [
+    32,
+    509334,
+    "host_close"
+   ],
+   [
+    33,
+    509779,
+    "provider_close"
+   ],
+   [
+    34,
+    712130,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "eof-capability",
+  "rc": 0,
+  "passed": 1,
+  "sha": "a1413e30a557279e303521bafa39d4d542d1fc839f0ee6add2d150c2e0c27f30",
+  "marks": [
+   [
+    1,
+    35,
+    "start"
+   ],
+   [
+    2,
+    115058,
+    "projected"
+   ],
+   [
+    3,
+    231304,
+    "run 32bf825b-1b61-4777-9a69-3ba0ced4b8ff"
+   ],
+   [
+    4,
+    231331,
+    "first"
+   ],
+   [
+    5,
+    231340,
+    "approval_wait"
+   ],
+   [
+    6,
+    244824,
+    "runner"
+   ],
+   [
+    7,
+    251341,
+    "process 1"
+   ],
+   [
+    8,
+    335497,
+    "running"
+   ],
+   [
+    9,
+    349548,
+    "approval 8e5e02c7-eac9-4fa8-8fd6-abdba01b5117"
+   ],
+   [
+    10,
+    349618,
+    "second"
+   ],
+   [
+    11,
+    349628,
+    "approval_wait"
+   ],
+   [
+    12,
+    352240,
+    "prefix_ok"
+   ],
+   [
+    13,
+    382601,
+    "jq 20058"
+   ],
+   [
+    14,
+    382625,
+    "output_ok"
+   ],
+   [
+    15,
+    382952,
+    "pending"
+   ],
+   [
+    16,
+    382966,
+    "drive"
+   ],
+   [
+    17,
+    384178,
+    "approval e13f6149-9f1c-4669-acf3-0c088425e624"
+   ],
+   [
+    18,
+    384212,
+    "published"
+   ],
+   [
+    19,
+    384303,
+    "parked"
+   ],
+   [
+    20,
+    384420,
+    "mutate"
+   ],
+   [
+    21,
+    385578,
+    "mutation_done"
+   ],
+   [
+    22,
+    385620,
+    "result_wait"
+   ],
+   [
+    23,
+    385709,
+    "unblocked"
+   ],
+   [
+    24,
+    387124,
+    "denial_ok"
+   ],
+   [
+    25,
+    387168,
+    "kill"
+   ],
+   [
+    26,
+    387195,
+    "wait"
+   ],
+   [
+    27,
+    512761,
+    "confirmed_killed"
+   ],
+   [
+    28,
+    512900,
+    "stable true remaining 0"
+   ],
+   [
+    29,
+    512910,
+    "killed"
+   ],
+   [
+    30,
+    512948,
+    "complete"
+   ],
+   [
+    31,
+    513110,
+    "result"
+   ],
+   [
+    32,
+    513348,
+    "host_close"
+   ],
+   [
+    33,
+    513794,
+    "provider_close"
+   ],
+   [
+    34,
+    719548,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "eof-stop",
+  "rc": 101,
+  "passed": 0,
+  "sha": "099088c034e539de62a6d03d658fcebbec5ae44b9e1dd301ba9fc303885af31c",
+  "marks": [
+   [
+    1,
+    38,
+    "start"
+   ],
+   [
+    2,
+    114220,
+    "projected"
+   ],
+   [
+    3,
+    233018,
+    "run 425ffec8-f77c-45a5-9764-d359b15a83fb"
+   ],
+   [
+    4,
+    233050,
+    "first"
+   ],
+   [
+    5,
+    233059,
+    "approval_wait"
+   ],
+   [
+    6,
+    246809,
+    "runner"
+   ],
+   [
+    7,
+    250120,
+    "process 1"
+   ],
+   [
+    8,
+    348923,
+    "running"
+   ],
+   [
+    9,
+    363135,
+    "approval 663e6fa1-b7f5-4d98-a6e0-dd1cbb9b49b0"
+   ],
+   [
+    10,
+    363196,
+    "second"
+   ],
+   [
+    11,
+    363206,
+    "approval_wait"
+   ],
+   [
+    12,
+    366112,
+    "prefix_ok"
+   ],
+   [
+    13,
+    398161,
+    "jq 20091"
+   ],
+   [
+    14,
+    398184,
+    "output_ok"
+   ],
+   [
+    15,
+    398528,
+    "pending"
+   ],
+   [
+    16,
+    398541,
+    "drive"
+   ],
+   [
+    17,
+    399712,
+    "approval 8d229696-1740-4af1-8eb0-284584a8ae23"
+   ],
+   [
+    18,
+    399730,
+    "published"
+   ],
+   [
+    19,
+    399970,
+    "parked"
+   ],
+   [
+    20,
+    400027,
+    "mutate"
+   ],
+   [
+    21,
+    400036,
+    "mutation_done"
+   ],
+   [
+    22,
+    400087,
+    "result_wait"
+   ],
+   [
+    23,
+    400108,
+    "unblocked"
+   ],
+   [
+    24,
+    400119,
+    "kill_stop"
+   ],
+   [
+    25,
+    402062,
+    "denial_ok"
+   ],
+   [
+    26,
+    402089,
+    "wait"
+   ],
+   [
+    27,
+    532919,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    533068,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (20079) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (20078) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-child-exit",
+  "rc": 0,
+  "passed": 1,
+  "sha": "b5f05171a80428ae09f8527bc920fdfb00cebc83b8e76ba5c47bdc9cfd40b7d6",
+  "marks": [
+   [
+    1,
+    41,
+    "start"
+   ],
+   [
+    2,
+    114111,
+    "projected"
+   ],
+   [
+    3,
+    231584,
+    "run bf48d6f2-3e4e-452f-839d-6a16ea815e68"
+   ],
+   [
+    4,
+    231616,
+    "first"
+   ],
+   [
+    5,
+    231626,
+    "approval_wait"
+   ],
+   [
+    6,
+    244443,
+    "runner"
+   ],
+   [
+    7,
+    247954,
+    "process 1"
+   ],
+   [
+    8,
+    343036,
+    "running"
+   ],
+   [
+    9,
+    351451,
+    "approval 243d1f68-09ea-48ad-96bc-f979854a9841"
+   ],
+   [
+    10,
+    351528,
+    "second"
+   ],
+   [
+    11,
+    351538,
+    "approval_wait"
+   ],
+   [
+    12,
+    354511,
+    "prefix_ok"
+   ],
+   [
+    13,
+    386568,
+    "jq 20180"
+   ],
+   [
+    14,
+    386593,
+    "output_ok"
+   ],
+   [
+    15,
+    386940,
+    "pending"
+   ],
+   [
+    16,
+    386955,
+    "drive"
+   ],
+   [
+    17,
+    388300,
+    "approval bd75fa72-7b2a-4ba1-914b-3e5df9655dda"
+   ],
+   [
+    18,
+    388335,
+    "published"
+   ],
+   [
+    19,
+    388426,
+    "parked"
+   ],
+   [
+    20,
+    388545,
+    "mutate"
+   ],
+   [
+    21,
+    388577,
+    "mutation_done"
+   ],
+   [
+    22,
+    388605,
+    "result_wait"
+   ],
+   [
+    23,
+    388662,
+    "unblocked"
+   ],
+   [
+    24,
+    388689,
+    "child_exit_requested"
+   ],
+   [
+    25,
+    516207,
+    "done 137 27 178"
+   ],
+   [
+    26,
+    516364,
+    "stable true remaining 0"
+   ],
+   [
+    27,
+    518106,
+    "denial_ok"
+   ],
+   [
+    28,
+    518153,
+    "complete"
+   ],
+   [
+    29,
+    518254,
+    "result"
+   ],
+   [
+    30,
+    518498,
+    "host_close"
+   ],
+   [
+    31,
+    518906,
+    "provider_close"
+   ],
+   [
+    32,
+    721265,
+    "end"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [],
+  "failures": [],
+  "selected": true
+ },
+ {
+  "name": "eof-busy",
+  "rc": 101,
+  "passed": 0,
+  "sha": "9fbb2da88c78b4ef0ba058c7f99ab980d5a600a5fc654b65cffc6405482e2a7f",
+  "marks": [
+   [
+    1,
+    36,
+    "start"
+   ],
+   [
+    2,
+    107492,
+    "projected"
+   ],
+   [
+    3,
+    219289,
+    "run 903dd9f0-af1c-4c33-9afb-f9385a1e216a"
+   ],
+   [
+    4,
+    219319,
+    "first"
+   ],
+   [
+    5,
+    219340,
+    "approval_wait"
+   ],
+   [
+    6,
+    231099,
+    "runner"
+   ],
+   [
+    7,
+    234679,
+    "process 1"
+   ],
+   [
+    8,
+    322905,
+    "running"
+   ],
+   [
+    9,
+    336835,
+    "approval 45da6c32-eae1-4231-a33c-3b82e7b8ea6b"
+   ],
+   [
+    10,
+    337021,
+    "second"
+   ],
+   [
+    11,
+    337034,
+    "approval_wait"
+   ],
+   [
+    12,
+    339532,
+    "prefix_ok"
+   ],
+   [
+    13,
+    371133,
+    "jq 20207"
+   ],
+   [
+    14,
+    371157,
+    "output_ok"
+   ],
+   [
+    15,
+    371464,
+    "pending"
+   ],
+   [
+    16,
+    371477,
+    "drive"
+   ],
+   [
+    17,
+    372624,
+    "approval 1f649ff7-ca92-4263-a013-3611977e2358"
+   ],
+   [
+    18,
+    372643,
+    "published"
+   ],
+   [
+    19,
+    372699,
+    "parked"
+   ],
+   [
+    20,
+    372819,
+    "mutate"
+   ],
+   [
+    21,
+    372833,
+    "mutation_done"
+   ],
+   [
+    22,
+    372895,
+    "unblocked"
+   ],
+   [
+    23,
+    373852,
+    "denial_ok"
+   ],
+   [
+    24,
+    373905,
+    "kill"
+   ],
+   [
+    25,
+    373928,
+    "result_wait"
+   ],
+   [
+    26,
+    373952,
+    "wait"
+   ],
+   [
+    27,
+    499619,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    499786,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (20196) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (20194) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ },
+ {
+  "name": "eof-cancelled",
+  "rc": 101,
+  "passed": 0,
+  "sha": "7c41cefb605454674a6ea446aefa955df0438099ddd9f1244a6a0d4318e7b266",
+  "marks": [
+   [
+    1,
+    50,
+    "start"
+   ],
+   [
+    2,
+    107900,
+    "projected"
+   ],
+   [
+    3,
+    219668,
+    "run 9db3de73-85c9-43d2-aaad-4df092068cba"
+   ],
+   [
+    4,
+    219706,
+    "first"
+   ],
+   [
+    5,
+    219715,
+    "approval_wait"
+   ],
+   [
+    6,
+    232816,
+    "runner"
+   ],
+   [
+    7,
+    236101,
+    "process 1"
+   ],
+   [
+    8,
+    329567,
+    "running"
+   ],
+   [
+    9,
+    343828,
+    "approval f6f9fabd-9a8b-4269-bb10-4497a90dcf60"
+   ],
+   [
+    10,
+    343901,
+    "second"
+   ],
+   [
+    11,
+    343911,
+    "approval_wait"
+   ],
+   [
+    12,
+    346513,
+    "prefix_ok"
+   ],
+   [
+    13,
+    376928,
+    "jq 20337"
+   ],
+   [
+    14,
+    376952,
+    "output_ok"
+   ],
+   [
+    15,
+    377497,
+    "pending"
+   ],
+   [
+    16,
+    377512,
+    "drive"
+   ],
+   [
+    17,
+    378436,
+    "approval e02dfae8-ad9f-4159-b1fc-20f6b870047b"
+   ],
+   [
+    18,
+    378451,
+    "published"
+   ],
+   [
+    19,
+    378527,
+    "parked"
+   ],
+   [
+    20,
+    378578,
+    "mutate"
+   ],
+   [
+    21,
+    378587,
+    "mutation_done"
+   ],
+   [
+    22,
+    378637,
+    "result_wait"
+   ],
+   [
+    23,
+    378659,
+    "unblocked"
+   ],
+   [
+    24,
+    378781,
+    "denial_ok"
+   ],
+   [
+    25,
+    378809,
+    "kill"
+   ],
+   [
+    26,
+    378836,
+    "wait"
+   ],
+   [
+    27,
+    503052,
+    "done 0 27 0"
+   ],
+   [
+    28,
+    503195,
+    "stable true remaining 0"
+   ]
+  ],
+  "stamps": [],
+  "assertions": [
+   "493:25:",
+   "181:25:"
+  ],
+  "failures": [
+   "thread 'tokio-rt-worker' (20326) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paired_shell_gateway.rs:493:25:",
+   "WaitOutcome::Killed)",
+   "thread 'paired_panel_queue_reaches_fixed_jq_after_once_approval' (20324) panicked at $HOME/.worktrees/m3r-9b4680d629/shellprobe/s3/tests/paire"
+  ],
+  "selected": true
+ }
+]

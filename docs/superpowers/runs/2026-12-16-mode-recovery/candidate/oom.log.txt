@@ -1,0 +1,8 @@
+Dec 16 01:57:46 Debian-test kernel: Out of memory: Killed process 553558 (rustc) total-vm:20942512kB, anon-rss:13338344kB, file-rss:8kB, shmem-rss:0kB, UID:1001 pgtables:33576kB oom_score_adj:200
+Dec 16 02:16:20 Debian-test kernel: Out of memory: Killed process 556320 (rustc) total-vm:20942512kB, anon-rss:13327528kB, file-rss:8kB, shmem-rss:0kB, UID:1001 pgtables:32932kB oom_score_adj:200
+Dec 16 02:36:15 Debian-test kernel: Out of memory: Killed process 558753 (rustc) total-vm:20888812kB, anon-rss:13372352kB, file-rss:116kB, shmem-rss:0kB, UID:1001 pgtables:32816kB oom_score_adj:200
+time:  97.415; rss: 6345MB -> 10233MB (+3888MB)	coherence_checking
+time: 295.735; rss: 6345MB -> 12533MB (+6188MB)	type_check_crate
+800eaeb2830edc5cf8508e33517d4c3ae4b1c2ce6a49008a37586e5ff13c96ce  core12/shards/4/build.log
+a6b7661e46e0a24e2e16885d00bbab07baa260c11d2cad753b17648b6d5c6d64  core16/shards/8/build.log
+dc3b4fbccf2be0d1a33292a7b14535e3d835b5ca4f653311c47d91763339c5e8  core17/shards/0/build.log

@@ -1,0 +1,320 @@
+{
+ "cron10/new": {
+  "events": [
+   {
+    "declared": null,
+    "observed": [
+     "chat"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": "work",
+    "observed": [
+     "work"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": "design",
+    "observed": [
+     "design"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": null,
+    "observed": [
+     "chat"
+    ],
+    "routes": 0
+   }
+  ],
+  "exit": 0,
+  "sha256": "bf7dc03134c530b1c12e2a775b2c37691579cf70c70fd3f3ac446e7c04da799e"
+ },
+ "cron10/old": {
+  "events": [
+   {
+    "declared": null,
+    "observed": [
+     "chat"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": "work",
+    "observed": [
+     "work"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": "design",
+    "observed": [
+     "design"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": null,
+    "observed": [
+     "chat"
+    ],
+    "routes": 0
+   }
+  ],
+  "exit": 0,
+  "sha256": "bf7dc03134c530b1c12e2a775b2c37691579cf70c70fd3f3ac446e7c04da799e"
+ },
+ "flows9/new-cron": {
+  "events": [
+   {
+    "declared": null,
+    "observed": [
+     "chat"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": "work",
+    "observed": [
+     "work"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": "design",
+    "observed": [
+     "design"
+    ],
+    "routes": 0
+   }
+  ],
+  "exit": 124,
+  "sha256": "31fdd3cf87f2ccb356b6680ca447f0911aeddf14c28dbef9d52dcb7318a2032f"
+ },
+ "flows9/new-ipc-dual": {
+  "events": [
+   {
+    "executions": {
+     "Add tests": "code",
+     "Before networking": "chat",
+     "Design a card": "design",
+     "Draft a slide": "work",
+     "Explain a parser": "chat",
+     "Explain concurrency": "chat",
+     "Implement a parser": "code",
+     "Manual desktop": "work",
+     "Manual web": "chat",
+     "Write a report": "work"
+    },
+    "overlapping_auto_pairs": 3,
+    "overlapping_execution_pairs": 4,
+    "previous_user": {
+     "Add tests": "Implement a parser",
+     "Before networking": null,
+     "Design a card": null,
+     "Draft a slide": null,
+     "Explain a parser": null,
+     "Explain concurrency": null,
+     "Implement a parser": "Before networking",
+     "Write a report": "Design a card"
+    },
+    "transport": "desktop-and-web"
+   }
+  ],
+  "exit": 0,
+  "sha256": "95da2df927e8549ada5c717078d61e7fd240e39d93484d8d9261aeacf3f290aa"
+ },
+ "flows9/new-ipc-interrupt": {
+  "events": [
+   {
+    "case": "cancel",
+    "elapsed_ms": 39.3,
+    "executions": 0
+   },
+   {
+    "case": "timeout",
+    "elapsed_ms": 5367.61,
+    "executions": 1
+   }
+  ],
+  "exit": 0,
+  "sha256": "8330059be1ecf0167ad0c7ef104ea29859b53999a291fe4a732967c5aa1c40e8"
+ },
+ "flows9/new-web-dual": {
+  "events": [
+   {
+    "executions": {
+     "Add tests": "code",
+     "Before networking": "chat",
+     "Design a card": "design",
+     "Draft a slide": "work",
+     "Explain a parser": "chat",
+     "Explain concurrency": "chat",
+     "Implement a parser": "code",
+     "Manual desktop": "work",
+     "Manual web": "chat",
+     "Write a report": "work"
+    },
+    "overlapping_auto_pairs": 3,
+    "overlapping_execution_pairs": 4,
+    "previous_user": {
+     "Add tests": "Implement a parser",
+     "Before networking": null,
+     "Design a card": null,
+     "Draft a slide": null,
+     "Explain a parser": null,
+     "Explain concurrency": null,
+     "Implement a parser": "Before networking",
+     "Write a report": "Design a card"
+    },
+    "transport": "web-v1-pair"
+   }
+  ],
+  "exit": 0,
+  "sha256": "6326ba6fdea4c77726a99b2904258e1f6351532704c6550f9f29674a1b175350"
+ },
+ "flows9/new-web-interrupt": {
+  "events": [
+   {
+    "case": "cancel",
+    "elapsed_ms": 89.45,
+    "executions": 0
+   },
+   {
+    "case": "timeout",
+    "elapsed_ms": 5321.86,
+    "executions": 1
+   }
+  ],
+  "exit": 0,
+  "sha256": "dd8f10594f45491ab2bc0d72904316b20098cad5a1b058441062b59507ee1fa0"
+ },
+ "flows9/old-cron": {
+  "events": [
+   {
+    "declared": null,
+    "observed": [
+     "chat"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": "work",
+    "observed": [
+     "work"
+    ],
+    "routes": 0
+   },
+   {
+    "declared": "design",
+    "observed": [
+     "design"
+    ],
+    "routes": 0
+   }
+  ],
+  "exit": 124,
+  "sha256": "31fdd3cf87f2ccb356b6680ca447f0911aeddf14c28dbef9d52dcb7318a2032f"
+ },
+ "flows9/old-ipc-dual": {
+  "events": [
+   {
+    "executions": {
+     "Add tests": "code",
+     "Before networking": "chat",
+     "Design a card": "design",
+     "Draft a slide": "work",
+     "Explain a parser": "chat",
+     "Explain concurrency": "chat",
+     "Implement a parser": "code",
+     "Manual desktop": "work",
+     "Manual web": "chat",
+     "Write a report": "work"
+    },
+    "overlapping_auto_pairs": 3,
+    "overlapping_execution_pairs": 4,
+    "previous_user": {
+     "Add tests": "Implement a parser",
+     "Before networking": null,
+     "Design a card": null,
+     "Draft a slide": null,
+     "Explain a parser": null,
+     "Explain concurrency": null,
+     "Implement a parser": "Before networking",
+     "Write a report": "Design a card"
+    },
+    "transport": "desktop-and-web"
+   }
+  ],
+  "exit": 0,
+  "sha256": "62078cba2c0aeff94dd66549d99f88e4e0f13cea5e6c0252c13c678661dab3b2"
+ },
+ "flows9/old-ipc-interrupt": {
+  "events": [
+   {
+    "case": "cancel",
+    "elapsed_ms": 44.37,
+    "executions": 0
+   },
+   {
+    "case": "timeout",
+    "elapsed_ms": 5327.43,
+    "executions": 1
+   }
+  ],
+  "exit": 0,
+  "sha256": "f4b7aec564daba431b7c5e2a58280b35e62f8eee0c96de6cf296a7840cae2dc0"
+ },
+ "flows9/old-web-dual": {
+  "events": [
+   {
+    "executions": {
+     "Add tests": "code",
+     "Before networking": "chat",
+     "Design a card": "design",
+     "Draft a slide": "work",
+     "Explain a parser": "chat",
+     "Explain concurrency": "chat",
+     "Implement a parser": "code",
+     "Manual desktop": "work",
+     "Manual web": "chat",
+     "Write a report": "work"
+    },
+    "overlapping_auto_pairs": 3,
+    "overlapping_execution_pairs": 4,
+    "previous_user": {
+     "Add tests": "Implement a parser",
+     "Before networking": null,
+     "Design a card": null,
+     "Draft a slide": null,
+     "Explain a parser": null,
+     "Explain concurrency": null,
+     "Implement a parser": "Before networking",
+     "Write a report": "Design a card"
+    },
+    "transport": "web-v1-pair"
+   }
+  ],
+  "exit": 0,
+  "sha256": "3ece12a8113cd24bbf343a5cacface9194bf4eb459509e68ff5e6532e70f2376"
+ },
+ "flows9/old-web-interrupt": {
+  "events": [
+   {
+    "case": "cancel",
+    "elapsed_ms": 87.58,
+    "executions": 0
+   },
+   {
+    "case": "timeout",
+    "elapsed_ms": 5325.2,
+    "executions": 1
+   }
+  ],
+  "exit": 0,
+  "sha256": "adf613cfe8d9fcc8c88c59badb3080beee79882b95830f4ca1e19abe0d42b58d"
+ }
+}

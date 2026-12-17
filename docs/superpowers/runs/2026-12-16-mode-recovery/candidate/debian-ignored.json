@@ -1,0 +1,160 @@
+{
+ "default0-5-cache_hit_e2e": [
+  "second_request_with_shared_prefix_reads_cache"
+ ],
+ "default60-3-link_acl_probe": [
+  "link_acl_probe::config_lifecycle::p5_04_new_agent_default_none",
+  "link_acl_probe::config_lifecycle::p5_05_delete_recreate_agent",
+  "link_acl_probe::edge_cases::p7_06_switch_denied_acl_overrides_routing",
+  "link_acl_probe::multi_agent_matrix::p6_01_three_by_three_matrix",
+  "link_acl_probe::multi_agent_matrix::p6_03_independent_agents",
+  "link_acl_probe::multi_agent_matrix::p6_04_same_link_different_agents",
+  "link_acl_probe::multi_agent_matrix::p6_06_mixed_policies"
+ ],
+ "docs": [
+  "src/builtin_tools/sessions/mod.rs - builtin_tools::sessions (line 20)",
+  "src/builtin_tools/sessions/send_tool.rs - builtin_tools::sessions::send_tool (line 8)",
+  "src/config/load.rs - config::load::Config::load (line 358)",
+  "src/config/load.rs - config::load::Config::load_from_file (line 155)",
+  "src/config/patcher.rs - config::patcher::get_nested_value (line 1972)",
+  "src/config/save.rs - config::save::Config::save (line 526)",
+  "src/config/save.rs - config::save::Config::save_to_file (line 411)",
+  "src/event/global_bus.rs - event::global_bus (line 16)",
+  "src/executor/builtin_registry/mod.rs - executor::builtin_registry (line 9)",
+  "src/extension/hooks/mod.rs - extension::hooks (line 33)",
+  "src/extension/runtime/wasm/secret_resolver.rs - extension::runtime::wasm::secret_resolver (line 12)",
+  "src/extension/service_manager.rs - extension::service_manager (line 37)",
+  "src/gateway/agent_env/mod.rs - gateway::agent_env (line 29)",
+  "src/gateway/context.rs - gateway::context::GatewayContext (line 22)",
+  "src/gateway/event_bus.rs - gateway::event_bus::topic_matches (line 147)",
+  "src/gateway/execution_adapter.rs - gateway::execution_adapter::SessionBusy (line 236)",
+  "src/gateway/formatter/mod.rs - gateway::formatter (line 16)",
+  "src/gateway/interfaces/cli.rs - gateway::interfaces::cli (line 8)",
+  "src/gateway/interfaces/discord/security/startup_audit.rs - gateway::interfaces::discord::security::startup_audit (line 18)",
+  "src/gateway/interfaces/imessage/sender.rs - gateway::interfaces::imessage::sender (line 12)",
+  "src/gateway/interfaces/imessage/sender.rs - gateway::interfaces::imessage::sender::MessageSender::send_file (line 99)",
+  "src/gateway/interfaces/imessage/sender.rs - gateway::interfaces::imessage::sender::MessageSender::send_text (line 51)",
+  "src/gateway/interfaces/imessage/target.rs - gateway::interfaces::imessage::target::normalize_phone (line 161)",
+  "src/gateway/interfaces/imessage/target.rs - gateway::interfaces::imessage::target::parse_target (line 91)",
+  "src/gateway/mod.rs - gateway (line 16)",
+  "src/gateway/server/mod.rs - gateway::server::GatewayServer (line 423)",
+  "src/generation/mod.rs - generation::MockGenerationProvider (line 35)",
+  "src/generation/providers/factory.rs - generation::providers::factory::create_provider (line 153)",
+  "src/generation/providers/google_imagen.rs - generation::providers::google_imagen (line 22)",
+  "src/generation/providers/google_veo/mod.rs - generation::providers::google_veo (line 22)",
+  "src/generation/providers/midjourney/builder.rs - generation::providers::midjourney::builder::MidjourneyProviderBuilder (line 22)",
+  "src/generation/providers/midjourney/mod.rs - generation::providers::midjourney (line 30)",
+  "src/generation/providers/midjourney/provider.rs - generation::providers::midjourney::provider::MidjourneyProvider (line 35)",
+  "src/generation/providers/midjourney/provider.rs - generation::providers::midjourney::provider::MidjourneyProvider::builder (line 103)",
+  "src/generation/providers/mod.rs - generation::providers (line 37)",
+  "src/generation/providers/openai_compat/builder.rs - generation::providers::openai_compat::builder::OpenAiCompatProviderBuilder (line 20)",
+  "src/generation/providers/openai_compat/mod.rs - generation::providers::openai_compat (line 16)",
+  "src/generation/providers/openai_compat/provider.rs - generation::providers::openai_compat::provider::OpenAiCompatProvider (line 26)",
+  "src/generation/providers/openai_compat/provider.rs - generation::providers::openai_compat::provider::OpenAiCompatProvider::builder (line 127)",
+  "src/generation/providers/openai_compat/provider.rs - generation::providers::openai_compat::provider::OpenAiCompatProvider::new (line 89)",
+  "src/generation/providers/openai_image.rs - generation::providers::openai_image (line 14)",
+  "src/generation/providers/openai_image.rs - generation::providers::openai_image::OpenAiImageProvider (line 67)",
+  "src/generation/providers/stability.rs - generation::providers::stability (line 15)",
+  "src/generation/registry.rs - generation::registry (line 12)",
+  "src/generation/registry.rs - generation::registry::GenerationError (line 12)",
+  "src/generation/registry.rs - generation::registry::GenerationProviderRegistry::clear (line 975)",
+  "src/generation/registry.rs - generation::registry::GenerationProviderRegistry::get (line 723)",
+  "src/generation/registry.rs - generation::registry::GenerationProviderRegistry::names (line 797)",
+  "src/generation/registry.rs - generation::registry::GenerationProviderRegistry::names_for_type (line 893)",
+  "src/generation/registry.rs - generation::registry::GenerationProviderRegistry::providers_for_type (line 860)",
+  "src/generation/registry.rs - generation::registry::GenerationProviderRegistry::register (line 626)",
+  "src/generation/registry.rs - generation::registry::GenerationProviderRegistry::remove (line 929)",
+  "src/generation/registry.rs - generation::registry::GenerationResult (line 12)",
+  "src/mcp/auth/mod.rs - mcp::auth (line 18)",
+  "src/mcp/auth/storage.rs - mcp::auth::storage::OAuthStorage (line 167)",
+  "src/mcp/manager/config.rs - mcp::manager::config (line 15)",
+  "src/mcp/manager/handle.rs - mcp::manager::handle::McpManagerHandle::subscribe (line 412)",
+  "src/memory/rerank/mod.rs - memory::rerank (line 8)",
+  "src/memory/scratchpad/mod.rs - memory::scratchpad (line 18)",
+  "src/memory/streaming_scrubber.rs - memory::streaming_scrubber (line 25)",
+  "src/providers/mock.rs - providers::mock::MockProvider (line 53)",
+  "src/providers/mod.rs - providers::Result (line 40)",
+  "src/providers/openai/mod.rs - providers::openai (line 20)",
+  "src/providers/protocols/jsonpath.rs - providers::protocols::jsonpath::extract_value (line 37)",
+  "src/providers/protocols/loader.rs - providers::protocols::loader (line 20)",
+  "src/providers/protocols/loader.rs - providers::protocols::loader::ProtocolLoader::start_watching (line 167)",
+  "src/providers/protocols/template.rs - providers::protocols::template (line 18)",
+  "src/runtimes/mod.rs - runtimes (line 12)",
+  "src/tool_metadata/registry/mod.rs - tool_metadata::registry::ToolCatalog (line 50)",
+  "src/tools/traits.rs - tools::traits::AlephTool (line 30)",
+  "src/tools/traits.rs - tools::traits::T (line 406)",
+  "src/utils/paths.rs - utils::paths::collect_project_skills_dirs (line 701)"
+ ],
+ "helpers0-1-cron_probe": [
+  "cron_probe::real_agent::real_agent_execution",
+  "cron_probe::real_agent::real_agent_timeout"
+ ],
+ "helpers0-10-compactor_e2e_probe": [
+  "compactor_e2e_probe::compression_depth::condensation_invalidates_source_facts",
+  "compactor_e2e_probe::compression_depth::many_turns_trigger_hierarchical_compression",
+  "compactor_e2e_probe::multi_turn::ai_recalls_compressed_content",
+  "compactor_e2e_probe::multi_turn::multi_turn_produces_d0_facts",
+  "compactor_e2e_probe::session_recall::preserves_language_context_across_compression",
+  "compactor_e2e_probe::session_recall::recalls_info_through_deep_compression",
+  "compactor_e2e_probe::session_recall::recalls_planted_info_after_compression"
+ ],
+ "helpers0-6-paired_shell_gateway": [
+  "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+ ],
+ "others-10-atspi_live": [
+  "a_budget_exhausted_walk_reports_that_it_was_cut",
+  "a_full_depth_snapshot_stays_well_inside_the_budget",
+  "a_snapshot_of_the_frontmost_app_is_bounded_in_wall_clock",
+  "atspi_ref_rejects_provider_restart_and_recycled_path",
+  "cached_attributes_equal_live_ones",
+  "no_secure_element_ever_reports_a_value",
+  "the_bus_connection_is_paid_for_once",
+  "the_focused_element_query_answers_or_says_why"
+ ],
+ "others-15-aleph_browser_provider": [
+  "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tabs",
+  "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tabs_raw",
+  "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tools",
+  "browser::chrome_mcp::integration_tests::test_chrome_mcp_snapshot",
+  "browser::live::selection::tests::chromium_selection_crops_the_painted_element_and_refuses_a_changed_page"
+ ],
+ "others-2-aleph-voice-provider": [
+  "streaming::tests::deepgram_adapter_round_trips_against_whisperlivekit"
+ ],
+ "others-35-shared_ui_logic": [
+  "prefs::appearance::tests::contrast_report"
+ ],
+ "others-67-aleph_tui": [
+  "tui::commands::tests::real_gateway::real_gateway_browser_command_path",
+  "tui::live_acceptance_tests::subscribed_reply_reaches_screen_after_startup_and_reconnect"
+ ],
+ "others-7-process": [
+  "linux_configured_policy_refuses_without_a_process",
+  "linux_native_completion_uses_the_private_init_receipt",
+  "shell_channel_measure_spawn_receipts",
+  "shell_channel_requires_live_core_at_process_creation"
+ ],
+ "others-70-aleph_desktop_host": [
+  "local_server::admission::tests::accepts_owned_production_gateway_without_launch",
+  "local_server::desktop::tests::bundled_hosts_share_one_ipc_only_child_and_reclaim_no_stop_pipe"
+ ],
+ "others-85-aleph_desktop": [
+  "shell_auth::identity::release::tests::shell_auth_official_archive_members"
+ ],
+ "workspace-docs": [
+  "interfaces/cli/src/output/spinner.rs - output::spinner (line 6)",
+  "desktop/shared/src/platform.rs - platform::DesktopPlatform (line 88)",
+  "crates/aleph-generation-api/src/lib.rs - GenerationProvider (line 45)",
+  "crates/aleph-generation-api/src/lib.rs - GenerationProvider::edit_image (line 264)",
+  "crates/aleph-generation-api/src/lib.rs - GenerationProvider::generate (line 99)",
+  "crates/aleph-generation-api/src/lib.rs - GenerationProvider::supported_types (line 128)",
+  "crates/aleph-generation-api/src/replicate/mod.rs - replicate (line 20)",
+  "crates/aleph-generation-api/src/replicate/provider.rs - replicate::provider::ReplicateProvider (line 35)",
+  "crates/aleph-generation-api/src/replicate/provider.rs - replicate::provider::ReplicateProvider::builder (line 84)",
+  "crates/aleph-mcp-provider/src/connection.rs - connection::McpServerConnection::with_transport (line 109)",
+  "shared/protocol/src/auth.rs - auth::IdentityContext (line 96)",
+  "shared/protocol/src/workspace.rs - workspace (line 24)",
+  "crates/aleph-slot-api/src/approval.rs - approval::ChannelApprovalCapability (line 404)",
+  "crates/aleph-slot-api/src/error.rs - error::AlephError::user_friendly_message (line 452)"
+ ]
+}

@@ -62,8 +62,7 @@ async fn read_tool_operation(key: &str, json: bool) -> CmdResult {
 
     let session = SessionId::from_key_string(key).ok_or("invalid operation key")?;
     let db = alephcore::utils::paths::get_sessions_db_path()?;
-    let conn =
-        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = alephcore::utils::sqlite_open::open_sqlite_readonly(&db)?;
     let status = read_operation_status(
         &SqliteEventStore::new(conn),
         &session,

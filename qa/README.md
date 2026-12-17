@@ -6,6 +6,10 @@ provider** and drive it through a real surface. They are not part of
 are timing-shaped. Run them by hand when a round's claim is about *runtime*
 behaviour that a unit test can only assert about a pure function.
 
+### A2A inbound requests / A2A 入站请求
+
+Use the [A2A runner](a2a/README.md) to check the official Python SDK or test the Gateway with a prebuilt `aleph-server`. / 使用 [A2A 脚本](a2a/README.md) 检查官方 Python SDK，或用已编译的 `aleph-server` 测试 Gateway。
+
 ### Cold Gateway restart and native session deletion / Gateway 冷启动后的原生会话删除
 
 Run the [native NSH regression](nsh_s2_shell/README.md#native-restart-regression) on a logged-in macOS desktop. It restarts real Gateways and drives two Desktop IPC windows. A rename must update the other window's open Sessions list or Subagents group in place. A deletion after a separate cold restart must clear the other window's open chat and show the deletion notice. All three scenarios run against the file and SQLite stores. / 文件和 SQLite 后端都通过两个原生 NSH 窗口验证会话列表改名、子智能体分组改名和重启后直接删除。

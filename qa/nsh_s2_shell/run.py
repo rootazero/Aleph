@@ -19,6 +19,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -477,7 +478,7 @@ class Gateway:
         self.child = None
         self.endpoint = None
 
-    def start(self, name=None, *, discover_desktop=False, graceful_shutdown=False):
+    def start(self, name=None, *, discover_desktop=False, graceful_shutdown=False, certificate=None):
         self.endpoint = self.root / name if name else None
         argv = [str(self.server), '--bind', self.bind, '--port', str(self.port), '--bundled-content-only']
         if discover_desktop or graceful_shutdown:
@@ -495,7 +496,7 @@ class Gateway:
         )
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline and self.child.poll() is None:
-            if self.https_ready():
+            if self.https_ready(certificate):
                 if discover_desktop and self.endpoint is None:
                     status = subprocess.run([str(self.server), 'status', '--json'],
                                             env=self.env, capture_output=True, timeout=5)
@@ -509,8 +510,10 @@ class Gateway:
             time.sleep(0.2)
         raise RuntimeError('isolated Gateway did not mount required listeners')
 
-    def https_ready(self):
+    def https_ready(self, certificate=None):
         try:
+            if certificate is not None:
+                ssl.create_default_context(cafile=str(certificate))
             connect_host = '127.0.0.1' if self.bind == '0.0.0.0' else self.bind
             with socket.create_connection((connect_host, self.port), timeout=0.5):
                 return True

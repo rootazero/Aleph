@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use alephcore::cli::endpoint::{read_endpoint, remove_endpoint_if_matches, IpcEndpoint};
-use alephcore::utils::instance_lock::{try_acquire, AcquireOutcome};
+use alephcore::cli::policy::try_lock_stopped_gateway;
 
 /// Size cap on the daemon's stdout/stderr redirect file (`gateway.log`) that
 /// forces a rotation regardless of age. The redirect fd cannot be rotated while
@@ -579,7 +579,7 @@ fn cleanup_stopped_gateway(
 ) -> std::io::Result<()> {
     // Start holds this same lock through publication and its own teardown. Stop
     // only tries it after signalling and waiting, since a successor may be up.
-    let AcquireOutcome::Acquired(_lock) = try_acquire(data_dir)? else {
+    let Some(_lock) = try_lock_stopped_gateway(data_dir)? else {
         return Ok(());
     };
     if is_process_running(pid) {
@@ -1179,6 +1179,7 @@ mod stop_identity_tests {
         );
         assert_eq!(read_pid_file(pid_file_arg), Some(successor.pid as i32));
 
+        use alephcore::utils::instance_lock::{try_acquire, AcquireOutcome};
         let AcquireOutcome::Acquired(owner) = try_acquire(dir.path()).unwrap() else {
             panic!("test fixture must acquire the singleton lock");
         };
