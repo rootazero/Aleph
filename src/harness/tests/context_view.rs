@@ -1815,12 +1815,24 @@ async fn view_continue_same_run_real_control_and_boundary_grace() {
         use aleph_protocol::events::ContextProgressPhase as Phase;
         assert_eq!(
             progress.iter().map(|p| p.phase).collect::<Vec<_>>(),
-            [Phase::Queued, Phase::Running, Phase::Committed]
+            [
+                Phase::Queued,
+                Phase::Running,
+                if steer {
+                    Phase::Skipped
+                } else {
+                    Phase::Committed
+                }
+            ]
         );
         assert!(progress
             .iter()
             .all(|p| p.request_id == progress[0].request_id && !p.continued));
-        assert!(progress[2].version.is_some());
+        assert_eq!(progress[2].version.is_some(), !steer);
+        assert_eq!(
+            progress[2].reason,
+            steer.then_some(aleph_protocol::events::ContextProgressReason::Changed)
+        );
         assert_eq!(harness.final_session_id(), Some(id.clone()));
         assert_eq!(summary.payloads.lock().unwrap().len(), 1);
         let events = session.get_events(&id, None, None).await.unwrap();
@@ -1841,7 +1853,11 @@ async fn view_continue_same_run_real_control_and_boundary_grace() {
                         assert_eq!(output.value["deferred"] == true, steer);
                     }
                     if call_id == "call-session_compact" {
-                        assert_eq!(output.value["tokens_saved"].as_u64().unwrap() > 0, !steer);
+                        let receipt: serde_json::Value = serde_json::from_str(
+                            output.value.as_str().expect("model-facing compact result"),
+                        )
+                        .expect("valid compact receipt");
+                        assert_eq!(receipt["tokens_saved"].as_u64().unwrap() > 0, !steer);
                     }
                 }
                 _ => {}
