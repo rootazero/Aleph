@@ -1,6 +1,7 @@
 //! Agent registry for managing agent definitions.
 
-use crate::sync_primitives::{Arc, RwLock};
+use crate::extension::visibility::{canonical_root, VisibilityCtx};
+use crate::sync_primitives::{Arc, Mutex, RwLock};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -147,7 +148,12 @@ impl RoleDefinitions {
 /// Registry for managing agent definitions
 pub struct AgentRegistry {
     agents: RwLock<HashMap<String, AgentDef>>,
-    user_home: RwLock<Option<PathBuf>>,
+    user_overlay: Mutex<Option<UserOverlay>>,
+}
+
+struct UserOverlay {
+    home: PathBuf,
+    last_good: Vec<AgentDef>,
 }
 
 /// Precedence of one agent source when two definitions claim the same id.
@@ -179,20 +185,8 @@ impl AgentRegistry {
     pub fn new() -> Self {
         Self {
             agents: RwLock::new(HashMap::new()),
-            user_home: RwLock::new(None),
+            user_overlay: Mutex::new(None),
         }
-    }
-
-    /// Build a `VisibilityCtx` from an optional project root. The three
-    /// methods that need it (`available_agent_ids`, `spawnable_agent_ids`,
-    /// `resolve`) all construct the same context from the same input; one
-    /// helper keeps the (path → VisibilityCtx) shape in sync.
-    fn visibility_ctx(
-        project_root: Option<&std::path::Path>,
-    ) -> crate::extension::visibility::VisibilityCtx {
-        crate::extension::visibility::VisibilityCtx::from_project_root(
-            project_root.map(std::path::Path::to_path_buf),
-        )
     }
 
     /// Create a registry with built-in agents
@@ -253,14 +247,19 @@ impl AgentRegistry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let home = self
-            .user_home
-            .read()
+        // Serialize refresh and publication so a late read cannot undo a newer restriction.
+        if let Some(overlay) = self
+            .user_overlay
+            .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(home) = home {
-            for agent in crate::agents::loader::load_user_overlay(&home).unwrap_or_default() {
-                agents.insert(agent.id.clone(), agent);
+            .as_mut()
+        {
+            match crate::agents::loader::load_user_overlay(&overlay.home, &overlay.last_good) {
+                Ok(roles) => overlay.last_good = roles,
+                Err(error) => warn!(%error, "retaining the last readable user roles"),
+            }
+            for agent in &overlay.last_good {
+                agents.insert(agent.id.clone(), agent.clone());
             }
         }
         if let Some(root) = root {
@@ -271,11 +270,29 @@ impl AgentRegistry {
         agents
     }
 
-    fn definitions(&self, root: Option<&Path>) -> RoleDefinitions {
+    fn definitions(&self, root: Option<&Path>, visibility: VisibilityCtx) -> RoleDefinitions {
         RoleDefinitions {
             local: self.local_definitions(root),
-            plugins: visible_plugin_subagents(&Self::visibility_ctx(root)),
+            plugins: visible_plugin_subagents(&visibility),
         }
+    }
+
+    fn authorized_definitions(&self, root: Option<&Path>) -> RoleDefinitions {
+        // A run without a project is global-only, even in a project-local daemon.
+        self.definitions(
+            root,
+            VisibilityCtx {
+                project_root: root.map(canonical_root),
+            },
+        )
+    }
+
+    fn lookup_definitions(&self, root: Option<&Path>) -> RoleDefinitions {
+        // Non-run lookups retain the plain server's working-directory fallback.
+        self.definitions(
+            root,
+            VisibilityCtx::from_project_root(root.map(Path::to_owned)),
+        )
     }
 
     /// List the globally registered IDs in lexical order.
@@ -285,21 +302,29 @@ impl AgentRegistry {
         ids
     }
 
-    /// Every `agent_type` / `agent_id` selector a caller may legitimately pass —
-    /// registered ids ∪ plugin-shipped sub-agent ids, deduped and sorted.
-    ///
-    /// This is the set [`Self::resolve`] actually accepts, so it is what the
-    /// "Unknown agent_type. Available agents: …" errors must print. Printing
-    /// `list_ids()` alone told a model that a plugin agent the prompt's
-    /// `<available_agents>` catalog advertises (plugin defs are folded in there
-    /// too) does not exist — while a delegation to that very id would have
-    /// succeeded.
+    /// Selectors accepted by non-run lookup, including primary agents and the
+    /// plain server's working-directory plugins. Delegation uses spawnable_agent_ids.
     pub fn available_agent_ids(&self, project_root: Option<&std::path::Path>) -> Vec<String> {
-        self.definitions(project_root).ids()
+        self.lookup_definitions(project_root).ids()
     }
 
+    /// Inspect primary and child roles from one authorized snapshot. On a miss,
+    /// return only names visible to that same request.
+    pub(crate) fn inspect_for_run(
+        &self,
+        id: &str,
+        project_root: Option<&Path>,
+    ) -> Result<AgentDef, Vec<String>> {
+        let definitions = self.authorized_definitions(project_root);
+        definitions
+            .resolve(id)
+            .cloned()
+            .ok_or_else(|| definitions.ids())
+    }
+
+    /// The authorized project is explicit. None never inherits the daemon's directory.
     pub fn spawnable_roles(&self, project_root: Option<&Path>) -> Vec<AgentDef> {
-        let definitions = self.definitions(project_root);
+        let definitions = self.authorized_definitions(project_root);
         definitions
             .ids()
             .into_iter()
@@ -332,7 +357,8 @@ impl AgentRegistry {
         id: &str,
         project_root: Option<&std::path::Path>,
     ) -> Option<AgentDef> {
-        self.definitions(project_root).resolve_spawnable(id)
+        self.authorized_definitions(project_root)
+            .resolve_spawnable(id)
     }
 
     /// List all sub-agents (excluding primary, sorted by id)
@@ -354,8 +380,12 @@ impl AgentRegistry {
         home_dir: &std::path::Path,
         project_dir: Option<&std::path::Path>,
     ) -> Result<Vec<crate::agents::loader::ShadowEvent>, crate::agents::loader::LoaderError> {
-        let (_, shadows) = crate::agents::loader::load_agents(home_dir, project_dir)?;
-        *self.user_home.write().unwrap_or_else(|e| e.into_inner()) = Some(home_dir.to_owned());
+        let last_good = crate::agents::loader::load_user_overlay(home_dir, &[])?;
+        let (_, shadows) = crate::agents::loader::merge_agents(&last_good, project_dir)?;
+        *self.user_overlay.lock().unwrap_or_else(|e| e.into_inner()) = Some(UserOverlay {
+            home: home_dir.to_owned(),
+            last_good,
+        });
         Ok(shadows)
     }
 
@@ -408,7 +438,7 @@ impl AgentRegistry {
     /// and `ProtocolAdapter::normalize_model_id` — boundary input normalization,
     /// not LLM reasoning (R7-safe).
     pub fn resolve(&self, id: &str, project_root: Option<&std::path::Path>) -> Option<AgentDef> {
-        self.definitions(project_root).resolve(id).cloned()
+        self.lookup_definitions(project_root).resolve(id).cloned()
     }
 }
 
@@ -850,6 +880,50 @@ mod tests {
         dispatchable.sort();
         let advertised = registry.spawnable_agent_ids(root);
         assert_eq!(advertised, dispatchable);
+    }
+
+    #[test]
+    fn role_catalog_matches_dispatch_when_user_overlay_is_unreadable() {
+        let registry = AgentRegistry::with_builtins();
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("data/agents");
+        let file = dir.join("coder.md");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, "---\nid: coder\ndescription: limited\nwhen_to_use: test\nallowed_tools: [file_read]\n---\nlimited").unwrap();
+        registry.register_from_dirs(home.path(), None).unwrap();
+        let limited = || {
+            let role = registry.resolve_spawnable("coder", None).unwrap();
+            assert_eq!(role.source, AgentSource::User);
+            assert!(role.is_tool_allowed("file_read"));
+            assert!(!role.is_tool_allowed("file_write"));
+            assert!(!role.is_tool_allowed("bash"));
+            RolePin::new(&role)
+        };
+        let original = limited();
+        let advertised = registry
+            .spawnable_roles(None)
+            .into_iter()
+            .find(|role| role.id == "coder")
+            .unwrap();
+        assert_eq!(RolePin::new(&advertised), original);
+        // A non-directory is a deterministic read_dir error even as root.
+        let backup = home.path().join("backup");
+        std::fs::rename(&dir, &backup).unwrap();
+        std::fs::write(&dir, "busy").unwrap();
+        assert_eq!(limited(), original);
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(backup, &dir).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(limited(), original);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, "partial update").unwrap();
+        assert_eq!(limited(), original);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            registry.resolve_spawnable("coder", None).unwrap().source,
+            AgentSource::Builtin
+        );
     }
 
     #[test]

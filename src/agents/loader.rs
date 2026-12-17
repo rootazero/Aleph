@@ -302,21 +302,39 @@ pub(crate) fn parse_file(path: &Path, source: AgentSource) -> Result<AgentDef, L
     Ok(def)
 }
 
-fn scan_dir(dir: &Path, source: AgentSource) -> Result<Vec<AgentDef>, LoaderError> {
+fn scan_dir(
+    dir: &Path,
+    source: AgentSource,
+    previous: &[AgentDef],
+) -> Result<Vec<AgentDef>, LoaderError> {
     let entries = std::fs::read_dir(dir).map_err(|e| LoaderError::Io {
         path: dir.to_path_buf(),
         source: e,
     })?;
 
     let mut agents = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for entry in entries {
+        let path = entry
+            .map_err(|source| LoaderError::Io {
+                path: dir.to_owned(),
+                source,
+            })?
+            .path();
         if path.extension().and_then(|s| s.to_str()) != Some("md") {
             continue;
         }
         match parse_file(&path, source) {
             Ok(def) => agents.push(def),
             Err(e) => {
+                // A broken or unreadable override is not evidence of its removal.
+                if let Some(prior) = previous
+                    .iter()
+                    .find(|a| path.file_stem() == Some(a.id.as_ref()))
+                {
+                    tracing::warn!(path = %path.display(), error = %e, "retaining previous agent definition");
+                    agents.push(prior.clone());
+                    continue;
+                }
                 tracing::warn!(
                     path = %path.display(),
                     error = %e,
@@ -328,12 +346,16 @@ fn scan_dir(dir: &Path, source: AgentSource) -> Result<Vec<AgentDef>, LoaderErro
     Ok(agents)
 }
 
-pub(super) fn load_user_overlay(home: &Path) -> Result<Vec<AgentDef>, LoaderError> {
+pub(super) fn load_user_overlay(
+    home: &Path,
+    previous: &[AgentDef],
+) -> Result<Vec<AgentDef>, LoaderError> {
     let dir = home.join("data/agents");
-    if !dir.exists() {
-        return Ok(Vec::new());
+    match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(LoaderError::Io { path: dir, source }),
+        Ok(_) => scan_dir(&dir, AgentSource::User, previous),
     }
-    scan_dir(&dir, AgentSource::User)
 }
 
 /// Load only the per-project agent overlay — no builtin/user tier.
@@ -349,11 +371,18 @@ pub fn load_project_overlay(project_dir: &Path) -> Result<Vec<AgentDef>, LoaderE
     if !proj_agents.exists() {
         return Ok(Vec::new());
     }
-    scan_dir(&proj_agents, AgentSource::Project)
+    scan_dir(&proj_agents, AgentSource::Project, &[])
 }
 
 pub fn load_agents(
     home_dir: &Path,
+    project_dir: Option<&Path>,
+) -> Result<(Vec<AgentDef>, Vec<ShadowEvent>), LoaderError> {
+    merge_agents(&load_user_overlay(home_dir, &[])?, project_dir)
+}
+
+pub(super) fn merge_agents(
+    user_roles: &[AgentDef],
     project_dir: Option<&Path>,
 ) -> Result<(Vec<AgentDef>, Vec<ShadowEvent>), LoaderError> {
     let mut by_id: HashMap<String, AgentDef> = HashMap::new();
@@ -363,14 +392,14 @@ pub fn load_agents(
         by_id.insert(agent.id.clone(), agent);
     }
 
-    for agent in load_user_overlay(home_dir)? {
+    for agent in user_roles.iter().cloned() {
         insert_with_shadow(&mut by_id, &mut shadows, agent, AgentSource::User);
     }
 
     if let Some(proj_dir) = project_dir {
         let proj_agents = proj_dir.join(".aleph/agents");
         if proj_agents.exists() {
-            for agent in scan_dir(&proj_agents, AgentSource::Project)? {
+            for agent in scan_dir(&proj_agents, AgentSource::Project, &[])? {
                 insert_with_shadow(&mut by_id, &mut shadows, agent, AgentSource::Project);
             }
         }
@@ -661,7 +690,7 @@ mod tests {
             "---\nid: mode-primary\ndescription: x\nwhen_to_use: x\nmode: Primary\n---\n",
         );
 
-        let agents = scan_dir(tmp.path(), AgentSource::User).unwrap();
+        let agents = scan_dir(tmp.path(), AgentSource::User, &[]).unwrap();
         assert_eq!(agents.len(), 1, "only good.md should load");
         assert_eq!(agents[0].id, "good");
     }

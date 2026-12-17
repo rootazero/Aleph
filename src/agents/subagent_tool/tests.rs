@@ -3395,14 +3395,6 @@ fn the_schema_enum_matches_the_accepted_context_values() {
 async fn role_boundaries_survive_batch() {
     use crate::agents::allowlist_tool_service::AllowlistToolService;
     let tool = make_tool();
-    for background in [false, true] {
-        let result = tool.execute(json!({
-            "agent_type": "unknown",
-            "batch_tasks": [{"task":"inspect", "agent_type":"explore"}, {"task":"design", "agent_type":"plan"}],
-            "run_in_background": background
-        }), CancellationToken::new()).await;
-        assert!(matches!(result, ToolResult::Success { .. }), "{result:?}");
-    }
     for id in ["verify", "loop-auditor"] {
         let role = tool
             .resolve_agent_or_error(Some(id), None, "", None)
@@ -3499,4 +3491,233 @@ async fn role_catalog_matches_dispatch_in_project_errors_and_schema() {
     })
     .await;
     assert!(!tool.schema().to_string().contains("only-a"));
+}
+
+#[tokio::test]
+async fn role_catalog_matches_dispatch_for_daemon_cwd_plugin() {
+    use crate::agents::{publish_plugin_subagents, AgentDef, AgentMode, PluginSubagent};
+    use crate::extension::visibility::ScopeKey;
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let cwd = std::env::current_dir().unwrap();
+    let tool = make_tool();
+    let id = "daemon-working-directory-only";
+    publish_plugin_subagents(vec![PluginSubagent {
+        scope_key: ScopeKey::project(&cwd),
+        owner: None,
+        def: AgentDef::new(id, AgentMode::SubAgent).with_description("cwd plugin"),
+    }]);
+    let probe = || async {
+        let advertised = tool.schema().to_string().contains(id);
+        let unknown = tool
+            .execute(
+                json!({"task":"inspect", "agent_type":"unknown"}),
+                CancellationToken::new(),
+            )
+            .await;
+        let listed = matches!(unknown, ToolResult::Error { error, .. } if error.contains(id));
+        let result = tool
+            .execute(
+                json!({"task":"inspect", "agent_type":id}),
+                CancellationToken::new(),
+            )
+            .await;
+        (advertised, listed, result)
+    };
+    let unbound = crate::projects::with_project_root(None, probe()).await;
+    let bound = crate::projects::with_project_root(Some(cwd), probe()).await;
+    publish_plugin_subagents(vec![]);
+    assert!(
+        matches!(unbound, (false, false, ToolResult::Error { ref error, .. }) if error.contains("Unknown agent_type")),
+        "{unbound:?}"
+    );
+    assert!(
+        matches!(bound, (true, true, ToolResult::Success { .. })),
+        "{bound:?}"
+    );
+}
+
+#[tokio::test]
+async fn role_boundaries_survive_batch_and_background_execution() {
+    use crate::providers::adapter::{NativeToolCall, StopReason};
+    use crate::tools::service::ToolSource;
+    use std::sync::Mutex;
+    const ROLES: [&str; 5] = ["coder", "plan", "explore", "verify", "loop-auditor"];
+    #[derive(Default)]
+    struct ProbeProvider {
+        requests: Mutex<[Vec<String>; 5]>,
+    }
+    impl AiProvider for ProbeProvider {
+        fn process<'a>(
+            &'a self,
+            payload: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = crate::error::Result<ProviderResponse>> + Send + 'a>>
+        {
+            let messages = format!("{:?}", payload.messages);
+            let row = (0..ROLES.len())
+                .find(|i| messages.contains(&format!("probe-row-{i}")))
+                .expect("child task");
+            let mut requests = self.requests.lock().unwrap();
+            let turn = requests[row].len();
+            requests[row].push(messages);
+            Box::pin(async move {
+                let (name, arguments) = match turn {
+                    0 => (
+                        "file_ops",
+                        json!({"operation":"list", "path":format!("probe-{row}")}),
+                    ),
+                    1 => ("file_read", json!({"path":format!("probe-{row}")})),
+                    2 if matches!(ROLES[row], "explore" | "plan") => (
+                        "file_ops",
+                        json!({"operation":"delete", "path":format!("probe-{row}")}),
+                    ),
+                    _ => return Ok(ProviderResponse::text_only(format!("finished-row-{row}"))),
+                };
+                Ok(ProviderResponse {
+                    tool_calls: vec![NativeToolCall {
+                        id: format!("probe-{row}-{turn}"),
+                        name: name.into(),
+                        arguments,
+                        thought_signature: None,
+                    }],
+                    stop_reason: StopReason::ToolUse,
+                    text: None,
+                    thinking: None,
+                    thinking_signature: None,
+                    truncated_tool_call: None,
+                    provider_error: None,
+                    usage: None,
+                    reasoning_replay: None,
+                })
+            })
+        }
+        fn name(&self) -> &str {
+            "role-probe"
+        }
+        fn color(&self) -> &str {
+            "#000000"
+        }
+    }
+    #[derive(Default)]
+    struct ParentTools(Mutex<Vec<(String, String, String)>>);
+    #[async_trait::async_trait]
+    impl ToolService for ParentTools {
+        async fn execute(
+            &self,
+            name: &str,
+            input: serde_json::Value,
+        ) -> Result<crate::session::events::ToolOutput, ToolError> {
+            let action = input["operation"].as_str().unwrap_or(name);
+            self.0.lock().unwrap().push((
+                input["path"].as_str().unwrap().into(),
+                crate::identity::current_actor().unwrap(),
+                action.into(),
+            ));
+            if name == "file_read" {
+                return Err(ToolError::PermissionDenied {
+                    name: name.into(),
+                    reason: "parent-refused-read".into(),
+                });
+            }
+            Ok(crate::session::events::ToolOutput {
+                value: json!("allowed-list"),
+                metadata: Default::default(),
+            })
+        }
+        async fn list(&self) -> Vec<ToolDefinition> {
+            ["file_read", "file_ops"]
+                .into_iter()
+                .map(|name| ToolDefinition {
+                    name: name.into(),
+                    description: name.into(),
+                    input_schema: json!({}),
+                    source: ToolSource::Builtin,
+                    metadata: Default::default(),
+                })
+                .collect()
+        }
+        async fn describe(&self, name: &str) -> Option<ToolDefinition> {
+            self.list().await.into_iter().find(|t| t.name == name)
+        }
+        fn metadata_schema(&self) -> Arc<[crate::tool_metadata::ToolDefinition]> {
+            Arc::from([])
+        }
+    }
+    for background in [false, true] {
+        let provider = Arc::new(ProbeProvider::default());
+        let parent = Arc::new(ParentTools::default());
+        let tool = SubagentTool::new(
+            provider.clone(),
+            crate::harness::chain_context::ChainContext::new(),
+            make_registry(),
+            make_tracker(),
+            in_mem_session(),
+            parent.clone(),
+        );
+        let rows: Vec<_> = ROLES
+            .iter()
+            .enumerate()
+            .map(|(i, role)| {
+                let mut row = json!({"task":format!("probe-row-{i}")});
+                if i != 0 {
+                    row["agent_type"] = json!(role);
+                }
+                row
+            })
+            .collect();
+        let result = tool.execute(json!({"agent_type":"coder", "batch_tasks":rows, "context_summary":"private-parent-marker", "run_in_background":background}), CancellationToken::new()).await;
+        let ToolResult::Success { output } = result else {
+            panic!("{result:?}")
+        };
+        assert_eq!(output["count"], ROLES.len(), "{output}");
+        let completed = if background {
+            assert_eq!(output["status"], "batch_running_in_background");
+            assert_eq!(output["start_failures"], json!([]));
+            let ids = output["request_ids"].as_array().unwrap();
+            assert_eq!(ids.len(), ROLES.len());
+            let mut completed = Vec::new();
+            for id in ids {
+                let result = tool
+                    .execute(
+                        json!({"action":"wait", "request_id":id, "timeout_secs":10}),
+                        CancellationToken::new(),
+                    )
+                    .await;
+                let ToolResult::Success { output } = result else {
+                    panic!("{result:?}")
+                };
+                completed.push(output);
+            }
+            completed
+        } else {
+            assert_eq!(output["status"], "batch_completed");
+            output["results"].as_array().unwrap().clone()
+        };
+        assert_eq!(completed.len(), ROLES.len());
+        let requests = provider.requests.lock().unwrap();
+        let calls = parent.0.lock().unwrap();
+        for (i, role) in ROLES.iter().enumerate() {
+            let row = &completed[i];
+            assert_eq!(row["status"], "completed", "{row}");
+            assert_eq!(row["result"], format!("finished-row-{i}"));
+            let path = format!("probe-{i}");
+            let actual: Vec<_> = calls
+                .iter()
+                .filter(|(p, _, _)| p == &path)
+                .map(|(_, actor, action)| (actor.as_str(), action.as_str()))
+                .collect();
+            assert_eq!(actual, [(*role, "list"), (*role, "file_read")], "{calls:?}");
+            let history = requests[i].last().unwrap();
+            assert!(history.contains("parent-refused-read"), "{history}");
+            if matches!(*role, "plan" | "explore") {
+                assert!(history.contains("disallows this tool"), "{history}");
+            }
+            if matches!(*role, "verify" | "loop-auditor") {
+                assert!(requests[i]
+                    .iter()
+                    .all(|r| !r.contains("private-parent-marker")));
+            } else if *role == "plan" {
+                assert!(history.contains("private-parent-marker"));
+            }
+        }
+    }
 }

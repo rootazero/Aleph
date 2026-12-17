@@ -1375,6 +1375,37 @@ mod agent_catalog_tests {
     /// wins an id collision over the builtin, and a plugin entry still folds in
     /// insert-if-absent — it never shadows a builtin or a registry entry.
     #[test]
+    fn role_catalog_matches_dispatch_without_authorized_project() {
+        use crate::agents::{publish_plugin_subagents, PluginSubagent};
+        use crate::extension::visibility::{ScopeKey, VisibilityCtx};
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let cwd = std::env::current_dir().unwrap();
+        let registry = crate::agents::AgentRegistry::with_builtins();
+        let id = "daemon-cwd-plugin";
+        publish_plugin_subagents(vec![PluginSubagent {
+            scope_key: ScopeKey::project(&cwd),
+            owner: None,
+            def: AgentDef::new(id, AgentMode::SubAgent).with_description("cwd plugin"),
+        }]);
+        let visible = |root| {
+            build_agent_catalog(&registry, root)
+                .unwrap()
+                .iter()
+                .any(|a| a.id == id)
+        };
+        let unbound = visible(None);
+        let bound = visible(Some(&cwd));
+        let lookup = registry.resolve(id, None);
+        let legacy =
+            crate::agents::visible_plugin_subagents(&VisibilityCtx::from_project_root(None));
+        publish_plugin_subagents(vec![]);
+        assert!(lookup.is_some());
+        assert!(legacy.iter().any(|a| a.id == id));
+        assert!(bound);
+        assert!(!unbound);
+    }
+
+    #[test]
     fn role_catalog_matches_dispatch_after_project_switch() {
         let registry = crate::agents::AgentRegistry::with_builtins();
         let project = tempfile::tempdir().unwrap();
