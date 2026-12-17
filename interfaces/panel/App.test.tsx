@@ -13907,6 +13907,127 @@ for (const rename of [false, true]) test(`workbench regression Canvas ${rename ?
   expect(rpcCalls(app, "canvas.apply") + rpcCalls(app, "canvas.create")).toBe(0);
 });
 
+for (const onReturn of [true, false]) test(`workbench regression Canvas rename conflict ${onReturn ? "on return" : "on submit"} requires review`, async () => {
+  let row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  let saved = false;
+  const app = await openChat(chatGateway({
+    "canvas.list": () => saved ? new FixtureRefusal("Offline") : { canvases: [row] },
+    "canvas.apply": params => {
+      if ((params as { base_revision: number }).base_revision !== row.revision) return new FixtureRefusal("Conflict", -32031);
+      saved = true;
+      return { revision: row.revision + 1 };
+    },
+  }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " draft");
+  if (onReturn) await app.press("label:Workspace views >> Files");
+  row = { ...row, title: "Remote", revision: 4 };
+  if (onReturn) await app.press("label:Workspace views >> Canvas");
+  else await app.press("Save canvas title");
+  await app.waitFor("Current title: Remote");
+  expect(app.value("label:Canvas title")).toBe("Original draft");
+  await app.type("label:Canvas title", " updated");
+  expect(app.shows("Current title: Remote")).toBe(true);
+  expect(app.enabled("Save canvas title")).toBe(false);
+  await app.press("Use current revision");
+  const attempts = () => rpcParams(app, "canvas.apply").map(p => p.base_revision);
+  expect(attempts()).toEqual(onReturn ? [] : [3]);
+  row = { ...row, title: "Changed again", revision: 5 };
+  await app.press("Save canvas title");
+  await app.waitFor("Current title: Changed again");
+  expect(app.value("label:Canvas title")).toBe("Original draft updated");
+  expect(app.enabled("Save canvas title")).toBe(false);
+  await app.press("Use current revision");
+  await app.press("Save canvas title");
+  await app.waitFor("The change was saved. Refresh to load the updated library.");
+  expect(attempts()).toEqual(onReturn ? [4, 5] : [3, 4, 5]);
+  expect(app.shows("label:Canvas title")).toBe(false);
+  expect(rpcParams(app, "canvas.apply").at(-1)?.ops).toEqual([{ op: "set_doc_meta", title: "Original draft updated" }]);
+});
+
+test("workbench regression Canvas rename conflict keeps input when reloading fails and clears on revocation", async () => {
+  let offline = false;
+  const row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  const app = await openChat(chatGateway({
+    "canvas.list": () => offline ? new FixtureRefusal("Offline") : { canvases: [row] },
+    "canvas.apply": () => new FixtureRefusal("Conflict", -32031),
+  }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " draft");
+  offline = true;
+  await app.press("Save canvas title");
+  await app.waitFor("Could not load the Canvas library.");
+  expect(app.value("label:Canvas title")).toBe("Original draft");
+  expect(app.enabled("Save canvas title")).toBe(false);
+  offline = false;
+  row.revision = 4;
+  await app.press("Refresh canvases");
+  await app.waitFor("Use current revision");
+  await app.press("label:Workspace views >> Files");
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+  await app.waitFor("label:Open workspace");
+  await openCanvasWorkspace(app);
+  await app.waitFor("label:Rename canvas Original");
+  expect(app.shows("label:Canvas title")).toBe(false);
+  expect(rpcCalls(app, "canvas.apply")).toBe(1);
+});
+
+test("workbench regression Canvas rename conflict ignores a late reply after a newer edit", async () => {
+  const held = deferredReply<void>();
+  const row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  const app = await openChat(chatGateway({
+    "canvas.list": () => ({ canvases: [row] }),
+    "canvas.apply": async () => { await held.wait(); return new FixtureRefusal("Conflict", -32031); },
+  }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " draft");
+  const saving = app.press("Save canvas title");
+  try {
+    await held.started;
+    await app.press("label:Workspace views >> Files");
+    row.revision = 4;
+    await app.press("label:Workspace views >> Canvas");
+    await app.waitFor("label:Canvas title");
+    await app.type("label:Canvas title", " newer");
+  } finally {
+    held.resolve();
+    await saving;
+  }
+  await app.press("label:Workspace views >> Files");
+  await app.press("label:Workspace views >> Canvas");
+  await app.waitFor("Use current revision");
+  expect(app.value("label:Canvas title")).toBe("Original draft newer");
+  expect(rpcCalls(app, "canvas.apply")).toBe(1);
+});
+
+test("workbench regression Canvas rename keeps an unconfirmed edit until access is denied", async () => {
+  const row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  let denied = false;
+  const app = await openChat(chatGateway({
+    "canvas.list": () => ({ canvases: [row] }),
+    "canvas.apply": () => denied ? new FixtureRefusal("Not found", -32009) : new FixtureRefusal("Offline"),
+  }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " draft");
+  await app.press("Save canvas title");
+  await app.waitFor("The change could not be confirmed. Refresh the library before retrying.");
+  expect(app.value("label:Canvas title")).toBe("Original draft");
+  expect(app.enabled("Save canvas title")).toBe(false);
+  await app.press("Refresh canvases");
+  await app.waitUntil(() => app.enabled("Save canvas title"));
+  denied = true;
+  await app.press("Save canvas title");
+  await app.waitUntil(() => !app.shows("label:Canvas title"));
+  await app.press("Refresh canvases");
+  await app.waitFor("label:Rename canvas Original");
+  expect(app.shows("label:Canvas title")).toBe(false);
+  expect(rpcCalls(app, "canvas.apply")).toBe(2);
+});
+
 test("workbench regression Canvas does not restore a rename after access is lost", async () => {
   const row = { id: "private", title: "Original", shape_count: 0, revision: 3 };
   let allowed = true;
