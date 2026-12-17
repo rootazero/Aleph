@@ -59,3 +59,25 @@ python3 qa/workbench/baseline.py --commit dac5ae9c90 --out target/workbench/befo
 | --- | --- |
 | `aleph-nsh-shell` | `1f416677c237e6b04f790f3caf7656b50b5edf3fd091c255a39c1ebbfdb6006a` |
 | `aleph-server` | `9f8f3685295220c888be0a19d95ed6f27f7f7dae5be2468607dd9270d1f5a9af` |
+
+## 任务一独立审阅修复 · 第一轮
+
+基点 `f6c9d981e7`。原双端实测在每次发送后等待空闲，只覆盖串行互读。原实例 `61419` 的回执和日志已保留在 `target/workbench/review-1/previous/`。本次复用先前按锁文件构建的 `target/debug/aleph-server`，仅调整 QA 驱动及测试。
+
+每轮另开一个隔离会话，模型夹具收到带唯一标记的第一条请求后用事件阻塞回复。另一端向同一会话发送第二条请求。`chat.send` 返回不同运行标识，双方都必须在 `chat.history` 中看到第一条处于 `active_run`，第二条是 `pending` 中唯一一项。随后由第二端按第一条运行标识和会话键调用 `chat.abort`。依据 `src/gateway/handlers/chat.rs` 的 `handle_abort` 和 `abort_receipt`，携带会话键的取消会先清空该会话的队列，再取消运行。这里验证的是忙时排队和跨端取消。
+
+```bash
+PYTHONPATH=qa python3 -m unittest test_workbench_dual
+python3 qa/workbench_dual.py target/debug/aleph-server target/workbench/baseline --case baseline
+```
+
+新增测试先后因缺少 `queue_matches` 和 `require_abort` 失败，见 `target/workbench/review-1/{red,abort-red}.log`。负对照包括运行标识不符、空队列、错误或重复排队项、取消失败及清除数量错误。最终输出 `Ran 3 tests in 0.000s`、`OK`，见 `target/workbench/review-1/final-green.log`。双端命令退出码 0，`target/workbench/baseline/result.json` 记录 `passed=true`，实例 `82830`。
+
+| 在途发送端 | 排队及取消端 | 运行与队列同时可见 | 取消回执 | 两端取消后状态 |
+| --- | --- | --- | --- | --- |
+| IPC | Web | 会话 s2，2/2 | `aborted=true, dropped=1` | `active_run=null, pending=[]` |
+| Web | IPC | 会话 s4，2/2 | `aborted=true, dropped=1` | `active_run=null, pending=[]` |
+
+两个方向都通过 `both_peers_observed_busy_queue`、`peer_aborted_and_dropped_queued_run`、`both_peers_idle_without_queued_execution`。原串行互读、异会话隔离、断网及原 IPC 存活检查继续通过。
+
+首次探测误以为取消后历史只保留首条文本，持续轮询触发 `rpc_default` 限流，见 `target/workbench/review-1/probe.log`。实际两端仍能在历史中看到排队文本，回执记录 `draft_visible=true`。最终检查确认两端都已空闲、没有助手回复，夹具未收到排队文本对应的模型请求。`dropped=1` 只说明排队执行已被移除，不能据此推断历史文本已删除。未修改 Core 或限流配置。

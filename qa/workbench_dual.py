@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 from auto_mode_gateway import desktop_profile, start_desktop
@@ -48,8 +49,78 @@ def history(call, key, markers):
     raise AssertionError('Unexpected shared session history')
 
 
+class HeldTurn:
+    def __init__(self):
+        self.marker = f'hold-{uuid4()}'
+        self.draft = f'queued-{uuid4()}'
+        self.started = Event()
+        self.release = Event()
+        self.dispatched = Event()
+
+
+def require_abort(result, active):
+    assert result['run_id'] == active and result['aborted'] is True and result['dropped'] == 1, result
+
+
+def queue_matches(view, active, queued):
+    return view['active_run'] == active and [item['run_id'] for item in view['pending']] == [queued]
+
+
+def exercise_conflict(calls, run, gate):
+    first, second = run['order']
+    sent = calls[first]('chat.send', {'message': gate.marker, 'mode': 'chat'})
+    key, active = sent['session_key'], sent['run_id']
+    evidence = run['conflict'] = dict(session_key=key, active_run=active, cancelled_by=second)
+    try:
+        assert gate.started.wait(10), 'Provider did not receive the held request'
+        other = calls[second]('chat.send', {'session_key': key, 'message': gate.draft, 'mode': 'chat'})
+        queued = other['run_id']
+        assert other['session_key'] == key and queued and queued != active
+        evidence['queued_run'] = queued
+        deadline = time.monotonic() + 10
+        for call in calls.values():
+            while not queue_matches(call('chat.history', {'session_key': key}), active, queued):
+                if time.monotonic() >= deadline:
+                    raise AssertionError('Peers did not observe the expected active and queued runs')
+                time.sleep(.1)
+        run['assertions'].append('both_peers_observed_busy_queue')
+        result = calls[second]('chat.abort', {'session_key': key, 'run_id': active})
+        evidence['abort'] = result
+        require_abort(result, active)
+        run['assertions'].append('peer_aborted_and_dropped_queued_run')
+    finally:
+        gate.release.set()
+    evidence['after_abort'] = {}
+    deadline = time.monotonic() + 10
+    for side, call in calls.items():
+        while True:
+            view = call('chat.history', {'session_key': key})
+            if not view['active_run'] and not view['pending']:
+                break
+            assert view['active_run'] == active and time.monotonic() < deadline, 'Cancellation did not settle'
+            time.sleep(.1)
+        assert not any(m['role'] == 'assistant' for m in view['messages'])
+        evidence['after_abort'][side] = dict(active_run=view['active_run'], pending=view['pending'],
+                                             draft_visible=any(m['content'] == gate.draft for m in view['messages']))
+    assert not gate.dispatched.is_set(), 'Queued request reached the provider'
+    run['assertions'].append('both_peers_idle_without_queued_execution')
+
+
 def exercise(binary, output, receipt):
-    with desktop_profile(output, lambda _: 'Fixture answer', web=True) as (home, port):
+    gates = {side: HeldTurn() for side in ('desktop_ipc', 'gateway:network')}
+
+    def reply(body):
+        messages = str(body['messages'])
+        for gate in gates.values():
+            if gate.draft in messages:
+                gate.dispatched.set()
+            if gate.marker in messages:
+                gate.started.set()
+                assert gate.release.wait(30), 'Held request was never cancelled'
+                return None
+        return 'Fixture answer'
+
+    with desktop_profile(output, reply, web=True) as (home, port):
         config = home / 'config.toml'
         config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
         # Keep the generated Unix socket under macOS's 104-byte path limit.
@@ -84,6 +155,7 @@ def exercise(binary, output, receipt):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
+                    exercise_conflict(calls, run, gates[order[0]])
                     toggle(binary, home, process.pid, port, ipc, False)
                     try:
                         web('chat.history', {'session_key': key})

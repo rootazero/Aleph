@@ -1,6 +1,6 @@
 import unittest
 
-from workbench_dual import require_live_peers
+from workbench_dual import queue_matches, require_abort, require_live_peers
 
 
 class WorkbenchDualTest(unittest.TestCase):
@@ -27,3 +27,19 @@ class WorkbenchDualTest(unittest.TestCase):
                         [ipc, dict(web, subject='other')]):
             with self.subTest(peers=invalid), self.assertRaises(ValueError):
                 require_live_peers(invalid, probes.append)
+
+    def test_queue_matches_requires_exact_active_and_single_queued_run(self):
+        active = {'active_run': 'held', 'pending': [{'run_id': 'second'}]}
+        self.assertTrue(queue_matches(active, 'held', 'second'))
+        for view in (dict(active, active_run=None), dict(active, active_run='second'),
+                     dict(active, pending=[]), dict(active, pending=[{'run_id': 'other'}]),
+                     dict(active, pending=active['pending'] * 2)):
+            with self.subTest(view=view):
+                self.assertFalse(queue_matches(view, 'held', 'second'))
+
+    def test_conflict_rejects_wrong_abort_receipt(self):
+        receipt = dict(run_id='held', aborted=True, dropped=1)
+        require_abort(receipt, 'held')
+        for change in (dict(run_id='second'), dict(aborted=False), dict(dropped=0), dict(dropped=2)):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                require_abort(receipt | change, 'held')
