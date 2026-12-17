@@ -18,6 +18,7 @@ const BYTES: &[u8] = b"export default 1";
 fn declaration(revision: u64, bytes: &[u8]) -> PanelUiCapabilityDeclaration {
     PanelUiCapabilityDeclaration {
         descriptor: PanelTabDescriptor {
+            placement: aleph_protocol::workbench::PanelPlacement::MainTab,
             key: PanelTabKey {
                 plugin_id: "community.example".into(),
                 tab_id: "overview".into(),

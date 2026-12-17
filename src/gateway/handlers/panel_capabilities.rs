@@ -36,6 +36,7 @@ fn with_builtin_shell_tab(
     }
     snapshot.declarations.push(PanelUiCapabilityDeclaration {
         descriptor: PanelTabDescriptor {
+            placement: aleph_protocol::workbench::PanelPlacement::MainTab,
             key,
             label: label.into(),
             icon: icon.into(),

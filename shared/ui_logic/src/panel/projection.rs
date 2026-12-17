@@ -176,7 +176,9 @@ impl PanelProjection {
         }
         self.registry
             .get(key)
-            .filter(|descriptor| descriptor.status == PanelTabStatus::Enabled)
+            .filter(|descriptor| {
+                descriptor.placement.is_main() && descriptor.status == PanelTabStatus::Enabled
+            })
             .cloned()
             .ok_or(PanelProjectionError::SelectionUnavailable)
     }
@@ -191,7 +193,9 @@ impl PanelProjection {
         let key = terminal_key();
         self.registry
             .get(&key)
-            .filter(|descriptor| descriptor.status == PanelTabStatus::Enabled)
+            .filter(|descriptor| {
+                descriptor.placement.is_main() && descriptor.status == PanelTabStatus::Enabled
+            })
             .map(|descriptor| descriptor.key.clone())
     }
 }
@@ -224,6 +228,11 @@ fn validate_declaration(
     }
     validate_descriptor(descriptor).map_err(|_| PanelProjectionError::InvalidEntry)?;
 
+    if !descriptor.placement.is_main()
+        && declaration.plugin_version != aleph_protocol::workbench::WORKSPACE_VERSION
+    {
+        return Err(PanelProjectionError::UnversionedEntry);
+    }
     let expected_trust = match declaration.origin {
         PanelUiCapabilityOrigin::BuiltIn => PanelUiTrust::Verified,
         PanelUiCapabilityOrigin::Community => PanelUiTrust::Trusted,
@@ -303,6 +312,7 @@ mod tests {
     fn community_declaration(revision: u64) -> PanelUiCapabilityDeclaration {
         PanelUiCapabilityDeclaration {
             descriptor: PanelTabDescriptor {
+                placement: aleph_protocol::workbench::PanelPlacement::MainTab,
                 key: PanelTabKey {
                     plugin_id: "community.example".into(),
                     tab_id: "overview".into(),
@@ -831,5 +841,60 @@ mod tests {
         assert!(projection
             .select_explicit(&declaration.descriptor.key, 6)
             .is_err());
+    }
+
+    #[test]
+    fn reject_workspace_shadow() {
+        use aleph_protocol::workbench::{legacy_workspace_declarations, PanelPlacement};
+        let project =
+            |rows| PanelProjection::from_snapshot(PanelUiCapabilitySnapshot::new(0, rows));
+        let rows = legacy_workspace_declarations();
+        let projection = project(rows.clone()).unwrap();
+        let registry = projection.registry();
+        let workspace = registry.workspace_rows();
+        assert_eq!(
+            workspace
+                .iter()
+                .map(|row| row.key.tab_id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "files",
+                "canvas",
+                "research",
+                "browser",
+                "design",
+                "tray",
+                "activity",
+                "approvals"
+            ]
+        );
+        assert!(registry.rows().is_empty());
+        assert!(registry.ordered().is_empty());
+        assert!(projection.select_explicit(&workspace[0].key, 0).is_err());
+        let mut duplicate = rows.clone();
+        let mut shadow = rows[0].clone();
+        shadow.descriptor.placement = PanelPlacement::MainTab;
+        shadow.descriptor.entry = "./tabs/main.js".into();
+        shadow.public_base = "./tabs/".into();
+        duplicate.push(shadow.clone());
+        assert!(project(duplicate).is_err());
+        assert!(project(vec![shadow]).is_err());
+        let mut swapped = rows.clone();
+        swapped[0].descriptor.placement = workspace[1].placement.clone();
+        assert!(project(swapped).is_err());
+        let mut fake = community_declaration(0);
+        fake.descriptor.placement = workspace[0].placement.clone();
+        assert!(project(vec![fake]).is_err());
+        for mutate in [
+            |d: &mut PanelUiCapabilityDeclaration| d.descriptor.api_major += 1,
+            |d: &mut PanelUiCapabilityDeclaration| d.plugin_version = "999".into(),
+            |d: &mut PanelUiCapabilityDeclaration| d.descriptor.entry = "./other.js".into(),
+            |d: &mut PanelUiCapabilityDeclaration| d.descriptor.key.tab_id = "other".into(),
+            |d: &mut PanelUiCapabilityDeclaration| d.descriptor.trust = PanelUiTrust::Trusted,
+        ] {
+            let mut invalid = rows.clone();
+            mutate(&mut invalid[0]);
+            assert!(project(invalid).is_err());
+        }
     }
 }

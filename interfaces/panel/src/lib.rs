@@ -375,8 +375,10 @@ fn is_shell_module(key: &PanelTabKey) -> bool {
 fn with_shell_modules(snapshot: PanelUiCapabilitySnapshot) -> PanelUiCapabilitySnapshot {
     let revision = snapshot.revision;
     let mut declarations = snapshot.declarations;
-    // A retired shell tab never comes back, whatever Core still declares.
-    declarations.retain(|declaration| !is_retired_tab(&declaration.descriptor.key));
+    // Workspace declarations must reach projection validation even with a retired key.
+    declarations.retain(|declaration| {
+        !declaration.descriptor.placement.is_main() || !is_retired_tab(&declaration.descriptor.key)
+    });
     for module in &SHELL_MODULES {
         let key = PanelTabKey {
             plugin_id: BUILTIN_NAMESPACE.into(),
@@ -390,6 +392,7 @@ fn with_shell_modules(snapshot: PanelUiCapabilitySnapshot) -> PanelUiCapabilityS
         }
         declarations.push(PanelUiCapabilityDeclaration {
             descriptor: PanelTabDescriptor {
+                placement: aleph_protocol::workbench::PanelPlacement::MainTab,
                 key,
                 label: module.label.into(),
                 icon: module.icon.into(),
@@ -1546,6 +1549,30 @@ mod tests {
         assert_eq!(
             PanelModel::view(json!({ "voice_available": true }), None)["voiceAvailable"],
             false
+        );
+    }
+
+    #[test]
+    fn retired_main_tab_cannot_hide_an_invalid_workspace() {
+        let mut snapshot = community(0);
+        let rows = aleph_protocol::workbench::legacy_workspace_declarations();
+        snapshot["declarations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(rows[0]));
+        let view = PanelModel::view(snapshot.clone(), None);
+        assert_eq!(view["projectionError"], JsonValue::Null);
+        assert_eq!(
+            view["slots"].as_array().unwrap().len(),
+            SHELL_MODULES.len() + 1
+        );
+
+        snapshot["declarations"][1]["descriptor"]["key"]["tab_id"] = json!("sessions");
+        let rejected = PanelModel::view(snapshot, None);
+        assert_eq!(rejected["projectionError"], "invalid_entry");
+        assert_eq!(
+            rejected["slots"].as_array().unwrap().len(),
+            SHELL_MODULES.len()
         );
     }
 

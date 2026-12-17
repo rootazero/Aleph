@@ -109,7 +109,20 @@ impl TabRegistry {
 
     /// Status rows remain queryable; `ordered` keeps only entries that may be mounted.
     pub fn rows(&self) -> Vec<PanelTabDescriptor> {
-        let mut entries = self.entries.clone();
+        self.rows_for(true)
+    }
+
+    pub fn workspace_rows(&self) -> Vec<PanelTabDescriptor> {
+        self.rows_for(false)
+    }
+
+    fn rows_for(&self, main: bool) -> Vec<PanelTabDescriptor> {
+        let mut entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.placement.is_main() == main)
+            .cloned()
+            .collect();
         entries.sort_by_cached_key(|entry| (entry.order, entry.key.qualified()));
         entries
     }
@@ -140,6 +153,7 @@ pub(crate) fn validate_descriptor(descriptor: &PanelTabDescriptor) -> Result<(),
         || descriptor.key.tab_id.contains(':')
         || !valid_relative_entry(&descriptor.entry)
         || descriptor.api_major != PANEL_UI_API_MAJOR
+        || !aleph_protocol::workbench::valid_placement(descriptor)
     {
         return Err(RegistryError::InvalidEntry);
     }
@@ -155,6 +169,7 @@ mod tests {
 
     fn descriptor(plugin_id: &str, tab_id: &str, order: i32) -> PanelTabDescriptor {
         PanelTabDescriptor {
+            placement: aleph_protocol::workbench::PanelPlacement::MainTab,
             key: PanelTabKey {
                 plugin_id: plugin_id.into(),
                 tab_id: tab_id.into(),

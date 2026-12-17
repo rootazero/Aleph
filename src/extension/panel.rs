@@ -109,6 +109,7 @@ pub(crate) fn derive_panel_declaration(
 
     Ok(Some(PanelUiCapabilityDeclaration {
         descriptor: PanelTabDescriptor {
+            placement: aleph_protocol::workbench::PanelPlacement::MainTab,
             key: PanelTabKey {
                 plugin_id: record.id.clone(),
                 tab_id: panel.tab_id.clone(),

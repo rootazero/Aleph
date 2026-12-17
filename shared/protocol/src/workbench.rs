@@ -1,0 +1,238 @@
+//! Built-in conversation workspace declarations shared by Core and legacy clients.
+
+use crate::panel::{
+    PanelTabDescriptor, PanelTabKey, PanelTabStatus, PanelUiCapabilityDeclaration,
+    PanelUiCapabilityOrigin, PanelUiTrust, PANEL_BUILTIN_NAMESPACE, PANEL_UI_API_MAJOR,
+};
+use serde::{Deserialize, Deserializer, Serialize};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "slot", rename_all = "snake_case")]
+pub enum PanelPlacement {
+    MainTab,
+    Workspace(WorkspaceSpec),
+}
+
+impl PanelPlacement {
+    pub fn is_main(&self) -> bool {
+        matches!(self, Self::MainTab)
+    }
+}
+
+impl<'de> Deserialize<'de> for PanelPlacement {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Only an empty set of extra descriptor fields can represent a legacy tab.
+        #[derive(Deserialize)]
+        #[serde(tag = "slot", rename_all = "snake_case", deny_unknown_fields)]
+        enum Tagged {
+            MainTab {},
+            Workspace(WorkspaceSpec),
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Wire {
+            Explicit(Tagged),
+            Legacy {},
+        }
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Legacy {} | Wire::Explicit(Tagged::MainTab {}) => Self::MainTab,
+            Wire::Explicit(Tagged::Workspace(spec)) => Self::Workspace(spec),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewId {
+    Files,
+    Canvas,
+    Research,
+    Browser,
+    Design,
+    Tray,
+    Activity,
+    Approvals,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Renderer {
+    Native,
+    WebviewHtml,
+    WebviewOrigin,
+    PixelStream,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    Session,
+    DesktopIpc,
+    TrayFeature,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceContext {
+    Session,
+    Project,
+    Subject,
+    Run,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSpec {
+    pub view_id: ViewId,
+    pub renderer: Renderer,
+    pub document_kind: String,
+    pub accepts: Vec<String>,
+    pub capability: String,
+    pub availability: Availability,
+    pub context: Vec<WorkspaceContext>,
+}
+
+pub const WORKSPACE_VERSION: &str = "1.0.0";
+const BASE: &str = "./workspace/";
+
+impl ViewId {
+    const LEGACY: [Self; 8] = [
+        Self::Files,
+        Self::Canvas,
+        Self::Research,
+        Self::Browser,
+        Self::Design,
+        Self::Tray,
+        Self::Activity,
+        Self::Approvals,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Canvas => "canvas",
+            Self::Research => "research",
+            Self::Browser => "browser",
+            Self::Design => "design",
+            Self::Tray => "tray",
+            Self::Activity => "activity",
+            Self::Approvals => "approvals",
+        }
+    }
+
+    fn spec(self) -> WorkspaceSpec {
+        use WorkspaceContext::{Project, Run, Session, Subject};
+        let (document_kind, renderer, availability, context) = match self {
+            Self::Files => (
+                "file",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Project],
+            ),
+            Self::Canvas => (
+                "canvas",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session],
+            ),
+            Self::Research => (
+                "research",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Run],
+            ),
+            Self::Browser => (
+                "webpage",
+                Renderer::PixelStream,
+                Availability::DesktopIpc,
+                vec![Session],
+            ),
+            Self::Design => (
+                "prototype",
+                Renderer::PixelStream,
+                Availability::DesktopIpc,
+                vec![Session, Project],
+            ),
+            Self::Tray => (
+                "tray",
+                Renderer::Native,
+                Availability::TrayFeature,
+                vec![Subject],
+            ),
+            Self::Activity => (
+                "activity",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Run],
+            ),
+            Self::Approvals => (
+                "approval",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Subject],
+            ),
+        };
+        WorkspaceSpec {
+            view_id: self,
+            renderer,
+            document_kind: document_kind.into(),
+            accepts: vec![document_kind.into()],
+            capability: self.as_str().into(),
+            availability,
+            context,
+        }
+    }
+}
+
+pub fn is_workspace_key(key: &PanelTabKey) -> bool {
+    key.plugin_id == PANEL_BUILTIN_NAMESPACE
+        && ViewId::LEGACY
+            .iter()
+            .any(|view| view.as_str() == key.tab_id)
+}
+
+pub fn valid_placement(row: &PanelTabDescriptor) -> bool {
+    match &row.placement {
+        PanelPlacement::MainTab => !is_workspace_key(&row.key) && !row.entry.starts_with(BASE),
+        PanelPlacement::Workspace(spec) => {
+            row.key.plugin_id == PANEL_BUILTIN_NAMESPACE
+                && row.trust == PanelUiTrust::Verified
+                && row.key.tab_id == spec.view_id.as_str()
+                && row.entry.strip_prefix(BASE) == Some(spec.view_id.as_str())
+                && *spec == spec.view_id.spec()
+        }
+    }
+}
+
+pub fn legacy_workspace_declarations() -> Vec<PanelUiCapabilityDeclaration> {
+    ViewId::LEGACY
+        .into_iter()
+        .enumerate()
+        .map(|(order, view)| {
+            let id = view.as_str();
+            PanelUiCapabilityDeclaration {
+                descriptor: PanelTabDescriptor {
+                    placement: PanelPlacement::Workspace(view.spec()),
+                    key: PanelTabKey {
+                        plugin_id: PANEL_BUILTIN_NAMESPACE.into(),
+                        tab_id: id.into(),
+                    },
+                    label: id.into(),
+                    icon: id.into(),
+                    order: order as i32,
+                    entry: format!("{BASE}{id}"),
+                    api_major: PANEL_UI_API_MAJOR,
+                    trust: PanelUiTrust::Verified,
+                    permissions: Vec::new(),
+                    status: PanelTabStatus::Enabled,
+                    status_detail: None,
+                },
+                origin: PanelUiCapabilityOrigin::BuiltIn,
+                plugin_version: WORKSPACE_VERSION.into(),
+                asset_integrity: None,
+                public_base: BASE.into(),
+                source_revision: 0,
+            }
+        })
+        .collect()
+}

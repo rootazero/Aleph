@@ -71,6 +71,7 @@ pub fn community_fixture_snapshot() -> PanelUiCapabilitySnapshot {
         7,
         vec![PanelUiCapabilityDeclaration {
             descriptor: PanelTabDescriptor {
+                placement: aleph_protocol::workbench::PanelPlacement::MainTab,
                 key: PanelTabKey {
                     plugin_id: "community.fixture".into(),
                     tab_id: "verified".into(),
@@ -107,6 +108,7 @@ pub(super) fn terminal_key() -> PanelTabKey {
 pub(super) fn terminal_descriptor(label: String) -> PanelTabDescriptor {
     #[cfg(feature = "panel-tab-spike")]
     return PanelTabDescriptor {
+        placement: aleph_protocol::workbench::PanelPlacement::MainTab,
         key: terminal_key(),
         label,
         icon: "terminal".into(),
@@ -124,6 +126,7 @@ pub(super) fn terminal_descriptor(label: String) -> PanelTabDescriptor {
 
     #[cfg(not(feature = "panel-tab-spike"))]
     PanelTabDescriptor {
+        placement: aleph_protocol::workbench::PanelPlacement::MainTab,
         key: terminal_key(),
         label,
         icon: "terminal".into(),

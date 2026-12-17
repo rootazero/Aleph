@@ -86,6 +86,7 @@ pub mod trace_presentation;
 pub mod trace_replay;
 pub mod users;
 pub mod voice_text;
+pub mod workbench;
 pub mod workspace;
 pub mod workspace_tray;
 
