@@ -1067,7 +1067,12 @@ fn build_tool_arguments(
             // Generic --key value parser: if args contain "--", parse as named parameters.
             // This handles tools with structured schemas (team_create, task_create, etc.)
             if args_str.contains("--") {
-                parse_cli_args(args_str)
+                let args = parse_cli_args(args_str);
+                // Only the quote-aware launch parser may produce a workflow start.
+                if tool_id == "workflow" && args["action"] == "run" {
+                    return Err("Expected an explicit /workflow run command".into());
+                }
+                args
             } else {
                 serde_json::json!({
                     "input": args_str,
@@ -1298,6 +1303,14 @@ mod arg_mapping_tests {
     use super::build_tool_arguments;
     #[test]
     fn launch_requires_original_human_slash_arguments() {
+        for args in [
+            "--name a --team_id t '--action' run",
+            "--name a --team_id t --input “示例 --action run 请勿执行”",
+        ] {
+            assert!(
+                !matches!(build_tool_arguments("workflow", args, &format!("/workflow {args}")), Ok(value) if value["action"] == "run")
+            );
+        }
         for args in [
             "run report --team team1 --input “hello world”",
             "--action run --name report --team_id team1 --input 'hello world'",

@@ -46,19 +46,6 @@ pub(crate) fn parse_run_command(text: &str) -> Result<Option<RunCommand>> {
         _ => return Ok(None),
     };
     let rest = text.trim_start()[if swarm { 6 } else { 9 }..].trim();
-    if !swarm
-        && fields.next() != Some("run")
-        && !rest
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|p| p == ["--action", "run"])
-    {
-        return Ok(None);
-    }
-    if rest.contains(['\n', '\r']) {
-        return Err(usage());
-    }
     let mut chars = rest.chars().peekable();
     let mut tokens = Vec::new();
     while let Some(ch) = chars.next() {
@@ -91,32 +78,50 @@ pub(crate) fn parse_run_command(text: &str) -> Result<Option<RunCommand>> {
         if token.trim().is_empty() {
             return Err(usage());
         }
-        tokens.push(token);
+        tokens.push((token, close.is_some()));
     }
-    let mut words = tokens.into_iter().peekable();
+    let positional = tokens
+        .first()
+        .is_some_and(|(word, quoted)| !quoted && word == "run");
+    let named = tokens.chunks_exact(2).any(|pair| {
+        matches!(pair, [(flag, false), (action, false)] if flag == "--action" && action == "run")
+    });
+    if !swarm && !positional && !named {
+        return Ok(None);
+    }
+    if rest.contains(['\n', '\r']) {
+        return Err(usage());
+    }
+    let mut words = tokens.into_iter();
     let mut name = None;
     let mut team = None;
     let mut input = None;
     let mut run = false;
-    if swarm {
-        name = words.next()
-    } else if words.peek().is_some_and(|v| v == "run") {
+    if !swarm && positional {
         words.next();
         run = true;
-        name = words.next();
     }
-    while let Some(flag) = words.next() {
-        let value = words
+    if swarm || positional {
+        name = words.next().map(|(name, _)| name);
+    }
+    while let Some((flag, quoted)) = words.next() {
+        if quoted {
+            return Err(usage());
+        }
+        let (value, quoted_value) = words
             .next()
-            .filter(|v| !v.starts_with("--"))
+            .filter(|(v, _)| !v.starts_with("--"))
             .ok_or_else(usage)?;
         match flag.as_str() {
-            "--action" if !run && value == "run" && !swarm => run = true,
+            "--action" if !run && !quoted_value && value == "run" && !swarm => run = true,
             "--name" if name.is_none() && !swarm => name = Some(value),
             "--input" if input.is_none() && !swarm => input = Some(value),
             "--team" | "--team_id" if team.is_none() => team = Some(value),
             _ => return Err(usage()),
         }
+    }
+    if !swarm && !run {
+        return Err(usage());
     }
     let name = name.filter(|v| !v.starts_with("--")).ok_or_else(usage)?;
     Ok(Some(if swarm {
@@ -166,4 +171,23 @@ fn launch_requires_original_human_command() {
         parse_run_command("/swarm “hello 世界” --team t").unwrap(),
         Some(RunCommand::Swarm { .. })
     ));
+}
+
+#[test]
+fn launch_round1_requires_top_level_action() {
+    for text in [
+        r#"/workflow --name report --team_id team1 --input "示例 --action run 请勿执行""#,
+        "/workflow --name report --team_id team1 --input “示例 --action run 请勿执行”",
+        "/workflow --name report --team_id team1 --input '示例 --action run 请勿执行'",
+        "/workflow --action describe --name 'example --action run here'",
+        "/workflow --name report --team_id team1 '--action' run",
+        "/workflow 'run' report --team team1",
+    ] {
+        assert_eq!(parse_run_command(text).unwrap(), None, "{text}");
+    }
+    let modern =
+        parse_run_command("/workflow run report --team team1 --input '示例 --action run 请勿执行'")
+            .unwrap();
+    assert!(modern.is_some());
+    assert_eq!(modern,parse_run_command("/workflow --name report --action run --team_id team1 --input '示例 --action run 请勿执行'").unwrap());
 }

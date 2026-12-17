@@ -560,6 +560,13 @@ impl<'a> LaunchService<'a> {
             return Err(denied());
         }
         if self.ordered {
+            if let Some(receipt) = self
+                .store
+                .record_launch(&fresh, LaunchAction::Schedule)
+                .await?
+            {
+                return Ok(LaunchDecision::Started(receipt));
+            }
             return Ok(LaunchDecision::Scheduled(fresh));
         }
         self.commit(&pending.command, fresh, strategy.as_ref())
@@ -969,5 +976,80 @@ pub(crate) mod tests {
         crate::tools::turn_context::TURN_CONTEXT
             .scope(turn, PARENT.scope(Some(parent), verify))
             .await;
+    }
+    #[tokio::test]
+    async fn launch_round1_independent_plans_share_one_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tasks.db");
+        let db = SqliteCoordTaskStore::new(Connection::open(&path).unwrap());
+        db.migrate().await.unwrap();
+        let other = SqliteCoordTaskStore::new(Connection::open(&path).unwrap());
+        let teams = crate::teams::SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let team = create_team(&teams, "report").await;
+        let def = definition();
+        let manifest = WorkflowManifest::from_def(&def);
+        let mut first = LaunchService::new(&db, Some(&teams), &manifest, &def);
+        let mut second = LaunchService::new(&other, Some(&teams), &manifest, &def);
+        first.registered = false;
+        second.registered = false;
+        human_turn("prepare a report", false, async {
+            let (origin, proof) = first.attest(&command(&team)).await.unwrap();
+            let request_id = proof.message.to_string();
+            for (service, objective) in [(&first, "first plan"), (&second, "second plan")] {
+                assert!(matches!(
+                    service
+                        .prepare(&origin, command(&team), proof.clone())
+                        .await
+                        .unwrap(),
+                    LaunchDecision::Pending(_)
+                ));
+                service
+                    .pending
+                    .get()
+                    .unwrap()
+                    .strategy
+                    .set(Some(crate::strategy::Strategy {
+                        objective: objective.into(),
+                        approach: String::new(),
+                        phases: vec![],
+                        guardrails: vec![],
+                        success_criteria: String::new(),
+                        goal_id: None,
+                    }))
+                    .unwrap();
+            }
+            let (a, b) = tokio::join!(
+                first.confirm(&origin, &request_id, true),
+                second.confirm(&origin, &request_id, true)
+            );
+            let (LaunchDecision::Started(a), LaunchDecision::Started(b)) = (a.unwrap(), b.unwrap())
+            else {
+                panic!("missing launch receipt")
+            };
+            assert_eq!(a, b);
+            let tasks = other.list_tasks(Default::default()).await.unwrap();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].id, a.task_ids[0]);
+            let frame = tasks[0].metadata[crate::workflow::compile::WORKFLOW_STRATEGY_KEY]
+                .as_str()
+                .unwrap();
+            assert!(frame.contains("first plan") || frame.contains("second plan"));
+            let mut changed = command(&team);
+            if let RunCommand::Workflow { input, .. } = &mut changed {
+                *input = "different".into();
+            }
+            assert!(second
+                .prepare(&origin, changed, proof.clone())
+                .await
+                .is_err());
+            let mut denied = proof;
+            denied.access["role"] = json!("guest");
+            assert!(second
+                .prepare(&origin, command(&team), denied)
+                .await
+                .is_err());
+        })
+        .await;
     }
 }

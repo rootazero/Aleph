@@ -52,6 +52,7 @@ pub struct StepDraft {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchAction {
     Prepare,
+    Schedule,
     Decline,
 }
 

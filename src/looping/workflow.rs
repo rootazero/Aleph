@@ -388,4 +388,138 @@ mod tests {
         assert_eq!(watch.run_id, run.run_id);
         assert_eq!(tasks.list_tasks(Default::default()).await.unwrap().len(), 1);
     }
+    #[tokio::test]
+    async fn launch_round1_confirmed_loop_survives_pause_and_restart() {
+        use crate::looping::{LoopRegistry, LoopState, LoopStatus, LoopStore};
+        use crate::teams::types::NewTeamMember;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.db");
+        let tasks = Arc::new(SqliteCoordTaskStore::new(Connection::open(&path).unwrap()));
+        tasks.migrate().await.unwrap();
+        let teams = Arc::new(SqliteTeamStore::new(Connection::open_in_memory().unwrap()));
+        teams.migrate().await.unwrap();
+        let team = teams
+            .create_team(NewTeam {
+                name: "loop".into(),
+                description: String::new(),
+                leader_id: "leader".into(),
+            })
+            .await
+            .unwrap();
+        teams
+            .add_member(NewTeamMember::for_agent(
+                team.id.clone(),
+                "writer",
+                "writer",
+            ))
+            .await
+            .unwrap();
+        let (dispatcher, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(dir.path(), tasks.clone()).await;
+        let source = TaskEvents::new(tasks.clone(), Some(teams)).with_dispatcher(Some(dispatcher));
+        let selection = WorkflowSelection::Stages {
+            objective: "report".into(),
+            stages: vec![aleph_protocol::loop_wakeups::OrderedStage {
+                agent: "writer".into(),
+                prompt: "write".into(),
+            }],
+        };
+        let text = format!(
+            "/loop {}",
+            serde_json::json!({"action":"start","trigger":{"kind":"workflow","team_id":team.id,"selection":selection}})
+        );
+        let watch = crate::workflow::launch::tests::human_turn(
+            &text,
+            true,
+            crate::scope::with_scope(
+                Some(crate::scope::ScopeAttribution::personal(
+                    crate::gateway::visibility::owner_or_legacy(None),
+                )),
+                WorkflowWatch::prepare(&source, team.id, selection, None),
+            ),
+        )
+        .await
+        .unwrap();
+        let session = watch
+            .plan
+            .as_ref()
+            .unwrap()
+            .launch
+            .as_ref()
+            .unwrap()
+            .origin
+            .session
+            .clone();
+        let mut state = LoopState::new(&session, "report", watch.cadence(), 0);
+        state.workflow_watch = Some(watch.clone());
+        let registry = || {
+            LoopRegistry::with_store(LoopStore::open(&dir.path().join("loops.db")).unwrap())
+                .unwrap()
+        };
+        let reg = registry();
+        let instance = reg.try_put(state, None).unwrap().unwrap().state.instance;
+        reg.transition_for(&session, instance, LoopStatus::Paused, None);
+        drop(reg);
+        let reg = registry();
+        let paused = reg.read(&session).unwrap().unwrap().state;
+        assert_eq!(paused.status, LoopStatus::Paused);
+        let persisted = paused.workflow_watch.unwrap();
+        persisted
+            .advance(&source, &session, paused.status == LoopStatus::Active)
+            .await
+            .unwrap();
+        assert!(tasks
+            .list_tasks(Default::default())
+            .await
+            .unwrap()
+            .is_empty());
+        // Move the preview deadline into the past without waiting ten minutes.
+        use crate::tasks::coordination::run::LaunchAction;
+        let sql = Connection::open(path).unwrap();
+        let spec = persisted.plan.as_ref().unwrap().launch.as_ref().unwrap();
+        let mut expired = spec.clone();
+        expired.request_id = Uuid::new_v4().to_string();
+        tasks
+            .record_launch(&expired, LaunchAction::Prepare)
+            .await
+            .unwrap();
+        sql.execute("UPDATE coord_launch_requests SET expires_at=0", [])
+            .unwrap();
+        assert!(tasks
+            .record_launch(&expired, LaunchAction::Schedule)
+            .await
+            .is_err());
+        assert!(tasks
+            .record_launch(spec, LaunchAction::Schedule)
+            .await
+            .unwrap()
+            .is_none());
+        reg.transition_for(&session, instance, LoopStatus::Active, None);
+        let resumed = reg.read(&session).unwrap().unwrap().state;
+        assert_eq!(resumed.status, LoopStatus::Active);
+        let ready = resumed.workflow_watch.unwrap();
+        sql.execute_batch("CREATE TRIGGER fail_graph BEFORE INSERT ON coord_tasks BEGIN SELECT RAISE(ABORT, 'rollback graph'); END;").unwrap();
+        let error = ready.advance(&source, &session, true).await.unwrap_err();
+        assert!(error.to_string().contains("rollback graph"), "{error}");
+        assert_eq!(
+            sql.query_row("SELECT count(*) FROM coord_runs", [], |r| r
+                .get::<_, u64>(0))
+                .unwrap(),
+            0
+        );
+        sql.execute_batch("DROP TRIGGER fail_graph").unwrap();
+        ready
+            .advance(&source, &session, resumed.status == LoopStatus::Active)
+            .await
+            .unwrap();
+        ready.advance(&source, &session, true).await.unwrap();
+        let receipt = tasks
+            .record_launch(spec, LaunchAction::Prepare)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.run_id, ready.run_id);
+        assert_eq!(receipt.task_ids.len(), 1);
+        assert_eq!(tasks.list_tasks(Default::default()).await.unwrap().len(), 1);
+    }
 }

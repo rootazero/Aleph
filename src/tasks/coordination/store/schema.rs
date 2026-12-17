@@ -151,6 +151,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
             request_id TEXT NOT NULL,
             authorization_digest TEXT NOT NULL,
             expires_at INTEGER NOT NULL,
+            confirmed_at INTEGER,
             state TEXT NOT NULL CHECK (state IN ('pending','declined','consumed')),
             PRIMARY KEY(principal,session,request_id)
         );
@@ -216,6 +217,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // probe then reported "has locked_by" on every later boot and never
     // added the missing half. Checking each column independently makes the
     // next boot self-heal whatever the previous one left behind.
+    add_column_if_missing(conn, "coord_launch_requests", "confirmed_at", "INTEGER")?;
     add_column_if_missing(conn, "coord_tasks", "locked_by", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "locked_at", "INTEGER")?;
     add_column_if_missing(conn, "coord_tasks", "claim_id", "TEXT")?;
@@ -405,6 +407,28 @@ mod tests {
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         migrate(&conn).expect("first apply");
         migrate(&conn).expect("second apply must be a no-op");
+    }
+
+    #[test]
+    fn launch_round1_migration_keeps_old_previews_unconfirmed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE coord_launch_requests (
+            principal TEXT, session TEXT, request_id TEXT, authorization_digest TEXT,
+            expires_at INTEGER, state TEXT, PRIMARY KEY(principal,session,request_id));
+            INSERT INTO coord_launch_requests VALUES ('a','s','r','d',0,'pending');",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let confirmed: Option<u64> = conn
+            .query_row(
+                "SELECT confirmed_at FROM coord_launch_requests WHERE state='pending'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(confirmed, None);
     }
 
     /// No SQL literal in this file may carry a Rust line comment.
