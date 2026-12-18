@@ -1,0 +1,82 @@
+[
+  {
+    "target": "Windows-test",
+    "account": "zou",
+    "started_utc": "2026-12-18T01:05:24.066742+00:00",
+    "verified_interactive_context": false,
+    "ssh_exit": 0,
+    "remote_utc": "2026-12-18T01:05:27.5994471Z",
+    "observer_session": 0,
+    "system_drive_free_bytes": 101553827840,
+    "query_exit": 0,
+    "active_protocol": 0,
+    "outcome": "console_active",
+    "zou_sessions": [
+      {
+        "id": 1,
+        "transport": "console",
+        "state": "active"
+      }
+    ]
+  },
+  {
+    "target": "Windows-test",
+    "account": "zou",
+    "started_utc": "2026-12-18T01:13:17.007703+00:00",
+    "verified_interactive_context": false,
+    "ssh_exit": 0,
+    "remote_utc": "2026-12-18T01:13:20.8580629Z",
+    "observer_session": 0,
+    "system_drive_free_bytes": 101548261376,
+    "query_exit": 0,
+    "active_protocol": 0,
+    "outcome": "console_active",
+    "zou_sessions": [
+      {
+        "id": 1,
+        "transport": "console",
+        "state": "active"
+      }
+    ]
+  },
+  {
+    "target": "Windows-test",
+    "account": "zou",
+    "started_utc": "2026-12-18T06:48:02.589015+00:00",
+    "verified_interactive_context": false,
+    "ssh_exit": 0,
+    "remote_utc": "2026-12-18T06:48:06.7791208Z",
+    "observer_session": 0,
+    "system_drive_free_bytes": 102952644608,
+    "query_exit": 0,
+    "active_protocol": 0,
+    "outcome": "console_active",
+    "zou_sessions": [
+      {
+        "id": 1,
+        "transport": "console",
+        "state": "active"
+      }
+    ]
+  },
+  {
+    "target": "Windows-test",
+    "account": "zou",
+    "started_utc": "2026-12-18T09:11:31.246659+00:00",
+    "verified_interactive_context": false,
+    "ssh_exit": 0,
+    "remote_utc": "2026-12-18T09:11:35.4094974Z",
+    "observer_session": 0,
+    "system_drive_free_bytes": 100816150528,
+    "query_exit": 0,
+    "active_protocol": 0,
+    "outcome": "console_active",
+    "zou_sessions": [
+      {
+        "id": 1,
+        "transport": "console",
+        "state": "active"
+      }
+    ]
+  }
+]
