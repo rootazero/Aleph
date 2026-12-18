@@ -95,20 +95,20 @@ pub(super) fn charge_claim(db: &Connection, task: &str) -> Result<bool> {
     Ok(ok)
 }
 impl SqliteCoordTaskStore {
-    pub(crate) async fn wait_for_authority(&self, id: &str, version: Option<u64>) -> Result<()> {
-        self.conn.lock().await.execute(
+    pub(crate) async fn wait_for_authority(&self, id: &str, version: Option<u64>) -> Result<bool> {
+        let changed=self.conn.lock().await.execute(
             "UPDATE coord_swarm SET state='authority',version=version+1,feedback='Coordinator or executor authorization changed' WHERE run_id=?1 AND (?2 IS NULL OR version=?2) AND state IN ('ready','waiting','deciding')",
             params![id,version],
         ).map_err(db_err)?;
-        Ok(())
+        Ok(changed == 1)
     }
-    pub(crate) async fn wait_for_budget(&self, id: &str) -> Result<()> {
+    pub(crate) async fn wait_for_budget(&self, id: &str, version: Option<u64>) -> Result<()> {
         self.conn
             .lock()
             .await
             .execute(
-                "UPDATE coord_swarm SET state='budget' WHERE run_id=?1 AND state IN ('ready','waiting','deciding')",
-                [id],
+                "UPDATE coord_swarm SET state='budget' WHERE run_id=?1 AND (?2 IS NULL OR version=?2) AND state IN ('ready','waiting','deciding')",
+                params![id,version],
             )
             .map_err(db_err)?;
         Ok(())

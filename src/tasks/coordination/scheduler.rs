@@ -621,7 +621,9 @@ impl TaskScheduler {
                         task.metadata["swarm_run_id"].as_str(),
                     ) {
                         if let Some(store) = db.as_ref() {
-                            if let Err(error) = store.wait_for_authority(id, None).await {
+                            if let Err(error) =
+                                self.pause_unauthorized_swarm(store, id, &spec, None).await
+                            {
                                 tracing::warn!(%error,"Could not pause unauthorized Swarm");
                             }
                         }
@@ -639,7 +641,7 @@ impl TaskScheduler {
                         task.metadata["swarm_run_id"].as_str(),
                     ) {
                         if let Some(store) = db.as_ref() {
-                            if let Err(error) = store.wait_for_budget(id).await {
+                            if let Err(error) = store.wait_for_budget(id, None).await {
                                 tracing::warn!(%error,"Could not pause Swarm");
                             }
                         }

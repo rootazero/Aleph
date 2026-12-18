@@ -104,6 +104,61 @@ impl TaskScheduler {
         )
         .await
     }
+    pub(crate) async fn pause_unauthorized_swarm(
+        &self,
+        store: &crate::tasks::coordination::store::SqliteCoordTaskStore,
+        id: &str,
+        spec: &RunSpec,
+        version: Option<u64>,
+    ) -> Result<()> {
+        // Only the transition winner may notify. Never fan out to a revoked team or channel.
+        if store.wait_for_authority(id, version).await? {
+            self.append_swarm_message(spec, id, "Swarm 已暂停，协调者或执行者的授权已变更。", true)
+                .await;
+        }
+        Ok(())
+    }
+    async fn append_swarm_message(
+        &self,
+        spec: &RunSpec,
+        id: &str,
+        text: &str,
+        authority_notice: bool,
+    ) {
+        if let Some(key) =
+            crate::routing::session_key::SessionKey::from_key_string(&spec.origin.session)
+        {
+            if authority_notice
+                && (key.to_key_string() != spec.origin.session
+                    || self.origin_authority(spec, &key).await.is_err())
+            {
+                return;
+            }
+            let message = crate::gateway::session_store::types::MessageRecord {
+                id: if authority_notice {
+                    format!("swarm-authority-{id}")
+                } else {
+                    format!("swarm-{id}")
+                },
+                role: "assistant".into(),
+                content: text.to_owned(),
+                timestamp: chrono::Utc::now().timestamp_millis(),
+                metadata: Some(json!({"swarm_run_id":id})),
+                input_tokens: 0,
+                output_tokens: 0,
+                tool_call_id: None,
+                tool_name: None,
+            };
+            if let Err(error) = self
+                .context
+                .session_store()
+                .append_message(&key, message)
+                .await
+            {
+                tracing::warn!(%error,"Swarm session delivery failed");
+            }
+        }
+    }
     pub(crate) async fn coordinate_swarm(
         self: &Arc<Self>,
         runtime: &Arc<CoordRuntime>,
@@ -125,11 +180,12 @@ impl TaskScheduler {
         )
         .await
         {
-            store.wait_for_budget(&s.run_id).await?;
+            store.wait_for_budget(&s.run_id, Some(s.version)).await?;
             return Ok(());
         }
         let Ok(executors) = self.swarm_authority(&s.spec).await else {
-            store.wait_for_authority(&s.run_id, Some(s.version)).await?;
+            self.pause_unauthorized_swarm(store, &s.run_id, &s.spec, Some(s.version))
+                .await?;
             return Ok(());
         };
         if !store.begin_decision(&mut s).await? {
@@ -181,7 +237,7 @@ impl TaskScheduler {
                 )
                 .await
                 {
-                    store.wait_for_budget(id).await?;
+                    store.wait_for_budget(id, Some(s.version)).await?;
                     return Ok(None);
                 }
             }
@@ -205,7 +261,8 @@ impl TaskScheduler {
                 return Err(unavailable());
             }
             if self.swarm_authority(&s.spec).await.is_err() {
-                store.wait_for_authority(id, Some(s.version)).await?;
+                self.pause_unauthorized_swarm(store, id, &s.spec, Some(s.version))
+                    .await?;
                 return Ok(None);
             }
             store.apply_proposal(id, proposal).await?;
@@ -215,30 +272,7 @@ impl TaskScheduler {
         match result {
             Err(e) => store.decision_failed(id, s.version, &e.to_string()).await?,
             Ok(Some(text)) => {
-                if let Some(key) =
-                    crate::routing::session_key::SessionKey::from_key_string(&s.spec.origin.session)
-                {
-                    let message = crate::gateway::session_store::types::MessageRecord {
-                        id: format!("swarm-{id}"),
-                        role: "assistant".into(),
-                        content: text.clone(),
-                        timestamp: chrono::Utc::now().timestamp_millis(),
-                        metadata: Some(json!({"swarm_run_id":id})),
-                        input_tokens: 0,
-                        output_tokens: 0,
-                        tool_call_id: None,
-                        tool_name: None,
-                    };
-                    if let Err(error) = self
-                        .context
-                        .session_store()
-                        .append_message(&key, message)
-                        .await
-                    {
-                        tracing::warn!(%error,"Swarm session delivery failed");
-                    }
-                }
-
+                self.append_swarm_message(&s.spec, id, &text, false).await;
                 if let Some(origin) = s.spec.origin.reply_to.as_ref() {
                     if let (Some(channels), Some(channel), Some(conversation)) = (
                         self.channels.as_ref().and_then(|c| c.get()),

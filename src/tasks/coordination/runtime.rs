@@ -644,7 +644,7 @@ macro_rules! task_operations {
                     let spec=db.task_run(&selected.id).await?.ok_or_else(||failure("Missing Swarm launch binding"))?;
                     let scheduler=self.runtime.dispatcher.get().and_then(Weak::upgrade).ok_or_else(||failure("Swarm scheduler unavailable"))?;
                     if scheduler.swarm_authority(&spec).await.is_err(){
-                        db.wait_for_authority(id,None).await?;
+                        scheduler.pause_unauthorized_swarm(db, id, &spec, None).await?;
                         return Ok(None);
                     }
                 }

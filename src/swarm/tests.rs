@@ -712,3 +712,31 @@ async fn swarm_terminal_outcomes_preserve_failure_history_and_cannot_reopen() {
         assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, expected);
     }
 }
+
+#[tokio::test]
+async fn swarm_wait_transitions_only_affect_the_observed_decision() {
+    let (db, id) = setup(4).await;
+    let first = db.next_decision().await.unwrap().unwrap();
+    db.apply_proposal(&id, proposal(first.version, vec![add("one"), add("two")]))
+        .await
+        .unwrap();
+    let tasks = db.swarm_snapshot(&id).await.unwrap().tasks;
+    finish(&db, &tasks[0], "first").await;
+    let older = db.next_decision().await.unwrap().unwrap();
+    finish(&db, &tasks[1], "second").await;
+    let newer = db.next_decision().await.unwrap().unwrap();
+    db.wait_for_budget(&id, Some(older.version)).await.unwrap();
+    assert!(!db
+        .wait_for_authority(&id, Some(older.version))
+        .await
+        .unwrap());
+    let live = db.swarm_snapshot(&id).await.unwrap();
+    assert_eq!(live.state, "deciding");
+    assert_eq!(live.version, newer.version);
+    let (response, claim) = tokio::join!(
+        db.wait_for_authority(&id, Some(newer.version)),
+        db.wait_for_authority(&id, None)
+    );
+    assert_ne!(response.unwrap(), claim.unwrap());
+    assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, "authority");
+}

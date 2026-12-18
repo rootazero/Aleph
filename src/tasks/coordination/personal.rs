@@ -38,10 +38,18 @@ impl TaskScheduler {
         if key.agent_id() != parent_agent || key.to_key_string() != spec.origin.session {
             return Err(unavailable());
         }
+        self.origin_authority(spec, &key).await
+    }
+
+    pub(crate) async fn origin_authority(
+        &self,
+        spec: &RunSpec,
+        key: &SessionKey,
+    ) -> Result<Granted> {
         let row = self
             .context
             .session_store()
-            .get_metadata(&key)
+            .get_metadata(key)
             .await
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
@@ -978,7 +986,11 @@ mod tests {
     enum Scenario {
         Personal,
         Team,
+        BeforeModel,
+        RevokedSession,
         DuringModel,
+        OldBill,
+        CurrentBill,
         BeforeClaim,
         Replay,
         Unreadable,
@@ -996,10 +1008,28 @@ mod tests {
         swarm_loop(Scenario::Replay).await;
     }
     #[tokio::test]
-    async fn swarm_real_runtime_checks_team_during_model_and_before_claim() {
-        for scenario in [Scenario::DuringModel, Scenario::BeforeClaim] {
-            swarm_loop(scenario).await;
-        }
+    async fn swarm_real_runtime_authority_notice_during_model() {
+        swarm_loop(Scenario::DuringModel).await;
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_authority_notice_before_model() {
+        swarm_loop(Scenario::BeforeModel).await;
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_authority_notice_before_claim() {
+        swarm_loop(Scenario::BeforeClaim).await;
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_no_notice_to_reassigned_session() {
+        swarm_loop(Scenario::RevokedSession).await;
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_late_bill_failure() {
+        swarm_loop(Scenario::OldBill).await;
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_current_bill_failure() {
+        swarm_loop(Scenario::CurrentBill).await;
     }
     #[tokio::test]
     async fn swarm_real_runtime_no_round_for_unreadable_parent() {
@@ -1064,7 +1094,11 @@ mod tests {
             .unwrap();
         let is_team = matches!(
             scenario,
-            Scenario::Team | Scenario::DuringModel | Scenario::BeforeClaim
+            Scenario::Team
+                | Scenario::DuringModel
+                | Scenario::BeforeClaim
+                | Scenario::BeforeModel
+                | Scenario::RevokedSession
         );
         let text = if is_team {
             format!("/swarm research --team {}", team.id)
@@ -1239,7 +1273,65 @@ mod tests {
             .await
             .unwrap_or_else(|_| panic!("{scenario:?} did not reach {state}"))
         };
+        let session_db = Connection::open(dir.join("sessions.db")).unwrap();
+        let fail_one_bill = || {
+            session_db.execute_batch("CREATE TABLE attempts(n INTEGER); CREATE TRIGGER fail_one BEFORE UPDATE OF input_tokens ON sessions WHEN NOT EXISTS(SELECT 1 FROM attempts) BEGIN INSERT INTO attempts VALUES(1); SELECT RAISE(IGNORE); END;").unwrap()
+        };
+        let check_notice = || async {
+            scheduler.dispatch_once().await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while scheduler.semaphore.available_permits() != scheduler.config.max_concurrent {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let history = crate::gateway::session_store::SessionStore::get_history(
+                sessions.as_ref(),
+                &key,
+                None,
+            )
+            .await
+            .unwrap();
+            if scenario == Scenario::RevokedSession {
+                assert!(history.is_empty());
+                return;
+            }
+            assert_eq!(
+                history.len(),
+                1,
+                "original session must receive exactly one authorization notice"
+            );
+            assert!(history[0].content.contains("授权"));
+            assert_eq!(
+                history[0].metadata.as_ref().unwrap()["swarm_run_id"],
+                receipt.run_id
+            );
+            for private in ["coder", "research", &team.id] {
+                assert!(!history[0].content.contains(private));
+            }
+        };
+        if matches!(scenario, Scenario::BeforeModel | Scenario::RevokedSession) {
+            teams.remove_member(&team.id, "coder").await.unwrap();
+            if scenario == Scenario::RevokedSession {
+                assert_eq!(
+                    session_db
+                        .execute(
+                            "UPDATE sessions SET owner_user_id='different' WHERE key=?1",
+                            [key.to_key_string()]
+                        )
+                        .unwrap(),
+                    1
+                );
+            }
+        }
         scheduler.dispatch_once().await;
+        if matches!(scenario, Scenario::BeforeModel | Scenario::RevokedSession) {
+            assert_eq!(wait("authority").await.budget.rounds_used, 0);
+            check_notice().await;
+            runtime.stop().await.unwrap();
+            return;
+        }
         if scenario == Scenario::Unreadable {
             assert_eq!(wait("budget").await.budget.rounds_used, 0);
             assert!(calls.try_recv().is_err());
@@ -1254,11 +1346,28 @@ mod tests {
         if scenario == Scenario::DuringModel {
             teams.remove_member(&team.id, "coder").await.unwrap();
         }
+        if scenario == Scenario::CurrentBill {
+            fail_one_bill();
+        }
         send.send(first.clone()).unwrap();
+        if scenario == Scenario::CurrentBill {
+            let s = wait("budget").await;
+            assert!(s.tasks.is_empty());
+            assert_eq!(s.budget.rounds_used, 1);
+            assert_eq!(
+                session_db
+                    .query_row("SELECT count(*) FROM attempts", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            runtime.stop().await.unwrap();
+            return;
+        }
         if scenario == Scenario::DuringModel {
             let s = wait("authority").await;
             assert!(s.tasks.is_empty());
             assert!(s.feedback.is_some());
+            check_notice().await;
             runtime.stop().await.unwrap();
             return;
         }
@@ -1269,6 +1378,7 @@ mod tests {
             let s = wait("authority").await;
             assert_eq!(s.budget.dispatches_used, 0);
             assert_eq!(s.tasks[0].status, CoordTaskStatus::Pending);
+            check_notice().await;
             runtime.stop().await.unwrap();
             return;
         }
@@ -1280,7 +1390,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(current["tasks"][0]["result"], "child summary");
-        if scenario == Scenario::Replay {
+        if matches!(scenario, Scenario::Replay | Scenario::OldBill) {
             runtime
                 .swarm_store()
                 .await
@@ -1302,21 +1412,45 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_ne!(newer["version"], current["version"]);
+            if scenario == Scenario::OldBill {
+                fail_one_bill();
+            }
+            let permits = scheduler.semaphore.available_permits();
             respond.send(json!({"id":"late","version":newer["version"],"reason":"late","changes":[{"action":"summarize","summary":"wrong","evidence":["one"]}]})).unwrap();
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while sessions.get_total_tokens(&key).await.unwrap() != Some(20) {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            second.send(first).unwrap();
-            wait("ready").await;
-            scheduler.dispatch_once().await;
-            (current, respond) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+            if scenario == Scenario::OldBill {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while scheduler.semaphore.available_permits() <= permits {
+                        tokio::task::yield_now().await;
+                    }
+                })
                 .await
-                .unwrap()
                 .unwrap();
+                assert_eq!(
+                    session_db
+                        .query_row("SELECT count(*) FROM attempts", [], |r| r.get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+                let live = snapshot().await;
+                assert_eq!(live.state, "deciding");
+                assert_eq!(live.version, newer["version"].as_u64().unwrap());
+                (current, respond) = (newer, second);
+            } else {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while sessions.get_total_tokens(&key).await.unwrap() != Some(20) {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                second.send(first).unwrap();
+                wait("ready").await;
+                scheduler.dispatch_once().await;
+                (current, respond) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
             assert_eq!(current["tasks"][0]["result"], "new evidence");
         }
         respond.send(json!({"id":"summary","version":current["version"],"reason":"all done","changes":[{"action":"summarize","summary":"delivered","evidence":["one"]}]})).unwrap();
@@ -1341,7 +1475,7 @@ mod tests {
         assert_eq!(s.budget.dispatches_used, 1);
         assert_eq!(
             sessions.get_total_tokens(&key).await.unwrap(),
-            Some(u64::from(s.budget.rounds_used) * 10)
+            Some((u64::from(s.budget.rounds_used) - u64::from(scenario == Scenario::OldBill)) * 10)
         );
         let history =
             crate::gateway::session_store::SessionStore::get_history(sessions.as_ref(), &key, None)
