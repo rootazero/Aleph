@@ -524,4 +524,6 @@ macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、des
 
 本机 macOS 27.2.1 arm64，14 核、36 GiB，Rust/Cargo 1.99.1、Apple ld 27200、hyperfine 2.0.0。dev、8 jobs、增量开启、关闭 wrapper，离线独立 Cargo home，固定 tsx-panel 资源与锁文件。正式记录的一分钟负载为 4.04–14.94，可用空间约 167–168 GiB。正式准备耗时中位数为 2.77 秒，包含切换和全 fresh 校验，未计入墙钟样本。基线 connection.rs 与 09ad673019 相同，只以 59b61ff558 的同路径原件构造旧版，测试模块差异不参与本次 build。两阶段均经依赖树、反向树、独立 timings、dep-info 和库内标记核验。调用端保持客户端 fresh，共同逻辑额外重编客户端和桌面宿主。
 
-[复现与复算](qa/incremental_edits/crossover/README.md) · [编辑清单](qa/incremental_edits/crossover/manifest.json) · [独立摘要](qa/incremental_edits/crossover/summary.json)。原始证据位于 `/Volumes/TBU/Workspace/aleph-nsh-rpc-f2fc007b-c034-4507-bd64-0e6e562d812c`。140 次正式、140 次预热，无失败尝试。两次独立复算结果逐字节一致。已核对产品与旧摘要无差异。Python 主目录 18 项（含新增 12 项）、分析目录 2 项及 NSH 快路径脚本通过。四包 Cargo test 638 通过、2 忽略，三端带 tsx-panel 的 Cargo check 通过，保留 NSH 既有未使用导入警告。仅验证 macOS 原生构建，未运行编辑变体。
+[复现与复算](qa/incremental_edits/crossover/README.md) · [编辑清单](qa/incremental_edits/crossover/manifest.json) · [独立摘要](qa/incremental_edits/crossover/summary.json)。原始证据位于 `/Volumes/TBU/Workspace/aleph-nsh-rpc-f2fc007b-c034-4507-bd64-0e6e562d812c`。140 次正式、140 次预热，无失败尝试。两次独立复算结果逐字节一致。已核对产品与旧摘要无差异。Python 主目录 22 项（含新增 16 项）、分析目录 2 项及 NSH 快路径脚本通过。四包 Cargo test 638 通过、2 忽略，三端带 tsx-panel 的 Cargo check 通过，保留 NSH 既有未使用导入警告。仅验证 macOS 原生构建，未运行编辑变体。
+
+采样工具版本为 7970370c38。审阅后增加槽位目录描述符保护、已封存阶段只读校验和十进制阈值判断。原始批次的输入指纹保持不变，修订工具可离线复算该批次，重新采样应新建批次。修订后复算清单、摘要与第 13 节自动生成部分均与原输出逐字节一致。

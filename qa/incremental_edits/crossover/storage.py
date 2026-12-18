@@ -134,11 +134,20 @@ def swap(a):
         if k in state["done"]:
             continue
         slots(a)
-        for p in (a / k).iterdir():
-            if p.is_symlink() or not p.is_dir():
-                p.unlink()
-            else:
-                shutil.rmtree(p)
+        check(shutil.rmtree.avoids_symlink_attacks, True)
+        fd = os.open(a / k, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            check([info.st_dev, info.st_ino], state["slots"][k])
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        shutil.rmtree(entry.name, dir_fd=fd)
+                    else:
+                        os.unlink(entry.name, dir_fd=fd)
+        finally:
+            os.close(fd)
+        slots(a)
         state["done"].append(k)
         save(a / "slots.json", state)
 

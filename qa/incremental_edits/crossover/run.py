@@ -221,9 +221,12 @@ def run(archive):
     s.clean()
     check(s.identity(a), b["inputs"])
     check(a.name, "aleph-nsh-rpc-" + b["uuid"])
-    rows = once(a, 1, b)
+    sealed = (a / "sealed.json").is_file()
+    if not sealed and ((a / "phase2").exists() or s.slots(a)["done"]):
+        raise ValueError("missing phase 1 seal")
+    rows = p.replay(a, 1) if sealed else once(a, 1, b)
     seal = dict(phase=1, batch=b["id"], hash=digest(s.encoded(rows)))
-    if (a / "sealed.json").exists():
+    if sealed:
         check(load(a / "sealed.json"), seal)
     else:
         save(a / "sealed.json", seal)
