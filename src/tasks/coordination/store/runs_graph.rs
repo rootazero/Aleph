@@ -41,6 +41,18 @@ pub(super) async fn record_launch(
         }
         LaunchAction::Prepare => {
             let expires = now + crate::clarification::DEFAULT_CLARIFY_TIMEOUT.as_secs();
+            // A paused parent can outlive the short prepare window. Only an
+            // unchanged, still-approved child may renew an expired reservation.
+            if let (Some(parent), Some(step)) = (&spec.parent_run, &spec.parent_step) {
+                tx.execute(
+                    "UPDATE coord_launch_requests SET expires_at=?5
+                     WHERE principal=?1 AND session=?2 AND request_id=?3 AND authorization_digest=?4
+                       AND state='pending' AND confirmed_at IS NULL AND expires_at<=?6
+                       AND EXISTS(SELECT 1 FROM coord_children WHERE parent=?7 AND step=?8
+                           AND state='approved' AND child IS NULL AND json_extract(spec,'$.authorization_digest')=?4)",
+                    params![spec.origin.user,spec.origin.session,spec.request_id,spec.authorization_digest,expires,now,parent,step],
+                ).map_err(db_err)?;
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO coord_launch_requests
                  (principal, session, request_id, authorization_digest, expires_at, state)

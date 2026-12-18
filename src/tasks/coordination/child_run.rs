@@ -330,10 +330,11 @@ mod tests {
         let def: crate::workflow::WorkflowDef = serde_json::from_value(json!({"name":"report","binding":"roles","steps":[{"id":"a","kind":{"swarm":{"rounds":8,"dispatches":8}},"prompt":"research {{input}}"}]})).unwrap();
         def.validate().unwrap();
     }
-    #[tokio::test]
-    async fn nested_runs_stay_in_scope_same_names_and_failure() {
+    async fn two_workflows() -> (
+        super::SqliteCoordTaskStore,
+        Vec<crate::workflow::compile::MaterializedWorkflow>,
+    ) {
         use super::*;
-        use crate::tasks::coordination::{CoordTaskStatus, CoordTaskUpdate, TaskControl};
         let store = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
         store.migrate().await.unwrap();
         let def:workflow::WorkflowDef=serde_json::from_value(json!({"name":"same","steps":[{"id":"a","kind":{"swarm":{"rounds":2,"dispatches":2}},"prompt":"investigate"},{"id":"next","agent":"coder","prompt":"then","depends_on":["a"]}]})).unwrap();
@@ -398,6 +399,57 @@ mod tests {
             .unwrap();
             runs.push(mat);
         }
+        (store, runs)
+    }
+    #[tokio::test]
+    async fn nested_runs_stay_in_scope_pause_after_selection() {
+        use crate::tasks::coordination::{CoordTaskStore, TaskControl};
+        let (store, runs) = two_workflows().await;
+        let selected = store.ready_children().await.unwrap();
+        let spec = selected
+            .iter()
+            .find(|s| s.parent_run.as_ref() == Some(&runs[0].run_id))
+            .unwrap();
+        let task = &runs[0].task_ids[0];
+        store.control_task(task, TaskControl::Pause).await.unwrap();
+        let error = store.start_approved_child(spec).await.unwrap_err();
+        // A stale permanent error must also recheck the current parent state.
+        store
+            .fail_child_start(spec, &error.to_string())
+            .await
+            .unwrap();
+        store.advance_children(true).await.unwrap();
+        let other = store.next_decision().await.unwrap().unwrap();
+        assert_eq!(other.spec.parent_run.as_ref(), Some(&runs[1].run_id));
+        assert!(store.next_decision().await.unwrap().is_none());
+        // The short-lived prepare receipt can expire during a long pause.
+        store.connection_handle().lock().await.execute(
+            "UPDATE coord_launch_requests SET expires_at=0 WHERE request_id=?1 AND state='pending'",
+            [&spec.request_id],
+        ).unwrap();
+        store.control_task(task, TaskControl::Resume).await.unwrap();
+        assert_eq!(store.ready_children().await.unwrap(), vec![spec.clone()]);
+        assert!(!matches!(
+            error,
+            crate::error::AlephError::InvalidConfig { .. }
+        ));
+        for _ in 0..2 {
+            store.advance_children(true).await.unwrap();
+        }
+        let resumed = store.next_decision().await.unwrap().unwrap();
+        assert_eq!(&resumed.spec, spec);
+        assert!(store.next_decision().await.unwrap().is_none());
+        store.fail_child_start(spec, "late").await.unwrap();
+        assert_eq!(
+            store.swarm_snapshot(&resumed.run_id).await.unwrap().state,
+            "deciding"
+        );
+    }
+    #[tokio::test]
+    async fn nested_runs_stay_in_scope_same_names_and_failure() {
+        use super::*;
+        use crate::tasks::coordination::{CoordTaskStatus, CoordTaskUpdate, TaskControl};
+        let (store, runs) = two_workflows().await;
         store.advance_children(true).await.unwrap();
         let first = store.next_decision().await.unwrap().unwrap();
         let second = store.next_decision().await.unwrap().unwrap();

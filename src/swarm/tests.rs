@@ -1188,3 +1188,76 @@ async fn nested_runs_stay_in_scope_isolate_failed_grant() {
     assert!(rejected.feedback.unwrap().contains("pair"));
     assert!(rejected.tasks.is_empty());
 }
+
+#[tokio::test]
+async fn nested_runs_stay_in_scope_finish_settled_children() {
+    for (first_ok, second_ok) in [(true, true), (false, false), (true, false)] {
+        let (db, s, a, b) = pair(3).await;
+        let child = a.metadata["workflow_run_id"].as_str().unwrap();
+        for (task, ok, output) in [
+            (&a, first_ok, "unique-first"),
+            (&b, second_ok, "unique-second"),
+        ] {
+            if ok {
+                finish(&db, task, output).await;
+            } else {
+                db.update_task(
+                    &task.id,
+                    CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::Failed),
+                        result: Some("error only".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        }
+        db.advance_children(true).await.unwrap();
+        let current = db.swarm_snapshot(&s.run_id).await.unwrap();
+        assert_eq!(
+            current.tasks[0].status,
+            if second_ok {
+                CoordTaskStatus::Completed
+            } else {
+                CoordTaskStatus::Failed
+            }
+        );
+        for _ in 1..8 {
+            let d = db.next_decision().await.unwrap().unwrap();
+            db.decision_failed(&s.run_id, d.version, "no summary")
+                .await
+                .unwrap();
+        }
+        assert_eq!(db.swarm_snapshot(&s.run_id).await.unwrap().state, "budget");
+        let end = db
+            .control_swarm(&verified(
+                &s,
+                "finish",
+                Control::Budget(BudgetDecision::Finish),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(end["state"], if first_ok { "partial" } else { "failed" });
+        let summary = end["summary"].as_str().unwrap();
+        assert_eq!(
+            summary.matches("unique-first").count(),
+            usize::from(first_ok)
+        );
+        assert_eq!(
+            summary.matches("unique-second").count(),
+            usize::from(second_ok)
+        );
+        if first_ok && !second_ok {
+            let evidence: serde_json::Value =
+                serde_json::from_str(summary.split_once(": ").unwrap().1).unwrap();
+            assert_eq!(evidence["results"][0]["run_id"], child);
+            assert_eq!(evidence["results"][0]["step"], "a");
+            assert!(evidence["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["run_id"] == child && g["step"] == "b" && g["status"] == "failed"));
+        }
+    }
+}

@@ -721,6 +721,11 @@ pub(super) fn bind_child(db: &Connection, id: &str, spec: &RunSpec) -> Result<()
             let t = load_task(db, &task_id)
                 .map_err(db_err)?
                 .ok_or_else(|| invalid("Missing parent step"))?;
+            if t.status == Status::Paused || t.status.is_blocked_like() {
+                return Err(AlephError::other(
+                    "Child launch deferred until parent step is ready",
+                ));
+            }
             if t.status != Status::Pending || t.owner.as_deref() != Some(CHILD_OWNER) {
                 return Err(invalid("Parent step unavailable"));
             }
@@ -737,13 +742,20 @@ pub(super) fn bind_child(db: &Connection, id: &str, spec: &RunSpec) -> Result<()
     }
     Ok(())
 }
-// Read the subtree before cancellation changes the remaining steps to cancelled.
+// Successful waits already contain their child's output. Descend through failed
+// waits to recover individual deliverables and gaps before cancelling open work.
 fn finish_evidence(db: &Connection, id: &str) -> Result<(bool, Value)> {
     let mut rows = db
         .prepare(
             "WITH RECURSIVE subtree(run_id) AS (
-        SELECT ?1 UNION SELECT c.child FROM coord_children c JOIN subtree s ON c.parent=s.run_id
-        WHERE c.child IS NOT NULL AND c.state='running')
+        SELECT ?1
+        UNION
+        SELECT c.child FROM coord_children c
+        JOIN subtree s ON c.parent=s.run_id
+        JOIN coord_run_steps w ON w.run_id=c.parent AND w.step_id=c.step
+        JOIN coord_tasks t ON t.id=w.task_id
+        WHERE c.child IS NOT NULL AND (c.state='running' OR
+          (c.state='settled' AND t.status='failed')))
         SELECT s.run_id,s.step_id,s.task_id FROM subtree JOIN coord_run_steps s USING(run_id)
         ORDER BY s.run_id,s.position",
         )
@@ -816,12 +828,41 @@ impl SqliteCoordTaskStore {
             .as_deref()
             .ok_or_else(|| invalid("Missing child step"))?;
         let feedback = format!("Child {step} failed to start: {error}");
-        let changed=tx.execute("UPDATE coord_children SET state='failed' WHERE parent=?1 AND step=?2 AND child IS NULL AND state='approved' AND json_extract(spec,'$.authorization_digest')=?3", params![parent,step,spec.authorization_digest]).map_err(db_err)?;
+        let task_id = workflow_task_id(parent, step);
+        // Selection and graph insertion use separate transactions. Do not retire
+        // the grant if the parent stopped being runnable between them.
+        if spec.kind == RunKind::Swarm
+            && !load_task(&tx, &task_id)
+                .map_err(db_err)?
+                .is_some_and(|task| task.status == Status::Pending)
+        {
+            return Ok(());
+        }
+        let changed = tx
+            .execute(
+                "UPDATE coord_children SET state='failed'
+             WHERE parent=?1 AND step=?2 AND child IS NULL AND state='approved'
+               AND json_extract(spec,'$.authorization_digest')=?3",
+                params![parent, step, spec.authorization_digest],
+            )
+            .map_err(db_err)?;
         if changed == 1 {
-            match spec.kind {
-                RunKind::Workflow=>tx.execute("UPDATE coord_swarm SET state='ready',feedback=?2,version=version+1 WHERE run_id=?1 AND state='approved'",params![parent,feedback]),
-                RunKind::Swarm=>tx.execute("UPDATE coord_tasks SET status='failed',result=?2,completed_at=?3 WHERE id=?1 AND status='pending'",params![workflow_task_id(parent,step),feedback,now_epoch()]),
-            }.map_err(db_err)?;
+            let notified = match spec.kind {
+                RunKind::Workflow => tx.execute(
+                    "UPDATE coord_swarm SET state='ready',feedback=?2,version=version+1
+                     WHERE run_id=?1 AND state='approved'",
+                    params![parent, feedback],
+                ),
+                RunKind::Swarm => tx.execute(
+                    "UPDATE coord_tasks SET status='failed',result=?2,completed_at=?3
+                     WHERE id=?1 AND status='pending'",
+                    params![task_id, feedback, now_epoch()],
+                ),
+            }
+            .map_err(db_err)?;
+            if notified != 1 {
+                return Ok(());
+            }
         }
         tx.commit().map_err(db_err)
     }
