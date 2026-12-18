@@ -2087,6 +2087,11 @@ async fn view_model_delivery_preserves_hooks_without_restoring_discarded_output(
     for hook in ["before", "after", "replace"] {
         check_model_delivery(None, Some(hook)).await;
     }
+    check_model_delivery(
+        Some(crate::context::fabric::ContextCapabilityMode::Replace),
+        Some("after"),
+    )
+    .await;
 }
 
 async fn check_model_delivery(
@@ -2207,7 +2212,14 @@ async fn check_model_delivery(
         };
         assert_eq!(archive.read_raw(source).unwrap(), raw);
         if owner.is_some() {
-            assert_eq!(visible, "admitted-marker");
+            // The native budget can append a recovery note to admitted text.
+            assert_eq!(
+                visible
+                    .lines()
+                    .filter(|line| *line == "admitted-marker")
+                    .count(),
+                1
+            );
         }
         if hook.is_some() {
             assert!(visible.contains("<system-reminder>") && visible.contains("hook-marker"));

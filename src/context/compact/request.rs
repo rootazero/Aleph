@@ -205,12 +205,28 @@ impl<'a> RequestHistory<'a> {
         };
         let snapshot = authorized_snapshot(service, &caller, id).await?;
         let revision = snapshot.revision.clone();
-        let native = if !originals_only && fabric.is_none() && snapshot.events.iter().any(|row| matches!(&row.event,
-            SessionEvent::ToolResult { output, .. } if output.metadata.model_delivery.as_ref().is_some_and(|d| d.admission.is_some())
-        )) {
-            store.context_policy_lease(&caller).await.ok().map(|(settings, lease)|
-                (crate::context::fabric::tool_admission::native_policy(&caller, settings), lease))
-        } else { None };
+        let needs_native = || {
+            snapshot.events.iter().any(|row| {
+                let SessionEvent::ToolResult { output, .. } = &row.event else {
+                    return false;
+                };
+                output
+                    .metadata
+                    .model_delivery
+                    .as_ref()
+                    .is_some_and(|d| d.admission.is_some())
+            })
+        };
+        let native = if !originals_only && fabric.is_none() && needs_native() {
+            use crate::context::fabric::tool_admission::native_policy;
+            store
+                .context_policy_lease(&caller)
+                .await
+                .ok()
+                .map(|(settings, lease)| (native_policy(&caller, settings), lease))
+        } else {
+            None
+        };
         let read = async {
             let (committed, token) = match (fabric, policy.as_ref()) {
                 (Some(f), Some(p)) if enabled(p, ContextPhase::Compaction) => {
