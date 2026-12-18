@@ -410,11 +410,14 @@ pub(crate) mod tests {
     enum MemberReply {
         Timeout,
         Missing,
+        DelayedStamp,
+        CancelDuringStamp,
         Current,
     }
 
     struct MemberAdapter {
         reply: MemberReply,
+        cancel: Option<(std::sync::Weak<SqliteCoordTaskStore>, String)>,
         sessions: Arc<dyn crate::gateway::session_store::SessionStore>,
         calls: std::sync::atomic::AtomicUsize,
     }
@@ -432,6 +435,32 @@ pub(crate) mod tests {
                     Err(crate::gateway::execution_engine::ExecutionError::Timeout)
                 }
                 MemberReply::Missing => Ok(()),
+                MemberReply::DelayedStamp | MemberReply::CancelDuringStamp => {
+                    let cancel = self.cancel.clone();
+                    crate::gateway::session_projector::tests::delay_member_stamp(
+                        self.sessions.clone(),
+                        &request.session_key,
+                        &request.run_id,
+                        async move {
+                            if let Some((store, id)) = cancel {
+                                store
+                                    .upgrade()
+                                    .unwrap()
+                                    .update_task(
+                                        &id,
+                                        CoordTaskUpdate {
+                                            status: Some(CoordTaskStatus::Cancelled),
+                                            ..Default::default()
+                                        },
+                                    )
+                                    .await
+                                    .unwrap();
+                            }
+                        },
+                    )
+                    .await;
+                    Ok(())
+                }
                 MemberReply::Current => {
                     self.sessions
                         .append_message(
@@ -493,6 +522,8 @@ pub(crate) mod tests {
         let sessions = scheduler.context.session_store().clone();
         let adapter = Arc::new(MemberAdapter {
             reply,
+            cancel: matches!(reply, MemberReply::CancelDuringStamp)
+                .then(|| (Arc::downgrade(&db), sent.id.clone())),
             sessions: sessions.clone(),
             calls: Default::default(),
         });
@@ -547,7 +578,13 @@ pub(crate) mod tests {
         drop(db);
         let db = reopen(&path).await;
         let row = db.get_task(&sent.id).await.unwrap().unwrap();
-        if matches!(reply, MemberReply::Current) {
+        if matches!(reply, MemberReply::CancelDuringStamp) {
+            assert_eq!(row.status, CoordTaskStatus::Cancelled);
+            assert_ne!(row.result.as_deref(), Some("hello"));
+        } else if matches!(reply, MemberReply::DelayedStamp) {
+            assert_eq!(row.status, CoordTaskStatus::Completed, "{:?}", row.result);
+            assert_eq!(row.result.as_deref(), Some("hello"));
+        } else if matches!(reply, MemberReply::Current) {
             assert_eq!(row.status, CoordTaskStatus::Completed);
             assert_eq!(row.result.as_deref(), Some("current dispatch"));
         } else {
@@ -577,5 +614,19 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn task10_round1_current_reply_survives_restart() {
         verify_member_reply(MemberReply::Current).await;
+    }
+    #[tokio::test]
+    async fn task10_round2_settles_once_after_delayed_member_stamp() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        verify_member_reply(MemberReply::DelayedStamp).await;
+    }
+    #[tokio::test]
+    async fn task10_round2_cancellation_wins_while_stamp_is_pending() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        verify_member_reply(MemberReply::CancelDuringStamp).await;
     }
 }

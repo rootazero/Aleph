@@ -525,9 +525,27 @@ pub(crate) async fn execute_member_task(
             .await
     });
     let timeout_duration = std::time::Duration::from_secs(timeout_secs);
+    let started = tokio::time::Instant::now();
     let outcome = match tokio::time::timeout(timeout_duration, &mut handle).await {
         Ok(Ok(Ok(()))) => {
-            let reply = fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await;
+            let mut reply = fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await;
+            // Execution commits run metadata before returning, but the projector
+            // stamps the assistant message asynchronously. Only wait on a miss.
+            if reply.is_none() {
+                if let Some(projector) =
+                    crate::gateway::session_projector::global_message_projector()
+                {
+                    let limit = timeout_duration
+                        .saturating_sub(started.elapsed())
+                        .min(std::time::Duration::from_secs(5));
+                    if projector.flush(limit).await.is_ok() {
+                        reply =
+                            fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await;
+                    } else {
+                        tracing::warn!(run_id = %active_run_id, "member reply projection unavailable");
+                    }
+                }
+            }
             match reply {
                 Some(reply) => MemberRunOutcome {
                     status: MemberRunStatus::Completed,

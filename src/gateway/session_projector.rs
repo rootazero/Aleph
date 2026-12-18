@@ -1261,7 +1261,7 @@ impl SessionEventObserver for MessageProjector {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
     use crate::gateway::session_projector::projector_sub::run_span::{collect_run_spans, RunSpan};
@@ -1580,6 +1580,44 @@ mod tests {
             (3, run_finished(&marker_of(run))),
             (4, run_meta(tid, run)),
         ]
+    }
+
+    /// Hold the run metadata until the caller has returned from execute and
+    /// requested a projection barrier. The real drain still applies the stamp.
+    pub(crate) async fn delay_member_stamp(
+        store: Arc<dyn SessionStore>,
+        id: &SessionId,
+        run: &str,
+        before_stamp: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let mut events = one_billed_run(uuid::Uuid::new_v4(), run);
+        let log = own_event_log(id, &events).await;
+        let projector = MessageProjector::with_event_store(store.clone(), None, Some(log));
+        let (seq, meta) = events.pop().unwrap();
+        for (seq, event) in events {
+            projector.on_appended(id, &rec(seq, event));
+        }
+        projector.flush(Duration::from_secs(5)).await.unwrap();
+        let rows = store.get_history(id, None).await.unwrap();
+        assert!(rows.iter().any(|row| row.content == "hello"
+            && row
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("run_id"))
+                .is_none()));
+        let (tx, mut rx) = mpsc::channel(2);
+        let drain = std::mem::replace(&mut *projector.tx.lock().unwrap(), tx);
+        projector.on_appended(id, &rec(seq, meta));
+        set_global_message_projector(projector);
+        tokio::spawn(async move {
+            let stamp = rx.recv().await.unwrap();
+            let Some(barrier @ ProjectorMsg::Flush(_)) = rx.recv().await else {
+                return;
+            };
+            before_stamp.await;
+            drain.send(stamp).await.unwrap();
+            drain.send(barrier).await.unwrap();
+        });
     }
 
     fn tool_req(tid: TurnId) -> SessionEvent {
