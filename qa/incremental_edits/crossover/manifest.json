@@ -1,0 +1,25 @@
+{
+  "C": {
+    "hashes": {
+      "A": "86774b9bfc8dca34cc81ee0cb1b4f61806f9d8c0670c4be8ac229e474d10b654",
+      "B": "2fd36048a58c71daf9af90d7e0e5e09d3b031b3cf20f5ca01c3297fa9028c851",
+      "original": "28ddc5a436a0755e4ee8b2d024305e50e618490fef9848f31668a9263d2d9e4b"
+    },
+    "path": "shared/client/src/config.rs"
+  },
+  "N": {
+    "hashes": {
+      "A": "c93ed29b5d721da290fa5efbb356d959dc03c5d1a50cf28bf70ae282745ab7d8",
+      "B": "d84abeb534a00a8d2b80a854172fc00a7dad8922438b288e31d701f4d4c70159",
+      "original": "864173c5a2710c6cb40e7966171dd241feb2adcc5615097ce15c1de37bdd3f22"
+    },
+    "path": "desktop/nsh-shell/src/autostart.rs"
+  },
+  "rpc": {
+    "hashes": {
+      "new": "6663e203f068a4fc22b02170350145d10ab9216a3a3e6b1f83917fa4c7f735b9",
+      "old": "900a77deb59166e5b120316d6faed6fe04f5364bbbb88bd7301fd663c06a95d5"
+    },
+    "path": "shared/client/src/connection.rs"
+  }
+}

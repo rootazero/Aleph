@@ -1,0 +1,5175 @@
+{
+  "batch": "f2fc007b-c034-4507-bd64-0e6e562d812c-1667253b53c04d24c175216a3372c9925d3b4b89748545a340ef08c29bed5b3d",
+  "environment": {
+    "cargo -V": "cargo 1.99.1 (5f94df478 2026-08-27)\n",
+    "hyperfine -V": "hyperfine 2.0.0\n",
+    "rustc -vV": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: aarch64-apple-darwin\nrelease: 1.99.1\nLLVM version: 23.1.1\n",
+    "sw_vers": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131\n",
+    "sysctl hw.memsize hw.ncpu": "hw.memsize: 38654705664\nhw.ncpu: 14\n",
+    "uname -m": "arm64\n",
+    "xcrun ld -v": "@(#)PROGRAM:ld PROJECT:ld-27200\nBUILD 20:06:39 Nov 10 2026\nconfigured to support archs: armv6 armv7 armv7s arm64 arm64e arm64_32 i386 x86_64 x86_64h armv6m armv7k armv7m armv7em armv8m.main armv8.1m.main\nLTO support using: LLVM version 21.0.0 (static support for 30, runtime is 30)\nTAPI support using: Apple TAPI version 21.0.0 (tapi-2100.3.8.1)\n"
+  },
+  "gate": false,
+  "groups": {
+    "1C+": {
+      "delta": -0.04591988609999964,
+      "new": {
+        "iqr": 0.12051764671999976,
+        "median": 2.3574758246600003,
+        "outliers": [
+          4.0758261119200005
+        ],
+        "samples": [
+          2.3574758246600003,
+          2.3361635440599997,
+          2.27215743954,
+          2.49656737344,
+          2.34139006556,
+          4.0758261119200005,
+          2.42202152962
+        ]
+      },
+      "noise": 0.01636294626000001,
+      "old": {
+        "iqr": 0.14468195939999973,
+        "median": 2.40339571076,
+        "outliers": [
+          8.46541779684
+        ],
+        "samples": [
+          2.44937575276,
+          2.2971839850199998,
+          2.29068548538,
+          2.38263050698,
+          2.40339571076,
+          8.46541779684,
+          2.51980265804
+        ]
+      },
+      "pairs": {
+        "iqr": 0.10506628485999991,
+        "median": -0.06200564519999974,
+        "outliers": [
+          -4.38959168492
+        ],
+        "samples": [
+          -0.0918999280999997,
+          0.038979559039999945,
+          -0.018528045840000118,
+          0.11393686646000001,
+          -0.06200564519999974,
+          -4.38959168492,
+          -0.09778112842000031
+        ]
+      },
+      "pct": -1.9106252829867492,
+      "ratio": 1.0194784122999956,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "slower": 2
+    },
+    "1C-": {
+      "delta": 0.028948182559999758,
+      "new": {
+        "iqr": 0.10588070159000029,
+        "median": 2.37744683326,
+        "outliers": [],
+        "samples": [
+          2.23021939032,
+          2.31162776486,
+          2.4312810859000002,
+          2.37744683326,
+          2.32185109032,
+          2.4139591724600002,
+          2.49596739438
+        ]
+      },
+      "noise": 0.01636294626000001,
+      "old": {
+        "iqr": 0.06585656635999992,
+        "median": 2.3484986507000003,
+        "outliers": [
+          2.52203147542
+        ],
+        "samples": [
+          2.34741654362,
+          2.3491871924599996,
+          2.31240512316,
+          2.3484986507000003,
+          2.3404921894,
+          2.47043467328,
+          2.52203147542
+        ]
+      },
+      "pairs": {
+        "iqr": 0.052171005949999794,
+        "median": -0.02606408103999991,
+        "outliers": [
+          0.11887596274000023
+        ],
+        "samples": [
+          -0.11719715330000025,
+          -0.03755942759999975,
+          0.11887596274000023,
+          0.028948182559999758,
+          -0.01864109907999989,
+          -0.05647550081999997,
+          -0.02606408103999991
+        ]
+      },
+      "pct": 1.2326250454251433,
+      "ratio": 0.9878238359928725,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "slower": 2
+    },
+    "1N+": {
+      "delta": 0.005797009560000177,
+      "new": {
+        "iqr": 0.13952533405999956,
+        "median": 2.10795818918,
+        "outliers": [],
+        "samples": [
+          2.0204555922200003,
+          2.0452611504,
+          2.01732612078,
+          2.13321245742,
+          2.10795818918,
+          2.25359696454,
+          2.21155495332
+        ]
+      },
+      "noise": 0.01636294626000001,
+      "old": {
+        "iqr": 0.1417082730599999,
+        "median": 2.10216117962,
+        "outliers": [
+          3.5969771954799996
+        ],
+        "samples": [
+          2.0248327333800002,
+          2.04975743456,
+          2.03130482708,
+          2.20886452814,
+          2.15561427962,
+          2.10216117962,
+          3.5969771954799996
+        ]
+      },
+      "pairs": {
+        "iqr": 0.05721736791999987,
+        "median": -0.013978706300000088,
+        "outliers": [
+          0.15143578491999987,
+          -1.3854222421599998
+        ],
+        "samples": [
+          -0.0043771411599999865,
+          -0.00449628416000003,
+          -0.013978706300000088,
+          -0.07565207071999991,
+          -0.047656090439999854,
+          0.15143578491999987,
+          -1.3854222421599998
+        ]
+      },
+      "pct": 0.2757642761269182,
+      "ratio": 0.9972499409192479,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "slower": 1
+    },
+    "1N-": {
+      "delta": -0.05838152259999996,
+      "new": {
+        "iqr": 0.07550042024000003,
+        "median": 2.07798831154,
+        "outliers": [
+          2.2828548022
+        ],
+        "samples": [
+          2.0265555113800002,
+          2.07798831154,
+          2.01322841184,
+          2.04259377624,
+          2.0863350988600002,
+          2.13381502924,
+          2.2828548022
+        ]
+      },
+      "noise": 0.01636294626000001,
+      "old": {
+        "iqr": 0.0775547231,
+        "median": 2.13636983414,
+        "outliers": [],
+        "samples": [
+          2.0086196363599997,
+          2.13636983414,
+          2.07522493582,
+          2.2167799292,
+          2.05978955008,
+          2.14283298204,
+          2.14729095006
+        ]
+      },
+      "pairs": {
+        "iqr": 0.0824297351900003,
+        "median": -0.00901795279999984,
+        "outliers": [],
+        "samples": [
+          0.01793587502000049,
+          -0.05838152259999996,
+          -0.061996523979999996,
+          -0.17418615295999995,
+          0.02654554878000015,
+          -0.00901795279999984,
+          0.13556385214000022
+        ]
+      },
+      "pct": -2.732744193773994,
+      "ratio": 1.0280952122183658,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "slower": 3
+    },
+    "2C+": {
+      "delta": -0.047784050839999814,
+      "new": {
+        "iqr": 0.12711017919999978,
+        "median": 2.40085825862,
+        "outliers": [
+          3.76579581544
+        ],
+        "samples": [
+          2.2662453182999998,
+          3.76579581544,
+          2.5605633687,
+          2.43462655038,
+          2.36008194758,
+          2.3808876131,
+          2.40085825862
+        ]
+      },
+      "noise": 0.03307908152000005,
+      "old": {
+        "iqr": 0.08776027822000021,
+        "median": 2.44864230946,
+        "outliers": [
+          2.24059840448,
+          3.76094377274
+        ],
+        "samples": [
+          2.24059840448,
+          3.76094377274,
+          2.33806850892,
+          2.4680858594400004,
+          2.443452235,
+          2.44864230946,
+          2.48895544092
+        ]
+      },
+      "pairs": {
+        "iqr": 0.09081197014999987,
+        "median": -0.033459309060000386,
+        "outliers": [
+          0.22249485977999983
+        ],
+        "samples": [
+          0.025646913819999728,
+          0.004852042700000059,
+          0.22249485977999983,
+          -0.033459309060000386,
+          -0.08337028742000019,
+          -0.06775469635999976,
+          -0.08809718229999985
+        ]
+      },
+      "pct": -1.9514508368736654,
+      "ratio": 1.0199029037505387,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "slower": 3
+    },
+    "2C-": {
+      "delta": 0.07845581808000013,
+      "new": {
+        "iqr": 0.61823926811,
+        "median": 2.47961035382,
+        "outliers": [
+          4.2958350164
+        ],
+        "samples": [
+          4.2958350164,
+          2.31974109784,
+          3.5833328216,
+          2.5113556577800003,
+          2.47961035382,
+          2.38160050662,
+          2.47660943654
+        ]
+      },
+      "noise": 0.03307908152000005,
+      "old": {
+        "iqr": 0.7458767467899996,
+        "median": 2.40115453574,
+        "outliers": [],
+        "samples": [
+          2.29916810362,
+          3.7324593044600003,
+          3.80342664104,
+          2.3519123742400003,
+          2.39195156754,
+          2.5031581309,
+          2.40115453574
+        ]
+      },
+      "pairs": {
+        "iqr": 0.2943767567700002,
+        "median": 0.07545490080000006,
+        "outliers": [
+          1.9966669127799999,
+          -1.4127182066200001
+        ],
+        "samples": [
+          1.9966669127799999,
+          -1.4127182066200001,
+          -0.22009381944000017,
+          0.15944328353999992,
+          0.08765878628000001,
+          -0.12155762428000028,
+          0.07545490080000006
+        ]
+      },
+      "pct": 3.2674206058887094,
+      "ratio": 0.9683596182927959,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "slower": 4
+    },
+    "2N+": {
+      "delta": -0.07393306519999987,
+      "new": {
+        "iqr": 0.5778711527300002,
+        "median": 2.1351708262,
+        "outliers": [],
+        "samples": [
+          3.16007779854,
+          3.3370908108,
+          2.0660930246399998,
+          2.21989099474,
+          2.1351708262,
+          2.09424903498,
+          2.12997745284
+        ]
+      },
+      "noise": 0.03307908152000005,
+      "old": {
+        "iqr": 0.7916061183100003,
+        "median": 2.2091038914,
+        "outliers": [],
+        "samples": [
+          2.992152012,
+          3.09013880414,
+          2.17785926062,
+          2.9133512661200003,
+          2.2091038914,
+          2.0258109536599997,
+          2.14443178088
+        ]
+      },
+      "pairs": {
+        "iqr": 0.21103158452000015,
+        "median": -0.014454328040000242,
+        "outliers": [
+          -0.6934602713800002
+        ],
+        "samples": [
+          0.16792578654000012,
+          0.24695200665999995,
+          -0.11176623598000024,
+          -0.6934602713800002,
+          -0.07393306519999987,
+          0.06843808132000007,
+          -0.014454328040000242
+        ]
+      },
+      "pct": -3.3467446002797745,
+      "ratio": 1.0346262998223799,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "slower": 3
+    },
+    "2N-": {
+      "delta": 0.021319162440000206,
+      "new": {
+        "iqr": 0.06247372812000007,
+        "median": 2.11207829132,
+        "outliers": [],
+        "samples": [
+          2.08401082668,
+          2.01796598082,
+          2.0396874386799997,
+          2.13156212204,
+          2.11207829132,
+          2.11708359956,
+          2.1593092136
+        ]
+      },
+      "noise": 0.03307908152000005,
+      "old": {
+        "iqr": 0.07288985839999995,
+        "median": 2.09075912888,
+        "outliers": [
+          2.30439328716
+        ],
+        "samples": [
+          2.21670054504,
+          2.05767790618,
+          2.0879338717200002,
+          2.30439328716,
+          2.09075912888,
+          2.0881999403,
+          2.10521298378
+        ]
+      },
+      "pairs": {
+        "iqr": 0.11556948655000032,
+        "median": -0.03971192535999979,
+        "outliers": [],
+        "samples": [
+          -0.13268971836,
+          -0.03971192535999979,
+          -0.048246433040000536,
+          -0.17283116511999985,
+          0.021319162440000206,
+          0.028883659259999916,
+          0.05409622981999984
+        ]
+      },
+      "pct": 1.0196852495112951,
+      "ratio": 0.9899060737816323,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "slower": 3
+    }
+  },
+  "history": {
+    "C": {
+      "00b8f82f85e858c970596c7e53784a2fd51c0c91": 51,
+      "19bee637a361ef593bef0fbca22c443cba984511": 213,
+      "245eb256c03628d65700c90119d8e7a5732a481b": 261,
+      "282ede581efd8eb897a554a8279898180428614f": 56,
+      "406738cc3bb5605b206a575f00cc9040f3faff85": 4,
+      "6352ceb1662fc16b80ce589b179484d7cc92dc56": 12,
+      "764f45ef574a7be354d9f342301aeff6588b3580": 2,
+      "92d604fa6fad9957c91d997ac74ea1e084c3bb5d": 188,
+      "b07593f92df7e13368beced7e3bd234024156c4c": 5,
+      "e4e212f4e3005a9e6f3a86ed705868e202bc4bbb": 8,
+      "ec2cb00266b1b024d2707f3ded335f23fd9f2831": 6
+    },
+    "N": {
+      "79303cc6bc7c0e99b06fdda05f89777bbb2ba233": 24,
+      "b4d7bd0f03bea6df609a2c64ad7be0b29702ee64": 8,
+      "b93780291af00879e51cd9cea4a7d89944bba8cf": 11,
+      "facb58e7293433db9a340bc4ca63116b4c3bcefb": 17
+    }
+  },
+  "hot": {
+    "1": {
+      "new": {
+        "iqr": 0.01636294626000001,
+        "median": 0.35424450806,
+        "outliers": [],
+        "samples": [
+          0.34664782834,
+          0.35473664032,
+          0.35424450806,
+          0.3453115425,
+          0.37355903832000004,
+          0.34892195778,
+          0.38050087530000004
+        ]
+      },
+      "old": {
+        "iqr": 0.014369716069999927,
+        "median": 0.36355095746000005,
+        "outliers": [],
+        "samples": [
+          0.36355095746000005,
+          0.38182970450000003,
+          0.35769064212000007,
+          0.34903364794,
+          0.37110391472,
+          0.34345638296000003,
+          0.36435980748
+        ]
+      }
+    },
+    "2": {
+      "new": {
+        "iqr": 0.01090577358,
+        "median": 0.36742561174,
+        "outliers": [],
+        "samples": [
+          0.36742561174,
+          0.37108501518000003,
+          0.36572878952000004,
+          0.38822324286000004,
+          0.37559844750000004,
+          0.35264562198000005,
+          0.35914312600000003
+        ]
+      },
+      "old": {
+        "iqr": 0.03307908152000005,
+        "median": 0.36917572618000005,
+        "outliers": [],
+        "samples": [
+          0.35100025516000005,
+          0.38332425542000004,
+          0.39159931756000005,
+          0.41430404682000005,
+          0.35667103837999997,
+          0.35209437156,
+          0.36917572618000005
+        ]
+      }
+    }
+  },
+  "layers": {
+    "CY减X": {
+      "iqr": 0.1603776658599998,
+      "median": -0.02214400644999981,
+      "outliers": [
+        -4.38959168492,
+        -1.9966669127799999,
+        1.4127182066200001
+      ],
+      "samples": [
+        -0.0918999280999997,
+        0.038979559039999945,
+        -0.018528045840000118,
+        0.11393686646000001,
+        -0.06200564519999974,
+        -4.38959168492,
+        -0.09778112842000031,
+        -0.11719715330000025,
+        -0.03755942759999975,
+        0.11887596274000023,
+        0.028948182559999758,
+        -0.01864109907999989,
+        -0.05647550081999997,
+        -0.02606408103999991,
+        -0.025646913819999728,
+        -0.004852042700000059,
+        -0.22249485977999983,
+        0.033459309060000386,
+        0.08337028742000019,
+        0.06775469635999976,
+        0.08809718229999985,
+        -1.9966669127799999,
+        1.4127182066200001,
+        0.22009381944000017,
+        -0.15944328353999992,
+        -0.08765878628000001,
+        0.12155762428000028,
+        -0.07545490080000006
+      ]
+    },
+    "C后测减先测": {
+      "iqr": 0.13112192976999992,
+      "median": -0.023738114199999938,
+      "outliers": [
+        -4.38959168492,
+        -1.9966669127799999,
+        1.4127182066200001
+      ],
+      "samples": [
+        -0.0918999280999997,
+        0.038979559039999945,
+        -0.018528045840000118,
+        0.11393686646000001,
+        -0.06200564519999974,
+        -4.38959168492,
+        -0.09778112842000031,
+        0.11719715330000025,
+        0.03755942759999975,
+        -0.11887596274000023,
+        -0.028948182559999758,
+        0.01864109907999989,
+        0.05647550081999997,
+        0.02606408103999991,
+        0.025646913819999728,
+        0.004852042700000059,
+        0.22249485977999983,
+        -0.033459309060000386,
+        -0.08337028742000019,
+        -0.06775469635999976,
+        -0.08809718229999985,
+        -1.9966669127799999,
+        1.4127182066200001,
+        0.22009381944000017,
+        -0.15944328353999992,
+        -0.08765878628000001,
+        0.12155762428000028,
+        -0.07545490080000006
+      ]
+    },
+    "C新减旧": {
+      "iqr": 0.1371462632299998,
+      "median": -0.029761695050000148,
+      "outliers": [
+        -4.38959168492,
+        1.9966669127799999,
+        -1.4127182066200001
+      ],
+      "samples": [
+        -0.0918999280999997,
+        0.038979559039999945,
+        -0.018528045840000118,
+        0.11393686646000001,
+        -0.06200564519999974,
+        -4.38959168492,
+        -0.09778112842000031,
+        -0.11719715330000025,
+        -0.03755942759999975,
+        0.11887596274000023,
+        0.028948182559999758,
+        -0.01864109907999989,
+        -0.05647550081999997,
+        -0.02606408103999991,
+        0.025646913819999728,
+        0.004852042700000059,
+        0.22249485977999983,
+        -0.033459309060000386,
+        -0.08337028742000019,
+        -0.06775469635999976,
+        -0.08809718229999985,
+        1.9966669127799999,
+        -1.4127182066200001,
+        -0.22009381944000017,
+        0.15944328353999992,
+        0.08765878628000001,
+        -0.12155762428000028,
+        0.07545490080000006
+      ]
+    },
+    "C方向AB": {
+      "iqr": 0.0777545191900001,
+      "median": -0.04773247713000006,
+      "outliers": [
+        0.11887596274000023,
+        -1.4127182066200001,
+        0.15944328353999992
+      ],
+      "samples": [
+        -0.0918999280999997,
+        -0.018528045840000118,
+        -0.06200564519999974,
+        -0.09778112842000031,
+        -0.11719715330000025,
+        0.11887596274000023,
+        -0.01864109907999989,
+        -0.02606408103999991,
+        0.004852042700000059,
+        -0.033459309060000386,
+        -0.06775469635999976,
+        -1.4127182066200001,
+        0.15944328353999992,
+        -0.12155762428000028
+      ]
+    },
+    "C方向BA": {
+      "iqr": 0.16125440568000016,
+      "median": 0.027297548189999743,
+      "outliers": [
+        -4.38959168492,
+        1.9966669127799999
+      ],
+      "samples": [
+        0.038979559039999945,
+        0.11393686646000001,
+        -4.38959168492,
+        -0.03755942759999975,
+        0.028948182559999758,
+        -0.05647550081999997,
+        0.025646913819999728,
+        0.22249485977999983,
+        -0.08337028742000019,
+        -0.08809718229999985,
+        1.9966669127799999,
+        -0.22009381944000017,
+        0.08765878628000001,
+        0.07545490080000006
+      ]
+    },
+    "NY减X": {
+      "iqr": 0.11395336402500034,
+      "median": -0.006757118479999935,
+      "outliers": [
+        -1.3854222421599998,
+        -0.24695200665999995,
+        0.6934602713800002
+      ],
+      "samples": [
+        -0.0043771411599999865,
+        -0.00449628416000003,
+        -0.013978706300000088,
+        -0.07565207071999991,
+        -0.047656090439999854,
+        0.15143578491999987,
+        -1.3854222421599998,
+        0.01793587502000049,
+        -0.05838152259999996,
+        -0.061996523979999996,
+        -0.17418615295999995,
+        0.02654554878000015,
+        -0.00901795279999984,
+        0.13556385214000022,
+        -0.16792578654000012,
+        -0.24695200665999995,
+        0.11176623598000024,
+        0.6934602713800002,
+        0.07393306519999987,
+        -0.06843808132000007,
+        0.014454328040000242,
+        0.13268971836,
+        0.03971192535999979,
+        0.048246433040000536,
+        0.17283116511999985,
+        -0.021319162440000206,
+        -0.028883659259999916,
+        -0.05409622981999984
+      ]
+    },
+    "N后测减先测": {
+      "iqr": 0.11287303859999986,
+      "median": -0.009237495230000059,
+      "outliers": [
+        -1.3854222421599998,
+        0.24695200665999995,
+        -0.6934602713800002
+      ],
+      "samples": [
+        -0.0043771411599999865,
+        -0.00449628416000003,
+        -0.013978706300000088,
+        -0.07565207071999991,
+        -0.047656090439999854,
+        0.15143578491999987,
+        -1.3854222421599998,
+        -0.01793587502000049,
+        0.05838152259999996,
+        0.061996523979999996,
+        0.17418615295999995,
+        -0.02654554878000015,
+        0.00901795279999984,
+        -0.13556385214000022,
+        0.16792578654000012,
+        0.24695200665999995,
+        -0.11176623598000024,
+        -0.6934602713800002,
+        -0.07393306519999987,
+        0.06843808132000007,
+        -0.014454328040000242,
+        0.13268971836,
+        0.03971192535999979,
+        0.048246433040000536,
+        0.17283116511999985,
+        -0.021319162440000206,
+        -0.028883659259999916,
+        -0.05409622981999984
+      ]
+    },
+    "N新减旧": {
+      "iqr": 0.10149289297999997,
+      "median": -0.014216517170000165,
+      "outliers": [
+        -1.3854222421599998,
+        0.24695200665999995,
+        -0.6934602713800002
+      ],
+      "samples": [
+        -0.0043771411599999865,
+        -0.00449628416000003,
+        -0.013978706300000088,
+        -0.07565207071999991,
+        -0.047656090439999854,
+        0.15143578491999987,
+        -1.3854222421599998,
+        0.01793587502000049,
+        -0.05838152259999996,
+        -0.061996523979999996,
+        -0.17418615295999995,
+        0.02654554878000015,
+        -0.00901795279999984,
+        0.13556385214000022,
+        0.16792578654000012,
+        0.24695200665999995,
+        -0.11176623598000024,
+        -0.6934602713800002,
+        -0.07393306519999987,
+        0.06843808132000007,
+        -0.014454328040000242,
+        -0.13268971836,
+        -0.03971192535999979,
+        -0.048246433040000536,
+        -0.17283116511999985,
+        0.021319162440000206,
+        0.028883659259999916,
+        0.05409622981999984
+      ]
+    },
+    "N方向AB": {
+      "iqr": 0.08671054723499994,
+      "median": -0.009177923730000037,
+      "outliers": [
+        -1.3854222421599998,
+        0.24695200665999995,
+        -0.6934602713800002
+      ],
+      "samples": [
+        -0.0043771411599999865,
+        -0.013978706300000088,
+        -0.047656090439999854,
+        -1.3854222421599998,
+        0.01793587502000049,
+        -0.061996523979999996,
+        0.02654554878000015,
+        0.13556385214000022,
+        0.24695200665999995,
+        -0.6934602713800002,
+        0.06843808132000007,
+        -0.03971192535999979,
+        -0.17283116511999985,
+        0.028883659259999916
+      ]
+    },
+    "N方向BA": {
+      "iqr": 0.09008762013000005,
+      "median": -0.03135038054000039,
+      "outliers": [
+        0.15143578491999987,
+        0.16792578654000012
+      ],
+      "samples": [
+        -0.00449628416000003,
+        -0.07565207071999991,
+        0.15143578491999987,
+        -0.05838152259999996,
+        -0.17418615295999995,
+        -0.00901795279999984,
+        0.16792578654000012,
+        -0.11176623598000024,
+        -0.07393306519999987,
+        -0.014454328040000242,
+        -0.13268971836,
+        -0.048246433040000536,
+        0.021319162440000206,
+        0.05409622981999984
+      ]
+    }
+  },
+  "lock": "272b4560983b4134347020473d1de09dbe6498af1eeff380442a2180475470ae",
+  "panel": {
+    "app.json": "cfe75899058afe741285ee9947367489ef628f9f6878c6ccc5e484de61150de7",
+    "bundle.js": "c44309aa0fe070a25fdfd3ad9304b68fde98578343f2c36bc9776db796f4a70a",
+    "bundle.js.map": "43d332b7945bdf38f5d3c63210b01d7a2c95cafbba73ece62d2352c1a477635f",
+    "bundle.nshc": "77b7d135e8a4b052fbbaa54059d27d9c4fd88186390ac60f3e06e2d83f515a79",
+    "capabilities.json": "e63931e3521b116685a788d201eca4cf2009b3e89352de14de60686f9d327cfa"
+  },
+  "rows": [
+    {
+      "attempt": "phase1/u00/trye0e30b35-8f55-4158-a10f-f8e4024871c9/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 1,
+      "seconds": 0.36355095746000005,
+      "slot": "X",
+      "switch": {
+        "formal": 0.47699809074401855,
+        "warm": 4.109488248825073
+      },
+      "time": 1797559537.102056,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u01/tryaa3cb303-b332-4548-9f2c-e06f34a87497/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 1,
+      "seconds": 0.34664782834,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.4736790657043457,
+        "warm": 2.680479049682617
+      },
+      "time": 1797559541.757539,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u02/tryaddd1349-1174-4032-abf4-abe2b54a4cf2/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.0248327333800002,
+      "slot": "X",
+      "switch": {
+        "formal": 2.4970719814300537,
+        "warm": 3.019010066986084
+      },
+      "time": 1797559550.518826,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u02/tryaddd1349-1174-4032-abf4-abe2b54a4cf2/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.0204555922200003,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.51004695892334,
+        "warm": 2.9771180152893066
+      },
+      "time": 1797559560.7601311,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u03/tryf200f5d5-5371-44de-9cda-30642c5b1400/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.23021939032,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.797055959701538,
+        "warm": 2.9620859622955322
+      },
+      "time": 1797559571.645061,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u03/tryf200f5d5-5371-44de-9cda-30642c5b1400/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.34741654362,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8780019283294678,
+        "warm": 2.9977328777313232
+      },
+      "time": 1797559582.680811,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u04/tryfbbb75ac-b012-465e-96cd-346f796e55ec/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.0265555113800002,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.4890689849853516,
+        "warm": 3.0009572505950928
+      },
+      "time": 1797559593.4121,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u04/tryfbbb75ac-b012-465e-96cd-346f796e55ec/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.0086196363599997,
+      "slot": "X",
+      "switch": {
+        "formal": 2.55043888092041,
+        "warm": 3.2002899646759033
+      },
+      "time": 1797559603.841696,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u05/try2a5bfff2-ffa7-465d-aaab-d9d9d5f3cc5b/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.44937575276,
+      "slot": "X",
+      "switch": {
+        "formal": 2.9783551692962646,
+        "warm": 2.999079942703247
+      },
+      "time": 1797559615.157892,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u05/try2a5bfff2-ffa7-465d-aaab-d9d9d5f3cc5b/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.3574758246600003,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.834846019744873,
+        "warm": 3.631969690322876
+      },
+      "time": 1797559627.111089,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u06/tryf1b01cae-efda-40d1-9ef8-469eae900103/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 2,
+      "seconds": 0.35473664032,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.48163485527038574,
+        "warm": 2.777066946029663
+      },
+      "time": 1797559633.9343019,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u07/try27efb79e-a0c1-4b79-9ac8-141199c2df85/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 2,
+      "seconds": 0.38182970450000003,
+      "slot": "X",
+      "switch": {
+        "formal": 0.5045731067657471,
+        "warm": 3.2807250022888184
+      },
+      "time": 1797559639.19417,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u08/try92165a85-415f-4a93-8b55-6b033f1d83a8/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.31162776486,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.7882230281829834,
+        "warm": 2.842362880706787
+      },
+      "time": 1797559648.403736,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u08/try92165a85-415f-4a93-8b55-6b033f1d83a8/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.3491871924599996,
+      "slot": "X",
+      "switch": {
+        "formal": 2.773961067199707,
+        "warm": 2.8212547302246094
+      },
+      "time": 1797559659.329252,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u09/try5666d80f-b05a-42f1-91f7-e09ba88533ba/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.07798831154,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.5968410968780518,
+        "warm": 3.318389654159546
+      },
+      "time": 1797559670.618453,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u09/try5666d80f-b05a-42f1-91f7-e09ba88533ba/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.13636983414,
+      "slot": "X",
+      "switch": {
+        "formal": 2.566725730895996,
+        "warm": 3.0716512203216553
+      },
+      "time": 1797559681.052019,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u10/tryeb5bf707-c30c-46be-acf4-2d3aa2ddd7dd/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.2971839850199998,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8600571155548096,
+        "warm": 3.040178060531616
+      },
+      "time": 1797559692.383629,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u10/tryeb5bf707-c30c-46be-acf4-2d3aa2ddd7dd/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.3361635440599997,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.7742841243743896,
+        "warm": 2.976148843765259
+      },
+      "time": 1797559703.348848,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u11/tryaf86f7bf-21a2-40bb-9bc7-efc7e05e92bf/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.04975743456,
+      "slot": "X",
+      "switch": {
+        "formal": 2.5556888580322266,
+        "warm": 3.0017249584198
+      },
+      "time": 1797559714.155176,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u11/tryaf86f7bf-21a2-40bb-9bc7-efc7e05e92bf/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.0452611504,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.5359549522399902,
+        "warm": 3.0897557735443115
+      },
+      "time": 1797559724.502354,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u12/try17d1ada3-4b08-465f-94aa-1bcc09bd0ba2/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 3,
+      "seconds": 0.35769064212000007,
+      "slot": "X",
+      "switch": {
+        "formal": 0.474074125289917,
+        "warm": 2.8819379806518555
+      },
+      "time": 1797559731.105474,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u13/tryf6c4fd72-7369-46c1-8c9a-f4009abec9d1/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 3,
+      "seconds": 0.35424450806,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.443418025970459,
+        "warm": 2.9386069774627686
+      },
+      "time": 1797559735.951009,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u14/tryc235831b-cddc-45ac-8245-9ea6991bdcf9/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.01322841184,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.568253993988037,
+        "warm": 2.51943302154541
+      },
+      "time": 1797559744.1418471,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u14/tryc235831b-cddc-45ac-8245-9ea6991bdcf9/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.07522493582,
+      "slot": "X",
+      "switch": {
+        "formal": 2.583303213119507,
+        "warm": 2.856598138809204
+      },
+      "time": 1797559754.3211231,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u15/tryc013ecd9-43a1-4a18-a153-1391b2787290/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.29068548538,
+      "slot": "X",
+      "switch": {
+        "formal": 2.7746381759643555,
+        "warm": 3.020556926727295
+      },
+      "time": 1797559765.4005601,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u15/tryc013ecd9-43a1-4a18-a153-1391b2787290/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.27215743954,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.7997870445251465,
+        "warm": 3.0327391624450684
+      },
+      "time": 1797559776.437183,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u16/tryd9370bad-aed3-4162-a4d7-34e7844a5416/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.03130482708,
+      "slot": "X",
+      "switch": {
+        "formal": 2.543830156326294,
+        "warm": 3.037796974182129
+      },
+      "time": 1797559787.2163992,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u16/tryd9370bad-aed3-4162-a4d7-34e7844a5416/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.01732612078,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.5323657989501953,
+        "warm": 3.1474111080169678
+      },
+      "time": 1797559797.7125618,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u17/trya3350c59-995a-4be6-8bf8-c4f2449b8e35/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.4312810859000002,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.880772829055786,
+        "warm": 3.0287797451019287
+      },
+      "time": 1797559808.9271529,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u17/trya3350c59-995a-4be6-8bf8-c4f2449b8e35/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.31240512316,
+      "slot": "X",
+      "switch": {
+        "formal": 2.854076862335205,
+        "warm": 3.095231056213379
+      },
+      "time": 1797559820.383863,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u18/try4453f21c-854d-4821-826c-18caf7af7bbd/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 4,
+      "seconds": 0.3453115425,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.4585857391357422,
+        "warm": 2.8549489974975586
+      },
+      "time": 1797559827.1789298,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u19/try5b735d23-ca94-4ef4-bbc8-1cd8fc5ae2ba/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 4,
+      "seconds": 0.34903364794,
+      "slot": "X",
+      "switch": {
+        "formal": 0.45603466033935547,
+        "warm": 2.86366605758667
+      },
+      "time": 1797559831.9332638,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u20/try155daaf7-89d8-491e-ae1f-7eb89a3ffad8/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.38263050698,
+      "slot": "X",
+      "switch": {
+        "formal": 2.875826835632324,
+        "warm": 2.8444039821624756
+      },
+      "time": 1797559841.3439949,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u20/try155daaf7-89d8-491e-ae1f-7eb89a3ffad8/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.49656737344,
+      "slot": "Y",
+      "switch": {
+        "formal": 3.137317180633545,
+        "warm": 4.000133275985718
+      },
+      "time": 1797559853.963148,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u21/try2a29175c-75c8-461d-aa3d-f42dd4e3c4e8/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.20886452814,
+      "slot": "X",
+      "switch": {
+        "formal": 2.9033000469207764,
+        "warm": 3.228672981262207
+      },
+      "time": 1797559865.688427,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u21/try2a29175c-75c8-461d-aa3d-f42dd4e3c4e8/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.13321245742,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.622814893722534,
+        "warm": 3.4587209224700928
+      },
+      "time": 1797559876.790563,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u22/tryac47a764-dc91-423c-8c45-ec38b75406cf/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.37744683326,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.837141990661621,
+        "warm": 3.034137010574341
+      },
+      "time": 1797559887.92305,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u22/tryac47a764-dc91-423c-8c45-ec38b75406cf/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.3484986507000003,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8096230030059814,
+        "warm": 3.3341851234436035
+      },
+      "time": 1797559899.413652,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u23/try54a681d9-0c50-4505-975c-de1686edecf7/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.04259377624,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.5137903690338135,
+        "warm": 3.065859079360962
+      },
+      "time": 1797559910.2340522,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u23/try54a681d9-0c50-4505-975c-de1686edecf7/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.2167799292,
+      "slot": "X",
+      "switch": {
+        "formal": 2.842263698577881,
+        "warm": 3.2101240158081055
+      },
+      "time": 1797559921.3286679,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u24/tryd7b6a0d0-7e35-4cc0-b9fa-2564ba330ea4/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 5,
+      "seconds": 0.37110391472,
+      "slot": "X",
+      "switch": {
+        "formal": 0.498582124710083,
+        "warm": 3.2183949947357178
+      },
+      "time": 1797559928.5794392,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u25/try1e33e8c7-0119-4619-92e8-65db9b527cb2/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 5,
+      "seconds": 0.37355903832000004,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.5274600982666016,
+        "warm": 3.141526937484741
+      },
+      "time": 1797559933.763896,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u26/trya73b199e-f593-43e3-ae81-c2304092214b/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.15561427962,
+      "slot": "X",
+      "switch": {
+        "formal": 2.764805793762207,
+        "warm": 3.0354318618774414
+      },
+      "time": 1797559943.0432398,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u26/trya73b199e-f593-43e3-ae81-c2304092214b/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.10795818918,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.590812921524048,
+        "warm": 3.0455658435821533
+      },
+      "time": 1797559953.612882,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u27/try3e4269da-338b-4471-831a-399b02fbce6d/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.32185109032,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.9702670574188232,
+        "warm": 3.0669827461242676
+      },
+      "time": 1797559965.013175,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u27/try3e4269da-338b-4471-831a-399b02fbce6d/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.3404921894,
+      "slot": "X",
+      "switch": {
+        "formal": 2.832702875137329,
+        "warm": 3.05564284324646
+      },
+      "time": 1797559976.180141,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u28/try95b21b31-30c0-414c-b440-4e74bd23ba72/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.0863350988600002,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.55458927154541,
+        "warm": 3.0603530406951904
+      },
+      "time": 1797559987.0172212,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u28/try95b21b31-30c0-414c-b440-4e74bd23ba72/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.05978955008,
+      "slot": "X",
+      "switch": {
+        "formal": 2.5523650646209717,
+        "warm": 3.1535279750823975
+      },
+      "time": 1797559997.505535,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u29/try032f281a-3ef6-4faf-945c-f0d17fa11d52/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.40339571076,
+      "slot": "X",
+      "switch": {
+        "formal": 2.84006404876709,
+        "warm": 3.0403401851654053
+      },
+      "time": 1797560008.614437,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u29/try032f281a-3ef6-4faf-945c-f0d17fa11d52/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.34139006556,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.924226999282837,
+        "warm": 3.0727720260620117
+      },
+      "time": 1797560020.027992,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u30/tryc9a05845-437c-4d82-9df5-591638ff0fff/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 6,
+      "seconds": 0.34892195778,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.4642059803009033,
+        "warm": 2.8544058799743652
+      },
+      "time": 1797560026.813547,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u31/tryf941efc5-0fd1-4db2-a58b-b460e1d9ad2c/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 6,
+      "seconds": 0.34345638296000003,
+      "slot": "X",
+      "switch": {
+        "formal": 0.45669007301330566,
+        "warm": 2.9528629779815674
+      },
+      "time": 1797560031.699285,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u32/try3a6d6440-3253-451a-a7a5-821f0cffd79a/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.4139591724600002,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.8371691703796387,
+        "warm": 2.7813568115234375
+      },
+      "time": 1797560040.7625651,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u32/try3a6d6440-3253-451a-a7a5-821f0cffd79a/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.47043467328,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8314900398254395,
+        "warm": 2.8882853984832764
+      },
+      "time": 1797560051.8774452,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u33/try68d0e2e8-f123-499a-ae49-06577e94e3aa/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.13381502924,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.521787166595459,
+        "warm": 3.1208839416503906
+      },
+      "time": 1797560062.8603892,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u33/try68d0e2e8-f123-499a-ae49-06577e94e3aa/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.14283298204,
+      "slot": "X",
+      "switch": {
+        "formal": 4.9350221157073975,
+        "warm": 3.23538875579834
+      },
+      "time": 1797560075.87612,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u34/tryaec8b100-cc22-4c64-978e-febbecda633b/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 8.46541779684,
+      "slot": "X",
+      "switch": {
+        "formal": 5.488126993179321,
+        "warm": 3.1986770629882812
+      },
+      "time": 1797560090.011124,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u34/tryaec8b100-cc22-4c64-978e-febbecda633b/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 4.0758261119200005,
+      "slot": "Y",
+      "switch": {
+        "formal": 4.7380149364471436,
+        "warm": 4.999546766281128
+      },
+      "time": 1797560113.1072268,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u35/try264d0699-7fbb-40fe-aab2-ad03df0805c1/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.10216117962,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8676390647888184,
+        "warm": 6.662734746932983
+      },
+      "time": 1797560130.101996,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u35/try264d0699-7fbb-40fe-aab2-ad03df0805c1/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.25359696454,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.9356489181518555,
+        "warm": 4.497248888015747
+      },
+      "time": 1797560142.596859,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u36/try7ec20ad3-c011-45b4-ab46-02c7211d09da/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 7,
+      "seconds": 0.36435980748,
+      "slot": "X",
+      "switch": {
+        "formal": 0.4743008613586426,
+        "warm": 5.625683784484863
+      },
+      "time": 1797560152.168534,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u37/tryc82e05e4-7bdd-4fec-861f-4853888e3c01/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [],
+      "round": 7,
+      "seconds": 0.38050087530000004,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.4971752166748047,
+        "warm": 3.241878032684326
+      },
+      "time": 1797560157.475927,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u38/try5f5e667b-7359-4683-87a4-f0a717bf53b3/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.2828548022,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.8286588191986084,
+        "warm": 2.850233793258667
+      },
+      "time": 1797560166.6764889,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u38/try5f5e667b-7359-4683-87a4-f0a717bf53b3/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.14729095006,
+      "slot": "X",
+      "switch": {
+        "formal": 2.769411087036133,
+        "warm": 3.156315803527832
+      },
+      "time": 1797560177.843115,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u39/tryab9d510b-77f5-4b3e-ae2e-6e7ec3958626/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.51980265804,
+      "slot": "X",
+      "switch": {
+        "formal": 3.0134692192077637,
+        "warm": 3.2685468196868896
+      },
+      "time": 1797560189.5127292,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u39/tryab9d510b-77f5-4b3e-ae2e-6e7ec3958626/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.42202152962,
+      "slot": "Y",
+      "switch": {
+        "formal": 3.0749189853668213,
+        "warm": 3.356436252593994
+      },
+      "time": 1797560201.7676759,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u40/try9819e367-35f9-4aab-a099-503652e634cf/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 3.5969771954799996,
+      "slot": "X",
+      "switch": {
+        "formal": 3.447106122970581,
+        "warm": 4.687773942947388
+      },
+      "time": 1797560215.79586,
+      "version": "old"
+    },
+    {
+      "attempt": "phase1/u40/try9819e367-35f9-4aab-a099-503652e634cf/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.21155495332,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.601685047149658,
+        "warm": 4.462525844573975
+      },
+      "time": 1797560231.099659,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u41/tryc1738fef-f7ca-412e-b8e0-84a2c395b39e/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.49596739438,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.9252161979675293,
+        "warm": 3.315092086791992
+      },
+      "time": 1797560242.955625,
+      "version": "new"
+    },
+    {
+      "attempt": "phase1/u41/tryc1738fef-f7ca-412e-b8e0-84a2c395b39e/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 1,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.52203147542,
+      "slot": "X",
+      "switch": {
+        "formal": 2.9403462409973145,
+        "warm": 4.1136229038238525
+      },
+      "time": 1797560255.747445,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u00/trybb7c8250-24f6-4154-b6e3-753baf330b3d/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.24059840448,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.8500590324401855,
+        "warm": 2.7957723140716553
+      },
+      "time": 1797560394.8495722,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u00/trybb7c8250-24f6-4154-b6e3-753baf330b3d/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.2662453182999998,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8386690616607666,
+        "warm": 4.504462003707886
+      },
+      "time": 1797560407.357548,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u01/try5c206490-520a-446d-bae7-c63260bd9455/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.08401082668,
+      "slot": "X",
+      "switch": {
+        "formal": 2.65939998626709,
+        "warm": 3.1074299812316895
+      },
+      "time": 1797560418.254215,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u01/try5c206490-520a-446d-bae7-c63260bd9455/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.21670054504,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.6617369651794434,
+        "warm": 3.0094900131225586
+      },
+      "time": 1797560428.737442,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u02/trye1524bfd-c53d-42d5-9ce0-20cafc5d393f/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 4.2958350164,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8149917125701904,
+        "warm": 3.117403268814087
+      },
+      "time": 1797560440.1618109,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u02/trye1524bfd-c53d-42d5-9ce0-20cafc5d393f/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.29916810362,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.7694568634033203,
+        "warm": 3.2356109619140625
+      },
+      "time": 1797560453.3882759,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u03/trycdf831d3-d625-4763-bd93-02db0e3ca084/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 2.992152012,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.588521957397461,
+        "warm": 2.9946141242980957
+      },
+      "time": 1797560464.133342,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u03/trycdf831d3-d625-4763-bd93-02db0e3ca084/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 1,
+      "seconds": 3.16007779854,
+      "slot": "X",
+      "switch": {
+        "formal": 3.776344060897827,
+        "warm": 4.411182165145874
+      },
+      "time": 1797560479.296779,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u04/try7bf24ecb-391d-4f59-b988-e06ca1a325c9/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 1,
+      "seconds": 0.36742561174,
+      "slot": "X",
+      "switch": {
+        "formal": 0.46209216117858887,
+        "warm": 3.062171220779419
+      },
+      "time": 1797560487.180253,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u05/try3dd99104-7e16-49e9-b8c2-6a76ef3a7d3c/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 1,
+      "seconds": 0.35100025516000005,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.465939998626709,
+        "warm": 3.5936813354492188
+      },
+      "time": 1797560492.716457,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u06/try075eb8de-927f-4e07-84b2-9fd67703c235/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 3.09013880414,
+      "slot": "Y",
+      "switch": {
+        "formal": 3.4035661220550537,
+        "warm": 3.659127712249756
+      },
+      "time": 1797560503.8502111,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u06/try075eb8de-927f-4e07-84b2-9fd67703c235/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 3.3370908108,
+      "slot": "X",
+      "switch": {
+        "formal": 3.6004910469055176,
+        "warm": 3.927985906600952
+      },
+      "time": 1797560518.218604,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u07/try77188ba0-8a02-4760-94e2-7c478af50b8c/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 3.76094377274,
+      "slot": "Y",
+      "switch": {
+        "formal": 4.309556007385254,
+        "warm": 4.37780499458313
+      },
+      "time": 1797560534.92856,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u07/try77188ba0-8a02-4760-94e2-7c478af50b8c/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 3.76579581544,
+      "slot": "X",
+      "switch": {
+        "formal": 4.315459966659546,
+        "warm": 4.471721887588501
+      },
+      "time": 1797560551.948931,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u08/try083c575f-15f6-4aa9-aca0-859e473d978a/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.01796598082,
+      "slot": "X",
+      "switch": {
+        "formal": 4.998439073562622,
+        "warm": 4.53535795211792
+      },
+      "time": 1797560569.571711,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u08/try083c575f-15f6-4aa9-aca0-859e473d978a/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.05767790618,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.6316380500793457,
+        "warm": 3.2417993545532227
+      },
+      "time": 1797560580.186589,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u09/trydf0ab395-2443-41f2-9506-61dbfcea52b3/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 2.31974109784,
+      "slot": "X",
+      "switch": {
+        "formal": 2.828958034515381,
+        "warm": 2.978835105895996
+      },
+      "time": 1797560591.215229,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u09/trydf0ab395-2443-41f2-9506-61dbfcea52b3/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 2,
+      "seconds": 3.7324593044600003,
+      "slot": "Y",
+      "switch": {
+        "formal": 3.36055588722229,
+        "warm": 3.2481889724731445
+      },
+      "time": 1797560603.157669,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u10/tryfbe41679-1bcd-4e42-acd7-22651ef2533c/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 2,
+      "seconds": 0.38332425542000004,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.47685909271240234,
+        "warm": 4.161557912826538
+      },
+      "time": 1797560612.7471201,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u11/tryfb290b01-66d1-4bbe-ae0b-00c8e62bc648/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 2,
+      "seconds": 0.37108501518000003,
+      "slot": "X",
+      "switch": {
+        "formal": 0.45179319381713867,
+        "warm": 4.1193437576293945
+      },
+      "time": 1797560618.822873,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u12/try8b0f16e9-244f-499f-b58e-1227b90ea288/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 3.5833328216,
+      "slot": "X",
+      "switch": {
+        "formal": 4.089565992355347,
+        "warm": 4.273036003112793
+      },
+      "time": 1797560632.089622,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u12/try8b0f16e9-244f-499f-b58e-1227b90ea288/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 3.80342664104,
+      "slot": "Y",
+      "switch": {
+        "formal": 4.288471221923828,
+        "warm": 4.554590940475464
+      },
+      "time": 1797560648.9338272,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u13/try1274725e-8fdf-4762-8311-6c1e7ef47526/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.17785926062,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.5398662090301514,
+        "warm": 6.710538148880005
+      },
+      "time": 1797560667.625441,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u13/try1274725e-8fdf-4762-8311-6c1e7ef47526/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.0660930246399998,
+      "slot": "X",
+      "switch": {
+        "formal": 2.614044189453125,
+        "warm": 4.163205862045288
+      },
+      "time": 1797560679.385816,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u14/try3d35f752-fff5-42df-8ccd-830a8581114e/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.33806850892,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.823456048965454,
+        "warm": 3.286774158477783
+      },
+      "time": 1797560690.9151099,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u14/try3d35f752-fff5-42df-8ccd-830a8581114e/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.5605633687,
+      "slot": "X",
+      "switch": {
+        "formal": 2.9533698558807373,
+        "warm": 2.9984676837921143
+      },
+      "time": 1797560702.1104488,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u15/try37d7f155-8c9a-4934-9c00-9cae5d6963f0/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.0396874386799997,
+      "slot": "X",
+      "switch": {
+        "formal": 2.5938940048217773,
+        "warm": 3.049237012863159
+      },
+      "time": 1797560713.202107,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u15/try37d7f155-8c9a-4934-9c00-9cae5d6963f0/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 3,
+      "seconds": 2.0879338717200002,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.649852991104126,
+        "warm": 3.0367062091827393
+      },
+      "time": 1797560723.644181,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u16/tryc3958109-1813-459b-9e53-6540653abc7a/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 3,
+      "seconds": 0.36572878952000004,
+      "slot": "X",
+      "switch": {
+        "formal": 0.4644176959991455,
+        "warm": 3.017580032348633
+      },
+      "time": 1797560730.4216268,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u17/try21078f27-6d5d-4fdc-b525-aee978d6058f/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 3,
+      "seconds": 0.39159931756000005,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.5113201141357422,
+        "warm": 3.077385902404785
+      },
+      "time": 1797560735.517229,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u18/trye682dee6-49d2-4918-98a8-44aa428d64b9/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.13156212204,
+      "slot": "X",
+      "switch": {
+        "formal": 2.5870020389556885,
+        "warm": 3.1117429733276367
+      },
+      "time": 1797560744.612972,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u18/trye682dee6-49d2-4918-98a8-44aa428d64b9/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.30439328716,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.830064058303833,
+        "warm": 3.6924378871917725
+      },
+      "time": 1797560756.134732,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u19/trybfce5329-556f-4cd4-82d9-360633391256/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.5113556577800003,
+      "slot": "X",
+      "switch": {
+        "formal": 3.11706805229187,
+        "warm": 4.122743129730225
+      },
+      "time": 1797560768.978411,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u19/trybfce5329-556f-4cd4-82d9-360633391256/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.3519123742400003,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.9187300205230713,
+        "warm": 3.5438830852508545
+      },
+      "time": 1797560781.183389,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u20/try5c1487e3-caee-4868-a839-e9e808890b34/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.9133512661200003,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.721709728240967,
+        "warm": 3.085405111312866
+      },
+      "time": 1797560792.281895,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u20/try5c1487e3-caee-4868-a839-e9e808890b34/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.21989099474,
+      "slot": "X",
+      "switch": {
+        "formal": 2.684084177017212,
+        "warm": 4.6718690395355225
+      },
+      "time": 1797560805.3982432,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u21/trybb5f87f7-8fde-4169-99fd-48e25e838bef/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.4680858594400004,
+      "slot": "Y",
+      "switch": {
+        "formal": 3.4242289066314697,
+        "warm": 4.415433168411255
+      },
+      "time": 1797560819.828198,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u21/trybb5f87f7-8fde-4169-99fd-48e25e838bef/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 4,
+      "seconds": 2.43462655038,
+      "slot": "X",
+      "switch": {
+        "formal": 3.036149024963379,
+        "warm": 4.035590887069702
+      },
+      "time": 1797560832.568694,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u22/try4283581d-6212-4cd7-b9e7-d6c1260f466e/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 4,
+      "seconds": 0.41430404682000005,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.4718151092529297,
+        "warm": 3.6408801078796387
+      },
+      "time": 1797560840.524707,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u23/tryfd99ae00-55ea-4c58-9c4d-86dcbaf1b7d9/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 4,
+      "seconds": 0.38822324286000004,
+      "slot": "X",
+      "switch": {
+        "formal": 0.49832987785339355,
+        "warm": 3.0714499950408936
+      },
+      "time": 1797560845.7268128,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u24/tryb858f5ba-b059-4c37-893a-20a4d33abc8d/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.443452235,
+      "slot": "Y",
+      "switch": {
+        "formal": 3.075350046157837,
+        "warm": 2.8587756156921387
+      },
+      "time": 1797560855.369838,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u24/tryb858f5ba-b059-4c37-893a-20a4d33abc8d/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.36008194758,
+      "slot": "X",
+      "switch": {
+        "formal": 3.0648889541625977,
+        "warm": 3.0267348289489746
+      },
+      "time": 1797560866.955154,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u25/try514dbf3c-7f99-4a33-9cdf-f750a0357586/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.11207829132,
+      "slot": "X",
+      "switch": {
+        "formal": 2.6471619606018066,
+        "warm": 3.2424216270446777
+      },
+      "time": 1797560878.195859,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u25/try514dbf3c-7f99-4a33-9cdf-f750a0357586/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.09075912888,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.606062650680542,
+        "warm": 3.3916070461273193
+      },
+      "time": 1797560889.0185778,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u26/try59cd0404-3780-4eb7-bdaa-294799cece52/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.47961035382,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8343617916107178,
+        "warm": 3.034621238708496
+      },
+      "time": 1797560900.177214,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u26/try59cd0404-3780-4eb7-bdaa-294799cece52/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.39195156754,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.974776029586792,
+        "warm": 3.2138843536376953
+      },
+      "time": 1797560911.863497,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u27/try742f3b45-6a52-4092-895e-c09f31979f5a/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.2091038914,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.571359872817993,
+        "warm": 3.2527759075164795
+      },
+      "time": 1797560923.102447,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u27/try742f3b45-6a52-4092-895e-c09f31979f5a/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 5,
+      "seconds": 2.1351708262,
+      "slot": "X",
+      "switch": {
+        "formal": 2.672119140625,
+        "warm": 3.160953998565674
+      },
+      "time": 1797560934.064789,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u28/tryf1d11e5c-165c-4724-bd43-959486f21a67/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 5,
+      "seconds": 0.37559844750000004,
+      "slot": "X",
+      "switch": {
+        "formal": 0.46514272689819336,
+        "warm": 2.9255919456481934
+      },
+      "time": 1797560940.873211,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u29/try90f0d9bf-6075-4ef8-a737-8ab6e6e8d380/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 5,
+      "seconds": 0.35667103837999997,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.46894097328186035,
+        "warm": 4.469696998596191
+      },
+      "time": 1797560947.360566,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u30/try87642ad2-7459-40a7-a2e3-b35b89e0ff96/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.0258109536599997,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.6058008670806885,
+        "warm": 2.9329469203948975
+      },
+      "time": 1797560956.148576,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u30/try87642ad2-7459-40a7-a2e3-b35b89e0ff96/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.09424903498,
+      "slot": "X",
+      "switch": {
+        "formal": 2.541069984436035,
+        "warm": 2.9902238845825195
+      },
+      "time": 1797560966.374043,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u31/try17a5aaef-0c0a-4d0b-a2bc-45771b8c86e5/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.44864230946,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.9584848880767822,
+        "warm": 3.1688780784606934
+      },
+      "time": 1797560977.816844,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u31/try17a5aaef-0c0a-4d0b-a2bc-45771b8c86e5/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.3808876131,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8349661827087402,
+        "warm": 3.0307106971740723
+      },
+      "time": 1797560989.1724212,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u32/try4dd7e68c-2ebc-49de-9d4f-f4e3bf0670e5/0",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.11708359956,
+      "slot": "X",
+      "switch": {
+        "formal": 2.7040858268737793,
+        "warm": 3.10783314704895
+      },
+      "time": 1797561000.287376,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u32/try4dd7e68c-2ebc-49de-9d4f-f4e3bf0670e5/1",
+      "direction": "AB",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.0881999403,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.8250091075897217,
+        "warm": 3.142775058746338
+      },
+      "time": 1797561011.172034,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u33/trye47d82da-4237-4bdd-8b6f-d406b8a3c768/0",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.38160050662,
+      "slot": "X",
+      "switch": {
+        "formal": 2.834615707397461,
+        "warm": 3.055546998977661
+      },
+      "time": 1797561022.2982368,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u33/trye47d82da-4237-4bdd-8b6f-d406b8a3c768/1",
+      "direction": "AB",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 6,
+      "seconds": 2.5031581309,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.8567771911621094,
+        "warm": 3.0662729740142822
+      },
+      "time": 1797561033.619877,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u34/tryef94e5a1-252c-44ab-ab4e-ea173564b5bb/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 6,
+      "seconds": 0.35209437156,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.4589650630950928,
+        "warm": 2.94185209274292
+      },
+      "time": 1797561040.709332,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u35/trye7a8359d-b449-47b7-90df-8554eba3f92a/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 6,
+      "seconds": 0.35264562198000005,
+      "slot": "X",
+      "switch": {
+        "formal": 0.4836909770965576,
+        "warm": 2.939823865890503
+      },
+      "time": 1797561045.639511,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u36/try05f525fb-11df-4cef-934d-fbab7b0c03f0/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.47660943654,
+      "slot": "X",
+      "switch": {
+        "formal": 2.950089931488037,
+        "warm": 2.9751951694488525
+      },
+      "time": 1797561055.1052659,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u36/try05f525fb-11df-4cef-934d-fbab7b0c03f0/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.40115453574,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.9345619678497314,
+        "warm": 2.981153964996338
+      },
+      "time": 1797561066.623826,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u37/try9156d635-700b-4171-9383-672aeba13c7d/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.14443178088,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.560760021209717,
+        "warm": 3.2166731357574463
+      },
+      "time": 1797561077.746526,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u37/try9156d635-700b-4171-9383-672aeba13c7d/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.12997745284,
+      "slot": "X",
+      "switch": {
+        "formal": 4.553033828735352,
+        "warm": 3.1891322135925293
+      },
+      "time": 1797561091.1197288,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u38/tryae838bb2-9ff6-4d28-8bc5-7820974070ea/0",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.48895544092,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.9720699787139893,
+        "warm": 3.192300796508789
+      },
+      "time": 1797561102.663462,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u38/tryae838bb2-9ff6-4d28-8bc5-7820974070ea/1",
+      "direction": "BA",
+      "edit": "C",
+      "order": "+",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/host#aleph-desktop-host@0.1.0",
+          "aleph_desktop_host",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/shared/client#aleph-client@0.1.0",
+          "aleph_client",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.40085825862,
+      "slot": "X",
+      "switch": {
+        "formal": 2.8547799587249756,
+        "warm": 3.0492429733276367
+      },
+      "time": 1797561114.048116,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u39/tryc6b98061-6ddb-477a-9291-323e9f72b151/0",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.1593092136,
+      "slot": "X",
+      "switch": {
+        "formal": 2.583866834640503,
+        "warm": 3.1271610260009766
+      },
+      "time": 1797561125.254205,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u39/tryc6b98061-6ddb-477a-9291-323e9f72b151/1",
+      "direction": "BA",
+      "edit": "N",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph-nsh-shell",
+          "bin"
+        ],
+        [
+          "path+file:///Volumes/TBU/Workspace/Aleph-nsh-rpc-cache-crossover/desktop/nsh-shell#aleph-nsh-shell@0.1.0",
+          "aleph_nsh_shell",
+          "lib"
+        ]
+      ],
+      "round": 7,
+      "seconds": 2.10521298378,
+      "slot": "Y",
+      "switch": {
+        "formal": 2.6002070903778076,
+        "warm": 3.1512162685394287
+      },
+      "time": 1797561135.939013,
+      "version": "old"
+    },
+    {
+      "attempt": "phase2/u40/try2453fdff-ab35-4093-9a2a-ce44a007f7bc/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 7,
+      "seconds": 0.35914312600000003,
+      "slot": "X",
+      "switch": {
+        "formal": 0.4688541889190674,
+        "warm": 3.087876081466675
+      },
+      "time": 1797561142.788587,
+      "version": "new"
+    },
+    {
+      "attempt": "phase2/u41/tryaea4f79e-02c6-4ce4-ba1b-c7688dab3afa/0",
+      "direction": "--",
+      "edit": "hot",
+      "order": "-",
+      "phase": 2,
+      "rebuilt": [],
+      "round": 7,
+      "seconds": 0.36917572618000005,
+      "slot": "Y",
+      "switch": {
+        "formal": 0.4919297695159912,
+        "warm": 3.184997081756592
+      },
+      "time": 1797561148.002215,
+      "version": "old"
+    }
+  ]
+}
