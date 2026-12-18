@@ -42,13 +42,11 @@ pub enum FoldRecoveryRoute {
 /// Closed set — unlike the wire string it parses from, which stays open so a
 /// newer build's strategies still decode. An unrecognized word maps to
 /// [`FoldStrategy::Legacy`]: the fold is addressable, its provenance unknown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FoldStrategy {
-    /// User-driven `/compact` (the `manual` module): summarize-and-retire
-    /// over the event log.
+    /// User-driven `/compact`, including legacy retired spans.
     Manual,
-    /// Pressure-driven in-turn LLM compaction. Not currently recorded —
-    /// transient, touches no event log (spec §6, O1 ruling).
+    /// Pressure-driven in-turn LLM compaction.
     AutoLlm,
     /// Deterministic-truncation fallback. Never recorded: no summary artifact
     /// to address.
@@ -85,7 +83,7 @@ impl FoldStrategy {
 }
 
 /// What initiated the fold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FoldTrigger {
     /// A user-initiated surface: `/compact`, `/compress`, the
     /// `session.compact` RPC.
@@ -126,7 +124,7 @@ impl FoldTrigger {
 
 /// One addressable fold: a compaction's retired span, its summary reference,
 /// and its token accounting.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FoldRecord {
     pub fold_id: String,
     pub from_seq: EventSeq,
@@ -146,6 +144,10 @@ pub struct FoldRecord {
 }
 
 impl FoldRecord {
+    pub(crate) fn span(&self) -> (EventSeq, EventSeq) {
+        (self.from_seq, self.to_seq)
+    }
+
     /// Resolve the durable owner into the Core recovery route.
     #[must_use]
     pub fn recovery_route(&self) -> FoldRecoveryRoute {

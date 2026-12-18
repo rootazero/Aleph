@@ -432,7 +432,7 @@ pub fn present_agent_trace_event(
             duration_ms: None,
         }),
 
-        AgentTraceEvent::ProviderUsage { .. } => {
+        AgentTraceEvent::ProviderUsage { .. } | AgentTraceEvent::ContextProgress { .. } => {
             /* observability passthrough — no presentation */
             None
         }

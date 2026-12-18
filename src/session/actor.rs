@@ -45,6 +45,9 @@ pub enum ActorCommand {
         call_ids: Vec<String>,
         reply: oneshot::Sender<Result<usize, SessionError>>,
     },
+    RawSnapshot {
+        reply: oneshot::Sender<Result<super::RawSnapshot, SessionError>>,
+    },
     GetEvents {
         from: Option<EventSeq>,
         to: Option<EventSeq>,
@@ -142,10 +145,17 @@ impl SessionActor {
         effect: Option<BatchEffect>,
     ) -> Result<EventSeq, SessionError> {
         let durability = batch_durability(events.iter().map(|(e, _)| e));
+        if let Some(BatchEffect::CommitFolds(write)) = &effect {
+            let first = write.version;
+            self.store
+                .append_batch_with_effect(&self.id, first, events, effect, durability)
+                .await?;
+            return Ok(first);
+        }
         let mut first = self.head_seq + 1;
         let mut result = self
             .store
-            .append_batch_with_effect(&self.id, first, events, effect, durability)
+            .append_batch_with_effect(&self.id, first, events, effect.clone(), durability)
             .await;
         if matches!(&result, Err(SessionError::AppendOutcomeUnknown(_))) {
             return result.map(|()| first);
@@ -185,8 +195,14 @@ impl SessionActor {
         }
         let at = now_ms();
         let pairs: Vec<(SessionEvent, i64)> = events.into_iter().map(|e| (e, at)).collect();
-        match self.write_batch(&pairs, effect).await {
+        match self.write_batch(&pairs, effect.clone()).await {
             Ok(first) => {
+                if let Some(BatchEffect::CommitFolds(write)) = effect {
+                    if write.outcome.get().is_some_and(|outcome| outcome.replayed) {
+                        let _ = reply.send(Ok(vec![first]));
+                        return false;
+                    }
+                }
                 // Derive each row's seq ONCE; the reply and the per-row
                 // finish read the same list (criterion #12).
                 let seqs: Vec<EventSeq> = (0..pairs.len() as u64).map(|i| first + i).collect();
@@ -282,6 +298,12 @@ impl SessionActor {
                     self.finish_emitted(seq, event, at);
                     appended += 1;
                 }
+                Ok(RepairWrite::RecoveredFold(rows)) => {
+                    for row in rows {
+                        self.finish_emitted(row.seq, row.event, row.created_at_ms);
+                    }
+                    appended += 1;
+                }
                 Ok(RepairWrite::AlreadyAnswered) => {}
                 Ok(RepairWrite::Deferred) => {
                     first_error.get_or_insert(SessionError::ReplayInProgress);
@@ -360,6 +382,11 @@ impl SessionActor {
                             idle_deadline = Instant::now() + self.idle_timeout;
                         }
                     }
+                    Some(ActorCommand::RawSnapshot { reply }) => {
+                        let result = super::raw_view::load(self.store.as_ref(), &self.id).await;
+                        let _ = reply.send(result);
+                        idle_deadline = Instant::now() + self.idle_timeout;
+                    }
                     Some(ActorCommand::GetEvents { from, to, reply }) => {
                         let result = self.store.load_events_range(&self.id, from, to).await;
                         let _ = reply.send(result);
@@ -404,6 +431,10 @@ impl SessionActor {
                             }
                             ActorCommand::RepairToolCalls { turn_id, call_ids, reply } => {
                                 self.handle_repair_tool_calls(turn_id, &call_ids, reply).await;
+                            }
+                            ActorCommand::RawSnapshot { reply } => {
+                                let result = super::raw_view::load(self.store.as_ref(), &self.id).await;
+                                let _ = reply.send(result);
                             }
                             ActorCommand::GetEvents { from, to, reply } => {
                                 let result =

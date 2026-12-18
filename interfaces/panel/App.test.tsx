@@ -13726,6 +13726,91 @@ test("late send results and notices cannot cross the subject boundary", async ()
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
+for (const viewport of [
+  { platform: "macos", width: 1360, height: 900 },
+  { platform: "web", width: 390, height: 844 },
+] as const) {
+  test(`Chat context progress ${viewport.platform} ${viewport.width} recovers, reopens by keyboard and cancels`, async () => {
+    const { handlers } = chatGateway({
+      "context.breakdown": () => ({ session_key: "s-1", turn: 7, dynamic_bytes_sent: 0, layers: [], tools: [],
+        messages: { tool_results: 0, reasoning: 0, other: 0 } }),
+    });
+    const app = await openChat(handlers, viewport);
+    const inView = (selector: string) => {
+      const box = app.layout(selector)!;
+      expect(box.hidden).toBe(false);
+      expect(box.clipped).toBe(false);
+      expect(box.width).toBeGreaterThan(0);
+      expect(box.height).toBeGreaterThan(0);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+    };
+    const run = { run_id: "r-1", session_key: "s-1" };
+    const progress = (seq: number, request_id: string, phase: string, extra = {}) => app.host.send("aleph.event", {
+      topic: "stream.agent_trace", data: { ...run, seq, event: { kind: "context_progress", progress: {
+        ...run, request_id, phase, version: null, estimated: true, continued: false,
+        before_tokens: null, after_tokens: null, saved_tokens: null, reason: null, ...extra,
+      } } },
+    });
+    await app.type("label:Message", "Continue the draft");
+    await app.press("Send");
+    await app.waitFor("label:Stop");
+    await progress(1, "window", "window", { omitted: [[2, 4], [8, 8]], estimated: false });
+    await app.waitFor("text:Omitted");
+    inView("text:Omitted");
+    inView("label:Stop");
+    await app.press("label:Context");
+    const omissions = "text:This request omitted history rows 2–4, 8. Recover with session_decompress.";
+    await app.waitFor(omissions);
+    inView(omissions);
+    await progress(2, "full", "window", { estimated: false });
+    await app.waitUntil(() => !app.shows(omissions) && !app.shows("text:Omitted"));
+    await app.press("Close Context");
+    await progress(3, "first", "queued");
+    await app.waitFor("text:Queued");
+    await progress(4, "first", "running");
+    await app.waitFor("text:Compacting");
+    inView("label:Context");
+    inView("text:Compacting");
+    inView("label:Stop");
+    await progress(5, "first", "failed", { reason: "unavailable" });
+    await app.waitFor("text:Failed");
+    await app.press("label:Context");
+    const failure = "text:Context compaction · Failed · Compaction unavailable";
+    await app.waitFor(failure);
+    inView(failure);
+    await app.press("Close Context");
+    expect(app.shows(failure)).toBe(false);
+    await app.keyboard.press("enter");
+    await app.waitFor(failure);
+
+    await progress(6, "retry", "running");
+    await app.waitFor("text:Compacting");
+    expect(app.shows(failure)).toBe(false);
+    const receipt = { version: 7, before_tokens: 90, after_tokens: 35, saved_tokens: 55 };
+    await progress(7, "retry", "committed", receipt);
+    const detail = "text:Context compaction · Compacted · Estimated fragment 90 → 35 tokens · Estimated savings 55 tokens";
+    await app.waitFor(`${detail} · Continuation unconfirmed`);
+    await progress(8, "retry", "committed", { ...receipt, continued: true });
+    await app.waitFor("text:Continued");
+    inView(`${detail} · Same run continued`);
+    await app.press("Close Context");
+
+    await progress(9, "last", "running");
+    await app.waitFor("text:Compacting");
+    await app.press("label:Stop");
+    await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+    expect(rpcParams(app, "chat.abort")).toEqual([run]);
+    await progress(10, "last", "cancelled", { reason: "cancelled" });
+    await app.waitFor("text:Cancelled");
+    await progress(11, "last", "running");
+    expect(app.shows("text:Compacting")).toBe(false);
+    inView("text:Cancelled");
+  });
+}
+
 test("context separates sent prompt, pre-trim skill and estimated tool results", async () => {
   const { handlers } = chatGateway({
     "context.breakdown": () => ({
@@ -14080,7 +14165,7 @@ test("a run error keeps the complete received answer", async () => {
 test("a session opens in chat and its reply streams in, then history takes over", async () => {
   const { handlers, complete } = chatGateway();
   const app = await openChat(handlers);
-  expect(rpcParams(app, "chat.history")[0]).toEqual({ session_key: "s-1", limit: 200, scrollback: {}, run_observation: {} });
+  expect(rpcParams(app, "chat.history")[0]).toEqual({ session_key: "s-1", limit: 200, scrollback: {}, context_progress: true, run_observation: {} });
 
   await app.type("label:Message", "你好");
   await app.press("Send");

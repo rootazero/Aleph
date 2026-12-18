@@ -468,12 +468,62 @@ pub fn cache_hit_ratio(input_tokens: u64, cache_read_tokens: Option<u64>) -> Opt
     Some(cache_read as f64 / total_prompt as f64)
 }
 
+/// Progress for one history fold. Token counts describe only the replaced span.
+/// A recovered receipt has no live run or measured span attached to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextProgress {
+    pub session_key: String,
+    pub run_id: Option<String>,
+    pub request_id: String,
+    pub version: Option<u64>,
+    pub phase: ContextProgressPhase,
+    pub before_tokens: Option<u64>,
+    pub after_tokens: Option<u64>,
+    pub estimated: bool,
+    pub saved_tokens: Option<u64>,
+    pub reason: Option<ContextProgressReason>,
+    /// True only after the same run produced another provider response.
+    pub continued: bool,
+    /// Live window only. Inclusive journal spans, never message text or fold ranges.
+    /// An empty window update clears the previous omission notice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<(u64, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextProgressPhase {
+    Window,
+    Queued,
+    Running,
+    Committed,
+    Skipped,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextProgressReason {
+    Disabled,
+    Busy,
+    Changed,
+    Fits,
+    NoSavings,
+    Unavailable,
+    Failed,
+    Cancelled,
+}
+
 // `Eq` dropped: `MoaAdvisorSpend.cost_usd` is `Option<f64>`, and `f64` has no
 // `Eq` impl (NaN). `PartialEq` alone covers every actual use (`assert_eq!` in
 // tests); nothing in the codebase requires `AgentTraceEvent: Eq`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentTraceEvent {
+    ContextProgress {
+        progress: ContextProgress,
+    },
     TurnStarted {
         iteration: usize,
     },
@@ -659,6 +709,7 @@ impl AgentTraceEvent {
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
+            Self::ContextProgress { .. } => "context_progress",
             Self::TurnStarted { .. } => "turn_started",
             Self::TurnStateEntered { .. } => "turn_state_entered",
             Self::TextEmitted { .. } => "text_emitted",

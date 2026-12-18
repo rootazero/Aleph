@@ -307,6 +307,20 @@ async fn archive_replays_persisted_visible_events_only() {
         turn_id: turn,
         call_id: "nested".into(),
     };
+    let denied = crate::approval::with_call_identity(
+        Some(identity.clone()),
+        crate::context::fabric::tool_admission::with_tool_admission(
+            None,
+            String::new(),
+            tokio_util::sync::CancellationToken::new(),
+            async { archive.caller() },
+        ),
+    )
+    .await;
+    assert!(
+        denied.is_none(),
+        "invalid admission must not inherit a turn"
+    );
     let inherited = crate::approval::with_call_identity(Some(identity), async { archive.caller() })
         .await
         .unwrap();

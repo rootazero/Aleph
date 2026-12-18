@@ -195,6 +195,15 @@ impl RawMemorySource {
     }
 }
 
+/// Identity of a projected event already admitted by the capture policy.
+/// This is provenance only and grants no access to the session archive.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RawSourceKey {
+    pub session: String,
+    pub branch: String,
+    pub seq: u64,
+}
+
 /// A raw memory record — ephemeral data consumed by `CompressionService`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawMemory {
@@ -205,6 +214,12 @@ pub struct RawMemory {
     pub session_id: Option<String>,
     pub path: Option<String>,
     pub attachment_text: Option<String>,
+    /// Ordered within the captured partition. Legacy records have no keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_keys: Vec<RawSourceKey>,
+    /// Half-open byte ranges for keyed lines only. Empty for indivisible rewrites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_spans: Vec<(usize, usize)>,
     pub is_processed: bool,
     pub created_at: i64,
 }
@@ -220,8 +235,121 @@ impl RawMemory {
             session_id: None,
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: chrono::Utc::now().timestamp(),
+        }
+    }
+
+    /// Legacy compaction stores both input rows and derived dN summaries.
+    /// Only the former may contribute fresh evidence to note ingestion.
+    pub(crate) fn is_compaction_summary(&self) -> bool {
+        if !matches!(self.source, RawMemorySource::SessionCompressed) {
+            return false;
+        }
+        let Some(path) = self
+            .path
+            .as_deref()
+            .and_then(|p| p.strip_prefix("aleph://session/"))
+        else {
+            return false;
+        };
+        let Some((prefix, _)) = path.rsplit_once('/') else {
+            return false;
+        };
+        prefix
+            .rsplit_once('/')
+            .and_then(|(_, level)| level.strip_prefix('d'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    pub(crate) fn push_session_line(&mut self, line: &str, seq: Option<u64>) {
+        if !self.content.is_empty() {
+            self.content.push('\n');
+        }
+        let start = self.content.len();
+        self.content.push_str(line);
+        if let (Some(seq), Some(session)) = (seq, &self.session_id) {
+            self.source_keys.push(RawSourceKey {
+                session: session.clone(),
+                branch: session.clone(),
+                seq,
+            });
+            self.source_spans.push((start, self.content.len()));
+        }
+    }
+
+    pub(crate) fn valid_source_spans(&self) -> bool {
+        let mut previous = None;
+        !self.source_keys.is_empty()
+            && self.source_keys.len() == self.source_spans.len()
+            && self.source_spans.iter().all(|&(start, end)| {
+                let ordered = previous.is_none_or(|last| last < start);
+                previous = Some(end);
+                ordered
+                    && start < end
+                    && self.content.get(start..end).is_some()
+                    && (start == 0 || self.content.as_bytes()[start - 1] == b'\n')
+                    && (end == self.content.len() || self.content.as_bytes()[end] == b'\n')
+            })
+    }
+
+    /// Remove claimed lines from the trusted input only. Gaps between keyed
+    /// ranges are legacy messages, including any newlines inside those messages.
+    pub(crate) fn without_claimed_lines(
+        &self,
+        claimed: &[usize],
+    ) -> Result<Option<Self>, AlephError> {
+        // A complete replay of an indivisible batch needs no slicing. Mixed
+        // legacy lines in a splittable batch must still pass through capture.
+        if !self.source_keys.is_empty()
+            && (self.source_spans.is_empty() || self.attachment_text.is_some())
+            && claimed.iter().copied().eq(0..self.source_keys.len())
+        {
+            return Ok(None);
+        }
+        if claimed.is_empty()
+            || !self.valid_source_spans()
+            || self.attachment_text.is_some()
+            || claimed.iter().any(|&i| i >= self.source_keys.len())
+        {
+            return Err(AlephError::other(
+                "cannot split an indivisible capture batch",
+            ));
+        }
+        let mut next = self.clone();
+        next.content.clear();
+        next.source_keys.clear();
+        next.source_spans.clear();
+        let mut cursor = 0;
+        for (i, &(start, end)) in self.source_spans.iter().enumerate() {
+            if cursor < start {
+                next.push_session_line(&self.content[cursor..start - 1], None);
+            }
+            if !claimed.contains(&i) {
+                let offset = next.content.len() + usize::from(!next.content.is_empty());
+                next.push_session_line(&self.content[start..end], None);
+                next.source_keys.push(self.source_keys[i].clone());
+                next.source_spans.push((offset, next.content.len()));
+            }
+            cursor = end + 1;
+        }
+        if cursor < self.content.len() {
+            next.push_session_line(&self.content[cursor..], None);
+        }
+        Ok((!next.content.is_empty()).then_some(next))
+    }
+
+    pub(crate) fn restore_sources_after_capture(&mut self, original: &Self) {
+        self.source_keys.clone_from(&original.source_keys);
+        if self.content == original.content
+            && self.attachment_text == original.attachment_text
+            && original.valid_source_spans()
+        {
+            self.source_spans.clone_from(&original.source_spans);
+        } else {
+            self.source_spans.clear();
         }
     }
 
@@ -323,15 +451,15 @@ pub trait RawMemoryStore: Send + Sync {
         ))
     }
 
-    /// Resolve an id's owning partition without reading its body.
+    /// Resolve the owner of a live raw or its retained evidence after cleanup.
     async fn raw_owner(&self, _id: &str) -> Result<Option<String>, AlephError> {
         Err(AlephError::other(
             "Raw ownership lookup is not supported by this store",
         ))
     }
 
-    /// Delete a raw file and its index entry, only if the owner still matches.
-    /// `Ok(false)` means no matching index entry. Missing/unreadable files and
+    /// Delete a raw and its evidence, or only the retained evidence after cleanup.
+    /// `Ok(false)` means no matching owner. Missing/unreadable indexed files and
     /// failed deletion return errors, not a successful no-op. Implementations
     /// must keep the index unchanged on filesystem failure.
     async fn remove_raw(&self, _id: &str, _agent_id: &str) -> Result<bool, AlephError> {
@@ -362,6 +490,23 @@ pub trait RawMemoryStore: Send + Sync {
 
     /// Insert a raw memory record.
     async fn insert_raw_memory(&self, raw: &RawMemory) -> Result<(), AlephError>;
+
+    /// Resolve an existing note's raw references inside its own partition.
+    /// Keys carry no permission to recover pruned text or open an archive.
+    async fn source_keys_for_raw_ids(
+        &self,
+        _agent_id: &str,
+        _ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<RawSourceKey>>, AlephError> {
+        Ok(std::collections::HashMap::new())
+    }
+
+    /// Commit a filtered batch or return the already claimed source indices
+    /// without writing anything. A retry must be filtered from trusted input.
+    async fn try_insert_captured(&self, raw: &RawMemory) -> Result<Vec<usize>, AlephError> {
+        self.insert_raw_memory(raw).await?;
+        Ok(Vec::new())
+    }
 
     /// Like `insert_raw_memory`, but silently discards unique-constraint
     /// violations (first writer wins). Callers must re-read after the call to
@@ -604,6 +749,30 @@ pub trait RawMemoryStore: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_memory_sources_validate_utf8_and_rewrites() {
+        let mut raw =
+            RawMemory::new("".into(), RawMemorySource::Transcript).with_session("agent:a:main:s2");
+        raw.push_session_line("user: 好\nhello", Some(3));
+        raw.push_session_line("assistant: ok", Some(8));
+        assert_eq!(raw.source_keys[1].seq, 8);
+        assert_eq!(raw.source_keys[0].branch, "agent:a:main:s2");
+        assert!(raw.valid_source_spans());
+        let mut invalid = raw.clone();
+        invalid.source_spans[0].1 = 7;
+        assert!(!invalid.valid_source_spans());
+        invalid.source_spans[0].1 = raw.content.len();
+        assert!(!invalid.valid_source_spans());
+        invalid.source_spans.pop();
+        assert!(!invalid.valid_source_spans());
+        let mut rewritten = raw.clone();
+        rewritten.content = "redacted".into();
+        rewritten.restore_sources_after_capture(&raw);
+        assert!(rewritten.source_spans.is_empty());
+        assert_eq!(rewritten.source_keys, raw.source_keys);
+        assert!(!rewritten.valid_source_spans());
+    }
 
     #[test]
     fn round_trip_pre_compress() {

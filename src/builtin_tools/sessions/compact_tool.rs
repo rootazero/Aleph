@@ -1,33 +1,20 @@
-//! Session compact tool — summarize this conversation's older turns and drop
-//! them from the live context.
-//!
-//! Tool form of the `/compact` (alias `/compress`) slash command and the
-//! `session.compact` RPC; all three now drive the same
-//! [`compact_session`](crate::context::compact::manual::compact_session), so a
-//! `/compact` typed in the Panel, sent through a channel, issued from the TUI,
-//! or called by the model itself (R8) does exactly one thing.
-//!
-//! Not a deletion: the summarized turns are soft-retired from the event log the
-//! prompt is rebuilt from, while the rows themselves — and their BM25 index —
-//! survive, so `recall_events` can still surface a detail the summary
-//! abstracted away, `/undo` and export still see the full history, and the
-//! Panel keeps its scrollback.
-
+//! Manual L1 compaction for the current host-authorized conversation.
+use super::context_view::{failure, Host};
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::context::compact::manual::{ManualCompactOptions, ManualCompactOutcome};
 use crate::error::Result;
-use crate::tools::AlephTool;
+use crate::tools::{execution_journal::ExecutionJournal, AlephTool};
 
 /// Arguments for the `session_compact` tool
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 pub struct SessionCompactArgs {
-    /// Injected by registry — serialized session key (internal, hidden from LLM schema)
-    #[serde(default)]
-    #[schemars(skip)]
-    pub __session_key: String,
+    /// Ordered, disjoint inclusive [from_seq,to_seq] pairs from context_status.
+    pub ranges: Option<Vec<(u64, u64)>>,
+    /// Opaque context_status revision. A stale request makes no changes.
+    pub revision: Option<String>,
 
     /// Optional focus for the summary, e.g. "keep every detail about the
     /// migration script, drop the debugging tangents". Free text.
@@ -63,94 +50,131 @@ impl SessionCompactTool {
 impl AlephTool for SessionCompactTool {
     const NAME: &'static str = "session_compact";
     const DESCRIPTION: &'static str =
-        "Compact this conversation: summarize the older turns into a single summary and stop \
-         replaying them in full, keeping the most recent turns verbatim. Frees context without \
-         losing the thread — the summarized turns stay searchable and stay in the user's \
-         transcript. Pass `instructions` to steer what the summary must preserve. Use when the \
-         user asks to compact, compress, or shorten the conversation — and consider calling it \
-         proactively when the conversation keeps growing, rather than waiting for the system to \
-         force an emergency compaction you do not control.";
+        "Summarize older turns of this conversation without deleting originals. Optional instructions steer the summary. Use context_status for eligible ordered inclusive ranges and revision. Omitting ranges preserves the recent verbatim tail. Never changes context mode.";
 
     type Args = SessionCompactArgs;
     type Output = SessionCompactOutput;
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
-        let outcome = run_manual_compaction(
-            &args.__session_key,
-            ManualCompactOptions {
-                instructions: args.instructions,
-                keep_tokens: None,
-            },
-        )
-        .await?;
-        Ok(render(&outcome))
+        let host = Host::current()?;
+        Ok(render(
+            &run(&host, args, None, ExecutionJournal::in_handler()).await?,
+        ))
     }
 }
 
-/// Drive a manual compaction for `session_key_str`, resolving the process-wide
-/// session service / summarizer.
-///
-/// Shared by this tool and the `session.compact` RPC handler so the two
-/// surfaces cannot drift (R6): both resolve the same collaborators, apply the
-/// same clamps, and report the same numbers.
+/// The RPC has already checked metadata visibility. Tool callers use Host::current.
+pub(crate) async fn compact_rpc(
+    id: crate::session::service::SessionId,
+    args: SessionCompactArgs,
+) -> Result<ManualCompactOutcome> {
+    run(&Host::authorized(id)?, args, None, None).await
+}
+
 pub async fn run_manual_compaction(
     session_key_str: &str,
     opts: ManualCompactOptions,
 ) -> Result<ManualCompactOutcome> {
-    use crate::error::AlephError;
-
-    if session_key_str.is_empty() {
-        return Err(AlephError::tool(
-            "session_compact: no session context available (session key not injected)",
-        ));
-    }
-    let session_id = crate::gateway::router::SessionKey::from_key_string(session_key_str)
-        .ok_or_else(|| {
-            AlephError::tool(format!(
-                "session_compact: failed to parse session key '{session_key_str}'"
-            ))
-        })?;
-
-    let service = crate::session::service::global_session_service().ok_or_else(|| {
-        AlephError::tool("session_compact: session service unavailable (daemon not initialised)")
-    })?;
-
-    // The summarizer is optional by design: without a provider the compaction
-    // still runs, falling back to the same deterministic truncation the
-    // automatic path uses when its LLM call fails.
-    let compactor = crate::context::compact::manual::manual_compactor();
-
-    crate::context::compact::manual::compact_session(
-        service.as_ref(),
-        compactor.as_ref(),
-        &session_id,
-        &opts,
+    let id = crate::session::service::SessionId::from_key_string(session_key_str)
+        .ok_or_else(|| failure("invalid session key"))?;
+    run(
+        &Host::authorized(id)?,
+        SessionCompactArgs {
+            instructions: opts.instructions,
+            ..Default::default()
+        },
+        opts.keep_tokens,
+        None,
     )
     .await
-    .map_err(|e| AlephError::tool(format!("session_compact: compaction failed: {e}")))
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FIXTURE: (std::sync::Arc<dyn crate::session::SessionService>, std::sync::Arc<crate::context::fabric::ContextFabric>, fn() -> crate::context::compact::compactor::ContextCompactor);
+}
+
+async fn run(
+    host: &Host,
+    args: SessionCompactArgs,
+    keep_tokens: Option<usize>,
+    journal: Option<ExecutionJournal>,
+) -> Result<ManualCompactOutcome> {
+    host.check()?;
+    let dependencies = || {
+        (
+            crate::session::service::global_session_service(),
+            host.fabric.clone(),
+            crate::context::compact::manual::manual_compactor(),
+        )
+    };
+    #[cfg(test)]
+    let (service, fabric, compactor) = FIXTURE
+        .try_with(|(s, f, make)| {
+            (
+                Some(s.clone()),
+                host.fabric.clone().or_else(|| Some(f.clone())),
+                Some(make()),
+            )
+        })
+        .unwrap_or_else(|_| dependencies());
+    #[cfg(not(test))]
+    let (service, fabric, compactor) = dependencies();
+    let service = service.ok_or_else(|| failure("session service unavailable"))?;
+    let dispatch = journal
+        .map(|j| j.compact_dispatch(&host.id, &service))
+        .transpose()
+        .map_err(failure)?;
+    crate::context::compact::manual::compact_ranges_for_dispatch(
+        &host.caller,
+        service.as_ref(),
+        compactor.as_ref(),
+        fabric.as_deref(),
+        &host.id,
+        &ManualCompactOptions {
+            instructions: args.instructions,
+            keep_tokens,
+        },
+        args.ranges.as_deref(),
+        args.revision.as_deref(),
+        &host.cancel,
+        crate::context::compact::folds::FoldTrigger::ManualCommand,
+        dispatch,
+    )
+    .await
+    .map_err(failure)
 }
 
 /// Render an outcome into the tool's user-facing output shape.
 #[must_use]
 pub fn render(outcome: &ManualCompactOutcome) -> SessionCompactOutput {
-    let message = if outcome.compacted {
-        format!(
-            "🗜 Compacted {} earlier message(s) into a summary; kept the {} most recent verbatim (~{} tokens freed per turn).",
+    if outcome.compacted {
+        return compacted_output(
             outcome.events_compacted,
             outcome.events_kept,
-            outcome.tokens_saved()
-        )
-    } else {
-        outcome.skipped_reason.clone().map_or_else(
-            || "Nothing to compact.".to_string(),
-            |reason| format!("Nothing to compact — {reason}."),
-        )
-    };
+            outcome.tokens_saved(),
+        );
+    }
+    let message = outcome.skipped_reason.clone().map_or_else(
+        || "Nothing to compact.".to_string(),
+        |reason| format!("Nothing to compact — {reason}."),
+    );
     SessionCompactOutput {
         compacted: outcome.events_compacted,
         kept: outcome.events_kept,
         tokens_saved: outcome.tokens_saved(),
         message,
+    }
+}
+
+pub(crate) fn compacted_output(
+    compacted: usize,
+    kept: usize,
+    tokens_saved: usize,
+) -> SessionCompactOutput {
+    SessionCompactOutput {
+        compacted, kept, tokens_saved,
+        message: format!("🗜 Compacted {compacted} earlier message(s) into historical summaries; kept {kept} verbatim (~{tokens_saved} tokens freed per turn)."),
     }
 }
 
@@ -225,5 +249,268 @@ mod tests {
         assert_eq!(out.compacted, 12);
         assert_eq!(out.kept, 6);
         assert!(out.message.contains("8300"));
+    }
+}
+
+#[cfg(test)]
+mod view_tool_contract {
+    use super::*;
+    use crate::builtin_tools::{ContextStatusTool, CtxSearchTool, SessionDecompressTool};
+    use serde_json::json;
+
+    #[test]
+    fn old_args_and_discovery() {
+        let old_args: SessionCompactArgs =
+            serde_json::from_value(json!({"instructions":"focus"})).unwrap();
+        assert_eq!(old_args.ranges, None);
+        assert_eq!(old_args.revision, None);
+        for (schema, keys) in [
+            (
+                AlephTool::definition(&SessionCompactTool),
+                &["revision", "ranges", "instructions"][..],
+            ),
+            (AlephTool::definition(&ContextStatusTool), &["fold_id"][..]),
+            (
+                AlephTool::definition(&SessionDecompressTool::new()),
+                &["depth", "source"][..],
+            ),
+            (
+                AlephTool::definition(&CtxSearchTool::new()),
+                &["source"][..],
+            ),
+        ] {
+            let text = serde_json::to_string(&schema.parameters).unwrap();
+            assert!(!text.contains("__session_key"));
+            for key in keys {
+                assert!(text.contains(key), "{text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn indexed_and_history_use_visible_originals_before_ranking() {
+        use crate::context::fabric::{tool_admission::with_tool_admission, ContextFabric};
+        use crate::session::{
+            events::{Durability, SessionEvent, ToolOutput, ToolOutputMetadata, ToolResultSource},
+            service::SessionId,
+            store::{migrate_add_session_events, SessionEventStore, SqliteEventStore},
+            tool_execution::ToolExecutionKey,
+        };
+        use crate::tools::{
+            result_processing::{offload_indexed, RecoveryTools},
+            result_store::{install_test_tool_result_store, ToolResultStore},
+        };
+        use std::sync::Arc;
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&db).unwrap();
+        let store = Arc::new(SqliteEventStore::new(db));
+        let id = SessionId::main(uuid::Uuid::new_v4().to_string());
+        let session = id.to_key_string();
+        let fabric = Arc::new(
+            ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
+                crate::extension::registry::PluginRegistry::new(),
+            )))
+            .policy_store(store.clone())
+            .build(),
+        );
+        let blobs = ToolResultStore::for_session(&install_test_tool_result_store(), &session);
+        let turn_id = uuid::Uuid::new_v4();
+        let mut events = Vec::new();
+        for (call, word) in [
+            ("plain-abcdefgh", "visibleword"),
+            ("json-abcdefgi", "structuredword"),
+            ("hidden-abcdefgh", "hiddenword"),
+            ("plain-abcdefgj", "plainhit"),
+        ] {
+            let call_id = call.to_owned();
+            let text = format!("{word} repeated searchable text\n").repeat(500);
+            let text = if call.starts_with("json") {
+                json!({"output":text}).to_string()
+            } else {
+                text
+            };
+            let primary = blobs.archive_raw(call, "bash", &text).unwrap();
+            let offload = offload_indexed(
+                Some(&blobs),
+                call,
+                "bash",
+                &text,
+                100,
+                RecoveryTools {
+                    ctx_search: true,
+                    file_read: false,
+                },
+            )
+            .unwrap();
+            assert!(offload.sections.unwrap() > 0);
+            events.push(SessionEvent::ToolCallRequested {
+                turn_id,
+                call_id: call_id.clone(),
+                name: "bash".into(),
+                input: json!({"word":word}),
+                identity: None,
+                at: 1,
+            });
+            if call.starts_with("hidden") {
+                events.push(SessionEvent::ToolExecutionTracked {
+                    key: ToolExecutionKey {
+                        turn_id,
+                        call_id: call_id.clone(),
+                    },
+                    parent: Some(ToolExecutionKey {
+                        turn_id,
+                        call_id: "parent".into(),
+                    }),
+                    operation_owner_user_id: None,
+                    at: 0,
+                });
+            }
+            events.push(SessionEvent::ToolResult {
+                turn_id,
+                call_id,
+                output: ToolOutput {
+                    value: json!("preview"),
+                    metadata: ToolOutputMetadata {
+                        source: Some(ToolResultSource::Archived(primary)),
+                        ..Default::default()
+                    },
+                },
+                at: 2,
+            });
+        }
+        for call_id in ["nested-denied", "nested-error", "nested-missing"] {
+            let key = ToolExecutionKey {
+                turn_id,
+                call_id: call_id.into(),
+            };
+            events.push(SessionEvent::tool_call_requested(
+                turn_id,
+                call_id.into(),
+                "bash".into(),
+                json!({"word":"hiddenword"}),
+                None,
+            ));
+            events.push(SessionEvent::ToolExecutionTracked {
+                key,
+                parent: Some(ToolExecutionKey {
+                    turn_id,
+                    call_id: "parent".into(),
+                }),
+                operation_owner_user_id: None,
+                at: 3,
+            });
+            events.push(match call_id {
+                "nested-error" => SessionEvent::ToolError {
+                    turn_id,
+                    call_id: call_id.into(),
+                    error: "hiddenword".into(),
+                    delivery_unavailable: false,
+                    at: 3,
+                },
+                "nested-denied" => SessionEvent::ToolCallDenied {
+                    turn_id,
+                    call_id: call_id.into(),
+                    reason: "hiddenword".into(),
+                    at: 3,
+                },
+                _ => SessionEvent::ToolResult {
+                    turn_id,
+                    call_id: call_id.into(),
+                    output: ToolOutput {
+                        value: json!("hiddenword"),
+                        metadata: Default::default(),
+                    },
+                    at: 3,
+                },
+            });
+        }
+        let rows = events.into_iter().map(|e| (e, 0)).collect::<Vec<_>>();
+        store
+            .append_batch(&id, 1, &rows, None, Durability::Normal)
+            .await
+            .unwrap();
+        let query = |source: Option<&str>| {
+            serde_json::from_value(json!({"queries":["visibleword","structuredword","hiddenword","plainhit"],"limit":1,"source":source})).unwrap()
+        };
+        let outer = tokio_util::sync::CancellationToken::new();
+        with_tool_admission(
+            Some(fabric.clone()),
+            session.clone(),
+            outer.clone(),
+            async {
+                let indexed = CtxSearchTool::new().call(query(None)).await.unwrap();
+                assert!(
+                    indexed.results[0].hits.is_empty(),
+                    "suffix collision cannot vouch for the visible call"
+                );
+                assert_eq!(indexed.results[1].hits.len(), 1);
+                assert!(indexed.results[2].hits.is_empty());
+                assert_eq!(indexed.results[3].hits.len(), 1);
+                for source in ["outputs", "history"] {
+                    let found = CtxSearchTool::new()
+                        .call(query(Some(source)))
+                        .await
+                        .unwrap();
+                    assert_eq!(found.results[0].hits.len(), 1);
+                    assert_eq!(found.results[1].hits.len(), 1);
+                    assert!(found.results[2].hits.is_empty());
+                }
+                assert!(SessionDecompressTool::new()
+                    .call(
+                        serde_json::from_value(json!({"source":"history","from_seq":1,"to_seq":9}))
+                            .unwrap()
+                    )
+                    .await
+                    .is_err());
+                let before = store.load_head_seq(&id).await.unwrap();
+                let page = SessionDecompressTool::new()
+                    .call(
+                        serde_json::from_value(
+                            json!({"source":"history","from_seq":2,"to_seq":2,"max_tokens":120}),
+                        )
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(page.rendered.contains("visibleword"));
+                assert!(page.next_from_byte.is_some());
+                assert_eq!(store.load_head_seq(&id).await.unwrap(), before);
+                store.retire_from(&id, 3).await.unwrap();
+                let deleted = CtxSearchTool::new().call(query(None)).await.unwrap();
+                assert!(deleted.results.iter().all(|r| r.hits.is_empty()));
+            },
+        )
+        .await;
+        assert!(!outer.is_cancelled());
+        let other = SessionId::main(uuid::Uuid::new_v4().to_string());
+        with_tool_admission(Some(fabric), other.to_key_string(), outer, async {
+            let foreign = CtxSearchTool::new()
+                .call(query(Some("history")))
+                .await
+                .unwrap();
+            assert!(foreign.results.iter().all(|r| r.hits.is_empty()));
+        })
+        .await;
+    }
+    #[tokio::test]
+    async fn a_forged_argument_is_never_a_host_witness() {
+        let forged =
+            json!({"__session_key":"agent:foreign:main", "query":"secret", "source":"history"});
+        let foreign_search = CtxSearchTool::new()
+            .call(serde_json::from_value(forged.clone()).unwrap())
+            .await;
+        assert!(foreign_search.is_err());
+        assert!(ContextStatusTool
+            .call(serde_json::from_value(forged.clone()).unwrap())
+            .await
+            .is_err());
+        assert!(SessionCompactTool
+            .call(serde_json::from_value(forged.clone()).unwrap())
+            .await
+            .is_err());
+        assert!(SessionDecompressTool::new()
+            .call(serde_json::from_value(json!({"__session_key":"agent:foreign:main"})).unwrap())
+            .await
+            .is_err());
     }
 }

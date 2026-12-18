@@ -3,6 +3,7 @@
 //! extraction, and cosine similarity.
 
 use crate::memory::notes::governance::gate::{CandidateNote, NoteWriteAction};
+use crate::memory::notes::ingest::apply::BatchEvidence;
 use crate::memory::notes::ingest::plan::PageOp;
 use crate::memory::notes::ingest::ref_table::RefTable;
 use crate::memory::notes::ingest::retrieve::RelatedPage;
@@ -19,7 +20,7 @@ use crate::memory::notes::KnowledgeNote;
 ///   to a higher bar. Plans predating those fields default to `1.0`/`Low`
 ///   (serde), preserving the pre-wiring "admit everything" behaviour.
 /// - `Contradict`: gated as a review-bound candidate (`contradicts_existing` →
-///   Defer) carrying the original op in `replay_op` so the reviewer replays the
+///   Defer) carrying the verified op in `replay_op` so the reviewer replays the
 ///   contradiction verbatim on approval rather than overwriting the note.
 ///
 /// R7: the model judges its own output (confidence / whether to contradict); the
@@ -28,7 +29,11 @@ use crate::memory::notes::KnowledgeNote;
 // `CandidateNote` owns every LLM-authored field it receives, so each arm
 // clones out of the borrowed `PageOp` — every clone here is intentional and
 // the same shape applies to both arms.
-pub(crate) fn candidate_from_pageop(agent_id: &str, op: &PageOp) -> Option<CandidateNote> {
+pub(super) fn candidate_from_pageop(
+    agent_id: &str,
+    op: &PageOp,
+    evidence: &BatchEvidence<'_>,
+) -> Option<CandidateNote> {
     match op {
         PageOp::Create {
             note_path,
@@ -38,6 +43,7 @@ pub(crate) fn candidate_from_pageop(agent_id: &str, op: &PageOp) -> Option<Candi
             tags,
             confidence,
             severity,
+            source_ids,
             ..
         } => {
             let category = note_path
@@ -48,7 +54,10 @@ pub(crate) fn candidate_from_pageop(agent_id: &str, op: &PageOp) -> Option<Candi
                 title: title.clone(),
                 category: category.clone(),
                 tags: tags.clone(),
-                facts: facts.clone(),
+                facts: facts
+                    .iter()
+                    .map(|line| evidence.verified_fact(line))
+                    .collect(),
                 links: links.clone(),
                 confidence: confidence.clamp(0.0, 1.0),
                 severity: *severity,
@@ -62,11 +71,12 @@ pub(crate) fn candidate_from_pageop(agent_id: &str, op: &PageOp) -> Option<Candi
                 bypass_review: false,
                 contradicts_existing: false,
                 replay_op: None,
+                verified_source_ids: Some(evidence.resolve_sources(source_ids)),
             })
         }
         // A `Contradict` asserts existing knowledge is wrong — the classic
         // anti-feedback vector. Route it through the gate as a review-bound
-        // candidate (`contradicts_existing` → Defer) carrying the original op so
+        // candidate (`contradicts_existing` → Defer) carrying the verified op so
         // the reviewer can replay the contradiction verbatim on approval. No new
         // `PageOp` fields needed: deferral is driven by `contradicts_existing`,
         // not confidence. If the op fails to serialize (never expected), fall
@@ -74,9 +84,16 @@ pub(crate) fn candidate_from_pageop(agent_id: &str, op: &PageOp) -> Option<Candi
         PageOp::Contradict {
             note_path,
             new_claim,
-            ..
+            evidence_source_ids,
         } => {
-            let replay = serde_json::to_value(op).ok()?;
+            let new_claim = crate::memory::notes::note::strip_provenance_marker(new_claim);
+            let ids = evidence.resolve_sources(evidence_source_ids);
+            let replay = serde_json::to_value(PageOp::Contradict {
+                note_path: note_path.clone(),
+                new_claim: new_claim.clone(),
+                evidence_source_ids: ids.clone(),
+            })
+            .ok()?;
             let category = note_path
                 .split_once('/')
                 .map(|(c, _)| c.to_string())
@@ -87,7 +104,7 @@ pub(crate) fn candidate_from_pageop(agent_id: &str, op: &PageOp) -> Option<Candi
                     .map(|(_, f)| f.to_string())
                     .unwrap_or_else(|| note_path.clone()),
                 category: category.clone(),
-                facts: vec![new_claim.clone()],
+                facts: vec![new_claim],
                 ..KnowledgeNote::default()
             };
             Some(CandidateNote {
@@ -98,6 +115,7 @@ pub(crate) fn candidate_from_pageop(agent_id: &str, op: &PageOp) -> Option<Candi
                 bypass_review: false,
                 contradicts_existing: true,
                 replay_op: Some(replay),
+                verified_source_ids: Some(ids),
             })
         }
         // Ungated here: applied immediately without review. `Supersede` also
@@ -322,15 +340,24 @@ mod tests {
         // The gate can only defer low-confidence / high-severity creations if
         // the candidate actually reflects the planner's self-assessment rather
         // than a hardcoded default — this is the wiring the gate depends on.
-        let c = candidate_from_pageop("default", &create_op(0.42, Severity::High))
-            .expect("Create must be gated");
+        let c = candidate_from_pageop(
+            "default",
+            &create_op(0.42, Severity::High),
+            &BatchEvidence::default(),
+        )
+        .expect("Create must be gated");
         assert_eq!(c.note.confidence, 0.42);
         assert_eq!(c.note.severity, Severity::High);
     }
 
     #[test]
     fn candidate_clamps_out_of_range_confidence() {
-        let c = candidate_from_pageop("default", &create_op(1.5, Severity::Low)).unwrap();
+        let c = candidate_from_pageop(
+            "default",
+            &create_op(1.5, Severity::Low),
+            &BatchEvidence::default(),
+        )
+        .unwrap();
         assert_eq!(c.note.confidence, 1.0);
     }
 
@@ -340,7 +367,7 @@ mod tests {
             from: "a/b".into(),
             to: "c/d".into(),
         };
-        assert!(candidate_from_pageop("default", &op).is_none());
+        assert!(candidate_from_pageop("default", &op, &BatchEvidence::default()).is_none());
         let op = PageOp::Append {
             note_path: "a/b".into(),
             new_facts: vec![],
@@ -348,29 +375,31 @@ mod tests {
             new_relations: vec![],
             source_ids: vec![],
         };
-        assert!(candidate_from_pageop("default", &op).is_none());
+        assert!(candidate_from_pageop("default", &op, &BatchEvidence::default()).is_none());
     }
 
     #[test]
     fn contradict_is_gated_with_replay_op() {
         // A Contradict must become a review-bound candidate: it defers via
-        // `contradicts_existing` and carries the original op for verbatim replay
+        // `contradicts_existing` and carries the checked op for replay
         // on approval (so approval re-applies the contradiction, not an overwrite).
         let op = PageOp::Contradict {
             note_path: "reference/rust".into(),
             new_claim: "tokio is not single-threaded".into(),
             evidence_source_ids: vec!["raw-1".into()],
         };
-        let c = candidate_from_pageop("default", &op).expect("Contradict must be gated");
+        let c = candidate_from_pageop("default", &op, &BatchEvidence::default())
+            .expect("Contradict must be gated");
         assert!(
             c.contradicts_existing,
             "must route to the gate's Defer path"
         );
         assert_eq!(c.note.category, "reference");
         assert_eq!(c.note.facts, vec!["tokio is not single-threaded"]);
-        let replay = c.replay_op.expect("must carry the original op for replay");
-        // Round-trips back to the same op.
+        let replay = c.replay_op.expect("must carry a checked op for replay");
         let back: PageOp = serde_json::from_value(replay).unwrap();
-        assert!(matches!(back, PageOp::Contradict { .. }));
+        assert!(
+            matches!(back, PageOp::Contradict { evidence_source_ids, .. } if evidence_source_ids.is_empty())
+        );
     }
 }

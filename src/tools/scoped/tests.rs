@@ -5723,25 +5723,80 @@ mod a3 {
         }
         let writer = ScopedToolService::new(StdArc::new(test_runner), BTreeSet::new())
             .with_turn_context(producer.clone())
-            .with_result_store(scoped);
-        let out = with_call_identity(
-            Some(identity("ctx-recovery-fixture-write")),
-            writer.execute("bash", json!({})),
+            .with_result_store(scoped.clone());
+        use crate::context::fabric::{tool_admission::with_tool_admission, ContextFabric};
+        use crate::session::{
+            events::{Durability, SessionEvent},
+            store::{migrate_add_session_events, SessionEventStore, SqliteEventStore},
+        };
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&db).unwrap();
+        let events = StdArc::new(SqliteEventStore::new(db));
+        let fabric = StdArc::new(
+            ContextFabric::builder(StdArc::new(tokio::sync::RwLock::new(
+                crate::extension::registry::PluginRegistry::new(),
+            )))
+            .policy_store(events.clone())
+            .build(),
+        );
+        let call = identity("ctx-recovery-fixture-write");
+        let session = producer.session_key.to_key_string();
+        let (out, _) = crate::tools::result_processing::with_result_source(
+            Some(scoped),
+            &session,
+            &call.call_id,
+            "bash",
+            with_call_identity(Some(call.clone()), async {
+                (writer.execute("bash", json!({})).await, None)
+            }),
         )
-        .await
-        .unwrap();
+        .await;
+        let out = out.unwrap();
         let text = out.value.as_str().unwrap();
         assert!(text.contains("[Full output persisted: "), "{text}");
         assert!(text.contains("use ctx_search("), "{text}");
 
         let query = json!({"query": "the_broken_one", "limit": 1});
-        let owner = service(&handlers).with_turn_context(producer);
-        let text = with_call_identity(
-            Some(identity("ctx-recovery-fixture-search-owner")),
-            owner.execute("ctx_search", query.clone()),
-        )
-        .await
-        .unwrap();
+        let owner = service(&handlers).with_turn_context(producer.clone());
+        let search = || {
+            with_tool_admission(
+                Some(fabric.clone()),
+                session.clone(),
+                CancellationToken::new(),
+                with_call_identity(
+                    Some(identity("ctx-recovery-fixture-search-owner")),
+                    owner.execute("ctx_search", query.clone()),
+                ),
+            )
+        };
+        // The index alone is not evidence that this result belongs to the visible session.
+        let before = search().await.unwrap();
+        let empty: Value = serde_json::from_str(before.value.as_str().unwrap()).unwrap();
+        assert_eq!(empty["results"][0]["hits"], json!([]));
+        let request = SessionEvent::tool_call_requested(
+            call.turn_id,
+            call.call_id.clone(),
+            "bash".into(),
+            json!({}),
+            None,
+        );
+        let result = SessionEvent::ToolResult {
+            turn_id: call.turn_id,
+            call_id: call.call_id,
+            output: out,
+            at: 2,
+        };
+        events
+            .append_batch(
+                &producer.session_key,
+                1,
+                &[(request, 1), (result, 2)],
+                None,
+                Durability::Normal,
+            )
+            .await
+            .unwrap();
+        let text = search().await.unwrap();
         let result: Value = serde_json::from_str(text.value.as_str().unwrap()).unwrap();
         let hit = &result["results"][0]["hits"][0];
         assert!(hit["source"]
@@ -5751,10 +5806,16 @@ mod a3 {
             .as_str()
             .is_some_and(|text| text.contains("the_broken_one")));
 
+        let foreign = outsider.session_key.to_key_string();
         let outside = service(&handlers).with_turn_context(outsider);
-        let text = with_call_identity(
-            Some(identity("ctx-recovery-fixture-search-outsider")),
-            outside.execute("ctx_search", query),
+        let text = with_tool_admission(
+            Some(fabric.clone()),
+            foreign,
+            CancellationToken::new(),
+            with_call_identity(
+                Some(identity("ctx-recovery-fixture-search-outsider")),
+                outside.execute("ctx_search", query.clone()),
+            ),
         )
         .await
         .unwrap();

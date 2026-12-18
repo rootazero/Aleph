@@ -47,6 +47,7 @@
 //! ```
 
 pub mod compact_tool;
+pub(crate) mod context_view;
 pub mod helpers;
 pub mod list_tool;
 pub mod new_tool;

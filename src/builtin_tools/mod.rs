@@ -115,11 +115,11 @@ pub mod project_manage;
 pub mod recall_context;
 pub mod recall_events;
 pub mod remember;
+pub mod research;
 pub mod runtime_control;
 pub mod runtime_manage;
 pub mod scratchpad;
 pub mod scratchpad_registry;
-pub mod research;
 pub mod search;
 pub mod select_model;
 pub mod self_config;
@@ -289,6 +289,7 @@ pub use select_model::{SelectModelArgs, SelectModelOutput, SelectModelTool};
 pub use self_manage::{SelfManageArgs, SelfManageOutput, SelfManageTool};
 pub use session_complete::{SessionCompleteArgs, SessionCompleteResult, SessionCompleteTool};
 pub use session_search::{SessionSearchArgs, SessionSearchOutput, SessionSearchTool};
+pub use sessions::context_view::{ContextStatusArgs, ContextStatusTool};
 pub use sessions::*;
 pub use skill_reader::{
     ListSkillsArgs, ListSkillsOutput, ListSkillsTool, ReadSkillArgs, ReadSkillOutput,

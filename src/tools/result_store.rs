@@ -28,13 +28,14 @@
 //!
 //! [`purge_all`]: ToolResultStore::purge_all
 
+pub use aleph_slot_api::tool::RawRef;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use std::time::{Duration, SystemTime};
 
-use crate::sync_primitives::Arc;
+use crate::sync_primitives::{Arc, Mutex, MutexGuard};
 
 use crate::context::budget::pressure::estimate_tokens_smart;
 use crate::context::retrieval::{ContentIndex, IndexOutcome, SearchHit};
@@ -106,7 +107,7 @@ pub fn set_global_tool_result_store(store: Arc<ToolResultStore>) {
     let installed_now = GLOBAL_STORE.install(store.clone());
     if installed_now {
         // Sweep the blob root itself: per-session dirs are its *children*
-        // (`blob_dir()` = `base_dir/<sanitized session>`). Rooting the sweep
+        // (`blob_dir()` = `base_dir/<session digest>`). Rooting the sweep
         // one level up (at `tool_results/`) made the live root the sweep's
         // only entry — session dirs were never GC'd individually, and once
         // every file under the root aged past the TTL the sweep deleted the
@@ -191,10 +192,11 @@ const INDEX_DB_NAME: &str = "index.db";
 /// opened FTS5 index that lives inside it. Held behind an `Arc` so a
 /// session-scoped handle costs a pointer clone, not a second `index.db`.
 struct StoreInner {
+    raw_root: Option<PathBuf>,
     base_dir: PathBuf,
-    /// Lazily-opened retrieval index. `None` inside the `OnceLock` means an
-    /// open attempt failed once and indexing/search degrade to no-ops.
-    index: OnceLock<Option<ContentIndex>>,
+    /// Serialize temporary file publication, index updates and sweeping.
+    /// A failed reconciliation discards the handle until a clean reopen.
+    index: Mutex<Option<ContentIndex>>,
 }
 
 impl Drop for StoreInner {
@@ -255,16 +257,21 @@ impl ToolResultStore {
     /// `tool_results/` tree and the isolation knob silently did not cover the
     /// one artifact on this path that outlives the run.
     pub fn new(root: &str) -> std::io::Result<Self> {
-        let base_dir = crate::utils::paths::get_data_dir()
-            .unwrap_or_else(|_| PathBuf::from("/tmp").join(".aleph").join("data"))
+        let data = crate::utils::paths::get_data_dir().ok();
+        let base_dir = data
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/tmp").join(".aleph").join("data"))
             .join("tool_results")
             .join(root);
 
         create_private_dir(&base_dir)?;
         Ok(Self {
             inner: Arc::new(StoreInner {
+                raw_root: data
+                    .and_then(|dir| dir.canonicalize().ok())
+                    .map(|dir| dir.join("tool_sources")),
                 base_dir,
-                index: OnceLock::new(),
+                index: Mutex::new(None),
             }),
             session: String::new(),
         })
@@ -296,11 +303,312 @@ impl ToolResultStore {
     pub fn with_dir_for_tests(base_dir: PathBuf) -> Self {
         Self {
             inner: Arc::new(StoreInner {
+                raw_root: Some(base_dir.with_extension("tool_sources")),
                 base_dir,
-                index: OnceLock::new(),
+                index: Mutex::new(None),
             }),
             session: String::new(),
         }
+    }
+
+    pub(crate) fn matches_session(&self, session: &str) -> bool {
+        !session.is_empty() && self.session == session
+    }
+
+    fn raw_dir(&self) -> std::io::Result<PathBuf> {
+        use sha2::{Digest, Sha256};
+        if self.session.trim().is_empty() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let root = self
+            .inner
+            .raw_root
+            .as_ref()
+            .ok_or(std::io::ErrorKind::NotFound)?;
+        Ok(root.join(hex::encode(Sha256::digest(self.session.as_bytes()))))
+    }
+
+    fn raw_path(&self, source: &RawRef) -> std::io::Result<PathBuf> {
+        if source.digest.len() != 64 || !source.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Ok(self.raw_dir()?.join(&source.digest))
+    }
+
+    // The digest binds the exact session (including epoch), call and tool. Never use
+    // lossy cache filenames, earlier epochs or the legacy root as raw authority.
+    pub(crate) fn raw_digest(&self, call_id: &str, tool: &str, body: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for part in [&self.session[..], call_id, tool, body] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part.as_bytes());
+        }
+        hex::encode(hash.finalize())
+    }
+
+    pub(crate) fn protected_body(body: &str) -> bool {
+        const MAX_DEPTH: usize = 64;
+        // A file or web response can itself be JSON encoded inside a string.
+        // Check decoded fields as well as text fragments and legacy raw bytes.
+        fn protected_value(value: &serde_json::Value, depth: usize, remaining: &mut usize) -> bool {
+            use serde_json::Value;
+            if depth > MAX_DEPTH {
+                return true;
+            }
+            match value {
+                Value::String(text) => protected_text(text, depth, remaining),
+                Value::Array(items) => items
+                    .iter()
+                    .any(|item| protected_value(item, depth + 1, remaining)),
+                Value::Object(fields) => fields.iter().any(|(key, value)| {
+                    protected_field(key, value.as_str())
+                        || protected_value(value, depth + 1, remaining)
+                }),
+                _ => false,
+            }
+        }
+        fn protected_field(key: &str, value: Option<&str>) -> bool {
+            private_fields().is_match(&format!("\"{key}\":"))
+                || (key.eq_ignore_ascii_case("type")
+                    && value.is_some_and(|kind| {
+                        private_fields().is_match(&format!("\"type\":\"{kind}\""))
+                    }))
+        }
+        fn private_fields() -> &'static regex::Regex {
+            static FIELDS: OnceLock<regex::Regex> = OnceLock::new();
+            FIELDS.get_or_init(|| regex::Regex::new(r#"(?ix)
+                "(?:token|(?:access|refresh|id|auth)[_-]?token|authorization|cookie|passphrase|password|secret|client[_-]?secret|private[_-]?key|api[_-]?key|reasoning(?:[_-]?(?:content|details|text|replay))?|thinking(?:[_-]?delta)?|redacted[_-]?thinking|thought(?:[_-]?signature)?)"\s*:
+                | "type"\s*:\s*"(?:thinking(?:[_-]?delta)?|redacted[_-]?thinking|reasoning(?:[_-]?content)?)"
+                | <(?:think|thinking|reasoning)>
+            "#).expect("literal privacy pattern"))
+        }
+        // FileReadOutput renders each line as a padded decimal ordinal, a tab
+        // and the source line. Strip only consecutive runs in a private copy,
+        // leaving snippets, indentation and line endings intact.
+        fn file_read_contents(text: &str) -> Option<String> {
+            fn numbered(line: &str) -> Option<(usize, &str)> {
+                let (gutter, content) = line.split_once('\t')?;
+                let digits = gutter.trim_start_matches(' ');
+                if !digits.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                    return None;
+                }
+                let number = digits.parse::<usize>().ok()?;
+                (number > 0).then_some((number, content))
+            }
+            if !text.contains('\t') || !text.contains('\n') {
+                return None;
+            }
+            let mut lines = text.split_inclusive('\n').peekable();
+            let mut expected = None;
+            let mut copy = String::with_capacity(text.len());
+            while let Some(line) = lines.next() {
+                let Some((number, content)) = numbered(line) else {
+                    expected = None;
+                    copy.push_str(line);
+                    continue;
+                };
+                let follows = expected == Some(number);
+                expected = number.checked_add(1);
+                let starts_run = lines
+                    .peek()
+                    .and_then(|next| numbered(next))
+                    .is_some_and(|(next, _)| expected == Some(next));
+                copy.push_str(if follows || starts_run { content } else { line });
+            }
+            (copy.len() != text.len()).then_some(copy)
+        }
+        fn protected_text(text: &str, depth: usize, remaining: &mut usize) -> bool {
+            inspect(text, depth, remaining)
+                || file_read_contents(text).is_some_and(|copy| inspect(&copy, depth, remaining))
+        }
+        fn inspect(text: &str, depth: usize, remaining: &mut usize) -> bool {
+            let Some(left) = remaining.checked_sub(text.len()) else {
+                return true;
+            };
+            *remaining = left;
+            if private_fields().is_match(text)
+                || crate::diagnostics::redact_secrets(text) != text
+                || crate::pii::PiiEngine::global().is_some_and(|engine| {
+                    let result = engine
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .filter(text);
+                    result.blocked_count != 0 || result.skipped_count != 0
+                })
+            {
+                return true;
+            }
+            let text = text.trim();
+            if text.starts_with(['{', '[', '"']) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+                    return protected_value(&value, depth + 1, remaining);
+                }
+            }
+            // Embedded JSON in line-numbered files, JSONL and fenced tool output
+            // need not form a single JSON document. Decode their quoted fragments.
+            if !text.contains('\\') {
+                return false;
+            }
+            // A malformed line must not consume the next line's opening quote.
+            // Keep the colon and optional discriminator attached to decoded keys.
+            static FIELD: OnceLock<regex::Regex> = OnceLock::new();
+            let fields = FIELD.get_or_init(|| {
+                regex::Regex::new(r#"("(?:[^"\\\r\n]|\\.)*")\s*:\s*("(?:[^"\\\r\n]|\\.)*")?"#)
+                    .expect("JSON field pattern")
+            });
+            if fields.captures_iter(text).any(|field| {
+                let Ok(key) = serde_json::from_str::<String>(&field[1]) else {
+                    return false;
+                };
+                let kind = field
+                    .get(2)
+                    .filter(|_| key.eq_ignore_ascii_case("type"))
+                    .and_then(|token| serde_json::from_str::<String>(token.as_str()).ok());
+                protected_field(&key, kind.as_deref())
+            }) {
+                return true;
+            }
+            static STRING: OnceLock<regex::Regex> = OnceLock::new();
+            STRING
+                .get_or_init(|| {
+                    regex::Regex::new(r#""(?:[^"\\\r\n]|\\.)*""#).expect("JSON string pattern")
+                })
+                .find_iter(text)
+                .filter(|token| token.as_str().contains('\\'))
+                .any(|token| {
+                    serde_json::from_str::<String>(token.as_str()).is_ok_and(|inner| {
+                        depth >= MAX_DEPTH || protected_text(&inner, depth + 1, remaining)
+                    })
+                })
+        }
+        // Bound the combined work of both representations even if a decoded
+        // string itself contains another numbered file. Exhaustion fails closed.
+        let mut remaining = body.len().saturating_mul(2 * (MAX_DEPTH + 1));
+        protected_text(body, 0, &mut remaining)
+    }
+
+    /// Archive the permitted original independently of cache eviction and StoreInner::drop.
+    pub fn archive_raw(&self, call_id: &str, tool: &str, body: &str) -> std::io::Result<RawRef> {
+        Self::validate_raw(call_id, tool, body)?;
+        self.write_raw(call_id, tool, body)
+    }
+
+    /// Validate the complete invocation before publishing any of its objects.
+    pub(super) fn archive_result(
+        &self,
+        call_id: &str,
+        tool: &str,
+        body: &str,
+        linked: &[(String, String)],
+    ) -> std::io::Result<(RawRef, Vec<RawRef>)> {
+        Self::validate_raw(call_id, tool, body)?;
+        for (name, full) in linked {
+            Self::validate_raw(call_id, name, full)?;
+        }
+        let sources = linked
+            .iter()
+            .map(|(name, full)| self.write_raw(call_id, name, full))
+            .collect::<std::io::Result<_>>()?;
+        Ok((self.write_raw(call_id, tool, body)?, sources))
+    }
+
+    fn validate_raw(call_id: &str, tool: &str, body: &str) -> std::io::Result<()> {
+        if [call_id, tool].into_iter().any(|part| {
+            part.trim().is_empty() || matches!(part, "." | "..") || part.contains(['/', '\\', '\0'])
+        }) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        if Self::protected_body(body) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+
+    fn write_raw(&self, call_id: &str, tool: &str, body: &str) -> std::io::Result<RawRef> {
+        use std::io::Write;
+        let dir = self.raw_dir()?;
+        for path in [dir.parent().ok_or(std::io::ErrorKind::InvalidInput)?, &dir] {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            if let Err(err) = builder.create(path) {
+                if err.kind() != std::io::ErrorKind::AlreadyExists
+                    || !std::fs::symlink_metadata(path)?.is_dir()
+                {
+                    return Err(err);
+                }
+            }
+        }
+        let source = RawRef {
+            call_id: call_id.into(),
+            tool: tool.into(),
+            digest: self.raw_digest(call_id, tool, body),
+            bytes: body.len() as u64,
+        };
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        tmp.write_all(body.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.raw_path(&source)?).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(source)
+    }
+
+    pub(crate) fn raw_present(&self, source: &RawRef) -> bool {
+        self.checked_raw_path(source).is_ok()
+    }
+
+    fn checked_raw_path(&self, source: &RawRef) -> std::io::Result<PathBuf> {
+        if crate::sandbox::exec_approval::denial_ledger::global().is_paused(&self.session) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let path = self.raw_path(source)?;
+        let meta = std::fs::symlink_metadata(&path)?;
+        if !meta.is_file() || meta.len() != source.bytes || path.canonicalize()? != path {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(path)
+    }
+
+    /// Callers must already hold the live session event and its read grant.
+    pub fn read_raw(&self, source: &RawRef) -> std::io::Result<String> {
+        let body = std::fs::read_to_string(self.checked_raw_path(source)?)?;
+        if body.len() as u64 != source.bytes
+            || self.raw_digest(&source.call_id, &source.tool, &body) != source.digest
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        if Self::protected_body(&body) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(body)
+    }
+
+    pub(crate) fn delete_raw(&self, source: &RawRef) -> std::io::Result<()> {
+        let path = self.raw_path(source)?;
+        if path.try_exists()? {
+            if path.canonicalize()? != path {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    /// Exact-session deletion only. Cache purges and denial pauses must never erase L0.
+    pub fn delete_session_raw(&self) -> std::io::Result<()> {
+        let dir = self.raw_dir()?;
+        if dir.try_exists()? {
+            if dir.canonicalize()? != dir {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            std::fs::remove_dir_all(dir)?;
+        }
+        Ok(())
     }
 
     /// Directory this handle's blobs live in: the root for the unscoped scope,
@@ -318,7 +626,7 @@ impl ToolResultStore {
         if key.is_empty() {
             self.inner.base_dir.clone()
         } else {
-            self.inner.base_dir.join(sanitize_for_filename(key))
+            self.inner.base_dir.join(cache_directory_name(key))
         }
     }
 
@@ -351,6 +659,7 @@ impl ToolResultStore {
     pub fn persist(&self, tool_call_id: &str, tool_name: &str, content: &str) -> Option<String> {
         let tokens = estimate_tokens_smart(content);
 
+        let cache = self.inner.index.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self.blob_dir();
         if let Err(e) = create_private_dir(&dir) {
             tracing::warn!(
@@ -372,7 +681,16 @@ impl ToolResultStore {
             return None;
         }
 
-        Some(Self::marker(&path, tokens, tool_name))
+        drop(cache);
+        let marker = Self::marker(&path, tokens, tool_name);
+        crate::tools::result_processing::record_call_blob(
+            self,
+            tool_call_id,
+            tool_name,
+            content,
+            &marker,
+        );
+        Some(marker)
     }
 
     /// The file [`Self::persist`] writes for this call: a sanitized
@@ -520,31 +838,48 @@ impl ToolResultStore {
         self.read_scope_keys()
             .iter()
             .filter(|key| !key.is_empty())
-            .any(|key| parent == root.join(sanitize_for_filename(key)))
+            .any(|key| parent == root.join(cache_directory_name(key)))
     }
 
-    /// Lazily open (once) the FTS5 retrieval index in the shared `base_dir`.
-    /// Returns `None` if the index could not be opened — callers degrade to
-    /// no-ops. The DB is shared across sessions; the scoping happens in the
-    /// queries below, not in the file layout.
-    fn index(&self) -> Option<&ContentIndex> {
-        self.inner
-            .index
-            .get_or_init(|| {
-                let db_path = self.inner.base_dir.join(INDEX_DB_NAME);
-                match ContentIndex::open(&db_path) {
-                    Ok(idx) => Some(idx),
-                    Err(e) => {
-                        tracing::warn!(
-                            db = %db_path.display(),
-                            error = %e,
-                            "failed to open tool-result content index; ctx_search disabled"
-                        );
-                        None
-                    }
+    fn index(&self) -> MutexGuard<'_, Option<ContentIndex>> {
+        let mut guard = self.inner.index.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            self.reconcile_index(&mut guard);
+        }
+        guard
+    }
+
+    fn reconcile_index(&self, index: &mut Option<ContentIndex>) {
+        let opened = match index.take() {
+            Some(current) => Ok(current),
+            None => ContentIndex::open(&self.inner.base_dir.join(INDEX_DB_NAME)),
+        };
+        let checked = opened.and_then(|idx| {
+            idx.reconcile_tool_cache(|session, name, bytes, digest| {
+                use sha2::{Digest, Sha256};
+                if Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name)
+                    || !name.ends_with(".txt")
+                {
+                    return false;
                 }
-            })
-            .as_ref()
+                let dir = self.blob_dir_for(session);
+                let path = dir.join(name);
+                if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+                    || !std::fs::symlink_metadata(&path)
+                        .is_ok_and(|m| m.is_file() && m.len() == bytes)
+                {
+                    return false;
+                }
+                std::fs::read(path).is_ok_and(|body| hex::encode(Sha256::digest(body)) == digest)
+            })?;
+            Ok(idx)
+        });
+        match checked {
+            Ok(ready) => *index = Some(ready),
+            Err(error) => {
+                tracing::warn!(%error, "tool-result cache unavailable until reconciliation succeeds")
+            }
+        }
     }
 
     /// Index an offloaded tool output into the retrieval store so the model
@@ -557,7 +892,8 @@ impl ToolResultStore {
         tool_name: &str,
         content: &str,
     ) -> Option<IndexOutcome> {
-        let idx = self.index()?;
+        let index = self.index();
+        let idx = index.as_ref()?;
         // Label the rows `{tool_name}:{short_id}` rather than the bare call
         // id: a hit's `source` is surfaced to the model as "the tool call the
         // section came from", and a naked UUID says nothing about which tool
@@ -566,7 +902,15 @@ impl ToolResultStore {
         // chunk_no)` identity) instead of colliding with another call of the
         // same tool.
         let source = source_label(tool_name, tool_call_id);
-        match idx.index_text(&self.session, &source, tool_name, content) {
+        let name = blob_file_name(tool_call_id, tool_name);
+        // A stand-alone index is useful in this turn, but must not acquire
+        // a durable binding from a file written later under the same name.
+        let backing = self
+            .blob_dir()
+            .join(&name)
+            .is_file()
+            .then_some(name.as_str());
+        match idx.index_tool_text(&self.session, &source, tool_name, content, backing) {
             Ok(out) => Some(out),
             Err(e) => {
                 tracing::warn!(
@@ -578,6 +922,28 @@ impl ToolResultStore {
                 None
             }
         }
+    }
+
+    /// Snapshot witnesses once, without retaining the index lock while rendering.
+    pub(crate) fn indexed_sources(
+        &self,
+    ) -> std::result::Result<impl Fn(&str, &str, &str) -> bool, String> {
+        let bindings = self
+            .index()
+            .as_ref()
+            .map(|idx| idx.tool_bindings(&self.session))
+            .transpose()
+            .map_err(|e| format!("tool index unavailable: {e}"))?
+            .unwrap_or_default();
+        Ok(move |call: &str, tool: &str, text: &str| {
+            use sha2::{Digest, Sha256};
+            bindings
+                .get(&(source_label(tool, call), blob_file_name(call, tool)))
+                .is_some_and(|(bytes, digest)| {
+                    *bytes == text.len() as u64
+                        && digest == &hex::encode(Sha256::digest(text.as_bytes()))
+                })
+        })
     }
 
     /// Session keys this handle reads under: its own key plus every earlier
@@ -609,7 +975,8 @@ impl ToolResultStore {
     /// first. Empty when nothing is indexed or the index is unavailable —
     /// never errors out to the caller.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        let Some(idx) = self.index() else {
+        let index = self.index();
+        let Some(idx) = index.as_ref() else {
             return Vec::new();
         };
         let keys = self.read_scope_keys();
@@ -626,7 +993,8 @@ impl ToolResultStore {
     /// not flattened into an empty list here (unlike [`Self::search`], whose
     /// callers render no hits and a dead index the same way).
     pub fn search_source(&self, source: &str, query: &str, limit: usize) -> Option<Vec<SearchHit>> {
-        let idx = self.index()?;
+        let index = self.index();
+        let idx = index.as_ref()?;
         let keys = self.read_scope_keys();
         let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         match idx.search_source(&key_refs, source, query, limit) {
@@ -642,7 +1010,8 @@ impl ToolResultStore {
     /// plus earlier epochs of the same base key (see
     /// `Self::read_scope_keys`). `0` when the index is empty or unavailable.
     pub fn indexed_sections(&self) -> usize {
-        let Some(idx) = self.index() else {
+        let index = self.index();
+        let Some(idx) = index.as_ref() else {
             return 0;
         };
         let keys = self.read_scope_keys();
@@ -724,36 +1093,53 @@ impl ToolResultStore {
     /// hands the work to `spawn_blocking`; this private body holds the
     /// actual filesystem + index delete.
     fn purge_all_sync(&self) {
-        let idx = self.index();
         for key in self.read_scope_keys() {
-            // 1. Remove this key's offloaded `.txt` blobs (the
-            //    `read_file`-via-marker vector). Scoped by directory: each
-            //    (base-key, epoch) wrote into its own `blob_dir_for(key)`.
-            if let Ok(entries) = std::fs::read_dir(self.blob_dir_for(&key)) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) == Some("txt") {
-                        if let Err(e) = std::fs::remove_file(&path) {
-                            tracing::warn!(
-                                file = %path.display(),
-                                error = %e,
-                                "purge_all: failed to remove offloaded tool-result blob"
-                            );
-                        }
+            self.purge_cache_for(&key);
+        }
+    }
+
+    // An edit invalidates the derived cache only for this exact epoch.
+    pub(crate) fn invalidate_session_cache(&self) {
+        self.purge_cache_for(&self.session);
+    }
+
+    fn purge_cache_for(&self, key: &str) {
+        let mut index = self.index();
+        // 1. Remove this key's offloaded `.txt` blobs (the
+        //    `read_file`-via-marker vector). Scoped by directory: each
+        //    (base-key, epoch) wrote into its own `blob_dir_for(key)`.
+        let dir = self.blob_dir_for(key);
+        if let Ok(entries) = std::fs::symlink_metadata(&dir).and_then(|meta| {
+            if meta.is_dir() {
+                std::fs::read_dir(&dir)
+            } else {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        }) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        tracing::warn!(
+                            file = %path.display(),
+                            error = %e,
+                            "purge_all: failed to remove offloaded tool-result blob"
+                        );
                     }
                 }
             }
-            // 2. Clear this key's FTS5 rows (the `ctx_search` vector). `index()`
-            // opens it lazily, so this also catches an on-disk `index.db` left by
-            // an earlier turn that was never reopened this run.
-            if let Some(idx) = idx {
-                if let Err(e) = idx.clear(&key) {
-                    tracing::warn!(
-                        session = %key,
-                        error = %e,
-                        "purge_all: failed to clear offloaded-output index"
-                    );
-                }
+        }
+        // 2. Clear this key's FTS5 rows (the `ctx_search` vector). `index()`
+        // opens it lazily, so this also catches an on-disk `index.db` left by
+        // an earlier turn that was never reopened this run.
+        if let Some(idx) = index.as_ref() {
+            if let Err(e) = idx.clear_tool_session(key) {
+                *index = None;
+                tracing::warn!(
+                    session = %key,
+                    error = %e,
+                    "purge_all: failed to clear offloaded-output index"
+                );
             }
         }
     }
@@ -792,54 +1178,14 @@ impl ToolResultStore {
         }
     }
 
-    /// One-shot TTL GC pass over the **shared blob root**: remove per-session
-    /// dirs whose newest file is older than `cutoff`, then clear the removed
-    /// sessions' FTS index rows — so `ctx_search` cannot return hits whose
-    /// backing blobs are gone, and the index cannot grow without bound.
-    /// Returns the number of directories removed.
-    ///
-    /// Directory names are `sanitize_for_filename(session_key)`, which is not
-    /// invertible; rather than guess the key back from the dir name, the
-    /// distinct session ids are listed from the index and matched *forward*
-    /// through the same sanitizer. Process-wide by design (the TTL is not a
-    /// per-session policy). This is the synchronous core of
-    /// [`spawn_periodic_sweeper`], exposed so test and admin bootstraps can
-    /// trigger deterministic GC.
+    /// Sweep temporary directories and reconcile both FTS tables even when
+    /// an earlier pass removed the files but failed to commit index cleanup.
+    /// Unowned legacy directories expire only through the global TTL.
     pub fn sweep_stale(&self, cutoff: Duration) -> usize {
-        let removed = sweep_stale_dirs_collect(&self.inner.base_dir, cutoff);
-        if removed.is_empty() {
-            return 0;
-        }
-        // Index-row GC for the sessions whose blob dirs just went away. The
-        // lazy open is fine here: a failure degrades to blob-only GC and the
-        // rows are retried on the next sweep.
-        if let Some(idx) = self.index() {
-            match idx.list_sessions() {
-                Ok(sessions) => {
-                    for session in sessions {
-                        if removed
-                            .iter()
-                            .any(|dir| *dir == sanitize_for_filename(&session))
-                        {
-                            if let Err(e) = idx.clear(&session) {
-                                tracing::warn!(
-                                    session = %session,
-                                    error = %e,
-                                    "tool_result sweep: failed to clear index rows for removed session"
-                                );
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "tool_result sweep: failed to list indexed sessions"
-                    );
-                }
-            }
-        }
-        removed.len()
+        let mut index = self.inner.index.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = sweep_stale_tool_result_dirs(&self.inner.base_dir, cutoff);
+        self.reconcile_index(&mut index);
+        removed
     }
 }
 
@@ -1052,27 +1398,20 @@ pub fn stabilize_persisted_ref(text: &str) -> std::borrow::Cow<'_, str> {
 /// so test bootstraps and tools (e.g. an admin `aleph` CLI) can trigger a
 /// one-shot dir GC pass without owning the background task.
 pub fn sweep_stale_tool_result_dirs(root: &Path, cutoff: Duration) -> usize {
-    sweep_stale_dirs_collect(root, cutoff).len()
-}
-
-/// Core of the sweep: removes stale per-session dirs under `root` and returns
-/// the *names* of the directories removed, so [`ToolResultStore::sweep_stale`]
-/// can clear the matching sessions' index rows.
-fn sweep_stale_dirs_collect(root: &Path, cutoff: Duration) -> Vec<String> {
     let entries = match std::fs::read_dir(root) {
         Ok(it) => it,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 0,
         Err(e) => {
             tracing::warn!(
                 root = %root.display(),
                 error = %e,
                 "tool_result sweep: read_dir failed"
             );
-            return Vec::new();
+            return 0;
         }
     };
     let now = SystemTime::now();
-    let mut removed = Vec::new();
+    let mut removed = 0;
     for entry in entries.flatten() {
         let path = entry.path();
         // The store layout is one directory per session_id; ignore stray
@@ -1084,7 +1423,7 @@ fn sweep_stale_dirs_collect(root: &Path, cutoff: Duration) -> Vec<String> {
         }
         if dir_is_stale(&path, now, cutoff) {
             match std::fs::remove_dir_all(&path) {
-                Ok(()) => removed.push(entry.file_name().to_string_lossy().into_owned()),
+                Ok(()) => removed += 1,
                 Err(e) => {
                     tracing::warn!(
                         dir = %path.display(),
@@ -1191,6 +1530,9 @@ pub fn spawn_periodic_sweeper(
 /// result (the caller's failure mode is "no spill at all").
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1274,6 +1616,16 @@ fn short_call_id(id: &str) -> &str {
         Some((byte_idx, _)) => &id[byte_idx..],
         None => id,
     }
+}
+
+// The dot cannot occur in any legacy sanitized directory name. A legacy
+// path does not prove ownership and is left for process-wide TTL eviction.
+fn cache_directory_name(session: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "session.{}",
+        hex::encode(Sha256::digest(session.as_bytes()))
+    )
 }
 
 /// Replace characters unsafe for filenames with underscores.
@@ -1472,6 +1824,510 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let store = ToolResultStore::with_dir_for_tests(base.clone());
         (scratch, store, base)
+    }
+
+    #[test]
+    fn raw_archive_roundtrip() {
+        let (_guard, store, cache) = test_store("raw");
+        let root = Arc::new(store);
+        let a = ToolResultStore::for_session(&root, "agent:main:a");
+        let b = ToolResultStore::for_session(&root, "agent_main_a");
+        let original = "原文🙂 café\n".repeat(8000);
+        let source = a.archive_raw("same", "file_read", &original).unwrap();
+        let other = b.archive_raw("same", "file_read", &original).unwrap();
+        assert_eq!(source.bytes, original.len() as u64);
+        assert_ne!(source.digest, other.digest);
+        let foreign_read = b.read_raw(&source);
+        assert!(foreign_read.is_err());
+        assert!(root.read_raw(&source).is_err());
+        assert!(a
+            .read_call_blob(&a.raw_path(&source).unwrap(), "same")
+            .is_err());
+        assert!(a.search("café", 10).is_empty());
+        a.index_output("same", "file_read", "searchable cache")
+            .unwrap();
+        assert!(a.indexed_sections() > 0);
+        a.purge_all_sync();
+        assert_eq!(a.indexed_sections(), 0);
+        drop((root, a, b));
+        let root = Arc::new(ToolResultStore::with_dir_for_tests(cache));
+        let a = ToolResultStore::for_session(&root, "agent:main:a");
+        let read_back = a.read_raw(&source).unwrap();
+        assert_eq!(read_back, original);
+        for bad in ["", ".", "..", "../other", "a\\b", "a\0b"] {
+            assert!(a.archive_raw(bad, "file_read", &original).is_err());
+            assert!(a.archive_raw("same", bad, &original).is_err());
+            assert!(a
+                .read_raw(&RawRef {
+                    digest: bad.into(),
+                    ..source.clone()
+                })
+                .is_err());
+        }
+        assert!(a
+            .read_raw(&RawRef {
+                bytes: 7,
+                ..source.clone()
+            })
+            .is_err());
+        assert!(a
+            .read_raw(&RawRef {
+                tool: "other".into(),
+                ..source.clone()
+            })
+            .is_err());
+        let path = a.raw_path(&source).unwrap();
+        let interrupted = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+        std::fs::write(interrupted.path(), "partial").unwrap();
+        assert_eq!(a.read_raw(&source).unwrap(), original);
+        assert!(a
+            .archive_raw("redacted", "bash", "password=never-persist")
+            .is_err());
+        for hidden in [
+            r#"{"token":"private"}"#,
+            r#"{"type":"thinking","text":"private"}"#,
+        ] {
+            assert!(a.archive_raw("redacted", "bash", hidden).is_err());
+        }
+        std::fs::write(path, vec![b'x'; original.len()]).unwrap();
+        let tampered_read = a.read_raw(&source);
+        assert!(tampered_read.is_err());
+        drop(interrupted);
+        a.delete_session_raw().unwrap();
+        assert!(!a.raw_path(&source).unwrap().exists());
+        let b = ToolResultStore::for_session(&root, "agent_main_a");
+        assert_eq!(b.read_raw(&other).unwrap(), original);
+    }
+
+    #[test]
+    fn raw_archive_roundtrip_denied_file_scope_and_pause() {
+        use crate::builtin_tools::file_ops::{get_denied_paths, path_is_denied};
+        use crate::sandbox::exec_approval::denial_ledger::{global, DenialReason};
+        let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
+        let session = format!("agent:main:{}", uuid::Uuid::new_v4());
+        let root = Arc::new(ToolResultStore::new("global").unwrap());
+        let handle = ToolResultStore::for_session(&root, &session);
+        let source = handle.archive_raw("call", "bash", "controlled").unwrap();
+        let path = handle.raw_path(&source).unwrap().canonicalize().unwrap();
+        assert!(path_is_denied(&path, &get_denied_paths()));
+        for intent in ["one", "two", "three"] {
+            global().record_denial(&session, intent, DenialReason::UserRejected);
+        }
+        assert!(handle.read_raw(&source).is_err());
+        global().record_approval(&session);
+        assert_eq!(handle.read_raw(&source).unwrap(), "controlled");
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_rejects_nested_secrets_and_thoughts_before_publication() {
+        use crate::session::events::{ToolOutput, ToolResultSource, ToolSourceGap};
+        use crate::tools::result_processing::{capture_scoped_source, with_result_source};
+        let (_guard, store, _) = test_store("nested");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        for value in [
+            serde_json::json!({"content":"1\t{\"\\u0074oken\":\"private\"}\n"}),
+            serde_json::json!({"content":" 8\t普通行🙂\n 9\t{\"reasoning_\\u0063ontent\" : \"hidden\"\n"}),
+            serde_json::json!({"content":"1\t{\"\\u0074ype\":\"th\\u0069nking\",\"text\":\"hidden\"}\n"}),
+            serde_json::json!({"content":"1\tbad \\q \"unterminated\n2\t{\"api_\\u006bey\":\"hidden\"}\n"}),
+            serde_json::json!({"reasoning_content":"private"}),
+            serde_json::json!({"parts":[{"thought":true, "text":"hidden"}]}),
+            serde_json::json!({"content":r#"prefix {"content":"{\"token\":\"private\"}"} suffix"#}),
+            serde_json::json!({"content":r#"{"\u0074oken":"private"}"#}),
+            serde_json::json!({"content":r#"{"token":"private"}"#}),
+            serde_json::json!({"content":[{"text": "1\t{\"access_token\":\"hidden\"}\n"}]}),
+            serde_json::json!({"output": [ {"type":"redacted_thinking","data":"hidden"} ]}),
+            serde_json::json!({"content":serde_json::json!({"content":r#"{"api_key":"opaque"}"#}).to_string()}),
+        ] {
+            assert!(store
+                .archive_raw("call", "file_read", &value.to_string())
+                .is_err());
+            let (result, _) =
+                with_result_source(Some(store.clone()), "session", "call", "file_read", async {
+                    capture_scoped_source("call", "file_read", &value);
+                    (
+                        Ok(ToolOutput {
+                            value: "safe preview".into(),
+                            metadata: Default::default(),
+                        }),
+                        None,
+                    )
+                })
+                .await;
+            let metadata = result.unwrap().metadata;
+            assert_eq!(
+                metadata.source,
+                Some(ToolResultSource::Gap(ToolSourceGap::Protected))
+            );
+            assert!(metadata.linked_sources.is_empty());
+        }
+        assert!(!store.raw_dir().unwrap().exists());
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_rejects_numbered_multiline_fields_before_publication() {
+        use crate::session::events::{ToolOutput, ToolResultSource, ToolSourceGap};
+        use crate::tools::result_processing::with_result_source;
+        let (_guard, store, _) = test_store("numbered-private");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        let nested = serde_json::json!({"message":r#"{"\u0074oken":"private"}"#});
+        for content in [
+            "1\t{\"\\u0074oken\"\n2\t: \"private\"}\n".to_owned(),
+            " 98\t{\"token\"\r\n 99\t :\r\n100\t \"private\"}\r\n".to_owned(),
+            "51\t{\"\\u0074ype\"\n52\t:\n53\t\"th\\u0069nking\",\n54\t\"text\":\"hidden\"}\n"
+                .to_owned(),
+            "snippet:\n 7\t\"type\"\n 8\t:\n 9\t\"redacted_thinking\",\nend".to_owned(),
+            " 25\t\"reasoning_\\u0063ontent\"\n 26\t\n 27\t: \"private\",".to_owned(),
+            format!("41\t{{\"nested\":\n42\t{nested}}}\n"),
+            serde_json::json!({"nested":" 1\t\"\\u0074oken\"\n 2\t:\n 3\t\"private\""}).to_string(),
+            "40\t\"ordinary\"\n41\t: 12\n...\n91\t\"api_key\"\n92\t: \"private\"".to_owned(),
+        ] {
+            let value = serde_json::json!({"content":content});
+            let (result, _) =
+                with_result_source(Some(store.clone()), "session", "call", "file_read", async {
+                    (
+                        Ok(ToolOutput {
+                            value: value.clone(),
+                            metadata: Default::default(),
+                        }),
+                        None,
+                    )
+                })
+                .await;
+            let output = result.unwrap();
+            assert_eq!(output.value, value);
+            assert_eq!(
+                output.metadata.source,
+                Some(ToolResultSource::Gap(ToolSourceGap::Protected))
+            );
+            assert!(output.metadata.linked_sources.is_empty());
+            assert!(!store.raw_dir().unwrap().exists());
+        }
+    }
+
+    #[test]
+    fn raw_archive_roundtrip_preserves_ordinary_numbered_unicode_and_malformed_text() {
+        let (_guard, store, _) = test_store("numbered-public");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        for content in [
+            " 98\t{\"title\"\r\n 99\t:\r\n100\t\"中文🙂\"}\r\n",
+            "snippet\n 8\t\"name\"\n 9\t:\n10\t\"\\u0074oken\",\nend",
+            "7\tordinary text\n9\twith gaps\n10\t\tand tabs\r\n",
+            " 1\t你好，世界🙂\n 2\t{\"\\u540d称\":\"张三\"}\n",
+            " 1\t{\"label\":\"\\u0074oken\", \"type\":\"text\"}\n",
+            " 1\tunfinished {\"ordinary\":\"\\u12Z\"\n 2\t\\\"partial",
+        ] {
+            for body in [
+                content.to_owned(),
+                serde_json::json!({"content":content}).to_string(),
+            ] {
+                let source = store.archive_raw("call", "file_read", &body).unwrap();
+                assert_eq!(store.read_raw(&source).unwrap().as_bytes(), body.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn raw_archive_roundtrip_rechecks_legacy_bodies_on_read() {
+        let (_guard, store, _) = test_store("legacy-private");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        for body in [
+            r#"{"content":"1\t{\"\\u0074oken\"\n2\t: \"private\"}\n"}"#,
+            " 8\t\"type\"\r\n 9\t:\r\n10\t\"thinking\"",
+            r#"{"content":"{\"reasoning_content\":\"private\"}"}"#,
+            r#"{"content":"1\t{\"\\u0074oken\":\"private\"}\n"}"#,
+        ] {
+            let legacy = store.write_raw("call", "file_read", body).unwrap();
+            assert_eq!(
+                store.read_raw(&legacy).unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_verifies_every_browser_step_and_preserves_outer_result() {
+        use crate::builtin_tools::browser_tools::exec::{BrowserExecOutput, StepResult};
+        use crate::session::events::{ToolOutput, ToolResultSource, ToolSourceGap};
+        use crate::tools::result_processing::{capture_scoped_source, with_result_source};
+        for fault in [
+            "none",
+            "missing",
+            "unwitnessed",
+            "tampered",
+            "protected",
+            "duplicate",
+            "foreign",
+            "wrong_step",
+            "swapped",
+            "wrong_call",
+            "protected_outer",
+        ] {
+            let (_guard, store, _) = test_store("steps");
+            let root = Arc::new(store);
+            let store = ToolResultStore::for_session(&root, "session");
+            let foreign = ToolResultStore::for_session(&root, "other");
+            let mut original = serde_json::Value::Null;
+            let (result, _) = with_result_source(
+                Some(store.clone()),
+                "session",
+                "call",
+                "browser_exec",
+                async {
+                    let tenth = store
+                        .persist("call", "browser_exec-step-10", "tenth 树")
+                        .unwrap();
+                    let step = if fault == "wrong_step" {
+                        "browser_exec-step-02"
+                    } else {
+                        "browser_exec-step-2"
+                    };
+                    let second = match fault {
+                        "unwitnessed" => store.marker_for("call", step, 30),
+                        "protected" => store
+                            .persist("call", step, r#"{"reasoning_content":"private"}"#)
+                            .unwrap(),
+                        "wrong_call" => store.persist("other", step, "unrelated").unwrap(),
+                        "foreign" => foreign.persist("call", step, "foreign").unwrap(),
+                        _ => store.persist("call", step, "second 树").unwrap(),
+                    };
+                    match fault {
+                        "missing" => std::fs::remove_file(store.blob_path("call", step)).unwrap(),
+                        "tampered" => {
+                            std::fs::write(store.blob_path("call", step), "altered").unwrap()
+                        }
+                        "duplicate" => {
+                            store.persist("call", step, "second 树").unwrap();
+                        }
+                        _ => {}
+                    }
+                    let (second, tenth) = if fault == "swapped" {
+                        (tenth, second)
+                    } else {
+                        (second, tenth)
+                    };
+                    let snapshot = |step, marker| StepResult {
+                        step,
+                        action: "snapshot".into(),
+                        status: "ok",
+                        output: Some(format!("preview\n{marker}")),
+                        image_base64: None,
+                        format: None,
+                        effect_verification: None,
+                        steps: vec![],
+                    };
+                    original = serde_json::to_value(BrowserExecOutput {
+                        success: true,
+                        total: 2,
+                        completed: 2,
+                        failed_at: None,
+                        results: vec![snapshot(2, second), snapshot(10, tenth)],
+                        message: None,
+                    })
+                    .unwrap();
+                    if fault == "protected_outer" {
+                        original["reasoning_content"] = "private".into();
+                    }
+                    capture_scoped_source("call", "browser_exec", &original);
+                    (
+                        Ok(ToolOutput {
+                            value: "excerpt".into(),
+                            metadata: Default::default(),
+                        }),
+                        None,
+                    )
+                },
+            )
+            .await;
+            let metadata = result.unwrap().metadata;
+            if fault != "none" {
+                assert!(
+                    matches!(metadata.source, Some(ToolResultSource::Gap(_))),
+                    "{fault}"
+                );
+                if matches!(fault, "protected" | "protected_outer") {
+                    assert_eq!(
+                        metadata.source,
+                        Some(ToolResultSource::Gap(ToolSourceGap::Protected))
+                    );
+                }
+                assert!(metadata.linked_sources.is_empty(), "{fault}");
+                assert!(!store.raw_dir().unwrap().exists(), "{fault}");
+                continue;
+            }
+            let Some(ToolResultSource::Archived(source)) = metadata.source else {
+                panic!("missing outer result")
+            };
+            store.purge_all_sync();
+            assert_eq!(store.read_raw(&source).unwrap(), original.to_string());
+            assert_eq!(metadata.linked_sources.len(), 2);
+            for (reference, (step, body)) in metadata
+                .linked_sources
+                .iter()
+                .zip([(2, "second 树"), (10, "tenth 树")])
+            {
+                assert_eq!(reference.call_id, source.call_id);
+                assert_eq!(reference.tool, format!("browser_exec-step-{step}"));
+                assert_eq!(store.read_raw(reference).unwrap(), body);
+                assert!(foreign.read_raw(reference).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_only_trusts_blobs_written_by_this_invocation() {
+        use crate::builtin_tools::{Extractor, WebFetchResult};
+        use crate::session::events::{ToolOutput, ToolResultSource};
+        use crate::tools::result_processing::{carry_result_capture, with_result_source};
+        let (_guard, store, _) = test_store("preoffloaded");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        let writer = store.clone();
+        let (first, _) =
+            with_result_source(Some(store.clone()), "session", "call", "web_fetch", async {
+                let marker = tokio::spawn(carry_result_capture(async move {
+                    writer
+                        .persist("call", "web_fetch", "permitted page 原文")
+                        .unwrap()
+                }))
+                .await
+                .unwrap();
+                (
+                    Ok(ToolOutput {
+                        value: serde_json::to_value(WebFetchResult {
+                            url: "https://example.org".into(),
+                            title: Some("测试".into()),
+                            content: format!("preview\n{marker}"),
+                            extractor: Extractor::Readability,
+                        })
+                        .unwrap(),
+                        metadata: Default::default(),
+                    }),
+                    None,
+                )
+            })
+            .await;
+        let first = first.unwrap();
+        let Some(ToolResultSource::Archived(source)) = &first.metadata.source else {
+            panic!("missing page")
+        };
+        store.purge_all_sync();
+        assert_eq!(store.read_raw(source).unwrap(), first.value.to_string());
+        assert_eq!(first.metadata.linked_sources.len(), 1);
+        assert_eq!(
+            store.read_raw(&first.metadata.linked_sources[0]).unwrap(),
+            "permitted page 原文"
+        );
+        let (stale, _) =
+            with_result_source(Some(store.clone()), "session", "call", "web_fetch", async {
+                (Ok(first.clone()), None)
+            })
+            .await;
+        assert!(matches!(
+            stale.unwrap().metadata.source,
+            Some(ToolResultSource::Gap(_))
+        ));
+        let (changed, _) =
+            with_result_source(Some(store.clone()), "session", "call", "web_fetch", async {
+                store.persist("call", "web_fetch", "new page").unwrap();
+                std::fs::write(store.blob_path("call", "web_fetch"), "other").unwrap();
+                (Ok(first), None)
+            })
+            .await;
+        assert!(matches!(
+            changed.unwrap().metadata.source,
+            Some(ToolResultSource::Gap(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_pre_admission_and_failed_receipt() {
+        use crate::session::events::{ToolOutput, ToolResultSource};
+        use crate::tools::result_processing::{capture_scoped_source, with_result_source};
+        let (_guard, store, _) = test_store("receipts");
+        let handle = ToolResultStore::for_session(&Arc::new(store), "session");
+        let forged = handle.archive_raw("different", "bash", "forged").unwrap();
+        let mut output: ToolOutput =
+            serde_json::from_value(serde_json::json!({"value":"excerpt"})).unwrap();
+        assert!(serde_json::to_value(&output).unwrap()["metadata"]
+            .get("source")
+            .is_none());
+        assert!(serde_json::to_value(&output).unwrap()["metadata"]
+            .get("linked_sources")
+            .is_none());
+        output.metadata.linked_sources.push(forged.clone());
+        output.metadata.source = Some(ToolResultSource::Archived(forged));
+        let original = serde_json::json!({"output":"原文🙂", "attachment":"asset-42"});
+        let (result, _) =
+            with_result_source(Some(handle.clone()), "session", "call", "bash", async {
+                capture_scoped_source("call", "bash", &original);
+                (Ok(output.clone()), None)
+            })
+            .await;
+        let result = result.unwrap();
+        assert_eq!(result.value, "excerpt");
+        assert!(result.metadata.linked_sources.is_empty());
+        let Some(ToolResultSource::Archived(source)) = result.metadata.source else {
+            panic!("missing raw source")
+        };
+        assert_eq!(handle.read_raw(&source).unwrap(), original.to_string());
+        let (direct, _) =
+            with_result_source(Some(handle.clone()), "session", "direct", "bash", async {
+                (Ok(output.clone()), None)
+            })
+            .await;
+        let direct = direct.unwrap();
+        assert!(direct.metadata.linked_sources.is_empty());
+        let Some(ToolResultSource::Archived(direct)) = direct.metadata.source else {
+            panic!("missing direct result")
+        };
+        assert_eq!(direct.call_id, "direct");
+        assert_eq!(handle.read_raw(&direct).unwrap(), "excerpt");
+        let (replaced, _) =
+            with_result_source(Some(handle.clone()), "session", "private", "bash", async {
+                capture_scoped_source("private", "bash", &original);
+                crate::tools::result_processing::discard_replaced_source();
+                (Ok(output.clone()), None)
+            })
+            .await;
+        assert!(matches!(
+            replaced.unwrap().metadata.source,
+            Some(ToolResultSource::Gap(
+                crate::session::events::ToolSourceGap::Protected
+            ))
+        ));
+        let (unbound, _) =
+            with_result_source(Some(handle.clone()), "other", "other", "bash", async {
+                (Ok(output.clone()), None)
+            })
+            .await;
+        assert!(matches!(
+            unbound.unwrap().metadata.source,
+            Some(ToolResultSource::Gap(
+                crate::session::events::ToolSourceGap::Unbound
+            ))
+        ));
+        assert_eq!(
+            std::fs::read_dir(handle.raw_dir().unwrap())
+                .unwrap()
+                .count(),
+            3
+        );
+        handle.delete_session_raw().unwrap();
+        std::fs::write(handle.raw_dir().unwrap(), "blocked").unwrap();
+        let mut effect_calls = 0;
+        let (receipt, _) = with_result_source(Some(handle), "session", "failure", "bash", async {
+            effect_calls += 1;
+            capture_scoped_source("failure", "bash", &original);
+            (Ok(output), None)
+        })
+        .await;
+        let receipt = receipt.unwrap();
+        assert_eq!(effect_calls, 1);
+        assert_eq!(receipt.value, "excerpt");
+        assert!(receipt.metadata.linked_sources.is_empty());
+        assert!(matches!(
+            receipt.metadata.source,
+            Some(ToolResultSource::Gap(_))
+        ));
     }
 
     /// Drive an async front door to completion on a REAL Tokio runtime.
@@ -2060,7 +2916,7 @@ mod tests {
         assert!(a.persist_if_large("call_a", "bash", &text, 1).is_some());
         let _ = a.index_output("call_a", "bash", &text);
 
-        let sess_dir = base.join(sanitize_for_filename("agent:main:sess-a"));
+        let sess_dir = base.join(cache_directory_name("agent:main:sess-a"));
         assert!(sess_dir.exists());
         // 14 days old, retention 7 days → stale.
         touch_old(&sess_dir, 14 * 24 * 60 * 60);
@@ -2105,7 +2961,7 @@ mod tests {
 
         // Only A's dir goes stale; B stays fresh.
         touch_old(
-            &base.join(sanitize_for_filename("agent:main:sess-a")),
+            &base.join(cache_directory_name("agent:main:sess-a")),
             14 * 24 * 60 * 60,
         );
 
@@ -2130,6 +2986,181 @@ mod tests {
     // -------------------------------------------------------------------
     // Epoch-aware retrieval (session split) + hit source labeling
     // -------------------------------------------------------------------
+
+    #[test]
+    fn raw_view_cache_expires_legacy_and_fileless_sources_across_reopen() {
+        let (_scratch, store, base) = test_store("raw_view_cache_expiry");
+        let root = Arc::new(store);
+        let left = "agent:a:cron:b_cron_c";
+        let right = "agent:a_cron_b:cron:c";
+        let a = ToolResultStore::for_session(&root, left);
+        let b = ToolResultStore::for_session(&root, right);
+        let old = base.join(sanitize_for_filename(left));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("same_bash.txt"), "legacyquartz").unwrap();
+        let source = source_label("bash", "same");
+        let check = |handle: &ToolResultStore, word: &str, present: bool| {
+            assert_eq!(!handle.search(word, 3).is_empty(), present);
+            assert_eq!(
+                !handle.search_source(&source, word, 3).unwrap().is_empty(),
+                present
+            );
+        };
+        // The pre-metadata schema can contain a matching name with an unrelated body.
+        b.persist("same", "bash", "currentquartz").unwrap();
+        {
+            let old_index = ContentIndex::open(&base.join(INDEX_DB_NAME)).unwrap();
+            old_index
+                .index_text(right, &source, "bash", "stalequartz")
+                .unwrap();
+            old_index
+                .index_text(left, &source, "bash", "legacyquartz")
+                .unwrap();
+        }
+        check(&b, "stalequartz", false);
+        check(&a, "legacyquartz", false);
+        a.index_output("same", "bash", "legacyquartz").unwrap();
+        assert!(!a.blob_dir().exists());
+        check(&a, "legacyquartz", true);
+        b.index_output("same", "bash", "currentquartz").unwrap();
+        check(&b, "currentquartz", true);
+        b.index_output("other", "bash", "unbackedquartz").unwrap();
+        assert!(!b.search("unbackedquartz", 3).is_empty());
+        touch_old(&old, 14 * 24 * 60 * 60);
+        assert_eq!(root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION), 1);
+        assert!(!old.exists());
+        assert!(b.search("unbackedquartz", 3).is_empty());
+        check(&a, "legacyquartz", false);
+        check(&b, "currentquartz", true);
+        a.index_output("same", "bash", "transientquartz").unwrap();
+        check(&a, "transientquartz", true);
+        // Reopen the durable DB without triggering StoreInner's teardown cleanup.
+        drop(root.inner.index.lock().unwrap().take());
+        check(&a, "transientquartz", false);
+        check(&b, "currentquartz", true);
+        b.persist("same", "bash", "changedquartz").unwrap();
+        assert_eq!(root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION), 0);
+        check(&b, "currentquartz", false);
+        b.index_output("same", "bash", "changedquartz").unwrap();
+        drop(root.inner.index.lock().unwrap().take());
+        check(&b, "changedquartz", true);
+        assert_eq!(b.indexed_sections(), 1);
+        // Failure between removing old chunks and inserting the new binding
+        // must leave the previous chunks and their binding in sync.
+        let db = rusqlite::Connection::open(base.join(INDEX_DB_NAME)).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_replace BEFORE INSERT ON tool_cache_sources_v1
+            BEGIN SELECT RAISE(ABORT,'injected replacement failure'); END;",
+        )
+        .unwrap();
+        assert!(b.index_output("same", "bash", "discardedquartz").is_none());
+        db.execute_batch("DROP TRIGGER fail_replace").unwrap();
+        drop(root.inner.index.lock().unwrap().take());
+        check(&b, "changedquartz", true);
+        check(&b, "discardedquartz", false);
+        b.invalidate_session_cache();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM tool_cache_sources_v1", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn raw_view_cache_retries_failed_gc_without_new_directory_removal() {
+        let (_scratch, store, base) = test_store("raw_view_cache_retry");
+        let root = Arc::new(store);
+        let a = ToolResultStore::for_session(&root, "agent:a:main");
+        a.persist("one", "bash", "expiredquartz").unwrap();
+        a.index_output("one", "bash", "expiredquartz").unwrap();
+        touch_old(&a.blob_dir(), 14 * 24 * 60 * 60);
+        let db = rusqlite::Connection::open(base.join(INDEX_DB_NAME)).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_gc BEFORE DELETE ON tool_cache_sources_v1
+            BEGIN SELECT RAISE(ABORT,'injected GC failure'); END;",
+        )
+        .unwrap();
+        assert_eq!(root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION), 1);
+        assert!(a.search("expiredquartz", 3).is_empty());
+        assert!(a
+            .search_source(&source_label("bash", "one"), "expiredquartz", 3)
+            .is_none());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM chunks", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        db.execute_batch("DROP TRIGGER fail_gc").unwrap();
+        assert_eq!(root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION), 0);
+        assert_eq!(a.indexed_sections(), 0);
+        assert!(a
+            .search_source(&source_label("bash", "one"), "expiredquartz", 3)
+            .unwrap()
+            .is_empty());
+        for table in ["chunks", "chunks_tri", "tool_cache_sources_v1"] {
+            assert_eq!(
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn raw_view_cache_isolates_colliding_keys_and_unowned_legacy_directories() {
+        let (_scratch, root, base) = test_store("raw_view_cache");
+        let root = Arc::new(root);
+        let left = "agent:a:cron:b_cron_c";
+        let right = "agent:a_cron_b:cron:c";
+        assert_eq!(sanitize_for_filename(left), sanitize_for_filename(right));
+        let legacy = base.join(sanitize_for_filename(left));
+        std::fs::create_dir_all(&legacy).unwrap();
+        let old = legacy.join("same_bash.txt");
+        std::fs::write(&old, "unowned").unwrap();
+        let a = ToolResultStore::for_session(&root, left);
+        let b = ToolResultStore::for_session(&root, right);
+        for handle in [&a, &b] {
+            assert!(handle.read_call_blob(&old, "same").is_err());
+        }
+        a.persist("same", "bash", "left").unwrap();
+        b.persist("same", "bash", "right").unwrap();
+        let a_path = a.blob_path("same", "bash");
+        let b_path = b.blob_path("same", "bash");
+        assert_ne!(a_path, b_path);
+        assert!(a.read_call_blob(&b_path, "same").is_err());
+        a.invalidate_session_cache();
+        assert!(!a_path.exists());
+        assert_eq!(b.read_call_blob(&b_path, "same").unwrap(), "right");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "unowned");
+        b.index_output("same", "bash", "right").unwrap();
+        touch_old(&legacy, 14 * 24 * 60 * 60);
+        let _ = root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION);
+        assert!(!old.exists());
+        assert!(!b.search("right", 5).is_empty());
+        assert_eq!(b.read_call_blob(&b_path, "same").unwrap(), "right");
+        let key = crate::routing::session_key::SessionKey::main("cache");
+        let parent = ToolResultStore::for_session(&root, key.to_key_string());
+        let child = ToolResultStore::for_session(&root, key.with_epoch(1).to_key_string());
+        parent.persist("same", "bash", "parent").unwrap();
+        child.persist("same", "bash", "child").unwrap();
+        let parent_path = parent.blob_path("same", "bash");
+        assert_eq!(
+            child.read_call_blob(&parent_path, "same").unwrap(),
+            "parent"
+        );
+        child.invalidate_session_cache();
+        assert!(!child.blob_path("same", "bash").exists());
+        assert_eq!(
+            parent.read_call_blob(&parent_path, "same").unwrap(),
+            "parent"
+        );
+        child.purge_all_sync();
+        assert!(!parent_path.exists());
+    }
 
     #[test]
     fn child_epoch_search_finds_parent_epoch_rows() {
@@ -2277,7 +3308,7 @@ mod tests {
         // Pre-create the session dir world-readable: the chmod has to reach a
         // directory it did not create, which is the only half that protects
         // installs that predate this hardening.
-        let dir = base.join(sanitize_for_filename(key));
+        let dir = base.join(cache_directory_name(key));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 

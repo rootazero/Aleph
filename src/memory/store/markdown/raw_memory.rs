@@ -14,7 +14,7 @@ use rusqlite::{
 use crate::error::AlephError;
 use crate::memory::store::raw_memory::{
     is_correction_path, CorrectionStatusCursor, RawDashboardPage, RawMemory, RawMemorySource,
-    RawMemoryStore, SequencedCorrection,
+    RawMemoryStore, RawSourceKey, SequencedCorrection,
 };
 
 use super::utils::compute_sha256;
@@ -238,6 +238,8 @@ fn verify_import_target(
             || target.created_at != raw.created_at
             || target.content != raw.content
             || target.attachment_text != raw.attachment_text
+            || target.source_keys != raw.source_keys
+            || target.source_spans != raw.source_spans
             || (raw.is_processed && !processed)
         {
             return Err(storage_error("existing Raw ID has different data"));
@@ -262,6 +264,58 @@ fn verify_import_target(
 enum RawInsert {
     Live { ignore: bool },
     Legacy { distilled: Option<bool> },
+    Filtered,
+}
+
+enum InsertOutcome {
+    Written,
+    Ignored,
+    Refilter(Vec<usize>),
+}
+
+/// A claim is deliberately not a foreign key to the ephemeral queue. Neither
+/// processing nor user deletion should make a previously seen fact new again.
+fn claim_sources(
+    tx: &rusqlite::Transaction<'_>,
+    raw: &RawMemory,
+) -> Result<Vec<usize>, AlephError> {
+    if !raw.source_spans.is_empty() && !raw.valid_source_spans() {
+        return Err(storage_error("invalid capture source spans"));
+    }
+    if raw.source_keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut insert = tx
+        .prepare_cached(
+            "INSERT INTO raw_source_claims(digest) VALUES (?1) ON CONFLICT(digest) DO NOTHING",
+        )
+        .map_err(storage_error)?;
+    let mut claimed = Vec::new();
+    for (i, key) in raw.source_keys.iter().enumerate() {
+        if raw.session_id.as_ref() != Some(&key.session)
+            || key.session.is_empty()
+            || key.branch.is_empty()
+            || key.seq == 0
+        {
+            return Err(storage_error("invalid capture source identity"));
+        }
+        let identity = serde_json::to_vec(&(
+            "raw-source-v1",
+            &raw.agent_id,
+            &key.session,
+            &key.branch,
+            key.seq,
+        ))
+        .map_err(storage_error)?;
+        if insert
+            .execute([compute_sha256(&identity)])
+            .map_err(storage_error)?
+            == 0
+        {
+            claimed.push(i);
+        }
+    }
+    Ok(claimed)
 }
 
 impl MarkdownSessionStore {
@@ -305,14 +359,15 @@ impl MarkdownSessionStore {
             },
         )
         .await
+        .map(|outcome| matches!(outcome, InsertOutcome::Written))
     }
 
     async fn insert_markdown_raw(
         &self,
         raw: &RawMemory,
         mode: RawInsert,
-    ) -> Result<bool, AlephError> {
-        let raw = raw.clone();
+    ) -> Result<InsertOutcome, AlephError> {
+        let mut raw = raw.clone();
         self.with_raw_db(move |db, base| {
             // Serializes first-writer-wins across independent store instances,
             // not just tasks sharing the same in-process mutex.
@@ -323,18 +378,46 @@ impl MarkdownSessionStore {
                 if workflow::deleted(&tx, generation).map_err(storage_error)?
                     || workflow::recorded(&tx, &raw.id).map_err(storage_error)?
                 {
-                    return Ok(false);
+                    return Ok(InsertOutcome::Ignored);
+                }
+            }
+            if let RawInsert::Legacy { distilled } = mode {
+                if verify_import_target(&tx, base, &raw, distilled)? {
+                    return Ok(InsertOutcome::Ignored);
+                }
+            }
+            let claimed = claim_sources(&tx, &raw)?;
+            if !claimed.is_empty() {
+                match mode {
+                    // Dropping the transaction releases even the new claims.
+                    // No plugin runs under a database lock.
+                    RawInsert::Filtered => return Ok(InsertOutcome::Refilter(claimed)),
+                    RawInsert::Legacy { .. } => {
+                        return Err(storage_error("import overlaps captured sources"))
+                    }
+                    RawInsert::Live { .. } => {
+                        let Some(unseen) = raw.without_claimed_lines(&claimed)? else {
+                            return Ok(InsertOutcome::Ignored);
+                        };
+                        raw = unseen;
+                    }
                 }
             }
             let Some(path) = Self::stage_raw(&tx, base, &raw, mode)? else {
-                return Ok(false);
+                return Ok(InsertOutcome::Ignored);
             };
+            if !raw.source_keys.is_empty() {
+                tx.execute(
+                    "INSERT INTO raw_source_evidence(agent_id, raw_id, source_keys) VALUES (?1, ?2, ?3)",
+                    params![raw.agent_id, raw.id, serde_json::to_string(&raw.source_keys).map_err(storage_error)?],
+                ).map_err(storage_error)?;
+            }
             write_memory(&path, &raw)?;
             // Only publish the index after the complete Markdown file exists.
             // A crash/commit failure can leave an unindexed file, never a
             // committed reference to a partially written body.
             tx.commit().map_err(storage_error)?;
-            Ok(true)
+            Ok(InsertOutcome::Written)
         })
         .await
     }
@@ -345,11 +428,6 @@ impl MarkdownSessionStore {
         raw: &RawMemory,
         mode: RawInsert,
     ) -> Result<Option<PathBuf>, AlephError> {
-        if let RawInsert::Legacy { distilled } = mode {
-            if verify_import_target(tx, base, raw, distilled)? {
-                return Ok(None);
-            }
-        }
         let file_id = uuid::Uuid::new_v4().to_string();
         let sql = if matches!(mode, RawInsert::Live { ignore: true }) {
             "INSERT OR IGNORE INTO raw_memory_index
@@ -457,6 +535,20 @@ impl MarkdownSessionStore {
     }
 }
 
+// Live documents take precedence. After queue cleanup a bare ID can only
+// authorize deletion if the retained evidence has one unambiguous owner.
+fn deletion_owner(db: &Connection, id: &str) -> Result<Option<String>, AlephError> {
+    db.query_row(
+        "SELECT COALESCE(
+            (SELECT agent_id FROM raw_memory_index WHERE id = ?1),
+            (SELECT MIN(agent_id) FROM raw_source_evidence WHERE raw_id = ?1 HAVING COUNT(*) = 1)
+         )",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(storage_error)
+}
+
 #[async_trait]
 impl RawMemoryStore for MarkdownSessionStore {
     fn workflow_link(&self) -> Option<&crate::memory::store::raw_memory::WorkflowMemoryLink> {
@@ -546,16 +638,7 @@ impl RawMemoryStore for MarkdownSessionStore {
 
     async fn raw_owner(&self, id: &str) -> Result<Option<String>, AlephError> {
         let id = id.to_owned();
-        self.with_raw_db(move |db, _| {
-            db.query_row(
-                "SELECT agent_id FROM raw_memory_index WHERE id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(storage_error)
-        })
-        .await
+        self.with_raw_db(move |db, _| deletion_owner(db, &id)).await
     }
 
     async fn remove_raw(&self, id: &str, agent_id: &str) -> Result<bool, AlephError> {
@@ -574,7 +657,17 @@ impl RawMemoryStore for MarkdownSessionStore {
                 .optional()
                 .map_err(storage_error)?;
             let Some(file_id) = file_id else {
-                return Ok((false, None));
+                // Recheck under the same lock as deletion. A replacement in a
+                // different partition cannot inherit the previous admission.
+                if deletion_owner(&tx, &id)?.as_deref() != Some(agent.as_str()) {
+                    return Ok((false, None));
+                }
+                let removed = tx.execute(
+                    "DELETE FROM raw_source_evidence WHERE agent_id = ?1 AND raw_id = ?2",
+                    params![agent, id],
+                ).map_err(storage_error)?;
+                tx.commit().map_err(storage_error)?;
+                return Ok((removed == 1, None));
             };
             let event = workflow::deletion_group(&tx, base, &id, &agent, &file_id)?;
             let mut generation = None;
@@ -606,6 +699,10 @@ impl RawMemoryStore for MarkdownSessionStore {
                 }
                 moves.push((path, backup));
             }
+            // Explicit user deletion also forgets the readable identity. The
+            // opaque claim remains so replay cannot restore the deleted row.
+            tx.execute("DELETE FROM raw_source_evidence WHERE agent_id = ?1 AND raw_id = ?2",
+                params![agent, id]).map_err(storage_error)?;
             // Drop or commit the transaction before reacquiring the write lock for
             // recovery. A failure on a later file must restore every earlier move.
             let publish = || -> Result<(), AlephError> {
@@ -664,6 +761,37 @@ impl RawMemoryStore for MarkdownSessionStore {
         self.insert_markdown_raw(raw, RawInsert::Live { ignore: false })
             .await
             .map(|_| ())
+    }
+
+    async fn source_keys_for_raw_ids(
+        &self,
+        agent_id: &str,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<RawSourceKey>>, AlephError> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let agent = agent_id.to_owned();
+        let ids = serde_json::to_string(ids).map_err(storage_error)?;
+        self.with_raw_db(move |db, _| {
+            let mut stmt = db.prepare_cached(
+                "SELECT raw_id, source_keys FROM raw_source_evidence WHERE agent_id = ?1 AND raw_id IN (SELECT value FROM json_each(?2))"
+            ).map_err(storage_error)?;
+            let mut rows = stmt.query(params![agent, ids]).map_err(storage_error)?;
+            let mut keys = std::collections::HashMap::new();
+            while let Some(row) = rows.next().map_err(storage_error)? {
+                let json: String = row.get(1).map_err(storage_error)?;
+                keys.insert(row.get(0).map_err(storage_error)?, serde_json::from_str(&json).map_err(storage_error)?);
+            }
+            Ok(keys)
+        }).await
+    }
+
+    async fn try_insert_captured(&self, raw: &RawMemory) -> Result<Vec<usize>, AlephError> {
+        match self.insert_markdown_raw(raw, RawInsert::Filtered).await? {
+            InsertOutcome::Refilter(claimed) => Ok(claimed),
+            InsertOutcome::Written | InsertOutcome::Ignored => Ok(Vec::new()),
+        }
     }
 
     async fn insert_raw_memory_or_ignore(&self, raw: &RawMemory) -> Result<(), AlephError> {

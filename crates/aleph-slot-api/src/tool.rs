@@ -399,10 +399,54 @@ pub struct ToolOutput {
     pub metadata: ToolOutputMetadata,
 }
 
+/// Core verifies this reference in the authorized session before reading it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RawRef {
+    pub call_id: String,
+    pub tool: String,
+    pub digest: String,
+    pub bytes: u64,
+}
+
+/// Only Core may issue these facts when recording a tool result.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolResultSource {
+    Archived(RawRef),
+    Gap(ToolSourceGap),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSourceGap {
+    Protected,
+    Unbound,
+    Unavailable,
+    Duplicate,
+    /// Core copied only the visible tool text. Never an original or a recovery grant.
+    ForkPreview,
+}
+
+/// Core-issued binding for a model rendering. Contains no additional tool text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolModelDelivery {
+    pub binding: String,
+    pub admission: Option<String>,
+    pub reminder_bytes: usize,
+    pub replaced: bool,
+}
+
 /// Per-call side-channel: latency, cost, attached images, and the optional
 /// [`Presentation`] the panel reads to render the result.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolOutputMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ToolResultSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_delivery: Option<ToolModelDelivery>,
+    /// Complete offloaded bodies belonging to this invocation, in step order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_sources: Vec<RawRef>,
     #[serde(default)]
     pub latency_ms: u64,
     /// Cost in 1/100 cents. `None` when the provider does not surface a cost
@@ -429,6 +473,20 @@ pub struct ToolOutputMetadata {
     /// This is never a path and never part of the model's result text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_result: Option<String>,
+}
+
+impl ToolOutputMetadata {
+    /// Drop all authority together at tool, callback, private and memo boundaries.
+    pub fn clear_sources(&mut self) {
+        self.source = None;
+        self.model_delivery = None;
+        self.linked_sources.clear();
+    }
+
+    pub fn source_gap(&mut self, gap: ToolSourceGap) {
+        self.clear_sources();
+        self.source = Some(ToolResultSource::Gap(gap));
+    }
 }
 
 /// One image produced by a tool call. Base64-encoded payload with a MIME

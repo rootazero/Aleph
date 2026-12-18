@@ -9,15 +9,14 @@ use crate::context::budget::{
     pressure::{estimate_tokens_aware, tool_schema_tokens},
     LoopDirective,
 };
-use crate::context::compact::directive::{self, DirectiveOutcome};
+use crate::context::compact::request::{FittedRequest, Preflight, RequestHistory};
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
-use crate::guardrails::SessionInputScreen;
 use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::{HarnessError, TurnStep};
 use crate::providers::adapter::{NativeToolCall, ProviderResponse, RequestPayload, StopReason};
 use crate::providers::message::UnifiedMessage;
 use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, TurnId};
-use crate::session::service::SessionId;
+use crate::session::service::{SessionError, SessionId};
 use crate::thinker::nudges::{
     compact_growth_nudge, MAX_OUTPUT_TOKENS_RESUME_NUDGE, MAX_STEPS_HINT,
 };
@@ -197,6 +196,7 @@ fn last_assistant_has_text(events: &[SessionEventRecord]) -> bool {
 /// was already part of the post-fold prompt and belongs to the baseline.
 fn last_fold_event(events: &[SessionEventRecord]) -> Option<(EventSeq, EventSeq)> {
     events.iter().rev().find_map(|r| match &r.event {
+        SessionEvent::ViewFoldsCommitted { .. } => Some((r.seq, r.seq)),
         SessionEvent::FoldRecorded { to_seq, .. }
         | SessionEvent::CompactionPerformed { to_seq, .. } => Some((r.seq, *to_seq)),
         _ => None,
@@ -285,6 +285,7 @@ fn estimate_prompt_tokens_after_seq(
 /// `last_fold_to_seq` acts as the fold marker: when it changes, a fold landed
 /// since the previous observation (manual, emergency, or trigger-style) and
 /// the baseline is rebased to the current (post-fold, smaller) prompt size.
+#[derive(Clone)]
 pub(crate) struct GrowthNudgeTracker {
     /// Prompt size at the last baseline-setting event (run start, last fold,
     /// last fired nudge, or the cross-run seed). `None` until the first
@@ -539,12 +540,23 @@ impl AgentHarness {
         }
     }
 
-    /// Internal turn execution with pre-computed counters to avoid O(n²)
-    /// event-log scans in the outer loop.
-    ///
-    /// Returns a [`TurnStep`] describing the turn outcome. `split_child` is
-    /// `Some(child)` only when a `SplitSession` directive succeeded; `None`
-    /// in all other cases.
+    // Providers choose one system representation. Charge it only once.
+    fn budget_system_prompt(&self) -> std::borrow::Cow<'_, str> {
+        match self.deps.system_prompt.as_deref() {
+            Some(prompt) => prompt.into(),
+            None => std::borrow::Cow::Owned(
+                self.deps
+                    .system_prompt_parts
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|part| part.content.as_str())
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Execute a turn with pre-computed counters. Budget pressure preserves the session.
     pub(crate) async fn run_turn_internal(
         &self,
         session_id: &SessionId,
@@ -594,221 +606,241 @@ impl AgentHarness {
             iteration: iterations,
         });
 
-        // 1. Fetch full event log and compute the tail boundary.
-        let events = self.deps.session.get_events(session_id, None, None).await?;
-        // Record the persisted-log boundary this turn's prompt is built from
-        // (seq of the last event the prompt covers), so the outer loop's
-        // follow-up check and the consecutive-failure watchdog can tell events
-        // that arrived *during* this turn (seq > watermark) from input the
-        // prompt already covered — and fetch only that tail. An empty log
-        // stores 0, which the consumers treat as the cold "no prompt yet"
-        // sentinel (the store assigns seqs from 1). Captured on the raw log
-        // before the guardrail's in-memory rewrite, which never mutates the
-        // persisted events.
-        self.last_prompt_seq
-            .store(events.last().map_or(0, |r| r.seq), Ordering::Relaxed);
-        let tail_start = super::tail_start_index(&events);
-
-        // 1a. Stage 5a (#9): input guardrail. The registry screens every
-        // replayed user message, not just this turn's — `build_prompt` below
-        // walks the log from index 0, so rewriting only the tail put the
-        // original text back on the wire from turn 2 onwards. Rewrites land on
-        // the in-memory clone; the session log keeps the original for audit.
-        // Only this turn's own message can `Block` (older ones are redacted
-        // instead — see `screen_session_input`).
-        let events = match self.deps.guardrails.as_ref() {
-            Some(registry) => match registry.screen_session_input(events, tail_start).await {
-                SessionInputScreen::Pass(events) => events,
-                SessionInputScreen::Blocked(reason) => {
-                    callback.on_safety_block(&reason);
-                    return Ok(TurnStep::done());
-                }
-            },
-            None => events,
-        };
-
-        // 2. Build the LLM request. `build_prompt` has access to the full log
-        //    so it can reconstruct the preceding assistant tool_use turn and
-        //    resolve tool names for tool_result messages.
-        let (mut messages, mut transient_tail) =
-            super::prompt::build_prompt_with_transient_tail(&events, tail_start);
-
-        // 2+. Append the per-run recall context (memory retrieval + routing
-        //     experience) as a transient trailing user message. Mechanical
-        //     placement, no cognition (R10): the bridge rendered the text
-        //     pre-loop; the tail position keeps per-query recall bytes out of
-        //     the system prompt so they never re-key the conversation-prefix
-        //     cache, and puts the recalled facts adjacent to the read head.
-        //     Recomputed into the vec fresh each Think, never persisted.
-        if let Some(recall) = self.deps.recall_context.as_deref() {
-            messages.push(crate::providers::message::UnifiedMessage::user(recall));
-            transient_tail += 1;
-        }
-
-        // Fetch the cached metadata-form tool schema once (O(1) `Arc::clone` on
-        // the steady-state path) and estimate its token cost once — the preflight
-        // pressure gate (2a) and the budget check (2b) consume the same value.
         let metadata_tools = self.deps.tools.inference_schema();
-        let system_prompt = self.deps.system_prompt.as_deref().unwrap_or("");
+        let system = self.budget_system_prompt();
+        let system_prompt = system.as_ref();
         let budget_tool_tokens = if let Some(budget) = self.deps.context_budget.as_ref() {
-            let ratio = budget.lock().await.token_estimate_ratio();
+            let ratio = tokio::select! {
+                biased;
+                _ = parent_cancel.cancelled() => return Err(HarnessError::Cancelled),
+                guard = budget.lock() => guard.token_estimate_ratio(),
+            };
             tool_schema_tokens(&metadata_tools, ratio)
         } else {
             0
         };
-
-        let prepared_budget = directive::prepare_turn(
-            self.deps.context_fabric.as_deref(),
-            self.deps.context_budget.as_ref(),
-            &mut messages,
-            system_prompt,
-            budget_tool_tokens,
-            transient_tail,
-            session_id,
-            parent_cancel,
-        )
-        .await
-        .map_err(|e| match e {
-            crate::context::fabric::runtime::ContextFabricError::Cancelled => {
-                HarnessError::Cancelled
-            }
-            other => HarnessError::Llm(crate::error::AlephError::other(format!(
-                "context fabric preflight failed: {other}"
-            ))),
-        })?;
-
-        // Applying a directive can rewrite the prompt. Reuse the estimate only
-        // when the directive is Continue and no subsequent hint changes it.
-        let mut measurement = None;
-        if let Some((budget_directive, measured)) = prepared_budget {
-            if budget_directive == LoopDirective::Continue {
-                measurement = Some(measured);
-            }
-            match directive::apply_budget_directive(
-                &budget_directive,
-                self.deps.context_compactor.as_deref(),
-                self.deps.context_fabric.as_deref(),
-                self.deps.context_budget.as_ref(),
-                self.deps.session_epoch_registrar.as_ref(),
-                self.deps.session.as_ref(),
-                session_id,
-                &mut messages,
-                &events,
-                tail_start,
-                system_prompt,
-                budget_tool_tokens,
-                transient_tail,
-                parent_cancel,
-            )
-            .await
-            {
-                DirectiveOutcome::Cancelled => return Err(HarnessError::Cancelled),
-                DirectiveOutcome::SplitTo(child) => {
-                    return Ok(TurnStep {
-                        split_child: Some(child),
-                        ..TurnStep::cont(0)
-                    });
+        let service = self.deps.session.as_ref();
+        let fabric = self.deps.context_fabric.as_deref();
+        let failed = |error: anyhow::Error| {
+            HarnessError::Llm(crate::error::AlephError::other(format!(
+                "context request failed: {error}"
+            )))
+        };
+        let mut originals_only = false;
+        let assemble = async {
+            let mut admitted = false;
+            let mut compacted = false;
+            loop {
+                if parent_cancel.is_cancelled() {
+                    return Err(HarnessError::Cancelled);
                 }
-                DirectiveOutcome::FellThrough => {}
-            }
-        }
-
-        // 2d-G1. Last-step soft hint (opencode parity). When the iteration
-        // cap is set AND this is the LAST allowed turn, append a synthetic
-        // `<system-reminder>` user message warning the model to respond with
-        // text only. Saves the post-hoc C1 grace-turn LLM round-trip in the
-        // common case; C1 remains as fail-safe if the model still emits a
-        // tool_use. R10-safe: static text, no reasoning, no policy.
-        // `transient_tail` is bumped with the push so it keeps describing this
-        // vector — the rescue below compacts the same list.
-        let hint_cap = self.deps.max_iterations.filter(|cap| *cap > 0);
-        if hint_cap.is_some_and(|cap| iterations.saturating_add(1) >= cap) {
-            messages.push(UnifiedMessage::user(MAX_STEPS_HINT));
-            measurement = None;
-            transient_tail += 1;
-            tracing::debug!(iterations, ?hint_cap, "max-steps hint injected (G1)");
-        }
-
-        // 2d-G2. Growth-step fold nudge (Context Fabric §1d). When the prompt
-        // has grown by the configured `fold_nudge_growth_tokens` since the
-        // last fold (or run start), ask the model to fold the conversation
-        // itself via `session_compact`, before pressure forces an emergency
-        // compaction it cannot steer. A run resuming an already-folded
-        // session first seeds the baseline from the estimated post-fold
-        // size, so growth earned by earlier runs counts toward this run's
-        // first nudge. Injected into the transient tail only — never emitted
-        // to the session log, and outside every cache breakpoint (the nudge
-        // is classified synthetic, so the cache layer never places a
-        // breakpoint on it). Suppressed while the circuit breaker counts
-        // ineffective compactions: urging a fold that just proved useless is
-        // pure nagging. `peek_pressure` is a read-only snapshot, so this
-        // never perturbs the budget state machine (before_turn owns
-        // mutation).
-        if let Some(budget) = self.deps.context_budget.as_ref() {
-            let nudge = {
-                let guard = budget.lock().await;
-                let measured = guard.reuse_measurement(
-                    measurement,
-                    &messages,
-                    system_prompt,
-                    budget_tool_tokens,
-                );
-                let used_tokens = guard.pressure_from(&measured).used_tokens as u64;
-                let breaker_engaged = guard.ineffective_compaction_streak() > 0;
-                let threshold = guard.fold_nudge_growth_tokens();
-                let ratio = guard.token_estimate_ratio();
-                drop(guard);
+                let load =
+                    RequestHistory::load_for_request(service, fabric, session_id, originals_only);
+                let mut history = match load.await {
+                    Ok(history) => history,
+                    Err(error) => match error.downcast::<SessionError>() {
+                        Ok(SessionError::FoldChanged) => continue,
+                        Ok(error) => return Err(HarnessError::Session(error)),
+                        Err(error) => return Err(failed(error)),
+                    },
+                };
+                let watermark = history.events.last().map_or(0, |r| r.seq);
+                if let Some(registry) = self.deps.guardrails.as_deref() {
+                    if let Err(reason) = history.screen(registry).await {
+                        if !history.current(service, session_id).await.map_err(failed)? {
+                            continue;
+                        }
+                        // The follow-up scan must skip this blocked input but see later arrivals.
+                        self.last_prompt_seq.store(watermark, Ordering::Relaxed);
+                        callback.on_safety_block(&reason);
+                        return Ok(None);
+                    }
+                }
+                let (mut messages, mut transient_tail) = history.render();
+                // Keep candidate metadata inside this loop. A raced policy or input
+                // reload must discard it along with the unsubmitted messages.
+                let mut omitted = Vec::new();
+                let notices = transient_tail;
+                if let Some(recall) = self.deps.recall_context.as_deref() {
+                    messages.push(UnifiedMessage::user(recall));
+                    transient_tail += 1;
+                }
+                if self
+                    .deps
+                    .max_iterations
+                    .is_some_and(|cap| cap > 0 && iterations.saturating_add(1) >= cap)
+                {
+                    messages.push(UnifiedMessage::user(MAX_STEPS_HINT));
+                    transient_tail += 1;
+                }
+                let prepared = history
+                    .preflight(
+                        &mut messages,
+                        transient_tail,
+                        self.deps.context_budget.as_deref(),
+                        system_prompt,
+                        budget_tool_tokens,
+                        parent_cancel,
+                    )
+                    .await;
+                if parent_cancel.is_cancelled() {
+                    return Err(HarnessError::Cancelled);
+                }
+                let Preflight::Ready(measurement) = prepared.map_err(failed)? else {
+                    continue;
+                };
                 let mut tracker = self
                     .fold_nudge_tracker
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                // Cross-run resume: with a fold already on record, continue
-                // the ledger from the estimated post-fold size instead of
-                // restarting at the current prompt size.
-                if tracker.is_unseeded() {
-                    if let Some((fold_seq, to_seq)) = last_fold_event(&events) {
-                        let growth = estimate_prompt_tokens_after_seq(&events, fold_seq, ratio);
-                        tracker.seed_cross_run(used_tokens.saturating_sub(growth), to_seq);
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(budget) = self.deps.context_budget.as_ref() {
+                    let mut guard = budget.lock().await;
+                    let mut measured = guard.reuse_measurement(
+                        measurement,
+                        &messages,
+                        system_prompt,
+                        budget_tool_tokens,
+                    );
+                    if history.can_fold() {
+                        let used = guard.pressure_from(&measured).used_tokens as u64;
+                        if tracker.is_unseeded() {
+                            if let Some((seq, marker)) = last_fold_event(&history.events) {
+                                let growth = estimate_prompt_tokens_after_seq(
+                                    &history.events,
+                                    seq,
+                                    guard.token_estimate_ratio(),
+                                );
+                                tracker.seed_cross_run(used.saturating_sub(growth), marker);
+                            }
+                        }
+                        if let Some(nudge) = tracker.consider(
+                            used,
+                            last_fold_to_seq(&history.events),
+                            guard.ineffective_compaction_streak() > 0,
+                            guard.fold_nudge_growth_tokens(),
+                        ) {
+                            messages.push(UnifiedMessage::user(nudge));
+                            transient_tail += 1;
+                            measured =
+                                guard.measure_prompt(&messages, system_prompt, budget_tool_tokens);
+                        }
+                    }
+                    let pressure = guard.pressure_from(&measured);
+                    let directive = if compacted || originals_only {
+                        LoopDirective::Continue
+                    } else {
+                        guard.before_turn_measured(&measured)
+                    };
+                    // SplitSession means the breaker has tripped. Keep this run
+                    // and use only the recoverable window until pressure drops.
+                    if matches!(
+                        directive,
+                        LoopDirective::CompactAndContinue | LoopDirective::CompactToFit
+                    ) && history.can_fold()
+                    {
+                        drop(guard);
+                        let compactor = self.deps.context_compactor.as_deref();
+                        if history
+                            .fold_or_reload(
+                                service,
+                                session_id,
+                                compactor,
+                                parent_cancel,
+                                &mut originals_only,
+                            )
+                            .await
+                            .map_err(|_| HarnessError::Cancelled)?
+                        {
+                            compacted = !originals_only;
+                            continue;
+                        }
+                        if !history.current(service, session_id).await.map_err(failed)? {
+                            continue;
+                        }
+                        guard = budget.lock().await;
+                    }
+                    if pressure.used_tokens > pressure.budget_tokens {
+                        let tail = &messages[messages.len() - transient_tail..];
+                        let candidate = history.window(
+                            &guard,
+                            system_prompt,
+                            budget_tool_tokens,
+                            tail,
+                            pressure.budget_tokens,
+                        );
+                        match candidate {
+                            Ok(fitted) => {
+                                messages = fitted.messages;
+                                omitted = fitted.omitted;
+                            }
+                            Err(error) => {
+                                drop(guard);
+                                if !history.current(service, session_id).await.map_err(failed)? {
+                                    continue;
+                                }
+                                return Err(failed(error));
+                            }
+                        }
+                    }
+                    if compacted || pressure.used_tokens > pressure.budget_tokens {
+                        guard.note_compaction_effect(&messages, system_prompt, budget_tool_tokens);
                     }
                 }
-                tracker.consider(
-                    used_tokens,
-                    last_fold_to_seq(&events),
-                    breaker_engaged,
-                    threshold,
-                )
-            };
-            if let Some(nudge) = nudge {
-                messages.push(UnifiedMessage::user(nudge));
-                transient_tail += 1;
-                tracing::debug!("fold-growth nudge injected (G2)");
+                if !admitted {
+                    self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
+                        iteration: iterations,
+                        state: crate::harness::trace::LoopTraceState::Think,
+                    });
+                    if let Some(gate) = gate {
+                        gate.wait(TurnPhase::Model, parent_cancel).await?;
+                    }
+                    admitted = true;
+                }
+                // The summary and phase gate can both race input or policy changes.
+                if !history.current(service, session_id).await.map_err(failed)? {
+                    continue;
+                }
+                *self
+                    .fold_nudge_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = tracker;
+                self.last_prompt_seq.store(watermark, Ordering::Relaxed);
+                let suffix = messages[messages.len() - (transient_tail - notices)..].to_vec();
+                return Ok(Some((
+                    super::current_turn_id(&history.events),
+                    FittedRequest { messages, omitted },
+                    suffix,
+                )));
             }
+        };
+        let prepared = tokio::select! {
+            biased;
+            _ = parent_cancel.cancelled() => return Err(HarnessError::Cancelled),
+            result = assemble => result?,
+        };
+        if parent_cancel.is_cancelled() {
+            return Err(HarnessError::Cancelled);
         }
-
-        self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
-            iteration: iterations,
-            state: crate::harness::trace::LoopTraceState::Think,
-        });
-
-        // Keep native prompt state local until the worker admits the model phase.
-        if let Some(gate) = gate {
-            gate.wait(TurnPhase::Model, parent_cancel).await?;
-        }
-        // 3. Call the LLM, racing against cancel + turn-timeout. Provider-tier
-        // failover — the ordered chain, model-level fallback, and the circuit
-        // breaker — lives inside `deps.llm` itself (`providers::FailoverProvider`),
-        // so the harness simply propagates whatever error survives it.
+        let Some((turn_id, mut request, suffix)) = prepared else {
+            return Ok(TurnStep::done());
+        };
+        // Provider failover stays inside the provider. Context retries share
+        // the first call's time budget, schema and projection policy.
         let started = std::time::Instant::now();
-        // Data seam for the reactive-compaction rescue (`context::compact::rescue`).
-        // Built AFTER `started` so the rescue's retries race the SAME turn budget
-        // as the primary call rather than a fresh one. Cache invalidation of
-        // the tool schema is owned by `ToolService` impls; see `to_metadata_form`.
-        let rescue_cx = RescueCx {
+        let mut rescue_cx = RescueCx {
             session_id,
+            service,
+            guardrails: self.deps.guardrails.as_deref(),
+            compactor: self.deps.context_compactor.as_deref(),
+            turn_id,
+            watermark: &self.last_prompt_seq,
             system_prompt,
             tools: (!metadata_tools.is_empty()).then(|| metadata_tools.as_ref()),
             budget_tool_tokens,
-            transient_tail,
+            suffix,
+            overflow_ceiling: usize::MAX,
+            originals_only,
             started,
             fabric: self.deps.context_fabric.as_deref(),
             budget: self.deps.context_budget.as_ref(),
@@ -819,7 +851,7 @@ impl AgentHarness {
             mut carried,
             max_tokens_retries,
         } = self
-            .call_model(&rescue_cx, &mut messages, callback, parent_cancel)
+            .call_model(&mut rescue_cx, &mut request, callback, parent_cancel)
             .await?;
         // Provenance of the ONE LLM call that produced the surviving response:
         // read the live wrapper's last-request target NOW, immediately after the
@@ -831,17 +863,13 @@ impl AgentHarness {
                 Some(t) => (Some(t.model), Some(t.provider), Some(t.generation)),
                 None => (None, None, None),
             };
-        // Exit-point reason fidelity. Capture the surviving response's
-        // degradation verdicts here — after every bounded recovery loop has
-        // had its chance to replace `response`, and before tool-call
-        // promotion / output guardrails may rewrite it. The Done branch below
-        // converts a verdict into a terminate reason only when this turn
-        // actually ends the run: setting them mid-turn (the previous shape)
-        // left a stale `MaxOutputTokensExhausted` behind whenever a truncated
-        // response still carried tool calls and the run later completed
-        // cleanly, and a stale `EmptyResponseExhausted` whenever a rescue
-        // replaced an empty response or a verifier veto forced a continue.
+        // Only the surviving response identifies the accepted window and confirms
+        // continuation. Record degradation before promotion and guardrails can
+        // rewrite it. Only Done may convert these flags into termination reasons.
         let empty_after_retries = is_empty_response(&response);
+        if !empty_after_retries {
+            request.responded(session_id, parent_cancel);
+        }
         let max_tokens_after_recovery = response.stop_reason == StopReason::MaxTokens;
 
         // 3c. Plain-text tool-call promotion (openclaw tool-call-repair
@@ -905,7 +933,7 @@ impl AgentHarness {
         // `prompt_tokens_total` no longer measures the prompt the estimate was
         // taken on, and the mismatched ratio would inject a spurious
         // inflationary correction into the EWMA. (Empty-response retries
-        // re-issue the identical `messages` — still valid samples, not excluded.)
+        // refresh the measurement before resending, so remain valid samples.)
         if max_tokens_retries == 0 {
             if let (Some(budget), Some(usage)) =
                 (self.deps.context_budget.as_ref(), response.usage.as_ref())
@@ -920,7 +948,7 @@ impl AgentHarness {
             .map_err(|e| HarnessError::Llm(crate::error::AlephError::Validation(e)))?;
 
         // 4. Emit AssistantMessage preserving any tool_use intent in `blocks`.
-        let turn_id = super::current_turn_id(&events);
+        let turn_id = rescue_cx.turn_id;
 
         // 4a. Stage 5a (#9): Output guardrail. `Block` aborts the turn with a
         // terminal `HarnessError::Llm`. The decision's `class` is preserved
@@ -1210,25 +1238,16 @@ impl AgentHarness {
     /// `max_output_tokens` resume) until one response survives.
     async fn call_model(
         &self,
-        rescue_cx: &RescueCx<'_>,
-        messages: &mut Vec<UnifiedMessage>,
+        rescue_cx: &mut RescueCx<'_>,
+        request: &mut FittedRequest,
         callback: &mut dyn HarnessCallback,
         parent_cancel: &CancellationToken,
     ) -> Result<ModelReply, HarnessError> {
         let session_id = rescue_cx.session_id;
-        // Streaming gate: live token deltas require an HTTP provider seam and
-        // no *output* guardrail. The output guardrail (Stage 5a below) sanitises
-        // the FINAL assembled text, which cannot be applied retroactively to an
-        // already-emitted incremental stream — so a turn whose registry carries
-        // an output guardrail keeps the one-shot emit. A registry with only
-        // input / tool-call guardrails has a no-op output stage
-        // (`evaluate_output` short-circuits on an empty output vec), so it now
-        // streams normally instead of paying a blanket suppression for an
-        // unrelated surface — restoring live streaming for the common
-        // PII/secrets-input + tool-call-arg-guard deployment. Mock/non-HTTP
-        // providers also fall through. The streaming path previews prose up
-        // to a possible tool envelope and leaves the remaining text for the
-        // completed response to project.
+        // Streaming requires provider support and no output guardrail. Sanitizing
+        // final text cannot retract deltas already shown. Input and tool guards
+        // still permit streaming. Preview prose only up to a possible tool
+        // envelope and leave the rest for the completed response to project.
         let provider_streams = may_stream_deltas(
             self.deps.guardrails.as_deref(),
             self.deps.llm.supports_streaming(),
@@ -1237,14 +1256,18 @@ impl AgentHarness {
             let payload = build_request_payload(
                 self.deps.system_prompt.as_deref(),
                 self.deps.system_prompt_parts.as_deref(),
-                messages,
+                &request.messages,
                 rescue_cx.tools,
                 session_id,
             );
             self.stream_llm_call(payload, callback, parent_cancel, rescue_cx.started)
                 .await?
         } else {
-            (self.call_llm(rescue_cx, messages, parent_cancel).await?, 0)
+            (
+                self.call_llm(rescue_cx, &request.messages, parent_cancel)
+                    .await?,
+                0,
+            )
         };
         // Whether the SURVIVING `response` was produced by the live streaming
         // call. Every retry/rescue below re-issues the request through the
@@ -1253,31 +1276,12 @@ impl AgentHarness {
         // recovered text silently never reaches live stream consumers
         // (BroadcastCallback → FlowStreamEvent::Delta has no other source).
         let mut response_was_streamed = provider_streams && call.is_ok();
-        let mut response = match call {
-            Ok(response) => response,
-            Err(error) => {
-                rescue::try_reactive_compact_and_retry(
-                    self,
-                    error,
-                    rescue_cx,
-                    messages,
-                    parent_cancel,
-                )
-                .await?
-            }
-        };
-
-        // Overflow drain (claude-code parity; explicit ContextWindowExceeded +
-        // pi-Case-3 silent truncated overflow). Runs BEFORE the empty-response
-        // and resume-nudge loops: those append/re-issue against an already-full
-        // prompt, while the drain compacts first. Bounded by the rescue's
-        // one-shot cap. See `rescue::drain_context_overflow`.
-        rescue::drain_context_overflow(
+        let mut response = rescue::drain_context_overflow(
             self,
-            &mut response,
+            call,
             &mut response_was_streamed,
             rescue_cx,
-            messages,
+            request,
             parent_cancel,
         )
         .await?;
@@ -1302,9 +1306,7 @@ impl AgentHarness {
                 empty_retries,
                 "provider returned an empty response; retrying",
             );
-            response = self
-                .call_with_rescue(rescue_cx, messages, parent_cancel)
-                .await?;
+            response = rescue::retry_after_output(self, rescue_cx, request, parent_cancel).await?;
         }
         // 3b. max_output_tokens recovery (claude-code parity, query.ts:1188).
         // When the provider hits its output-token cap mid-stream we get
@@ -1316,7 +1318,7 @@ impl AgentHarness {
         // times. The nudge text mirrors claude-code's wording so model
         // behaviour transfers across harnesses. R10-safe: pure round
         // scheduling around a specific provider failure mode, no policy.
-        // `messages` is local (never persisted), so each partial is ALSO kept in
+        // The retry suffix is local, so each partial is ALSO kept in
         // `carried` and concatenated with the continuation BEFORE the output
         // guardrail below — else the persisted answer, and the next turn's prompt
         // rebuilt from it, both start mid-sentence.
@@ -1342,7 +1344,7 @@ impl AgentHarness {
             // The once-per-turn accounting sees only the surviving response.
             self.account_intermediate_tokens(&response);
             if carried.len() != carried_len {
-                messages.push(UnifiedMessage::assistant(partial));
+                rescue_cx.suffix.push(UnifiedMessage::assistant(partial));
             }
             // Nothing is emitted here — a delta would bypass the Stage-5a output
             // guardrail. A streaming primary call already sent this partial live.
@@ -1355,32 +1357,13 @@ impl AgentHarness {
                 max_tokens_retries,
                 "provider hit max_output_tokens; retrying with resume nudge",
             );
-            messages.push(UnifiedMessage::user(MAX_OUTPUT_TOKENS_RESUME_NUDGE));
+            rescue_cx
+                .suffix
+                .push(UnifiedMessage::user(MAX_OUTPUT_TOKENS_RESUME_NUDGE));
             // Even mid-recovery, a `prompt_too_long` may slip through after
             // the resume nudge; the rescue applies the same way.
-            response = self
-                .call_with_rescue(rescue_cx, messages, parent_cancel)
-                .await?;
+            response = rescue::retry_after_output(self, rescue_cx, request, parent_cancel).await?;
         }
-        // 3b-post. The 3b resume loop appends a partial + nudge to `messages`
-        // and re-issues; that larger request can itself overflow the *context
-        // window*, yielding a `ContextWindowExceeded` (or silent-overflow)
-        // response that the pre-3a drain already passed. Drain it again here so
-        // a post-resume overflow is recovered instead of slipping through as a
-        // degraded terminal turn. The same one-shot reactive-compact cap bounds
-        // both drains jointly — a second overflow after the cap is spent
-        // surfaces the error rather than spinning. No-op (zero LLM cost) on the
-        // common path where 3b did not run or left a non-overflow response.
-        rescue::drain_context_overflow(
-            self,
-            &mut response,
-            &mut response_was_streamed,
-            rescue_cx,
-            messages,
-            parent_cancel,
-        )
-        .await?;
-
         let streamed_bytes = if response_was_streamed {
             preview_bytes
         } else {
@@ -1392,30 +1375,6 @@ impl AgentHarness {
             carried,
             max_tokens_retries,
         })
-    }
-
-    /// Issue the turn's request without streaming. On a context overflow the
-    /// reactive-compaction rescue summarises `messages` and retries once; any
-    /// other error passes through unchanged.
-    async fn call_with_rescue(
-        &self,
-        rescue_cx: &RescueCx<'_>,
-        messages: &mut Vec<UnifiedMessage>,
-        parent_cancel: &CancellationToken,
-    ) -> Result<ProviderResponse, HarnessError> {
-        match self.call_llm(rescue_cx, messages, parent_cancel).await? {
-            Ok(response) => Ok(response),
-            Err(error) => {
-                rescue::try_reactive_compact_and_retry(
-                    self,
-                    error,
-                    rescue_cx,
-                    messages,
-                    parent_cancel,
-                )
-                .await
-            }
-        }
     }
 
     /// Race a single LLM call against `parent_cancel` and the optional
@@ -1496,22 +1455,10 @@ impl AgentHarness {
     /// a forced termination (iteration cap, verifier veto, consecutive-failure
     /// cap, tool-loop halt, timeout, diminishing returns). `reason` selects the
     /// nudge; the call path is identical otherwise. Fail-soft: any error logs at
-    /// WARN and returns without persisting. The caller sets `hit_limit` and
-    /// returns `TurnState::Done` — the loop fires `on_complete()` on `Done`, so
-    /// the grace paths must not.
+    /// WARN and returns without persisting. The runner owns completion.
     ///
-    /// ALWAYS re-reads the session log and rebuilds the prompt, including for the
-    /// in-turn diminishing-returns site, which used to pass the `events` snapshot
-    /// it had fetched BEFORE this turn's `AssistantMessage` was persisted — the
-    /// skip guard then judged "did the user already get final text?" from a log
-    /// that did not yet contain the answer, and answered the same turn twice.
-    /// Hence exactly ONE `last_assistant_has_text` check, on the fresh log.
-    /// Well-behaved capped runs pay nothing.
-    ///
-    /// The re-read log is the RAW store, so it goes through the same registry
-    /// screen as the Think path before it becomes a prompt — otherwise every
-    /// grace site (all six funnel here) would be a hole around the input
-    /// guardrail. Nothing can end this turn, so a `Block` redacts here.
+    /// Skip an already delivered answer based on the fresh live log, never
+    /// on a projected summary. Screen projected input in redact-only mode.
     pub(crate) async fn fire_boundary_grace_turn(
         &self,
         session_id: &SessionId,
@@ -1520,53 +1467,65 @@ impl AgentHarness {
         reason: GraceReason,
         parent_cancel: &CancellationToken,
     ) {
-        let events = match self.deps.session.get_events(session_id, None, None).await {
-            Ok(e) => e,
-            Err(e) => {
-                tracing::warn!(?session_id, ?e, "boundary grace turn: get_events failed");
-                return;
+        let grace_tools = self.deps.tools.metadata_schema();
+        let deadline = tokio::time::Instant::now() + super::GRACE_TIMEOUT_BUDGET;
+        let prepare = async {
+            let service = self.deps.session.as_ref();
+            let fabric = self.deps.context_fabric.as_deref();
+            loop {
+                let mut history = match RequestHistory::load(service, fabric, session_id).await {
+                    Err(e) if matches!(e.downcast_ref(), Some(SessionError::FoldChanged)) => {
+                        continue
+                    }
+                    result => result?,
+                };
+                if last_assistant_has_text(&history.events) {
+                    return anyhow::Ok(None);
+                }
+                if let Some(registry) = self.deps.guardrails.as_deref() {
+                    history
+                        .screen_grace(registry)
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                }
+                if let Some(messages) = history
+                    .prepare_grace(
+                        service,
+                        session_id,
+                        reason.nudge(),
+                        self.deps.context_budget.as_deref(),
+                        &self.budget_system_prompt(),
+                        &grace_tools,
+                        parent_cancel,
+                    )
+                    .await?
+                {
+                    return Ok(Some((super::current_turn_id(&history.events), messages)));
+                }
             }
         };
-        if last_assistant_has_text(&events) {
-            return; // user already has terminal text; skip.
-        }
-        let tail_start = super::tail_start_index(&events);
-        let events = match self.deps.guardrails.as_ref() {
-            Some(registry) => registry.redact_session_input(events).await,
-            None => events,
+        let (turn_id, grace_request) = tokio::select! {
+            biased;
+            _ = parent_cancel.cancelled() => return,
+            result = tokio::time::timeout_at(deadline, prepare) => match result {
+                Ok(Ok(Some(request))) if !parent_cancel.is_cancelled() => request,
+                Ok(Err(error)) => { tracing::warn!(%error, "boundary grace projection failed"); return; }
+                Err(_) => { tracing::warn!("boundary grace projection timed out"); return; }
+                _ => return,
+            }
         };
-        let mut grace_messages = super::prompt::build_prompt(&events, tail_start);
-        grace_messages.push(UnifiedMessage::user(reason.nudge()));
-        // Reuse the shared payload builder so the grace call threads the same
-        // cache-split `system_blocks` (and `session_id` cache-key metadata) as
-        // every other LLM call in the harness. The grace turn fires *right
-        // after* a primary turn that already warmed the prompt-cache prefix, so
-        // sending the flat string alone re-billed the whole system prompt;
-        // threading the parts turns that into a cache hit. The tool schema is
-        // threaded for the same reason — Anthropic's prefix runs
-        // tools → system → messages, so dropping the array shares no prefix
-        // with the turn that just ran and the cache claim above cannot hold.
-        // `ToolChoice::None` is what keeps the grace turn from acting.
-        let grace_tools = self.deps.tools.metadata_schema();
+        // Keep the warmed schema prefix but prohibit further actions.
         let grace_payload = build_request_payload(
             self.deps.system_prompt.as_deref(),
             self.deps.system_prompt_parts.as_deref(),
-            &grace_messages,
+            &grace_request.messages,
             (!grace_tools.is_empty()).then(|| grace_tools.as_ref()),
             session_id,
         )
         .with_tool_choice(Some(crate::providers::adapter::ToolChoice::None));
-        // Race the grace call against cancel + turn-timeout, like every
-        // other LLM call in the harness, and additionally cap it at
-        // `GRACE_TIMEOUT_BUDGET`: `race_llm_call`'s timeout arm only exists
-        // when `deps.turn_timeout` is `Some`, so with turn timeouts disabled
-        // a hung provider here would hang a run that is already trying to
-        // terminate. The grace turn fires precisely when things are already
-        // degraded, so a hung provider here must not hang the whole harness
-        // or ignore a user cancel.
         let started = std::time::Instant::now();
-        let mut resp = match tokio::time::timeout(
-            super::GRACE_TIMEOUT_BUDGET,
+        let mut resp = match tokio::time::timeout_at(
+            deadline,
             self.race_llm_call(self.deps.llm.process(grace_payload), parent_cancel, started),
         )
         .await
@@ -1615,6 +1574,7 @@ impl AgentHarness {
         if text.trim().is_empty() {
             return;
         }
+        grace_request.responded(session_id, parent_cancel);
         // Stage 5a parity: the grace turn's text reaches the user through the
         // same callback + session-log channel as a primary turn, so it must
         // pass the same output guardrail. Without this the salvage path was a
@@ -1646,7 +1606,6 @@ impl AgentHarness {
         } else {
             text
         };
-        let turn_id = super::current_turn_id(&events);
         callback.on_delta(&text);
         let grace_event = SessionEvent::AssistantMessage {
             turn_id,

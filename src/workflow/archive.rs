@@ -205,8 +205,10 @@ impl WorkflowArchive {
     /// Capture the actual harness caller before either background or fan-out spawn.
     /// The shared SubagentTool's parent_session_id always names the *root*.
     pub(crate) fn caller(&self) -> Option<String> {
+        let admission = crate::context::fabric::tool_admission::context_access().ok()?;
         let index = self.index.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(caller) = crate::context::fabric::tool_admission::current_context_caller() {
+        if let Some(frame) = admission {
+            let caller = frame.caller;
             if index.children.contains(caller.session_id()) {
                 return Some(caller.session_id().to_string());
             }

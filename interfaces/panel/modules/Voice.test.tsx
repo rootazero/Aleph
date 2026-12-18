@@ -93,6 +93,7 @@ function fixture({ voiceAvailable = true, available = true, deferSynthesis = fal
   return {
     openPanel, captured, transcribed, sent, activeRuns, synthesized, synthesisStarted, played, aborted,
     setServiceEnabled(enabled: boolean) { serviceEnabled = enabled; },
+    synthesisStarted,
     finishSynthesis() { finishSynthesis?.(); },
   };
 }
