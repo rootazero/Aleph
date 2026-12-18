@@ -1874,7 +1874,7 @@ pub(crate) mod chat_send_gate_tests {
     /// assertions below (the handler's own JSON-RPC response is asserted
     /// synchronously, before the background spawn has any chance to run on
     /// the single-threaded `#[tokio::test]` runtime).
-    struct NoopAdapter;
+    pub(crate) struct NoopAdapter;
 
     #[async_trait]
     impl ExecutionAdapter for NoopAdapter {

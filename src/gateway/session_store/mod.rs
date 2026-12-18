@@ -120,6 +120,16 @@ pub trait SessionStore: Send + Sync {
     async fn delete_session(&self, key: &SessionKey) -> Result<DeleteResult, SessionStoreError>;
     async fn reset_session(&self, key: &SessionKey) -> Result<bool, SessionStoreError>;
 
+    /// Commit a durable receipt before an external send. Only the first writer
+    /// may send, even if compaction has removed the original transcript row.
+    async fn append_notice_once(
+        &self,
+        _key: &SessionKey,
+        _msg: MessageRecord,
+    ) -> Result<bool, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
+    }
+
     async fn append_message(
         &self,
         key: &SessionKey,
@@ -2315,6 +2325,35 @@ mod transcript_order_tests {
 
     fn recorded_order() -> Vec<String> {
         RECORDED.iter().map(|(c, _)| (*c).to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn both_backends_preserve_notice_receipts_after_truncate_and_reopen() {
+        for open in [
+            file_store as fn(&TempDir) -> Arc<dyn SessionStore>,
+            sqlite_store,
+        ] {
+            let temp = TempDir::new().unwrap();
+            let db = open(&temp);
+            db.get_or_create(&key()).await.unwrap();
+            assert!(db
+                .append_notice_once(&key(), row("receipt", T_OLD))
+                .await
+                .unwrap());
+            assert_eq!(contents(&db).await, ["receipt"]);
+            db.truncate_messages(&key(), 0).await.unwrap();
+            drop(db);
+            let db = open(&temp);
+            assert!(!db
+                .append_notice_once(&key(), row("receipt", T_OLD))
+                .await
+                .unwrap());
+            assert!(contents(&db).await.is_empty());
+            assert!(db
+                .append_notice_once(&key(), row("next", T_NEW))
+                .await
+                .unwrap());
+        }
     }
 
     #[tokio::test]

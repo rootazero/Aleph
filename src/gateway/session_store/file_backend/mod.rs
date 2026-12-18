@@ -968,6 +968,46 @@ impl SessionStore for FileSessionStore {
         Ok(deleted)
     }
 
+    async fn append_notice_once(
+        &self,
+        key: &SessionKey,
+        msg: MessageRecord,
+    ) -> Result<bool, SessionStoreError> {
+        use sha2::{Digest, Sha256};
+        let session = key.to_key_string();
+        let receipt = self.session_dir(&session).join(format!(
+            "notice-{}",
+            hex::encode(Sha256::digest(msg.id.as_bytes()))
+        ));
+        let io = |e: std::io::Error| SessionStoreError::DatabaseError(e.to_string());
+        if tokio::fs::try_exists(&receipt).await.map_err(io)? {
+            return Ok(false);
+        }
+        // Recover an interrupted append before claiming the send. The scheduler
+        // serializes transcript writes, and create_new arbitrates the outbound send.
+        let existing = self
+            .get_history(key, None)
+            .await?
+            .iter()
+            .any(|m| m.id == msg.id);
+        if !existing {
+            self.append_message(key, msg).await?;
+        }
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(receipt)
+            .await
+        {
+            Ok(file) => {
+                file.sync_all().await.map_err(io)?;
+                Ok(!existing)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(io(e)),
+        }
+    }
+
     async fn append_message(
         &self,
         key: &SessionKey,

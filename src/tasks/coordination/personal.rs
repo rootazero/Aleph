@@ -1371,6 +1371,8 @@ mod tests {
             return;
         }
         if scenario == Scenario::Workflow {
+            let (completion_sender, mut completions) = tokio::sync::mpsc::channel(4);
+            assert!(tracker.events.completions.set(completion_sender).is_ok());
             let def:WorkflowDef=serde_json::from_value(json!({"name":"report","binding":"roles","steps":[{"id":"a","agent":"coder","prompt":"first"}]})).unwrap();
             let manifest = WorkflowManifest::from_def(&def);
             let service = LaunchService::new(db.as_ref(), None, &manifest, &def).unregistered();
@@ -1398,6 +1400,32 @@ mod tests {
             assert!(calls.try_recv().is_err());
             scheduler.dispatch_once().await;
             scheduler.dispatch_once().await;
+            let parent_events = history.get_events(&key, None, None).await.unwrap();
+            // Both live completions and boot reconciliation feed subagent_announce.
+            // A supervised return must never start a second parent turn.
+            assert!(matches!(
+                completions.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+            let recovered = crate::agents::background_persistence::BackgroundRunStore::default();
+            assert!(recovered.reconcile_notices(dir.join("children")).is_empty());
+            assert_eq!(
+                parent_events
+                    .iter()
+                    .filter(|e| matches!(e.event, SessionEvent::SubagentReturned { .. }))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                parent_events.len(),
+                2,
+                "only the spawn and return belong to the parent"
+            );
+            assert_eq!(
+                db.list_task_runs(&receipt.task_ids[0]).await.unwrap().len(),
+                1,
+                "no second task attempt"
+            );
             let history = sessions.get_history(&key, None).await.unwrap();
             assert_eq!(
                 history

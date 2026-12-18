@@ -339,6 +339,12 @@ impl SessionManager {
                 FOREIGN KEY (session_key) REFERENCES sessions(key) ON DELETE CASCADE
             );
 
+            -- Receipts outlive message compaction and rewind. No payload is retained.
+            CREATE TABLE IF NOT EXISTS session_notice_receipts (
+                session_key TEXT NOT NULL,
+                notice_id TEXT NOT NULL,
+                PRIMARY KEY(session_key, notice_id)
+            );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_key);
             CREATE INDEX IF NOT EXISTS idx_sessions_agent ON sessions(agent_id);
             CREATE INDEX IF NOT EXISTS idx_sessions_last_active ON sessions(last_active_at);
