@@ -521,10 +521,43 @@ def resources(binary, output, receipt):
                                             (other_key['session'],)).fetchone() == (1,)
                         conn.execute('DROP TRIGGER block_delete')
                     denied(fresh[order[1]], 'sessions.delete', cleanup)
-                with closing(sqlite3.connect(db)) as conn:
-                    for table in ('documents', 'receipts', 'pending_deletions'):
-                        assert not conn.execute(f'SELECT 1 FROM {table} WHERE session IN (?,?)',
-                                                (session, other_key['session'])).fetchone()
+                    with closing(sqlite3.connect(db)) as conn:
+                        for table in ('documents', 'receipts', 'pending_deletions'):
+                            assert not conn.execute(f'SELECT 1 FROM {table} WHERE session IN (?,?)',
+                                                    (session, other_key['session'])).fetchone()
+                    # Confirmation can fail before the document purge even starts.
+                    marker = str(uuid4())
+                    reused = fresh['desktop_ipc']('chat.send', {'message': marker, 'mode': 'work'})['session_key']
+                    history(fresh['gateway:network'], reused, [marker])
+                    reuse_key = dict(key, session=reused)
+                    old = dict(create, document=dict(document, key=reuse_key))
+                    fresh['desktop_ipc']('workbench.create', old)
+                    with closing(sqlite3.connect(db)) as conn:
+                        conn.execute("CREATE TRIGGER block_confirmation BEFORE UPDATE ON pending_deletions BEGIN SELECT RAISE(ABORT,'busy'); END")
+                        error = denied(fresh['gateway:network'], 'sessions.delete', {'session_key': reused})
+                        assert 'Failed to purge workbench documents' in error, error
+                        assert conn.execute('SELECT deleted FROM pending_deletions WHERE session=?', (reused,)).fetchone() == (0,)
+                        conn.execute('DROP TRIGGER block_confirmation')
+                    marker = str(uuid4())
+                    assert fresh['desktop_ipc']('chat.send', {'session_key': reused, 'message': marker, 'mode': 'work'})['session_key'] == reused
+                    history(fresh['gateway:network'], reused, [marker])
+                toggle(binary, home, process.pid, port, control, False)
+            with start_desktop(binary, home, output, name=f'recover-{i}', tmpdir=runtime) as (control, process):
+                endpoint = native_endpoint(binary, home, process)
+                recovery_pid = toggle(binary, home, process.pid, port, control, True)
+                with ExitStack() as stack:
+                    fresh = {side: stack.enter_context(connect(side)) for side in order}
+                    assert fresh['gateway:network']('workbench.list', {'session': reused}) == []
+                    assert fresh['desktop_ipc']('workbench.receipt', {'key': reuse_key, 'request_id': old['request_id']}) is None
+                    assert 'session not found' in denied(fresh['gateway:network'], 'workbench.get', {'key': reuse_key})
+                    new = dict(old, request_id=str(uuid4()))
+                    assert fresh['desktop_ipc']('workbench.create', new)['revision'] == '1'
+                    assert fresh['gateway:network']('workbench.get', {'key': reuse_key})['revision'] == '1'
+                    with closing(sqlite3.connect(db)) as conn:
+                        assert not conn.execute('SELECT 1 FROM pending_deletions WHERE session=?', (reused,)).fetchone()
+                    run['confirmation_recovery'] = dict(session=reused, old=old['request_id'], new=new['request_id'],
+                                                        restart_pid=recovery_pid, old_receipt_absent=True, revision='1')
+                    assert fresh['gateway:network']('sessions.delete', {'session_key': reused})['deleted']
                 run['cleanup_retried'] = True
                 toggle(binary, home, process.pid, port, control, False)
                 run['deleted'] = True

@@ -359,6 +359,7 @@ async fn revoked_receipt_denied() {
     };
     assert!(lease
         .with_current(|| DocumentCall {
+            instance: None,
             store: &mut store,
             current: || Ok(())
         }
@@ -368,6 +369,7 @@ async fn revoked_receipt_denied() {
     assert!(tree.revoke(&id()));
     let after_revoke = lease.with_current(|| {
         DocumentCall {
+            instance: None,
             store: &mut store,
             current: || Ok(()),
         }
@@ -409,6 +411,7 @@ async fn disabled_never_opens_db() {
 fn retry_publishes_nothing() {
     let (_dir, mut store) = setup();
     let reply = DocumentCall {
+        instance: None,
         store: &mut store,
         current: || Ok(()),
     }
@@ -478,6 +481,7 @@ fn workbench_checks_authority_inside_the_write_transaction_before_replay() {
     ] {
         assert!(matches!(
             DocumentCall {
+                instance: None,
                 store: &mut store,
                 current: deny
             }
@@ -492,7 +496,7 @@ fn workbench_checks_authority_inside_the_write_transaction_before_replay() {
 #[test]
 fn workbench_failed_cleanup_survives_reopen_and_blocks_same_key_reuse() {
     let (dir, mut store) = setup();
-    store.prepare_deletion("session").unwrap();
+    store.prepare_deletion("session", "old").unwrap();
     store.db.execute_batch("CREATE TRIGGER fail_cleanup BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT,'busy'); END").unwrap();
     assert!(store.finish_deletion("session").is_err());
     drop(store);
@@ -509,6 +513,7 @@ fn workbench_failed_cleanup_survives_reopen_and_blocks_same_key_reuse() {
         },
     ] {
         assert!(DocumentCall {
+            instance: None,
             store: &mut store,
             current: || Ok(())
         }
@@ -517,6 +522,7 @@ fn workbench_failed_cleanup_survives_reopen_and_blocks_same_key_reuse() {
     }
     store.db.execute_batch("DROP TRIGGER fail_cleanup").unwrap();
     let list = DocumentCall {
+        instance: None,
         store: &mut store,
         current: || Ok(()),
     }
@@ -539,15 +545,59 @@ fn workbench_failed_cleanup_survives_reopen_and_blocks_same_key_reuse() {
 fn workbench_failed_session_deletion_preserves_document_and_receipt() {
     let (_dir, mut store) = setup();
     let before = store.get(&access(), &key()).unwrap();
-    store.prepare_deletion("session").unwrap();
-    assert!(DocumentCall {
-        store: &mut store,
-        current: || Ok(())
-    }
-    .execute(access(), Command::Get { key: key() })
-    .is_err());
+    store.prepare_deletion("session", "old").unwrap();
     store.cancel_deletion("session").unwrap();
-    store.retry_deletion("session").unwrap();
+    store.retry_deletion("session", None).unwrap();
     assert_eq!(store.get(&access(), &key()).unwrap(), before);
     assert!(store.receipt(&access(), &key(), "new").unwrap().is_some());
+}
+
+#[test]
+fn workbench_confirmation_failure_recovers_by_instance_after_reopen() {
+    for same_instance in [true, false] {
+        let (dir, mut store) = setup();
+        let before = store.get(&access(), &key()).unwrap();
+        store.prepare_deletion("session", "old").unwrap();
+        store.db.execute_batch("CREATE TRIGGER block_confirmation BEFORE UPDATE ON pending_deletions BEGIN SELECT RAISE(ABORT,'failure'); END").unwrap();
+        assert!(store.finish_deletion("session").is_err());
+        drop(store);
+        let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
+        store
+            .db
+            .execute_batch("DROP TRIGGER block_confirmation")
+            .unwrap();
+        let instance = if same_instance { "old" } else { "replacement" };
+        store.retry_deletion("session", Some(instance)).unwrap();
+        if same_instance {
+            assert_eq!(store.get(&access(), &key()).unwrap(), before);
+            assert!(store.receipt(&access(), &key(), "new").unwrap().is_some());
+        } else {
+            assert!(store.list(&access()).unwrap().is_empty());
+            assert!(store.receipt(&access(), &key(), "new").unwrap().is_none());
+            assert!(matches!(
+                store.create_commit(&access(), document(), "new"),
+                Ok(Commit::Written(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn workbench_pre_instance_marker_blocks_reads_but_allows_explicit_deletion() {
+    let (dir, store) = setup();
+    store
+        .db
+        .execute_batch(
+            "DROP TABLE pending_deletions;
+         CREATE TABLE pending_deletions(session TEXT PRIMARY KEY, deleted INTEGER NOT NULL);
+         INSERT INTO pending_deletions VALUES('session',0);",
+        )
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
+    assert!(store.retry_deletion("session", Some("live")).is_err());
+    assert!(!store.prepare_deletion("session", "live").unwrap());
+    store.finish_deletion("session").unwrap();
+    assert!(store.list(&access()).unwrap().is_empty());
+    assert!(store.receipt(&access(), &key(), "new").unwrap().is_none());
 }

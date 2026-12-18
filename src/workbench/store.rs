@@ -49,7 +49,7 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = open_sqlite_safe(path.as_ref())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS pending_deletions(
-            session TEXT PRIMARY KEY, deleted INTEGER NOT NULL);
+            session TEXT PRIMARY KEY, deleted INTEGER NOT NULL, instance TEXT);
             CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
@@ -58,6 +58,10 @@ impl Store {
             request TEXT NOT NULL, created INTEGER NOT NULL, fingerprint BLOB NOT NULL, receipt TEXT NOT NULL,
             PRIMARY KEY(session,scope,resource,request),
             FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);")?;
+        // Pre-instance intents cannot be attributed to a live session safely.
+        if !db.column_exists(None, "pending_deletions", "instance")? {
+            db.execute("ALTER TABLE pending_deletions ADD COLUMN instance TEXT", [])?;
+        }
         Ok(Self { db })
     }
 
@@ -248,13 +252,29 @@ impl Store {
         raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
     }
 
+    pub(crate) fn needs_instance(&self, session: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_deletions WHERE session=? AND deleted=0)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn has_documents(&self, session: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE session=?)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
     // Session metadata and documents live in different stores. Persist the intent
     // before removing metadata so a crash cannot attach old rows to a new session.
-    pub(crate) fn prepare_deletion(&self, session: &str) -> Result<bool> {
+    pub(crate) fn prepare_deletion(&self, session: &str, instance: &str) -> Result<bool> {
         let inserted = self.db.execute(
-            "INSERT OR IGNORE INTO pending_deletions(session,deleted)
-             SELECT ?1,0 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1)",
-            [session],
+            "INSERT OR IGNORE INTO pending_deletions(session,deleted,instance)
+             SELECT ?1,0,?2 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1)",
+            [session, instance],
         )?;
         Ok(inserted == 1)
     }
@@ -273,37 +293,45 @@ impl Store {
             "UPDATE pending_deletions SET deleted=1 WHERE session=?",
             [session],
         )?;
-        self.retry_deletion(session)
+        self.retry_deletion(session, None)
     }
 
-    pub(crate) fn retry_deletion(&mut self, session: &str) -> Result<()> {
-        let deleted: Option<bool> = self
+    pub(crate) fn retry_deletion(&mut self, session: &str, current: Option<&str>) -> Result<()> {
+        let pending: Option<(bool, Option<String>)> = self
             .db
             .query_row(
-                "SELECT deleted FROM pending_deletions WHERE session=?",
+                "SELECT deleted, instance FROM pending_deletions WHERE session=?",
                 [session],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        match deleted {
-            None => return Ok(()),
-            Some(false) => {
+        let Some((deleted, original)) = pending else {
+            return Ok(());
+        };
+        if !deleted {
+            // Only the original live session may retain its draft after an interrupted delete.
+            let (Some(original), Some(current)) = (original.as_deref(), current) else {
                 return Err(WorkbenchError::Unavailable(
                     "session deletion pending".into(),
-                ))
+                ));
+            };
+            if original == current {
+                return self.cancel_deletion(session);
             }
-            Some(true) => {}
         }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if tx.execute(
-            "DELETE FROM pending_deletions WHERE session=? AND deleted=1",
-            [session],
-        )? == 1
+            "DELETE FROM pending_deletions WHERE session=? AND deleted=? AND instance IS ?",
+            params![session, deleted, original],
+        )? != 1
         {
-            tx.execute("DELETE FROM documents WHERE session=?", [session])?;
+            return Err(WorkbenchError::Unavailable(
+                "session deletion changed".into(),
+            ));
         }
+        tx.execute("DELETE FROM documents WHERE session=?", [session])?;
         tx.commit()?;
         Ok(())
     }

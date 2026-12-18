@@ -114,13 +114,18 @@ impl Reply {
 }
 pub(crate) struct DocumentCall<'a, F> {
     pub(crate) store: &'a mut Store,
+    pub(crate) instance: Option<&'a str>,
     pub(crate) current: F,
 }
 
 impl<G, F: FnOnce() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
     pub(crate) fn execute(self, access: Access, command: Command) -> Result<Reply, WorkbenchError> {
-        let Self { store, current } = self;
-        store.retry_deletion(&access.session)?;
+        let Self {
+            store,
+            current,
+            instance,
+        } = self;
+        store.retry_deletion(&access.session, instance)?;
         let commit = match command {
             Command::List { session } if session == access.session => {
                 let _authority = current()?;

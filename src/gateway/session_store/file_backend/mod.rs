@@ -820,6 +820,28 @@ impl SessionStore for FileSessionStore {
         Ok(meta)
     }
 
+    async fn workbench_instance(&self, key: &SessionKey) -> Result<String, SessionStoreError> {
+        let session = key.to_key_string();
+        let guard = self.lock_metadata(&session).await?;
+        if guard.existing().is_none() {
+            return Err(SessionStoreError::NotFound(session));
+        }
+        // Metadata is rewritten on normal turns. The directory, including this
+        // private witness, is moved as a unit when the session is archived.
+        let path = self.session_dir(&session).join("workbench-instance");
+        let id = match tokio::fs::read_to_string(&path).await {
+            Ok(raw) => uuid::Uuid::parse_str(&raw)
+                .map_err(|e| SessionStoreError::DatabaseError(e.to_string()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let id = uuid::Uuid::new_v4();
+                crate::utils::atomic_io::write_atomic(&path, id.to_string().as_bytes())?;
+                id
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(format!("file:{id}"))
+    }
+
     async fn get_metadata(
         &self,
         key: &SessionKey,

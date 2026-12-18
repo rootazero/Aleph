@@ -109,15 +109,30 @@ async fn execute(
         .map_err(|_| Error::Denied)?
         .ok_or(Error::Denied)?;
     let access = authorize(&meta, actor.clone(), key.to_key_string())?;
+    // A live turn can hold the metadata write lock. Only an interrupted
+    // confirmation needs to acquire it to distinguish a replacement session.
+    let session = access.session.clone();
+    let (lease, guard, mut documents, needs_instance) = tokio::task::spawn_blocking(move || {
+        lease.validate().map_err(unavailable)?;
+        let path = crate::utils::paths::get_data_dir()
+            .map_err(unavailable)?
+            .join("workbench.db");
+        let documents = Store::open(path)?;
+        let needs_instance = documents.needs_instance(&session)?;
+        Ok::<_, Error>((lease, guard, documents, needs_instance))
+    })
+    .await
+    .map_err(unavailable)??;
+    let instance = if needs_instance {
+        Some(store.workbench_instance(&key).await.map_err(unavailable)?)
+    } else {
+        None
+    };
     let access_project = access.project.clone();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
         lease
             .with_current(|| {
-                let path = crate::utils::paths::get_data_dir()
-                    .map_err(unavailable)?
-                    .join("workbench.db");
-                let mut store = Store::open(path)?;
                 let current = || {
                     lease.validate().map_err(unavailable)?;
                     if access_project
@@ -133,7 +148,8 @@ async fn execute(
                         .map_err(|_| Error::Denied)
                 };
                 let reply = DocumentCall {
-                    store: &mut store,
+                    instance: instance.as_deref(),
+                    store: &mut documents,
                     current,
                 }
                 .execute(access, command)?;
@@ -171,23 +187,38 @@ impl SessionDeletion {
         }
     }
 
-    fn open_existing(&mut self) -> Result<(), Error> {
-        let path = aleph_protocol::paths::data_dir()
-            .ok_or_else(|| unavailable("missing data directory"))?
-            .join("workbench.db");
-        if path.try_exists().map_err(unavailable)? {
-            self.store = Some(Store::open(path)?);
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn prepare(mut self) -> Result<Self, Error> {
+    async fn open_existing(mut self) -> Result<Self, Error> {
         tokio::task::spawn_blocking(move || {
-            self.open_existing()?;
-            if let Some(store) = &self.store {
-                self.prepared = store.prepare_deletion(&self.session)?;
+            let path = aleph_protocol::paths::data_dir()
+                .ok_or_else(|| unavailable("missing data directory"))?
+                .join("workbench.db");
+            if path.try_exists().map_err(unavailable)? {
+                let store = Store::open(path)?;
+                if store.has_documents(&self.session)? {
+                    self.store = Some(store);
+                }
             }
             Ok(self)
+        })
+        .await
+        .map_err(unavailable)?
+    }
+
+    pub(crate) async fn prepare(
+        self,
+        manager: &dyn SessionStore,
+        key: &SessionKey,
+    ) -> Result<Self, Error> {
+        let mut deletion = self.open_existing().await?;
+        if deletion.store.is_none() {
+            return Ok(deletion);
+        }
+        let instance = manager.workbench_instance(key).await.map_err(unavailable)?;
+        tokio::task::spawn_blocking(move || {
+            if let Some(store) = &deletion.store {
+                deletion.prepared = store.prepare_deletion(&deletion.session, &instance)?;
+            }
+            Ok(deletion)
         })
         .await
         .map_err(unavailable)?
@@ -210,11 +241,11 @@ impl SessionDeletion {
 
     // The caller confirmed metadata absence under this permit. Only recorded
     // intents can be completed. A missing key alone never authorizes a purge.
-    pub(crate) async fn retry_missing(mut self) -> Result<(), Error> {
+    pub(crate) async fn retry_missing(self) -> Result<(), Error> {
+        let mut deletion = self.open_existing().await?;
         tokio::task::spawn_blocking(move || {
-            self.open_existing()?;
-            if let Some(store) = &mut self.store {
-                store.finish_deletion(&self.session)?;
+            if let Some(store) = &mut deletion.store {
+                store.finish_deletion(&deletion.session)?;
             }
             Ok(())
         })
@@ -252,6 +283,145 @@ fn authorize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn workbench_same_second_recreation_recovers_after_confirmation_failure_and_restart() {
+        use crate::capability::{
+            ownership::OwnershipTree,
+            projection_host::{set_projection_host, ProjectionHost},
+        };
+        use crate::gateway::session_store::file_backend::{
+            FileSessionStore, FileSessionStoreConfig,
+        };
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let _events = crate::session::store::install_test_event_store();
+        let host = ProjectionHost::mount(
+            crate::tools::registry::ToolHandlerRegistry::new(),
+            Arc::new(OwnershipTree::new()),
+        );
+        host.mount_gateway_resources().unwrap();
+        set_projection_host(host.clone());
+        let temp = tempfile::tempdir().unwrap();
+        let open = || {
+            Arc::new(
+                FileSessionStore::new(FileSessionStoreConfig {
+                    base_dir: temp.path().into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+        };
+        let key = SessionKey::main("workbench-recreate");
+        let session = key.to_key_string();
+        let store = open();
+        let create_session = |store: Arc<FileSessionStore>| {
+            let key = key.clone();
+            async move {
+                crate::scope::with_scope(
+                    Some(crate::scope::ScopeAttribution::personal("alice")),
+                    store.get_or_create(&key),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let first = create_session(store.clone()).await;
+        let instance = store.workbench_instance(&key).await.unwrap();
+        let call = |store: Arc<FileSessionStore>, command| {
+            execute(store, command, "alice".into(), None, Some("run".into()))
+        };
+        let held = store.lock_metadata(&session).await.unwrap();
+        let list = call(
+            store.clone(),
+            Command::List {
+                session: session.clone(),
+            },
+        );
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(3), list)
+                .await
+                .unwrap()
+                .unwrap(),
+            json!([])
+        );
+        drop(held);
+        let resource = json!({"session":session,"kind":"sheet","id":"s"});
+        let create = parse("workbench.create",json!({
+            "document":{"key":resource,"revision":"0","body":{"kind":"sheet","rows":["r"],"columns":["c"],"cells":{}}},
+            "request_id":"original"
+        })).unwrap();
+        let receipt = parse(
+            "workbench.receipt",
+            json!({"key":resource,"request_id":"original"}),
+        )
+        .unwrap();
+        let get = parse("workbench.get", json!({"key":resource})).unwrap();
+        let original = call(store.clone(), create.clone()).await.unwrap();
+        let delete = |store: Arc<FileSessionStore>| {
+            crate::gateway::handlers::session::handle_delete_db(
+                JsonRpcRequest::with_id(
+                    "sessions.delete",
+                    Some(json!({"session_key":session})),
+                    json!(1),
+                ),
+                store,
+            )
+        };
+        // A failed archive move keeps the original session and its draft intact.
+        let archive = temp.path().join(".archive");
+        std::fs::write(&archive, b"block archive").unwrap();
+        assert!(delete(store.clone()).await.error.is_some());
+        std::fs::remove_file(archive).unwrap();
+        drop(store);
+        let store = open();
+        create_session(store.clone()).await;
+        assert_eq!(store.workbench_instance(&key).await.unwrap(), instance);
+        assert_eq!(
+            call(store.clone(), receipt.clone()).await.unwrap(),
+            original
+        );
+        assert_eq!(
+            call(store.clone(), get.clone()).await.unwrap()["revision"],
+            "1"
+        );
+        let path = crate::utils::paths::get_data_dir()
+            .unwrap()
+            .join("workbench.db");
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_confirmation BEFORE UPDATE ON pending_deletions BEGIN SELECT RAISE(ABORT,'failure'); END").unwrap();
+        assert!(delete(store.clone()).await.error.is_some());
+        assert!(store.get_metadata(&key).await.unwrap().is_none());
+        db.execute_batch("DROP TRIGGER fail_confirmation").unwrap();
+        drop(db);
+        create_session(store.clone()).await;
+        // Force equal timestamps regardless of how long CI spends crossing a second.
+        let mut guard = store.lock_metadata(&session).await.unwrap();
+        guard.existing_mut().unwrap().created_at = first.created_at;
+        guard.commit().await.unwrap();
+        drop(store);
+        let store = open();
+        assert_eq!(
+            store.get_metadata(&key).await.unwrap().unwrap().created_at,
+            first.created_at
+        );
+        assert_ne!(store.workbench_instance(&key).await.unwrap(), instance);
+        assert_eq!(
+            call(store.clone(), Command::List { session })
+                .await
+                .unwrap(),
+            json!([])
+        );
+        assert_eq!(call(store.clone(), receipt).await.unwrap(), Value::Null);
+        assert!(matches!(
+            call(store.clone(), get).await,
+            Err(Error::NotFound)
+        ));
+        assert_eq!(call(store, create).await.unwrap()["revision"], "1");
+        host.close_and_await().await;
+    }
+
     #[tokio::test]
     async fn workbench_sqlite_wait_orders_write_and_replay_before_session_delete() {
         use crate::capability::{

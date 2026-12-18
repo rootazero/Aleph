@@ -332,7 +332,7 @@ async fn handle_delete_db_inner(
             {
                 return visibility::not_found_response(request.id);
             }
-            let Ok(deletion) = deletion.prepare().await else {
+            let Ok(deletion) = deletion.prepare(manager.as_ref(), &session_key).await else {
                 return JsonRpcResponse::error(
                     request.id,
                     INTERNAL_ERROR,

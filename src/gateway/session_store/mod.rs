@@ -130,6 +130,12 @@ pub trait SessionStore: Send + Sync {
     }
 
     async fn get_or_create(&self, key: &SessionKey) -> Result<SessionMetadata, SessionStoreError>;
+    /// Durable identity of a live session for cross-store deletion recovery.
+    /// Reusing a key, even in the same second, must yield a different identity.
+    async fn workbench_instance(&self, _key: &SessionKey) -> Result<String, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
+    }
+
     async fn get_metadata(
         &self,
         key: &SessionKey,
