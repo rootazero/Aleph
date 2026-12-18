@@ -459,8 +459,25 @@ pub async fn repair_and_close_abandoned(
     store: &dyn SessionEventStore,
     session: &SessionId,
 ) -> Result<AbandonReport, SessionError> {
+    repair_abandoned_attempt(store, session, None)
+        .await
+        .map(|report| report.expect("unrestricted repair always returns a report"))
+}
+
+/// A task session can be reused. Check the dispatch before appending any
+/// synthetic event, using the same snapshot as the recovery reduction.
+pub(crate) async fn repair_abandoned_attempt(
+    store: &dyn SessionEventStore,
+    session: &SessionId,
+    expected: Option<&str>,
+) -> Result<Option<AbandonReport>, SessionError> {
     let events = store.load_recovery_events(session).await?;
     let reduction = reduce_recovery_run(&events).map_err(|c| SessionError::Other(c.to_string()))?;
+    if let Some(id) = expected {
+        if reduction.open_run.as_ref().map(|run| run.run_id.as_str()) != Some(id) {
+            return Ok(None);
+        }
+    }
     let repaired = repair_boundary(store, session, &reduction, None).await?;
 
     let mut closed_run_id = None;
@@ -492,13 +509,13 @@ pub async fn repair_and_close_abandoned(
             _ => None,
         });
 
-    Ok(AbandonReport {
+    Ok(Some(AbandonReport {
         appended: repaired.appended,
         deferred: repaired.deferred,
         closed_run_id,
         progress: reduction.progress,
         last_assistant,
-    })
+    }))
 }
 
 #[cfg(test)]

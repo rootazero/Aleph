@@ -10,7 +10,6 @@ use crate::teams::dispatcher::{MemberRunOutcome, MemberRunStatus};
 
 pub enum DispatchEvidence {
     NeverSent,
-    Running,
     Finished(ScheduledRunOutcome),
     Unknown,
 }
@@ -22,21 +21,6 @@ impl TaskScheduler {
         evidence: DispatchEvidence,
     ) -> Result<SettlementDisposition> {
         let outcome = match evidence {
-            DispatchEvidence::Running => {
-                // A later tick will look up the same child again. Do not insert a new
-                // in-memory worker or consume a second dispatch permit.
-                let current = self.coord_store.get_task(&claim.id).await?;
-                return Ok(
-                    if current.is_some_and(|task| {
-                        task.status == CoordTaskStatus::InProgress
-                            && task.claim_id.as_ref() == Some(claim.claim_id())
-                    }) {
-                        SettlementDisposition::Applied
-                    } else {
-                        SettlementDisposition::Stale
-                    },
-                );
-            }
             DispatchEvidence::Finished(outcome) => outcome,
             DispatchEvidence::NeverSent => ScheduledRunOutcome {
                 status: TaskRunStatus::Abandoned,
@@ -54,12 +38,15 @@ impl TaskScheduler {
         self.coord_store.settle_scheduled_run(claim, outcome).await
     }
 
-    pub(super) async fn recover_dispatch(&self, task: CoordTask) -> Result<()> {
+    pub(super) async fn recover_dispatch(
+        self: &std::sync::Arc<Self>,
+        task: CoordTask,
+    ) -> Result<()> {
         let Some(id) = task.claim_id.clone() else {
             return Ok(());
         };
         let claim = ClaimedTask { task, claim: id };
-        let mut evidence = self.coord_store.dispatch_evidence(&claim).await?;
+        let evidence = self.coord_store.dispatch_evidence(&claim).await?;
         if matches!(evidence, DispatchEvidence::Unknown) && claim.team_id.is_none() {
             if let Some(spec) = self.coord_store.task_run(&claim.id).await? {
                 let subagents = self.context.subagents();
@@ -72,13 +59,24 @@ impl TaskScheduler {
                 let id = claim.claim_id().as_str();
                 let scope = Some(spec.origin.session.as_str());
                 if tracker.running_meta(id, scope).is_some() {
-                    evidence = DispatchEvidence::Running;
+                    self.track_recovered(&claim, Some(spec.origin.session))
+                        .await;
+                    return Ok(());
                 } else if let Some(run) = tracker.store().lookup(id, scope) {
                     if let Some(outcome) = personal_terminal(&run.record) {
                         self.settle_attempt(claim, None, outcome).await;
                         return Ok(());
                     }
                 }
+            }
+        }
+        if claim.team_id.is_some() && matches!(evidence, DispatchEvidence::Unknown) {
+            if self.member_running(claim.claim_id()).await {
+                self.track_recovered(&claim, None).await;
+                return Ok(());
+            }
+            if !self.repair_and_stamp_orphan(&claim).await {
+                return Ok(());
             }
         }
         let artifact = match &evidence {
@@ -149,19 +147,19 @@ pub(super) fn unconfirmed(claim: &ClaimedTask, reason: &str) -> ScheduledRunOutc
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::*;
     use std::{path::Path, sync::Arc};
     use store::SqliteCoordTaskStore;
 
-    async fn reopen(path: &Path) -> Arc<SqliteCoordTaskStore> {
+    pub(crate) async fn reopen(path: &Path) -> Arc<SqliteCoordTaskStore> {
         let store = Arc::new(SqliteCoordTaskStore::new(
             rusqlite::Connection::open(path).unwrap(),
         ));
         store.migrate().await.unwrap();
         store
     }
-    async fn claim(store: &SqliteCoordTaskStore) -> ClaimedTask {
+    pub(crate) async fn claim(store: &SqliteCoordTaskStore) -> ClaimedTask {
         let task = store
             .create_task(NewCoordTask {
                 team_id: Some("T".into()),
@@ -407,5 +405,177 @@ mod tests {
         assert!(scheduler.running.lock().await.is_empty());
         runtime.stop().await.unwrap();
         assert!(runtime.connection_weak().await.upgrade().is_none());
+    }
+    #[derive(Clone, Copy)]
+    enum MemberReply {
+        Timeout,
+        Missing,
+        Current,
+    }
+
+    struct MemberAdapter {
+        reply: MemberReply,
+        sessions: Arc<dyn crate::gateway::session_store::SessionStore>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl crate::gateway::ExecutionAdapter for MemberAdapter {
+        async fn execute(
+            &self,
+            request: crate::gateway::execution_engine::RunRequest,
+            _: Arc<crate::gateway::agent_instance::AgentInstance>,
+            _: Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync>,
+        ) -> Result<(), crate::gateway::execution_engine::ExecutionError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match self.reply {
+                MemberReply::Timeout => {
+                    Err(crate::gateway::execution_engine::ExecutionError::Timeout)
+                }
+                MemberReply::Missing => Ok(()),
+                MemberReply::Current => {
+                    self.sessions
+                        .append_message(
+                            &request.session_key,
+                            reply_record(&request.run_id, "current dispatch", 2),
+                        )
+                        .await
+                        .unwrap();
+                    Ok(())
+                }
+            }
+        }
+        async fn cancel(
+            &self,
+            _: &str,
+        ) -> Result<(), crate::gateway::execution_engine::ExecutionError> {
+            unreachable!()
+        }
+        async fn get_status(&self, _: &str) -> Option<crate::gateway::execution_engine::RunStatus> {
+            None
+        }
+        async fn active_run_count(&self) -> usize {
+            0
+        }
+    }
+    fn reply_record(
+        id: &str,
+        text: &str,
+        timestamp: i64,
+    ) -> crate::gateway::session_store::types::MessageRecord {
+        crate::gateway::session_store::types::MessageRecord {
+            id: id.into(),
+            role: "assistant".into(),
+            content: text.into(),
+            timestamp,
+            metadata: Some(serde_json::json!({"run_id":id})),
+            input_tokens: 0,
+            output_tokens: 0,
+            tool_call_id: None,
+            tool_name: None,
+        }
+    }
+
+    async fn verify_member_reply(reply: MemberReply) {
+        use crate::gateway::{
+            agent_instance::{AgentInstance, AgentInstanceConfig},
+            context::GatewayContext,
+            execution_engine::TaskMode,
+        };
+        use crate::teams::dispatcher::{execute_member_task, MemberDispatchTarget};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sqlite");
+        let db = reopen(&path).await;
+        let sent = claim(&db).await;
+        assert!(db.begin_dispatch(&sent).await.unwrap());
+        let (scheduler, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(dir.path(), db.clone()).await;
+        assert!(scheduler.config.default_max_retries > 0);
+        let sessions = scheduler.context.session_store().clone();
+        let adapter = Arc::new(MemberAdapter {
+            reply,
+            sessions: sessions.clone(),
+            calls: Default::default(),
+        });
+        let context = GatewayContext::new(
+            sessions.clone(),
+            Arc::new(crate::gateway::AgentRegistry::new()),
+            adapter.clone(),
+            Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
+        );
+        let agent = AgentInstance::new(
+            AgentInstanceConfig {
+                agent_id: "worker".into(),
+                workspace: dir.path().join("workspace"),
+                agent_dir: dir.path().join("worker"),
+                ..Default::default()
+            },
+            sessions.clone(),
+        )
+        .unwrap();
+        let key = crate::routing::session_key::SessionKey::task(
+            "worker",
+            crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+            &sent.id,
+        );
+        agent.ensure_session(&key).await.unwrap();
+        sessions
+            .append_message(&key, reply_record("old", "previous dispatch", 1))
+            .await
+            .unwrap();
+        context.agent_registry().register(agent).await;
+        let outcome = execute_member_task(
+            &context,
+            &MemberDispatchTarget::Agent {
+                agent_id: "worker".into(),
+            },
+            "T",
+            &sent.id,
+            "send invoice".into(),
+            sent.claim_id().as_str().into(),
+            10,
+            None,
+            None,
+            None,
+            TaskMode::default(),
+            None,
+        )
+        .await;
+        scheduler
+            .settle_attempt(sent.clone(), Some("worker".into()), outcome)
+            .await;
+        drop(scheduler);
+        drop(db);
+        let db = reopen(&path).await;
+        let row = db.get_task(&sent.id).await.unwrap().unwrap();
+        if matches!(reply, MemberReply::Current) {
+            assert_eq!(row.status, CoordTaskStatus::Completed);
+            assert_eq!(row.result.as_deref(), Some("current dispatch"));
+        } else {
+            assert_eq!(row.status, CoordTaskStatus::Paused, "{:?}", row.result);
+            assert!(row
+                .result
+                .as_deref()
+                .unwrap()
+                .contains(sent.claim_id().as_str()));
+        }
+        let (scheduler, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(dir.path(), db.clone()).await;
+        scheduler.dispatch_once().await;
+        let runs = db.list_task_runs(&sent.id).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_ne!(runs[0].summary.as_deref(), Some("previous dispatch"));
+        assert_eq!(adapter.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+    #[tokio::test]
+    async fn task10_round1_internal_timeout_cannot_retry() {
+        verify_member_reply(MemberReply::Timeout).await;
+    }
+    #[tokio::test]
+    async fn task10_round1_previous_reply_cannot_settle_current_dispatch() {
+        verify_member_reply(MemberReply::Missing).await;
+    }
+    #[tokio::test]
+    async fn task10_round1_current_reply_survives_restart() {
+        verify_member_reply(MemberReply::Current).await;
     }
 }

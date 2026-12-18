@@ -341,6 +341,7 @@ mod tests {
     enum Case {
         Diamond,
         Restart,
+        LiveRestart,
         Handoff,
         Unconfirmed,
         Timeout,
@@ -445,6 +446,10 @@ mod tests {
     #[tokio::test]
     async fn personal_restart_recovers_exact_supervised_output() {
         run_workflow(Case::Restart).await;
+    }
+    #[tokio::test]
+    async fn task10_round1_live_restart_cancel_waits_for_exit() {
+        run_workflow(Case::LiveRestart).await;
     }
     async fn run_workflow(case: Case) {
         let tmp = tempfile::tempdir().unwrap();
@@ -626,7 +631,7 @@ mod tests {
             )
             .await
             .unwrap();
-            if case == Case::Restart {
+            if matches!(case, Case::Restart | Case::LiveRestart) {
                 let selected = db.get_task(id).await.unwrap().unwrap();
                 let claim = db
                     .claim_scheduled_task(
@@ -654,6 +659,99 @@ mod tests {
                         true,
                     )
                     .unwrap();
+                if case == Case::LiveRestart {
+                    let token = CancellationToken::new();
+                    tracker.register_with_meta(
+                        dispatch.into(),
+                        token.clone(),
+                        "work".into(),
+                        crate::agents::background_tracker::SpawnMeta {
+                            root_session: spec.origin.session.clone(),
+                            ..Default::default()
+                        },
+                    );
+                    let (release, exit) = tokio::sync::oneshot::channel();
+                    let worker = tracker.clone();
+                    let stop = token.clone();
+                    let active = dispatch.to_owned();
+                    let child = tokio::spawn(async move {
+                        stop.cancelled().await;
+                        exit.await.unwrap();
+                        worker
+                            .store()
+                            .record_terminal(
+                                &active,
+                                Some(generation),
+                                "cancelled",
+                                "cancelled",
+                                true,
+                            )
+                            .unwrap();
+                        worker.mark_completed(
+                            &active,
+                            crate::agents::background_tracker::CompletedOutcome::Err(
+                                "cancelled".into(),
+                            ),
+                        );
+                    });
+                    let context = scheduler.context.clone();
+                    drop(scheduler);
+                    drop(db);
+                    let reopened = Arc::new(SqliteCoordTaskStore::new(
+                        Connection::open(dir.join("tasks.db")).unwrap(),
+                    ));
+                    reopened.migrate().await.unwrap();
+                    let (mut scheduler, _) = crate::teams::dispatcher::lifecycle_tests::dispatcher(
+                        dir,
+                        reopened.clone(),
+                    )
+                    .await;
+                    Arc::get_mut(&mut scheduler).unwrap().context = context;
+                    let capacity = scheduler.semaphore.available_permits();
+                    scheduler.dispatch_once().await;
+                    assert_eq!(scheduler.semaphore.available_permits() + 1, capacity);
+                    assert_eq!(
+                        &scheduler.running.lock().await.get(id).unwrap().1,
+                        claim.claim_id()
+                    );
+                    assert!(adapter.calls.lock().unwrap().is_empty());
+                    reopened
+                        .update_task(
+                            id,
+                            CoordTaskUpdate {
+                                status: Some(CoordTaskStatus::Cancelled),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    scheduler.dispatch_once().await;
+                    tokio::time::timeout(Duration::from_secs(3), token.cancelled())
+                        .await
+                        .unwrap();
+                    assert!(scheduler.running.lock().await.contains_key(id));
+                    let drain = scheduler.drain(false);
+                    tokio::pin!(drain);
+                    assert!(tokio::time::timeout(Duration::from_millis(25), &mut drain)
+                        .await
+                        .is_err());
+                    release.send(()).unwrap();
+                    tokio::time::timeout(Duration::from_secs(3), drain)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    child.await.unwrap();
+                    assert!(tracker
+                        .running_meta(dispatch, Some(&spec.origin.session))
+                        .is_none());
+                    assert!(scheduler.running.lock().await.is_empty());
+                    assert_eq!(scheduler.semaphore.available_permits(), capacity);
+                    assert_eq!(
+                        reopened.get_task(id).await.unwrap().unwrap().status,
+                        CoordTaskStatus::Cancelled
+                    );
+                    return;
+                }
                 tracker
                     .store()
                     .record_activity(dispatch, "intermediate text is not output");

@@ -361,7 +361,7 @@ impl RunRecord {
             self.status
         };
         tx.execute(
-            "UPDATE coord_task_runs SET status = ?1, ended_at = ?2, summary = ?3, error = ?4 \
+            "UPDATE coord_task_runs SET status = ?1, ended_at = ?2, summary = COALESCE(?3, summary), error = ?4 \
              WHERE id = ?5 AND task_id = ?6 AND status = 'running' \
              AND (?7 OR dispatch_result IS NULL OR dispatch_result = ?8)",
             params![

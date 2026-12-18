@@ -203,6 +203,7 @@ impl Default for DispatcherConfig {
 /// The launch and its nested adapter execution share one completion boundary.
 #[derive(Clone)]
 struct DispatchChild {
+    recovered: bool,
     personal: Option<tokio_util::sync::CancellationToken>,
     workflow: bool,
     attempt: Option<(CoordTaskId, ClaimId)>,
@@ -300,7 +301,7 @@ impl TaskScheduler {
         completion: tokio_util::task::TaskTracker,
         handle: tokio::task::JoinHandle<()>,
     ) {
-        self.track_child(workflow, attempt, completion, handle, None);
+        self.track_child(workflow, attempt, completion, handle, None, false);
     }
     fn track_child(
         &self,
@@ -309,6 +310,7 @@ impl TaskScheduler {
         completion: tokio_util::task::TaskTracker,
         handle: tokio::task::JoinHandle<()>,
         personal: Option<tokio_util::sync::CancellationToken>,
+        recovered: bool,
     ) {
         let mut children = self
             .children
@@ -316,6 +318,7 @@ impl TaskScheduler {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         children.retain(|child| !child.completion.is_empty());
         children.push(DispatchChild {
+            recovered,
             personal,
             workflow,
             attempt,
@@ -370,7 +373,9 @@ impl TaskScheduler {
                         }
                     }
                 }
-                child.abort.abort();
+                if !child.recovered {
+                    child.abort.abort();
+                }
                 child.completion.close();
                 child.completion.wait().await;
                 if let Some((id, claim)) = child.attempt {
@@ -505,7 +510,12 @@ impl TaskScheduler {
 
         // 3. List schedulable pending tasks. `derive_status` already excludes
         //    tasks with unsatisfied dependencies (those report as Blocked).
-        let available = self.semaphore.available_permits();
+        // The configured limit may have been lowered since the children started.
+        let available = self.semaphore.available_permits().min(
+            self.config
+                .max_concurrent
+                .saturating_sub(self.running.lock().await.len()),
+        );
         let pending = match self
             .coord_store
             .select_tasks(
@@ -703,7 +713,7 @@ impl TaskScheduler {
                 drop(running);
                 dispatcher.signal();
             }));
-            self.track_child(workflow, Some(attempt), completion, child, cancel);
+            self.track_child(workflow, Some(attempt), completion, child, cancel, false);
         }
     }
 

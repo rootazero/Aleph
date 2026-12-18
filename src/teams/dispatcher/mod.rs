@@ -351,12 +351,45 @@ pub(crate) mod lifecycle_tests {
         );
         assert!(store.list_task_runs(&gone.id).await.unwrap().is_empty());
         assert_eq!(store.list_task_runs(&legacy.id).await.unwrap().len(), 1);
+        // Project the current attempt's reply before the adapter reports success.
+        let dispatch = store
+            .get_task(&legacy.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .claim_id
+            .unwrap();
+        let session = crate::routing::session_key::SessionKey::task(
+            "legacy",
+            crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+            &legacy.id,
+        );
+        let sessions = dispatcher.context.session_store();
+        sessions.get_or_create(&session).await.unwrap();
+        sessions
+            .append_message(
+                &session,
+                crate::gateway::session_store::types::MessageRecord {
+                    id: dispatch.as_str().into(),
+                    role: "assistant".into(),
+                    content: "legacy result".into(),
+                    timestamp: 1,
+                    metadata: Some(serde_json::json!({"run_id":dispatch.as_str()})),
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    tool_call_id: None,
+                    tool_name: None,
+                },
+            )
+            .await
+            .unwrap();
         // Finish through the real member execution and settlement path.
         adapter.3.notify_one();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let current = store.get_task(&legacy.id).await.unwrap().unwrap();
                 if current.status == CoordTaskStatus::Completed {
+                    assert_eq!(current.result.as_deref(), Some("legacy result"));
                     break;
                 }
                 dispatcher.signal.notified().await;

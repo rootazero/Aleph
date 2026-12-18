@@ -158,6 +158,8 @@ fn classify_execution_error(err: &ExecutionError) -> MemberRunStatus {
     match err {
         ExecutionError::AgentBusy(_) => MemberRunStatus::Busy,
         ExecutionError::Cancelled => MemberRunStatus::Cancelled,
+        ExecutionError::Timeout => MemberRunStatus::Timeout,
+        ExecutionError::DeliveryUnconfirmed => MemberRunStatus::Unconfirmed,
         _ => MemberRunStatus::Failed,
     }
 }
@@ -525,11 +527,18 @@ pub(crate) async fn execute_member_task(
     let timeout_duration = std::time::Duration::from_secs(timeout_secs);
     let outcome = match tokio::time::timeout(timeout_duration, &mut handle).await {
         Ok(Ok(Ok(()))) => {
-            let reply = fetch_last_reply(&target_agent, &session_key).await;
-            MemberRunOutcome {
-                status: MemberRunStatus::Completed,
-                reply: Some(reply.unwrap_or_else(|| "(no reply content)".to_string())),
-                error: None,
+            let reply = fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await;
+            match reply {
+                Some(reply) => MemberRunOutcome {
+                    status: MemberRunStatus::Completed,
+                    reply: Some(reply),
+                    error: None,
+                },
+                None => MemberRunOutcome {
+                    status: MemberRunStatus::Unconfirmed,
+                    reply: None,
+                    error: Some("No assistant output for this dispatch".into()),
+                },
             }
         }
         Ok(Ok(Err(e))) => {
@@ -543,7 +552,7 @@ pub(crate) async fn execute_member_task(
                 // see the Timeout arm.
                 reply: match status {
                     MemberRunStatus::Busy | MemberRunStatus::Cancelled => None,
-                    _ => fetch_last_reply(&target_agent, &session_key).await,
+                    _ => fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await,
                 },
                 error: Some(match status {
                     MemberRunStatus::Busy => format!("Agent busy, attempt deferred: {e}"),
@@ -556,7 +565,7 @@ pub(crate) async fn execute_member_task(
         }
         Ok(Err(join_err)) => MemberRunOutcome {
             status: MemberRunStatus::Unconfirmed,
-            reply: fetch_last_reply(&target_agent, &session_key).await,
+            reply: fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await,
             error: Some(format!("Task panicked: {join_err}")),
         },
         Err(_) => {
@@ -607,7 +616,7 @@ pub(crate) async fn execute_member_task(
             // cannot be mistaken for a deliverable.
             MemberRunOutcome {
                 status: MemberRunStatus::Timeout,
-                reply: fetch_last_reply(&target_agent, &session_key).await,
+                reply: fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await,
                 error: Some(format!("Timed out after {timeout_secs} seconds")),
             }
         }
@@ -809,18 +818,12 @@ async fn execute_acp_member_task(
     }
 }
 
-/// Fetch the last assistant reply from an agent's session.
-///
-/// Reads a trailing window (default 20 frames — enough to span one full
-/// tool round-trip: user → assistant(tool_call) → tool → assistant(final))
-/// and returns the LAST message with `MessageRole::Assistant`. Reading
-/// only the most-recent frame silently returned `None` whenever the
-/// final assistant turn was followed by a tool result (the tool-using
-/// pattern the dispatcher overwhelmingly produces), making every
-/// tool-using attempt look like an empty reply to the caller.
-async fn fetch_last_reply(
+/// A task session spans retries. Only a projected assistant message stamped
+/// with this executor's run ID is evidence for its result.
+async fn fetch_dispatch_reply(
     agent: &crate::gateway::agent_instance::AgentInstance,
     session_key: &SessionKey,
+    dispatch_id: &str,
 ) -> Option<String> {
     const TRAILING_WINDOW: usize = 20;
     let history = agent.get_history(session_key, Some(TRAILING_WINDOW)).await;
@@ -831,7 +834,11 @@ async fn fetch_last_reply(
             matches!(
                 msg.role,
                 crate::gateway::agent_instance::MessageRole::Assistant
-            )
+            ) && msg
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.get("run_id"))
+                .is_some_and(|id| id == dispatch_id)
         })
         .map(|msg| msg.content.clone())
 }
