@@ -1,0 +1,339 @@
+use super::*;
+use aleph_protocol::workbench::*;
+use std::sync::{Arc, Barrier};
+use tempfile::TempDir;
+
+fn access() -> Access {
+    Access {
+        subject: "owner".into(),
+        session: "session".into(),
+        project: Some("project".into()),
+        actions: [Action::Read, Action::Create, Action::Edit].into(),
+    }
+}
+
+fn key() -> ResourceKey {
+    ResourceKey {
+        session: "session".into(),
+        kind: ResourceKind::Sheet,
+        id: "sheet".into(),
+    }
+}
+
+fn document() -> Document {
+    Document {
+        key: key(),
+        revision: Revision(0),
+        body: Body::Sheet(Grid {
+            rows: vec!["r".into()],
+            columns: vec!["c".into()],
+            cells: Default::default(),
+        }),
+    }
+}
+
+fn edit(id: &str, base: u64, text: &str) -> Edit {
+    Edit {
+        key: key(),
+        request_id: id.into(),
+        base_revision: Revision(base),
+        ops: vec![Op::SetCell {
+            row_id: "r".into(),
+            column_id: "c".into(),
+            text: text.into(),
+        }],
+    }
+}
+
+fn setup() -> (TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
+    assert_eq!(
+        store.create(&access(), document(), "new").unwrap().revision,
+        Revision(1)
+    );
+    (dir, store)
+}
+
+#[test]
+fn same_base_one_commit() {
+    let (dir, store) = setup();
+    let barrier = Arc::new(Barrier::new(2));
+    let threads = ["a", "b"].map(|id| {
+        let barrier = barrier.clone();
+        let mut db = Store::open(dir.path().join("workbench.db")).unwrap();
+        std::thread::spawn(move || {
+            barrier.wait();
+            (id, db.apply(&access(), edit(id, 1, id)))
+        })
+    });
+    let mut successes = 0;
+    for thread in threads {
+        let (id, result) = thread.join().unwrap();
+        let receipt = store.receipt(&access(), &key(), id).unwrap();
+        match result {
+            Ok(r) => {
+                successes += 1;
+                assert_eq!(Some(r), receipt)
+            }
+            Err(WorkbenchError::Conflict {
+                current: Revision(2),
+            }) => assert!(receipt.is_none()),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(successes, 1);
+}
+
+#[test]
+fn lost_reply_returns_original() {
+    let (dir, mut store) = setup();
+    let a = access();
+    let original = store.apply(&a, edit("first", 1, "a")).unwrap();
+    store.apply(&a, edit("second", 2, "b")).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
+    let retry = store.apply(&a, edit("first", 1, "a")).unwrap();
+    assert_eq!(retry, original);
+    assert!(matches!(
+        store.apply_commit(&a, edit("first", 1, "a")),
+        Ok(Commit::Replay(_))
+    ));
+    assert!(matches!(
+        store.create_commit(&a, document(), "new"),
+        Ok(Commit::Replay(_))
+    ));
+    for changed in [
+        edit("first", 1, "other"),
+        edit("first", 2, "a"),
+        edit("new", 3, "a"),
+    ] {
+        assert!(matches!(
+            store.apply(&a, changed),
+            Err(WorkbenchError::RequestMismatch)
+        ));
+    }
+    assert!(matches!(
+        store.apply(&a, edit("stale", 1, "x")),
+        Err(WorkbenchError::Conflict {
+            current: Revision(3)
+        })
+    ));
+    assert_eq!(store.get(&a, &key()).unwrap().revision, Revision(3));
+}
+
+#[test]
+fn large_revision_exact() {
+    let wire = serde_json::to_value(Revision(9007199254740993)).unwrap();
+    assert_eq!(wire, "9007199254740993");
+    for invalid in ["1", "\"01\"", "\"+1\"", "\"18446744073709551616\""] {
+        assert!(serde_json::from_str::<Revision>(invalid).is_err());
+    }
+}
+
+#[test]
+fn batch_is_atomic() {
+    let (_dir, mut store) = setup();
+    let a = access();
+    let before = store.get(&a, &key()).unwrap();
+    let mut batch = edit("batch", 1, "a");
+    batch.ops.push(Op::SetCell {
+        row_id: "missing".into(),
+        column_id: "c".into(),
+        text: "b".into(),
+    });
+    assert!(store.apply(&a, batch.clone()).is_err());
+    batch.ops.clear();
+    assert!(store.apply(&a, batch).is_err());
+    let after_invalid_batch = store.get(&a, &key()).unwrap();
+    assert_eq!(after_invalid_batch, before);
+    assert!(store.receipt(&a, &key(), "batch").unwrap().is_none());
+}
+
+#[test]
+fn scope_and_current_permissions() {
+    let (_dir, mut store) = setup();
+    let a = access();
+    store.apply(&a, edit("req", 1, "secret")).unwrap();
+    let reader = Access {
+        actions: [Action::Read].into(),
+        ..access()
+    };
+    assert!(matches!(
+        store.apply(&reader, edit("req", 1, "secret")),
+        Err(WorkbenchError::Denied)
+    ));
+    assert!(store.receipt(&reader, &key(), "req").is_err());
+    let revoked = Access {
+        actions: Default::default(),
+        ..access()
+    };
+    assert!(store.get(&revoked, &key()).is_err());
+    assert!(store.list(&revoked).is_err());
+    assert!(store.create(&revoked, document(), "new").is_err());
+    let other_session = Access {
+        session: "other".into(),
+        ..access()
+    };
+    assert!(store.get(&other_session, &key()).is_err());
+    assert!(store.receipt(&other_session, &key(), "req").is_err());
+    let mut other_doc = document();
+    other_doc.key.session = "other".into();
+    store
+        .create(&other_session, other_doc.clone(), "new")
+        .unwrap();
+    for other in [
+        Access {
+            subject: "other".into(),
+            ..access()
+        },
+        Access {
+            project: Some("other".into()),
+            ..access()
+        },
+        Access {
+            project: None,
+            ..access()
+        },
+    ] {
+        assert!(store.list(&other).unwrap().is_empty());
+        assert!(store.get(&other, &key()).is_err());
+        assert!(store.receipt(&other, &key(), "req").unwrap().is_none());
+        store.create(&other, document(), "new").unwrap();
+        store.apply(&other, edit("req", 1, "other")).unwrap();
+        assert_ne!(
+            store.get(&a, &key()).unwrap(),
+            store.get(&other, &key()).unwrap()
+        );
+    }
+    assert_eq!(store.list(&a).unwrap(), vec![key()]);
+    store.purge("session").unwrap();
+    assert!(store.list(&a).unwrap().is_empty());
+    assert!(store.receipt(&a, &key(), "req").unwrap().is_none());
+    assert_eq!(store.list(&other_session).unwrap(), vec![other_doc.key]);
+}
+
+#[test]
+fn disk_full_at_receipt_rolls_back_document() {
+    let (dir, mut store) = setup();
+    let a = access();
+    let before = store.get(&a, &key()).unwrap();
+    store
+        .db
+        .execute_batch(
+            "PRAGMA max_page_count=10;
+         CREATE TABLE padding(data BLOB);
+         CREATE TRIGGER fill_disk BEFORE INSERT ON receipts BEGIN
+             INSERT INTO padding VALUES (zeroblob(1048576));
+         END;",
+        )
+        .unwrap();
+    let result = store.apply(&a, edit("req", 1, "changed"));
+    assert!(matches!(result, Err(WorkbenchError::Database(e))
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)));
+    drop(store);
+    let store = Store::open(dir.path().join("workbench.db")).unwrap();
+    assert_eq!(store.get(&a, &key()).unwrap(), before);
+    assert!(store.receipt(&a, &key(), "req").unwrap().is_none());
+}
+
+#[test]
+fn revision_upper_bound() {
+    let (dir, mut store) = setup();
+    let a = access();
+    let mut doc = document();
+    doc.revision = Revision(u64::MAX - 1);
+    store
+        .db
+        .execute(
+            "UPDATE documents SET document=?",
+            [serde_json::to_string(&doc).unwrap()],
+        )
+        .unwrap();
+    let last = store
+        .apply(&a, edit("last", u64::MAX - 1, "final"))
+        .unwrap();
+    assert_eq!(last.revision, Revision(u64::MAX));
+    drop(store);
+    let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
+    assert_eq!(store.receipt(&a, &key(), "last").unwrap(), Some(last));
+    assert!(matches!(
+        store.apply(&a, edit("overflow", u64::MAX, "no")),
+        Err(WorkbenchError::Overflow)
+    ));
+    assert_eq!(store.get(&a, &key()).unwrap().revision, Revision(u64::MAX));
+    assert!(store.receipt(&a, &key(), "overflow").unwrap().is_none());
+}
+
+#[test]
+fn sheet_constraints() {
+    let (_dir, mut store) = setup();
+    let a = access();
+    let mut doc = document();
+    doc.key.id = "second".into();
+    doc.revision = Revision(1);
+    assert!(store.create(&a, doc.clone(), "new").is_err());
+    doc.revision = Revision(0);
+    doc.key.kind = ResourceKind::Canvas;
+    assert!(store.create(&a, doc.clone(), "new").is_err());
+    doc.key.kind = ResourceKind::Sheet;
+    let Body::Sheet(grid) = &mut doc.body;
+    grid.rows.push("r".into());
+    assert!(store.create(&a, doc, "new").is_err());
+    assert!(store
+        .apply(&a, edit("big", 1, &"x".repeat(8 * 1024 * 1024)))
+        .is_err());
+    assert!(store.receipt(&a, &key(), "big").unwrap().is_none());
+    store.apply(&a, edit("set", 1, "value")).unwrap();
+    let Body::Sheet(grid) = store.get(&a, &key()).unwrap().body;
+    assert_eq!(grid.cells["r"]["c"], "value");
+    store.apply(&a, edit("clear", 2, "")).unwrap();
+    let Body::Sheet(grid) = store.get(&a, &key()).unwrap().body;
+    assert!(grid.cells.is_empty());
+}
+
+#[test]
+fn receipt_requires_original_action_without_disclosing_other_requests() {
+    let (_dir, mut store) = setup();
+    let a = access();
+    store.apply(&a, edit("change", 1, "value")).unwrap();
+    for (action, allowed, hidden) in [
+        (Action::Edit, "change", "new"),
+        (Action::Create, "new", "change"),
+    ] {
+        let limited = Access {
+            actions: [Action::Read, action].into(),
+            ..access()
+        };
+        assert!(store.receipt(&limited, &key(), allowed).unwrap().is_some());
+        assert_eq!(store.receipt(&limited, &key(), hidden).unwrap(), None);
+    }
+}
+
+#[test]
+fn request_ids_are_scoped_to_full_key() {
+    let (_dir, mut store) = setup();
+    let a = access();
+    let mut second = document();
+    second.key.id = "second".into();
+    assert!(matches!(
+        store.create_commit(&a, second.clone(), "new"),
+        Ok(Commit::Written(_))
+    ));
+    let mut op = edit("shared", 1, "second");
+    op.key = second.key.clone();
+    assert!(matches!(store.apply_commit(&a, op), Ok(Commit::Written(_))));
+    assert!(store.receipt(&a, &key(), "shared").unwrap().is_none());
+    store.apply(&a, edit("shared", 1, "first")).unwrap();
+    assert_ne!(
+        store.get(&a, &key()).unwrap().body,
+        store.get(&a, &second.key).unwrap().body
+    );
+    let mut changed = document();
+    let Body::Sheet(grid) = &mut changed.body;
+    grid.columns.push("other".into());
+    assert!(matches!(
+        store.create(&a, changed, "new"),
+        Err(WorkbenchError::RequestMismatch)
+    ));
+}

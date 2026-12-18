@@ -1,0 +1,256 @@
+use super::{office, Access, Action, Commit, WorkbenchError};
+use crate::utils::sqlite_open::open_sqlite_safe;
+use aleph_protocol::workbench::{
+    Body, Document, Edit, Receipt, ResourceKey, ResourceKind, Revision,
+};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+type Result<T> = std::result::Result<T, WorkbenchError>;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+pub struct Store {
+    pub(super) db: Connection,
+}
+
+#[derive(serde::Serialize)]
+enum Mutation {
+    Create(Document),
+    Edit(Edit),
+}
+
+impl Access {
+    fn scope(&self, action: Action) -> Result<String> {
+        if !self.actions.contains(&action)
+            || self.subject.trim().is_empty()
+            || self.session.trim().is_empty()
+            || self.project.as_ref().is_some_and(|p| p.trim().is_empty())
+        {
+            return Err(WorkbenchError::Denied);
+        }
+        // Preserve the distinction between no project and every named project.
+        Ok(serde_json::to_string(&(&self.subject, &self.project))?)
+    }
+
+    fn authorize(&self, action: Action, key: &ResourceKey) -> Result<String> {
+        let scope = self.scope(action)?;
+        if self.session != key.session {
+            return Err(WorkbenchError::Denied);
+        }
+        if key.kind != ResourceKind::Sheet || key.id.trim().is_empty() {
+            return Err(WorkbenchError::Invalid);
+        }
+        Ok(scope)
+    }
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let db = open_sqlite_safe(path.as_ref())?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS documents(
+            session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
+            document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
+            CREATE TABLE IF NOT EXISTS receipts(
+            session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
+            request TEXT NOT NULL, created INTEGER NOT NULL, fingerprint BLOB NOT NULL, receipt TEXT NOT NULL,
+            PRIMARY KEY(session,scope,resource,request),
+            FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);")?;
+        Ok(Self { db })
+    }
+
+    pub fn create(
+        &mut self,
+        access: &Access,
+        document: Document,
+        request_id: &str,
+    ) -> Result<Receipt> {
+        self.create_commit(access, document, request_id)
+            .map(Commit::receipt)
+    }
+
+    pub fn create_commit(
+        &mut self,
+        access: &Access,
+        document: Document,
+        request_id: &str,
+    ) -> Result<Commit> {
+        self.commit(access, request_id, Mutation::Create(document))
+    }
+
+    pub fn apply(&mut self, access: &Access, edit: Edit) -> Result<Receipt> {
+        self.apply_commit(access, edit).map(Commit::receipt)
+    }
+
+    pub fn apply_commit(&mut self, access: &Access, edit: Edit) -> Result<Commit> {
+        self.commit(access, &edit.request_id.clone(), Mutation::Edit(edit))
+    }
+
+    fn commit(&mut self, access: &Access, request: &str, mutation: Mutation) -> Result<Commit> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (key, action) = match &mutation {
+            Mutation::Create(doc) => (&doc.key, Action::Create),
+            Mutation::Edit(edit) => (&edit.key, Action::Edit),
+        };
+        let scope = access.authorize(action, key)?;
+        if request.trim().is_empty() {
+            return Err(WorkbenchError::Invalid);
+        }
+        let resource = serde_json::to_string(key)?;
+        let payload = serde_json::to_vec(&mutation)?;
+        let fingerprint = Sha256::digest(&payload);
+        if let Some((prior, receipt)) = lookup(&tx, &scope, key, &resource, request)? {
+            if prior != fingerprint.as_slice() {
+                return Err(WorkbenchError::RequestMismatch);
+            }
+            return Ok(Commit::Replay(receipt));
+        }
+        if payload.len() > MAX_BYTES || request.len() > MAX_BYTES {
+            return Err(WorkbenchError::TooLarge);
+        }
+        let current = load(&tx, &scope, key, &resource)?;
+        let (mut doc, ops) = match mutation {
+            Mutation::Create(doc) => {
+                if doc.revision != Revision(0) {
+                    return Err(WorkbenchError::Invalid);
+                }
+                if let Some(old) = current {
+                    return Err(WorkbenchError::Conflict {
+                        current: old.revision,
+                    });
+                }
+                (doc, Vec::new())
+            }
+            Mutation::Edit(edit) => {
+                let doc = current.ok_or(WorkbenchError::NotFound)?;
+                if doc.revision != edit.base_revision {
+                    return Err(WorkbenchError::Conflict {
+                        current: doc.revision,
+                    });
+                }
+                if edit.ops.is_empty() {
+                    return Err(WorkbenchError::Invalid);
+                }
+                (doc, edit.ops)
+            }
+        };
+        match &mut doc.body {
+            Body::Sheet(grid) => office::apply(grid, ops)?,
+        }
+        doc.revision = Revision(
+            doc.revision
+                .0
+                .checked_add(1)
+                .ok_or(WorkbenchError::Overflow)?,
+        );
+        let encoded = serde_json::to_string(&doc)?;
+        if encoded.len() > MAX_BYTES {
+            return Err(WorkbenchError::TooLarge);
+        }
+        let receipt = Receipt {
+            key: doc.key,
+            request_id: request.into(),
+            revision: doc.revision,
+        };
+        tx.execute(
+            "INSERT INTO documents(session,scope,resource,document) VALUES (?,?,?,?)
+                    ON CONFLICT(session,scope,resource) DO UPDATE SET document=excluded.document",
+            params![access.session, scope, resource, encoded],
+        )?;
+        tx.execute(
+            "INSERT INTO receipts(session,scope,resource,request,created,fingerprint,receipt)
+             VALUES (?,?,?,?,?,?,?)",
+            params![
+                access.session,
+                scope,
+                resource,
+                request,
+                action == Action::Create,
+                fingerprint.as_slice(),
+                serde_json::to_string(&receipt)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Commit::Written(receipt))
+    }
+
+    pub fn get(&self, access: &Access, key: &ResourceKey) -> Result<Document> {
+        let scope = access.authorize(Action::Read, key)?;
+        load(&self.db, &scope, key, &serde_json::to_string(key)?)?.ok_or(WorkbenchError::NotFound)
+    }
+
+    pub fn list(&self, access: &Access) -> Result<Vec<ResourceKey>> {
+        let scope = access.scope(Action::Read)?;
+        let mut stmt = self.db.prepare(
+            "SELECT resource FROM documents WHERE session=? AND scope=? ORDER BY resource",
+        )?;
+        let rows = stmt.query_map(params![access.session, scope], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub fn receipt(
+        &self,
+        access: &Access,
+        key: &ResourceKey,
+        request_id: &str,
+    ) -> Result<Option<Receipt>> {
+        let scope = access.authorize(Action::Read, key)?;
+        let create = access.actions.contains(&Action::Create);
+        let edit = access.actions.contains(&Action::Edit);
+        if !create && !edit {
+            return Err(WorkbenchError::Denied);
+        }
+        let raw: Option<String> = self.db.query_row(
+            "SELECT receipt FROM receipts WHERE session=? AND scope=? AND resource=? AND request=?
+             AND ((created=1 AND ?) OR (created=0 AND ?))",
+            params![key.session, scope, serde_json::to_string(key)?, request_id, create, edit],
+            |row| row.get(0),
+        ).optional()?;
+        raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+    }
+
+    pub fn purge(&mut self, session: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM documents WHERE session=?", [session])?;
+        Ok(())
+    }
+}
+
+fn load(
+    db: &Connection,
+    scope: &str,
+    key: &ResourceKey,
+    resource: &str,
+) -> Result<Option<Document>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT document FROM documents WHERE session=? AND scope=? AND resource=?",
+            params![key.session, scope, resource],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+}
+
+fn lookup(
+    db: &Connection,
+    scope: &str,
+    key: &ResourceKey,
+    resource: &str,
+    request: &str,
+) -> Result<Option<(Vec<u8>, Receipt)>> {
+    let raw: Option<(Vec<u8>, String)> = db
+        .query_row(
+            "SELECT fingerprint,receipt FROM receipts
+         WHERE session=? AND scope=? AND resource=? AND request=?",
+            params![key.session, scope, resource, request],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    raw.map(|(fingerprint, s)| Ok((fingerprint, serde_json::from_str(&s)?)))
+        .transpose()
+}

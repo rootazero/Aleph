@@ -17,6 +17,7 @@ pub enum ResourceKind {
     Tray,
     Activity,
     Approval,
+    Sheet,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -25,6 +26,79 @@ pub struct ResourceKey {
     pub session: String,
     pub kind: ResourceKind,
     pub id: String,
+}
+
+/// Revisions travel as canonical decimal strings, including across JS clients.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Revision(pub u64);
+
+impl Serialize for Revision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Revision {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let value = text.parse::<u64>().map_err(serde::de::Error::custom)?;
+        if value.to_string() != text {
+            return Err(serde::de::Error::custom(
+                "expected canonical decimal revision",
+            ));
+        }
+        Ok(Self(value))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub key: ResourceKey,
+    pub revision: Revision,
+    pub body: Body,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Body {
+    Sheet(Grid),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grid {
+    pub rows: Vec<String>,
+    pub columns: Vec<String>,
+    /// Row ID to column ID to nonempty cell text.
+    pub cells: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub key: ResourceKey,
+    pub request_id: String,
+    pub base_revision: Revision,
+    pub ops: Vec<Op>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    SetCell {
+        row_id: String,
+        column_id: String,
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
+    pub key: ResourceKey,
+    pub request_id: String,
+    pub revision: Revision,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

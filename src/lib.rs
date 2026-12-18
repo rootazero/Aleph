@@ -119,6 +119,7 @@ pub mod utils;
 pub mod verification;
 pub mod vision;
 pub mod wizard;
+pub mod workbench;
 pub mod workflow;
 
 pub mod resilience;
