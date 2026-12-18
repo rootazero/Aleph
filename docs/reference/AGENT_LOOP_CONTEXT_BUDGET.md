@@ -2,6 +2,20 @@
 
 > Context management architecture for the Aleph agent system.
 
+## 每次请求的上下文视图
+
+[模型请求入口](../../src/harness/agent/think.rs) 通过 [RequestHistory](../../src/context/compact/request.rs) 装配 L1。Core 从 L0 原文和当前策略出发，仅应用有效折叠。原文窗口也受模型容量约束。下文的三个预算处理步骤都属于请求侧，L2 记忆整理单独运行。
+
+[窗口计算](../../src/context/compact/view.rs) 把工具调用及其结果作为完整交互组。固定项保护整组，最近闭合组不能主动折叠。可恢复的超窗组可以整组换成分页引用，无法容纳必需内容时报错。context_status 的 usage 是估算，不能当作提供商实测用量或缓存命中。
+
+模型先查询 context_status，再向 session_compact 传入 revision 和 ranges。前序普通工具组结算后才提交。提交时复核版本与授权，摘要不会退休原文。后续模型请求沿用当前运行。遇到溢出时由 [rescue](../../src/context/compact/rescue.rs) 判断是否能继续，已执行的外部操作由执行日志约束。
+
+## 分叉与完整重置
+
+`context=fork` 和 `/btw` 在[复制已选事件](../../src/agents/subagent_spawner/fork.rs)时重新核对父会话中的请求与结果。[来源校验](../../src/session/raw_view.rs)通过且展示文本等于完整主归档、没有关联正文时，子会话独立保存结果。其余情况只允许展示主归档内逐字匹配的非空连续片段，并标明预览。预览在原文视图中仍是缺口，无法用于恢复原文。无法验证的内容只保留执行回执。
+
+[完整重置](../../src/session/store.rs)在事务内保存旧日志末尾序号。新原文视图跳过该序号及之前的记录，单条删除仍可留下缺口。升级前未记录的重置位置无法追溯。
+
 ## Overview
 
 The context budget system manages token usage across agent turns using a three-tier architecture:
@@ -73,29 +87,9 @@ LLM-free transforms.
 
 ### Wiring
 
-`src/harness/agent/think.rs::run_turn_staged` calls
-`context::compact::directive::prepare_turn`. The helper measures the
-provider-projected prompt, then invokes the native or plugin pipeline via
-`HarnessDeps.context_fabric` with the current pressure and protected-tail
-size. The budget lock is released before awaiting a handler. When preflight
-proves it left the prompt intact, the stateful budget check applies current
-calibration to the same raw estimate. A changed or uncertain prompt is measured
-again. The growth nudge can reuse that estimate after a `Continue` decision
-with an untouched tail.
+`AgentHarness::run_turn_staged` 通过 `RequestHistory::load_for_request` 读取受权历史。`RequestHistory::preflight` 在首请求、溢出重试和宽限请求执行预检。Fabric 按同一策略快照保护最近交互组和瞬态后缀，依次处理替换、允许的内置回退、组合和拦截。仅当预检保证消息未变且预算参数匹配时复用测量。策略已变则重新装配。
 
-Think 由 `run_turn_staged` 进入 `prepare_turn`。处理器在预算锁释放后运行。
-预处理确认提示未改写时，预算判定对同一份原始估算应用当前校准。提示发生变更或无法
-确认时重新估算。预算判定为 `Continue` 且尾部未变时，增长提示可复用该计量。
-见 [Context Plugins](CONTEXT_PLUGINS.md)。
-
-The pipeline runs on every turn unless context management is switched off
-(`[context_budget] enabled = false`; a missing section is on — see
-`Config::effective_context_budget`). The pipeline is assembled in
-`src/orchestrator/harness_bridge/runner_impl.rs` and is `Some` whenever
-`context_compactor` is `Some` — the same switch as the compactor itself. All stages share a single config-derived pressure gate
-(`PreflightPipeline::with_min_pressure_ratio(cfg.preventive_floor())`), act
-only outside the fresh tail, and a final token guard ensures no stage can
-ever *grow* the context.
+模型入口通过 `measure_prompt` 计入系统提示、工具定义和本轮附加消息。加入增长提醒后重新测量。需要压缩时释放预算锁，由 `fold_or_reload` 尝试范围折叠并重新读取历史。插件调用约束见[上下文插件](CONTEXT_PLUGINS.md)。
 
 ### The system prompt is budgeted too
 
@@ -284,10 +278,7 @@ impl ContextBudget {
   fresh input, and the same heuristic survived in the usage rollup until
   §2.18, where it over-reported the hit rate by up to 2x in exactly the
   degraded regime.
-- `compact_to_fit` (`src/context/compact/fit.rs`) divides its floor target by
-  `budget.calibration()` to convert back into raw-estimate space — the
-  eviction loop measures raw, so a calibrated-space target would stall the
-  floor when the factor exceeds 1.
+- `RequestHistory::window` 使用 `peek_pressure` 在同一校准口径下计算固定开销、候选交互组与最终请求。包装和推理重放导致组间估算偏差时，收紧可用额度后重新投影。旧 `compact_to_fit` 的逐条驱逐仅保留在兼容测试路径。
 
 ### Effect
 
