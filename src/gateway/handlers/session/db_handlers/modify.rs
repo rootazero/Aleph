@@ -141,14 +141,19 @@ pub async fn handle_reset_db(
             );
 
             match manager.reset_session(&session_key).await {
-                Ok(reset) => JsonRpcResponse::success(
-                    request.id,
-                    json!({
-                        "session_key": key_str,
-                        "reset": reset || retired > 0,
-                        "events_retired": retired,
-                    }),
-                ),
+                Ok(reset) => {
+                    if let Err(error) = crate::research::purge(&session_key.to_key_string()) {
+                        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+                    }
+                    JsonRpcResponse::success(
+                        request.id,
+                        json!({
+                            "session_key": key_str,
+                            "reset": reset || retired > 0,
+                            "events_retired": retired,
+                        }),
+                    )
+                }
                 Err(e) => JsonRpcResponse::error(
                     request.id,
                     INTERNAL_ERROR,
@@ -254,12 +259,7 @@ async fn handle_delete_db_inner(
             // Capture session tail BEFORE deletion so SessionEnd raw fires.
             if let Some(ref w) = writer {
                 if let Ok(history) = manager.get_history(&session_key, Some(64)).await {
-                    let tail = history
-                        .iter()
-                        .map(|m| format!("[{}] {}", m.role, m.content))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if !tail.is_empty() {
+                    if !history.is_empty() {
                         // Review fix: fetch the row's P1 scope columns
                         // BEFORE the delete below removes it — same reason
                         // as `SessionManager::close_session`: the session-end
@@ -286,17 +286,17 @@ async fn handle_delete_db_inner(
                         // ever looks up.
                         //
                         // Deleted sessions retain their raw tail but never create a resume snapshot.
+                        let raw = crate::memory::project_scope::history::session_end_projection(
+                            &session_key,
+                            history.into_iter().map(|m| (m.id, m.role, m.content)),
+                            true,
+                            switched,
+                        )
+                        .await;
                         crate::gateway::session_manager::ops::capture_session_end(
                             runtime.clone(),
                             Arc::clone(w),
-                            crate::memory::store::raw_memory::RawMemory::new(
-                                tail,
-                                crate::memory::store::raw_memory::RawMemorySource::SessionEnd {
-                                    reason: crate::memory::store::raw_memory::SessionEndReason::Disconnect,
-                                },
-                            )
-                            .with_agent(session_key.agent_id())
-                            .with_session(session_key.to_key_string()),
+                            raw,
                             crate::scope::ScopeAttribution::from_persisted(
                                 owner_user_id.as_deref(),
                                 scope_id.as_deref(),
@@ -337,6 +337,7 @@ async fn handle_delete_db_inner(
 
             match manager.delete_session(&session_key).await {
                 Ok(result) => {
+                    let research_cleanup = crate::research::purge(&session_key.to_key_string());
                     // The transcript is gone; the bytes it produced must go
                     // with it. Without this the store keeps up to
                     // `MAX_ARTIFACTS_PER_SESSION` blobs per deleted session on
@@ -356,6 +357,9 @@ async fn handle_delete_db_inner(
                     // SessionEnd — the session has been removed; extension
                     // observers witness the teardown.
                     fire_session_end_hook(&session_key).await;
+                    if let Err(error) = research_cleanup {
+                        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+                    }
                     JsonRpcResponse::success(
                         request.id,
                         json!({
@@ -400,7 +404,7 @@ fn knob_validators() -> [(&'static str, KnobValidator); 4] {
             crate::config::types::policies::ModeChoice::parse_available(v).is_ok()
         }),
         (crate::agents::thinking::THINK_LEVEL_SESSION_KEY, |v| {
-            crate::agents::thinking::normalize_think_level(v).is_some()
+            crate::agents::thinking::stored_level(v, None).is_some()
         }),
         (
             crate::memory::session_memory_mode::MEMORY_MODE_SESSION_KEY,
@@ -454,12 +458,53 @@ fn first_invalid_knob(
     })
 }
 
+/// Keep legacy metadata writes separate from optimistic, versioned actions.
+pub async fn handle_patch_with_thinking(
+    request: JsonRpcRequest,
+    manager: Arc<dyn SessionStore>,
+    runs: Option<Arc<crate::gateway::handlers::agent::AgentRunManager>>,
+    thinking: Option<Arc<crate::gateway::thinking::ThinkingResource>>,
+) -> JsonRpcResponse {
+    if request.params.as_ref().is_some_and(|params| {
+        ["operation", "model_key", "revision"]
+            .iter()
+            .any(|k| params.get(k).is_some())
+    }) {
+        return match thinking {
+            Some(resource) => resource.handle(request).await,
+            None => JsonRpcResponse::error(
+                request.id,
+                crate::gateway::protocol::SERVICE_UNAVAILABLE,
+                "Thinking resource unavailable",
+            ),
+        };
+    }
+    handle_patch_db(request, manager, runs).await
+}
+
 /// Handle sessions.patch RPC request with database backend
 pub async fn handle_patch_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
     runs: Option<Arc<crate::gateway::handlers::agent::AgentRunManager>>,
 ) -> JsonRpcResponse {
+    if request.params.as_ref().is_some_and(|p| {
+        [
+            "think_level_version",
+            "thinking_version",
+            "operation",
+            "model_key",
+            "revision",
+        ]
+        .iter()
+        .any(|k| p.get(k).is_some())
+    }) {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Unsupported thinking version or operation",
+        );
+    }
     let params = match &request.params {
         Some(Value::Object(map)) => map,
         _ => {
@@ -512,7 +557,11 @@ pub async fn handle_patch_db(
     // was written — got none, so junk could be stored on it and silently
     // dropped every turn. `every_session_knob_is_validated_on_patch` pins the
     // table against the constants rather than against a remembered list.
-    if let Some(bag) = params.get("metadata").and_then(Value::as_object) {
+    let mut metadata = params.get("metadata").cloned();
+    if let Some(bag) = metadata.as_mut().and_then(Value::as_object_mut) {
+        use crate::agents::thinking::{
+            stored_level, THINK_LEVEL_SESSION_KEY, THINK_LEVEL_VERSION_KEY,
+        };
         use crate::config::types::policies::MODE_SESSION_KEY;
         use crate::teams::run_mode::is_team_session;
 
@@ -537,6 +586,19 @@ pub async fn handle_patch_db(
                 ),
             );
         }
+        for key in [
+            THINK_LEVEL_VERSION_KEY,
+            "thinking_version",
+            crate::gateway::session_store::thinking::REVISION,
+        ] {
+            if bag.contains_key(key) {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    format!("{key} is managed by the server"),
+                );
+            }
+        }
         if let Some((key, value)) = first_invalid_knob(bag) {
             return JsonRpcResponse::error(
                 request.id,
@@ -547,6 +609,14 @@ pub async fn handle_patch_db(
                     format!("Unknown {key}: {value}")
                 },
             );
+        }
+        // Legacy patches merge into existing metadata. Reset the marker even
+        // on clear so a later legacy write cannot inherit version 2.
+        if let Some(value) = bag.get_mut(THINK_LEVEL_SESSION_KEY) {
+            if let Some(level) = value.as_str().and_then(|raw| stored_level(raw, None)) {
+                *value = Value::from(level.id());
+            }
+            bag.insert(THINK_LEVEL_VERSION_KEY.to_owned(), Value::Null);
         }
     }
 
@@ -567,7 +637,7 @@ pub async fn handle_patch_db(
             .get("model_provider")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
-        metadata: params.get("metadata").cloned(),
+        metadata,
     };
 
     let mut mode_write_permit = None;
@@ -611,19 +681,7 @@ pub async fn handle_patch_db(
 
 /// Handle session.compact RPC request.
 ///
-/// Drives the SAME `context::compact::manual::compact_session` the
-/// `session_compact` tool does (via the shared `run_manual_compaction`), so
-/// TUI `/compress`, CLI `aleph session compact`, Panel `/compact` and a model's
-/// own tool call are one behaviour (R6).
-///
-/// The compaction operation itself still takes no `SessionStore`: it operates
-/// on the session **event log** (the single source of truth the prompt is
-/// rebuilt from), not on the `messages` read projection — that part of the
-/// original doc still holds. `manager` here is ONLY the P1 visibility gate:
-/// this RPC returns a summary of the addressed session's real conversation in
-/// its response AND irreversibly rewrites that session's event log, so a
-/// caller-supplied `session_key` belonging to someone else must be refused
-/// before either happens.
+/// Verify caller visibility before resolving any history or accepting a range.
 pub async fn handle_compact_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
@@ -660,45 +718,52 @@ pub async fn handle_compact_db(
         return visibility::not_found_response(request.id);
     }
 
-    // `/compact <instructions>` (codex / pi / kimi-cli parity). The TUI passes
-    // whatever followed the command; absent/blank keeps the default summary.
-    let instructions = request
-        .params
-        .as_ref()
-        .and_then(|p| p.get("instructions"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    // No per-call keep-budget override: the verbatim tail budget is an operator
-    // setting (`[context_budget] manual_compact_keep_tokens`), and a knob with
-    // no caller is a knob that drifts. Deliberately absent, not forgotten.
-    match crate::builtin_tools::sessions::run_manual_compaction(
-        &session_key,
-        crate::context::compact::manual::ManualCompactOptions {
-            instructions,
-            keep_tokens: None,
-        },
-    )
-    .await
-    {
-        Ok(outcome) => {
-            let rendered = crate::builtin_tools::sessions::render_manual_compaction(&outcome);
-            JsonRpcResponse::success(
+    let args = match serde_json::from_value::<crate::builtin_tools::sessions::SessionCompactArgs>(
+        request.params.unwrap_or_default(),
+    ) {
+        Ok(args) => args,
+        Err(_) => {
+            return JsonRpcResponse::error(
                 request.id,
-                json!({
-                    "message": rendered.message,
-                    "compacted": outcome.events_compacted,
-                    "kept": outcome.events_kept,
-                    "tokens_before": outcome.tokens_before,
-                    "tokens_after": outcome.tokens_after,
-                    "tokens_saved": outcome.tokens_saved(),
-                    "summary": outcome.summary,
-                }),
+                INVALID_PARAMS,
+                "Invalid compaction arguments",
             )
         }
+    };
+    match crate::builtin_tools::sessions::compact_tool::compact_rpc(session_key_typed, args).await {
+        Ok(outcome) => JsonRpcResponse::success(request.id, compact_response(&outcome)),
         Err(e) => {
             JsonRpcResponse::error(request.id, INTERNAL_ERROR, format!("Compact failed: {e}"))
         }
     }
+}
+
+fn compact_response(
+    outcome: &crate::context::compact::manual::ManualCompactOutcome,
+) -> serde_json::Value {
+    let rendered = crate::builtin_tools::sessions::render_manual_compaction(outcome);
+    json!({"message":rendered.message,"compacted":rendered.compacted,"kept":rendered.kept,"tokens_before":outcome.tokens_before,"tokens_after":outcome.tokens_after,"tokens_saved":rendered.tokens_saved,"summary":outcome.summary})
+}
+
+#[cfg(test)]
+#[test]
+fn view_tool_contract_rpc_and_tool_share_measurement() {
+    let fixture = || crate::context::compact::manual::ManualCompactOutcome {
+        compacted: true,
+        events_compacted: 3,
+        events_kept: 4,
+        tokens_before: 504,
+        tokens_after: 117,
+        summary: "history".into(),
+        skipped_reason: None,
+    };
+    let rpc_savings = compact_response(&fixture())["tokens_saved"]
+        .as_u64()
+        .unwrap() as usize;
+    let tool_savings =
+        crate::builtin_tools::sessions::render_manual_compaction(&fixture()).tokens_saved;
+    assert_eq!(rpc_savings, tool_savings);
+    assert_eq!(rpc_savings, 387);
 }
 
 /// Handle session.truncate RPC request with database backend.
@@ -1283,6 +1348,7 @@ mod tests {
         let session = key.to_key_string();
         use crate::builtin_tools::scratchpad::version::read_committed;
         let _home = crate::utils::paths::IsolatedAlephHome::new();
+        crate::gateway::event_emitter::origin_fanout::seed_private_research(&session);
         let plan = crate::memory::scratchpad::ScratchpadManager::new("project", &session);
         plan.initialize(Some("Keep this")).await.unwrap();
         registry::set_active(&session, "project");
@@ -1298,6 +1364,7 @@ mod tests {
 
         let response = handle_delete_db(request(), store.clone()).await;
         assert_eq!(response.error.unwrap().code, INTERNAL_ERROR);
+        assert!(crate::research::is_private_session(&session));
         assert!(store.get_metadata(&key).await.unwrap().is_some());
         assert_eq!(read_committed(&session).await.unwrap(), before);
         registry::try_bind(&session, Some("project")).unwrap();
@@ -1305,6 +1372,7 @@ mod tests {
         registry::init_persistence(temp.path().join("bindings.json"));
         let response = handle_delete_db(request(), store.clone()).await;
         assert_eq!(response.result.unwrap()["deleted"], true);
+        assert!(!crate::research::is_private_session(&session));
         store.get_or_create(&key).await.unwrap();
         assert_eq!(registry::active(&session), None);
     }
@@ -1408,6 +1476,109 @@ mod tests {
                 "`{accepted}` is a legal exec_tier write: {:?}",
                 response.error
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_resource_contract_legacy_patch_rejects_unknown_top_level_version() {
+        let temp = tempdir().unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(
+            SessionManager::new(SessionManagerConfig {
+                db_path: temp.path().join("version.db"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let key = SessionKey::from_key_string("agent:main:main").unwrap();
+        store.get_or_create(&key).await.unwrap();
+        for version in [json!(3), json!("2"), Value::Null] {
+            for params in [
+                json!({"session_key":key.to_key_string(),"think_level_version":version,"metadata":{"think_level":"max"}}),
+                json!({"session_key":key.to_key_string(),"metadata":{"thinking_version":version,"think_level":"max"}}),
+            ] {
+                let request = JsonRpcRequest::with_id("sessions.patch", Some(params), json!(1));
+                assert_eq!(
+                    handle_patch_db(request, store.clone(), None)
+                        .await
+                        .error
+                        .unwrap()
+                        .code,
+                    INVALID_PARAMS
+                );
+            }
+        }
+        assert_eq!(
+            store
+                .thinking_snapshot("alice", &key, "model")
+                .await
+                .unwrap()
+                .session,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn thinking_legacy_patch_overwrites_and_clears_versioned_max() {
+        use crate::gateway::session_manager::SessionPatch;
+
+        let temp = tempdir().unwrap();
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("patch_thinking.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = SessionKey::from_key_string("agent:thinkingpatch:main").unwrap();
+        manager.get_or_create(&key).await.unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(manager);
+        let patch = |metadata: Value| JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "sessions.patch".into(),
+            params: Some(json!({"session_key": key.to_key_string(), "metadata": metadata})),
+            id: Some(json!(1)),
+        };
+        let forged = handle_patch_db(
+            patch(json!({"think_level_revision":"forged"})),
+            Arc::clone(&store),
+            None,
+        )
+        .await;
+        assert_eq!(forged.error.unwrap().code, INVALID_PARAMS);
+        let versioned = json!({"think_level": "max", "think_level_version": 2});
+        let rejected = handle_patch_db(patch(versioned.clone()), Arc::clone(&store), None).await;
+        assert_eq!(rejected.error.unwrap().code, INVALID_PARAMS);
+        for clear in [false, true] {
+            let seed = SessionPatch {
+                metadata: Some(versioned.clone()),
+                ..Default::default()
+            };
+            assert!(store.patch_session(&key, &seed).await.unwrap());
+            let seeded = store
+                .get_metadata(&key)
+                .await
+                .unwrap()
+                .unwrap()
+                .identity_meta
+                .unwrap()
+                .custom;
+            assert_eq!(seeded.get("think_level"), Some(&json!("max")));
+            assert_eq!(seeded.get("think_level_version"), Some(&json!(2)));
+            let mut writes = vec![(json!(" MAX "), json!("high"))];
+            if clear {
+                writes.insert(0, (Value::Null, Value::Null));
+            }
+            for (requested, expected) in writes {
+                let response = handle_patch_db(
+                    patch(json!({"think_level": requested})),
+                    Arc::clone(&store),
+                    None,
+                )
+                .await;
+                assert!(response.error.is_none());
+                let metadata = store.get_metadata(&key).await.unwrap().unwrap();
+                let custom = metadata.identity_meta.unwrap().custom;
+                assert_eq!(custom.get("think_level"), Some(&expected));
+                assert!(custom.get("think_level_version").is_none_or(Value::is_null));
+            }
         }
     }
 

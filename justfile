@@ -92,7 +92,13 @@ nsh-package target=os() out="target/nsh-out":
 # Run the desktop app in nsh's development host with hot reload. The host's
 # executable is not beside aleph-server, so the local target finds the debug
 # server built first through PATH.
-nsh-dev: build-debug
+nsh-dev: build-debug _nsh-dev-run
+
+# Reuse a running service or existing artifacts for shell-only development.
+nsh-dev-fast: && _nsh-dev-run
+    @echo 'Reusing the local service or existing build. If unavailable or stale, run just nsh-dev.' >&2
+
+_nsh-dev-run:
     #!/usr/bin/env bash
     set -euo pipefail
     # cargo's real target dir: .cargo/config.toml may pin a shared one.
@@ -257,7 +263,13 @@ check-phase5:
 # Wiring parity guards: catch "severed wire" drift where both ends exist but the
 # connection is missing. Each is a grep-level diff against a triaged baseline —
 # green now, fails only on a NEW severance. See the 2026-07-15 wire audit.
-check-wiring: check-rpc-wiring check-tool-wiring check-config-wiring check-discovery-wiring check-event-wiring check-domain-wiring check-exec-wiring check-executor-wiring check-export-wiring check-seam-wiring check-capability-wiring check-extension-wiring check-fetch-wiring check-gateway-wiring check-doc-wiring
+check-wiring: check-chat-actions check-rpc-wiring check-tool-wiring check-config-wiring check-discovery-wiring check-event-wiring check-domain-wiring check-exec-wiring check-executor-wiring check-export-wiring check-seam-wiring check-capability-wiring check-extension-wiring check-fetch-wiring check-gateway-wiring check-doc-wiring
+
+check-chat-actions:
+    python3 qa/chat_action_parity.py --self-test
+
+test-chat-actions server output: check-chat-actions
+    python3 qa/chat_action_parity.py "{{server}}" "{{output}}"
 
 # RPC: no Panel rpc_call / rate-lane classifier may name a method with no handler
 # (→ METHOD_NOT_FOUND / phantom rate-lane guard).
@@ -508,6 +520,7 @@ test-e2e: panel-tsx-stage
     output=$(mktemp -d "$PWD/target/qa/provider-settings.XXXXXXXX")
     server="$PWD/target/debug/aleph-server"
     web="$PWD/target/nsh-web-panel"
+    just test-chat-actions "$server" "$output/chat-actions"
     for scenario in provider-settings embedding-settings; do
         python3 qa/nsh_s2_shell/run.py --server "$server" --web "$web" --web-only \
             --out "$output/$scenario" "--$scenario"

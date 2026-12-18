@@ -95,18 +95,18 @@ pub(super) fn prepare(
         "chat.queue.withdraw" | "chat.queue.recovery.ack"
     );
     let requires_stable_key = is_note_mutation || is_roster_creation || is_queue_mutation;
-    // Desktop owns deduplication and settlement by (session_id, request_id).
-    // Caching a pending receipt at the transport would hide later settlement.
-    let uses_desktop_receipt = matches!(
+    // Desktop settlements and research commands have Core receipts. Transport
+    // replay would hide settlement or skip the fresh session and lease checks.
+    let uses_core_receipt = matches!(
         req.method.as_str(),
-        DESKTOP_ACT_METHOD | DESKTOP_BATCH_METHOD
+        DESKTOP_ACT_METHOD | DESKTOP_BATCH_METHOD | "research.update"
     );
     let raw_key = req
         .params
         .as_ref()
         .and_then(|params| params.get("idempotency_key"))
         .and_then(serde_json::Value::as_str)
-        .filter(|key| !uses_desktop_receipt && (!requires_stable_key || !key.trim().is_empty()));
+        .filter(|key| !uses_core_receipt && (!requires_stable_key || !key.trim().is_empty()));
     // Prevent a raw key from forging another principal/method's slot.
     if raw_key.is_some_and(|key| key.contains(SEP)) {
         return Err(Box::new(JsonRpcResponse::error(
@@ -122,7 +122,7 @@ pub(super) fn prepare(
         namespaced
     });
     let lane = Lane::for_method(&req.method);
-    let needs_gateway_key = lane.needs_idempotency() && !uses_desktop_receipt;
+    let needs_gateway_key = lane.needs_idempotency() && !uses_core_receipt;
     if (requires_stable_key || require_key && needs_gateway_key) && key.is_none() {
         warn!(method = %req.method, %lane, "Rejecting mutating RPC without a required idempotency_key");
         return Err(Box::new(JsonRpcResponse::error_with_data(

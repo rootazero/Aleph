@@ -166,7 +166,8 @@ pub struct DeleteParams {
 /// Delete a single raw memory entry (Layer 1 conversation record).
 ///
 /// Raw bodies live in Markdown files; the raw store deletes the file and
-/// updates its derived metadata index. (Layer-2
+/// updates its derived metadata index. After queue cleanup the same owner
+/// check permits forgetting retained provenance alone. (Layer-2
 /// knowledge notes are a separate model curated via the `note_manage` tool and
 /// are not affected by this handler.)
 ///
@@ -1700,6 +1701,81 @@ mod delete_tests {
     }
 
     #[tokio::test]
+    async fn archive_delete_requires_the_initiating_partition() {
+        let (_scratch, db) = db().await;
+        let generation = uuid::Uuid::new_v4().to_string();
+        let id = format!("wf:{generation}:record");
+        seed(&db, &id, "main__u-alice").await;
+        for (user, authorized) in [("u-bob", false), ("u-alice", true)] {
+            let resp = crate::gateway::caller_identity::CALLER_USER
+                .scope(Some(user.to_string()), handle_delete(req(&id), db.clone()))
+                .await;
+            assert_eq!(resp.is_success(), authorized);
+            assert_eq!(db.workflow_deleted(&generation).await.unwrap(), authorized);
+        }
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_delete_after_cleanup_is_scoped_and_prevents_replay() {
+        use crate::gateway::caller_identity::CALLER_USER;
+        let (dir, store) = db().await;
+        let owner = "main__u-alice";
+        let mut row = RawMemory::new(String::new(), RawMemorySource::Transcript)
+            .with_agent(owner)
+            .with_session("agent:main:main:s2");
+        row.push_session_line("user: private", Some(9));
+        let ids = std::slice::from_ref(&row.id);
+        store.insert_raw_memory(&row).await.unwrap();
+        store.mark_raw_as_processed(ids).await.unwrap();
+        rusqlite::Connection::open(dir.path().join("metadata.db"))
+            .unwrap()
+            .execute(
+                "DELETE FROM raw_memory_index WHERE id=?1 AND is_processed=1",
+                [&row.id],
+            )
+            .unwrap();
+        assert_eq!(
+            store.raw_owner(&row.id).await.unwrap().as_deref(),
+            Some(owner)
+        );
+        assert!(!store.remove_raw(&row.id, "main__u-bob").await.unwrap());
+        let denied = CALLER_USER
+            .scope(
+                Some("u-bob".into()),
+                handle_delete(req(&row.id), store.clone()),
+            )
+            .await;
+        assert!(denied.error.is_some());
+        assert_eq!(
+            store.source_keys_for_raw_ids(owner, ids).await.unwrap()[&row.id],
+            row.source_keys
+        );
+        let allowed = CALLER_USER
+            .scope(
+                Some("u-alice".into()),
+                handle_delete(req(&row.id), store.clone()),
+            )
+            .await;
+        assert!(allowed.is_success());
+        assert!(store
+            .source_keys_for_raw_ids(owner, ids)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(store.raw_owner(&row.id).await.unwrap().is_none());
+        let absent = CALLER_USER
+            .scope(
+                Some("u-alice".into()),
+                handle_delete(req(&row.id), store.clone()),
+            )
+            .await;
+        assert_eq!(denied.error.unwrap().message, absent.error.unwrap().message);
+        row.id = uuid::Uuid::new_v4().to_string();
+        store.insert_raw_memory(&row).await.unwrap();
+        assert_eq!(store.count_unprocessed(owner).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
     async fn owner_can_delete_their_own_row() {
         let (_scratch, db) = db().await;
         seed(&db, "r1", "main__u-alice").await;
@@ -1807,6 +1883,8 @@ mod search_tests {
             session_id: Some("s-77".to_string()),
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -1936,6 +2014,8 @@ mod search_tests {
                 session_id: None,
                 path: None,
                 attachment_text: None,
+                source_keys: Vec::new(),
+                source_spans: Vec::new(),
                 is_processed: false,
                 created_at: 1_700_000_000 + i as i64,
             };
@@ -1993,6 +2073,8 @@ mod search_tests {
             session_id: None,
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -2054,6 +2136,8 @@ mod search_tests {
             session_id: None,
             path: Some("aleph://correction/alice-correction".to_string()),
             attachment_text: None,
+            source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -2145,6 +2229,8 @@ mod stats_tests {
             session_id: None,
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         }

@@ -84,6 +84,10 @@ pub struct BuiltinToolDefinition {
 /// Both `BuiltinToolRegistry` and `AlephToolServer` use this list.
 pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
     BuiltinToolDefinition {
+        name: "research_contribute",
+        description: <crate::builtin_tools::research::ResearchTool as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
         name: "search",
         description: <crate::builtin_tools::search::SearchTool as crate::tools::AlephTool>::DESCRIPTION,
     },
@@ -148,6 +152,10 @@ pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
         description: <crate::builtin_tools::code_check::CodeCheckTool as crate::tools::AlephTool>::DESCRIPTION,
     },
     BuiltinToolDefinition {
+        name: "context_status",
+        description: <crate::builtin_tools::ContextStatusTool as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
         name: "ctx_search",
         description: <crate::builtin_tools::ctx_search::CtxSearchTool as crate::tools::AlephTool>::DESCRIPTION,
     },
@@ -156,10 +164,7 @@ pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
         description: <crate::builtin_tools::recall_events::RecallEventsTool as crate::tools::AlephTool>::DESCRIPTION,
     },
     BuiltinToolDefinition {
-        // Verbatim fold restoration (Context Fabric 2026-10-01). Reads the
-        // process-global session event store like recall_events — no service
-        // dependency, so it is always on; the session key is injected by the
-        // dispatch arm, and a missing key errors honestly at call time.
+        // Store access is resolved from the authenticated host turn at dispatch.
         name: "session_decompress",
         description: <crate::builtin_tools::SessionDecompressTool as crate::tools::AlephTool>::DESCRIPTION,
     },
@@ -965,6 +970,7 @@ pub fn create_tool_boxed(
                     .cloned(),
             ),
         )),
+        "research_contribute" => Some(Box::new(crate::builtin_tools::research::ResearchTool)),
         "search" => {
             // A live handle wins: the tool then reads every `[search]`
             // hot-apply off the swap cell. Without one the "bare key, else
@@ -1021,6 +1027,7 @@ pub fn create_tool_boxed(
             Some(Box::new(crate::capability::code_workers::CodeWorkerApply))
         }
         "code_check" => Some(Box::new(CodeCheckTool::new())),
+        "context_status" => Some(Box::new(crate::builtin_tools::ContextStatusTool)),
         "ctx_search" => Some(Box::new(CtxSearchTool::new())),
         "recall_events" => Some(Box::new(RecallEventsTool::new())),
         "pdf_generate" => Some(Box::new(PdfGenerateTool::new())),
@@ -1099,10 +1106,8 @@ pub fn create_tool_boxed(
         "session_new" => None,
         // Session compact tool requires SessionManager (from gateway_context) at runtime
         "session_compact" => None,
-        // Session decompress is built fresh per call in execute_tool(): its
-        // __session_key argument is injected there from the turn context, so
-        // a statically created box could never answer a call.
-        "session_decompress" => None,
+        // The tool resolves its authorized session from the host frame at call time.
+        "session_decompress" => Some(Box::new(crate::builtin_tools::SessionDecompressTool::new())),
         // Session set-topic tool requires SessionManager (from gateway_context) at runtime
         "session_rename" => None,
         // Session set-mode tool requires SessionManager (from gateway_context) at runtime
@@ -3144,7 +3149,8 @@ mod tests {
     // The ledger above names runtime identifiers (`JsonSchema` and friends)
     // as prose; `doc_markdown` would flag every one of them.
     #[allow(clippy::doc_markdown)]
-    const CATALOG_DESCRIPTION_CEILING_BYTES: usize = 120_318;
+    // Research contributes 318 bytes for the evidence and approval boundary.
+    const CATALOG_DESCRIPTION_CEILING_BYTES: usize = 120_636;
     #[test]
     fn catalog_description_bytes_ratchet() {
         let catalog: usize = BUILTIN_TOOL_DEFINITIONS
@@ -3689,7 +3695,8 @@ mod tests {
     /// (`bash` +249, `session_decompress` +105, `artifact_publish` +76,
     /// `desktop` -18).
     // 2026-12-14: the runtime now registers project_manage (+768 measured bytes).
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 104_953;
+    // Contribution's six tagged variants measured 1,832 bytes with schemars 1.2.3.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 106_785;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3764,6 +3771,7 @@ mod tests {
         ("read_config_guide", 854),
         ("recall_events", 553),
         ("remember", 1907),
+        ("research_contribute", 1832),
         ("runtime_manage", 528),
         ("scratchpad", 4014),
         ("search", 2411),
@@ -3805,6 +3813,29 @@ mod tests {
             &None,
         );
         tools
+    }
+
+    #[test]
+    fn view_tool_contract_discovery_has_actual_schema_and_description() {
+        let map = unconditional_registry_map();
+        for (tool, keys) in [
+            ("context_status", &["fold_id"][..]),
+            ("session_decompress", &["source", "depth"][..]),
+            ("ctx_search", &["source", "queries"][..]),
+        ] {
+            let def = map.get(tool).unwrap();
+            let schema = def.parameters_schema.as_ref().unwrap();
+            for key in keys {
+                assert!(schema["properties"].get(*key).is_some(), "{tool}: {schema}");
+            }
+            assert!(create_tool_boxed(tool, None).is_some());
+            let descriptions = BUILTIN_TOOL_DEFINITIONS
+                .iter()
+                .filter(|d| d.name == tool)
+                .collect::<Vec<_>>();
+            assert_eq!(descriptions.len(), 1);
+            assert_eq!(descriptions[0].description, def.description);
+        }
     }
 
     #[test]

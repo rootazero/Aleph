@@ -1,6 +1,7 @@
 mod act;
 mod agent;
 mod budget;
+mod context_view;
 mod guardrails;
 mod harness_ext;
 mod prompt;

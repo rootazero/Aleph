@@ -40,17 +40,20 @@
 //!   *plus* what the parent has since added. The old part is still a prefix, so
 //!   it still hits; only the delta is written.
 //!
-//! Both properties depend on the copied events being byte-identical replays,
-//! which is why this module copies [`SessionEvent`]s verbatim rather than
-//! re-rendering them, and why it slices on **whole turns** rather than on an
+//! Replay preserves prompt events except for session-bound tool sources.
+//! The planner slices on **whole turns** rather than on an
 //! event count that could land mid-turn and shift every later boundary.
 //!
 //! [`AssemblyPath::Cached`]: crate::thinker::prompt_layer::AssemblyPath::Cached
 //! [`AssemblyPath::Basic`]: crate::thinker::prompt_layer::AssemblyPath::Basic
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, TurnId};
+use crate::context::compact::event_snap::child_calls;
+use crate::session::events::{
+    EventSeq, SessionEvent, SessionEventRecord, ToolResultSource, ToolSourceGap, TurnId,
+};
+use crate::session::service::SessionId;
 use crate::session::tool_execution::call_key;
 
 /// How much of the parent's transcript one fork may carry.
@@ -119,26 +122,26 @@ impl ForkBudget {
 /// `turn_id`, and [`crate::harness::agent::prompt`] resolves that pairing
 /// *within* a turn on purpose (`result_call_id_of_turn`). Slicing anywhere else
 /// can orphan one half of a pair; slicing here cannot.
-struct TurnGroup {
+struct TurnGroup<'a> {
     turn: Option<TurnId>,
-    events: Vec<SessionEvent>,
+    events: Vec<&'a SessionEventRecord>,
     /// `call_id`s requested in this turn with no result yet.
     open_calls: HashSet<String>,
-    /// Source seq of the newest event in this group. Groups drop the record
-    /// wrapper, so this is the only place the source ordinal survives.
+    /// Source seq of the newest event in this group, including skipped children.
     last_seq: EventSeq,
 }
 
 /// What a fork will actually copy, plus what it had to leave behind.
 #[derive(Debug, Default)]
 pub(crate) struct ForkPlan {
-    /// Verbatim parent events, oldest-first, ready to emit into the child.
+    /// Selected events in source order. Seeding rebinds their tool sources.
     pub(crate) events: Vec<SessionEvent>,
+    source_seqs: Vec<EventSeq>,
     /// Complete turns carried.
     pub(crate) turns_copied: usize,
     /// Complete turns that were available to carry.
     pub(crate) turns_available: usize,
-    /// Serialized size of [`Self::events`].
+    /// Serialized size of the selected parent events before source rebinding.
     pub(crate) chars: usize,
     /// Source seq of the newest event this plan consumed, or `None` when it
     /// carried nothing.
@@ -186,7 +189,7 @@ impl ForkPlan {
         }
         let dropped = self.turns_available.saturating_sub(self.turns_copied);
         let head = format!(
-            "[fork] The conversation above is a verbatim copy of the parent's most recent \
+            "[fork] The conversation above is a copy of the parent's most recent \
              {copied} of {available} completed turns ({chars} chars).",
             copied = self.turns_copied,
             available = self.turns_available,
@@ -247,6 +250,7 @@ pub(crate) fn is_prompt_bearing(event: &SessionEvent) -> bool {
         | SessionEvent::SubagentSpawned { .. }
         | SessionEvent::SubagentReturned { .. }
         | SessionEvent::CompactionPerformed { .. }
+        | SessionEvent::ViewFoldsCommitted { .. }
         | SessionEvent::FoldRecorded { .. }
         | SessionEvent::SessionForked { .. }
         | SessionEvent::Error { .. }
@@ -283,7 +287,7 @@ pub(crate) fn plan(records: &[SessionEventRecord], budget: &ForkBudget) -> ForkP
     let turns_available = closed.len();
 
     // Walk newest-first, taking whole turns while both bounds hold.
-    let mut taken: Vec<&TurnGroup> = Vec::new();
+    let mut taken: Vec<&TurnGroup<'_>> = Vec::new();
     let mut chars = 0usize;
     for group in closed.iter().rev() {
         if budget.max_turns.is_some_and(|max| taken.len() >= max) {
@@ -292,7 +296,7 @@ pub(crate) fn plan(records: &[SessionEventRecord], budget: &ForkBudget) -> ForkP
         let size: usize = group
             .events
             .iter()
-            .map(|e| serde_json::to_string(e).map_or(0, |s| s.len()))
+            .map(|e| serde_json::to_string(&e.event).map_or(0, |s| s.len()))
             .sum();
         // Always take at least one turn if it fits at all; an over-budget
         // *first* turn is the one case where taking nothing and taking
@@ -309,9 +313,9 @@ pub(crate) fn plan(records: &[SessionEventRecord], budget: &ForkBudget) -> ForkP
     }
     taken.reverse();
 
-    let mut events: Vec<SessionEvent> = taken
+    let selected: Vec<_> = taken
         .iter()
-        .flat_map(|g| g.events.iter().cloned())
+        .flat_map(|g| g.events.iter().copied())
         .collect();
 
     // Head snap, mirroring `session_split`'s: never *begin* a copied window
@@ -320,16 +324,19 @@ pub(crate) fn plan(records: &[SessionEventRecord], budget: &ForkBudget) -> ForkP
     // but a parent log written across a schema change, or a synthetic closure
     // stamped with a foreign turn id, would land exactly here — and the
     // failure is an HTTP 400 on the child's first call, not a warning.
-    let head = events
+    let head = selected
         .iter()
         .position(|e| {
             !matches!(
-                e,
+                &e.event,
                 SessionEvent::ToolResult { .. } | SessionEvent::ToolError { .. }
             )
         })
-        .unwrap_or(events.len());
-    events.drain(..head);
+        .unwrap_or(selected.len());
+    let (source_seqs, events): (Vec<_>, Vec<_>) = selected[head..]
+        .iter()
+        .map(|row| (row.seq, row.event.clone()))
+        .unzip();
 
     // Taken newest-first then reversed, so the last group is the newest turn
     // consumed. Gated on `events`: after the head snap a non-empty `taken` can
@@ -344,6 +351,7 @@ pub(crate) fn plan(records: &[SessionEventRecord], budget: &ForkBudget) -> ForkP
         turns_available,
         chars,
         events,
+        source_seqs,
         read_through,
     }
 }
@@ -373,11 +381,14 @@ pub(crate) async fn snapshot(
     session: &dyn crate::session::service::SessionService,
     parent: &crate::session::service::SessionId,
 ) -> Result<ForkSource, String> {
-    session
+    let events = session
         .get_events(parent, None, None)
         .await
-        .map(std::sync::Arc::new)
-        .map_err(|e| format!("sub-agent failed: fork: read parent log: {e}"))
+        .map_err(|e| format!("sub-agent failed: fork: read parent log: {e}"))?;
+    if crate::research::is_private_session(&parent.to_key_string()) {
+        return Err(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+    }
+    Ok(std::sync::Arc::new(events))
 }
 
 /// Plan a fork from `source` and seed the child session with it.
@@ -392,7 +403,7 @@ pub(crate) async fn snapshot(
 ///
 /// The `SessionForked` provenance marker mirrors `context::compact::
 /// session_split`, which already establishes both the marker and the
-/// verbatim-`emit_event` copy as the way a child session inherits a parent's
+/// `emit_event` copy as the way a child session inherits a parent's
 /// history here. Reusing it rather than inventing a second shape means the
 /// existing readers of that marker (`store.rs` classification, anything that
 /// asks "where did this session come from") light up for free.
@@ -403,7 +414,11 @@ pub(crate) async fn seed(
     source: &[SessionEventRecord],
     budget: &ForkBudget,
 ) -> Result<Option<ForkPlan>, String> {
-    let plan = plan(source, budget);
+    // A fan-out can outlive the privacy decision made at snapshot time.
+    if crate::research::is_private_session(&parent.to_key_string()) {
+        return Err(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+    }
+    let mut plan = plan(source, budget);
     if plan.is_empty() {
         return Ok(None);
     }
@@ -416,7 +431,7 @@ pub(crate) async fn seed(
     // is also the btw side-thread's warm path, where "sub-agent failed" names a
     // subsystem the user was not using. Re-applied here so `seed`'s own output
     // stays byte-identical for the spawner.
-    seed_events(session, child, &plan.events)
+    seed_events(session, parent, child, &mut plan)
         .await
         .map_err(|e| format!("sub-agent failed: {e}"))?;
 
@@ -451,7 +466,7 @@ pub(crate) async fn mark_forked(
         .map(|_seq| ())
 }
 
-/// Copy planned events into `child` verbatim, without provenance marking.
+/// Copy planned events into `child` with session-local sources, without provenance marking.
 ///
 /// The copy half of [`seed`], split out for callers that top a child up
 /// *incrementally* — a second fork of the same pair is one fork that grew, not
@@ -470,10 +485,31 @@ pub(crate) async fn mark_forked(
 /// [`seed`] re-applies its own prefix.
 pub(crate) async fn seed_events(
     session: &dyn crate::session::service::SessionService,
-    child: &crate::session::service::SessionId,
-    events: &[SessionEvent],
+    parent: &SessionId,
+    child: &SessionId,
+    plan: &mut ForkPlan,
 ) -> Result<(), String> {
-    for event in events {
+    if plan
+        .events
+        .iter()
+        .any(|e| matches!(e, SessionEvent::ToolResult { .. }))
+    {
+        // A dispatch-time snapshot can outlive a clear or edit. Only the live
+        // log can still grant a transfer, never the retired raw history.
+        let live = session
+            .get_events(parent, None, None)
+            .await
+            .map_err(|e| format!("fork: recheck parent: {e}"))?;
+        let (from, to) = (parent.clone(), child.clone());
+        let mut selected = std::mem::take(plan);
+        *plan = tokio::task::spawn_blocking(move || {
+            rebind_results(&mut selected, &live, &from, &to)?;
+            Ok::<_, String>(selected)
+        })
+        .await
+        .map_err(|e| format!("fork: copy results: {e}"))??;
+    }
+    for event in &plan.events {
         session
             .emit_event(child, event.clone())
             .await
@@ -482,22 +518,103 @@ pub(crate) async fn seed_events(
     Ok(())
 }
 
+// Match the whole selected pair, including call-time identity and input, at
+// its original ordinals. A reused call id alone never grants access.
+fn rebind_results(
+    plan: &mut ForkPlan,
+    live: &[SessionEventRecord],
+    parent: &SessionId,
+    child: &SessionId,
+) -> Result<(), String> {
+    use crate::context::fabric::AuthenticatedCaller;
+    use crate::session::raw_view::{authorize, fork_source, scoped_store};
+    let check = |id: &SessionId| {
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string())
+            .map_err(|_| "fork: session unavailable")?;
+        authorize(&caller, id).map_err(|_| "fork: session unavailable")
+    };
+    check(parent)?;
+    check(child)?;
+    let stores = scoped_store(&parent.to_key_string()).zip(scoped_store(&child.to_key_string()));
+    let mut excluded = child_calls(live);
+    let mut seen = HashSet::new();
+    let mut by_seq = HashMap::new();
+    for row in live {
+        let Some(key) = call_key(&row.event) else {
+            continue;
+        };
+        let request = match &row.event {
+            SessionEvent::ToolCallRequested { .. } => true,
+            SessionEvent::ToolResult { .. } | SessionEvent::ToolError { .. } => false,
+            _ => continue,
+        };
+        if !seen.insert((key, request)) {
+            excluded.insert(key);
+        }
+        by_seq.insert(row.seq, &row.event);
+    }
+    let mut selected = HashMap::new();
+    for (&seq, event) in plan.source_seqs.iter().zip(&mut plan.events) {
+        let Some(key) = call_key(event) else { continue };
+        let verified = by_seq.get(&seq).copied().filter(|stored| {
+            !excluded.contains(&key)
+                && serde_json::to_value(stored).is_ok_and(|value| {
+                    serde_json::to_value(&*event).is_ok_and(|planned| planned == value)
+                })
+        });
+        if let Some(SessionEvent::ToolCallRequested {
+            name,
+            turn_id,
+            call_id,
+            ..
+        }) = verified
+        {
+            selected.insert((*turn_id, call_id.as_str()), name);
+            continue;
+        }
+        if !matches!(&*event, SessionEvent::ToolResult { .. }) {
+            continue;
+        }
+        let source = verified.and_then(|result| {
+            let tool = selected.remove(&call_key(result)?)?;
+            let (parent, child) = stores.as_ref()?;
+            fork_source(parent, child, result, tool)
+        });
+        let SessionEvent::ToolResult { output, .. } = event else {
+            unreachable!()
+        };
+        output.metadata.model_delivery = None;
+        match source {
+            Some(ToolResultSource::Archived(raw)) => {
+                output.metadata.source = Some(ToolResultSource::Archived(raw))
+            }
+            Some(ToolResultSource::Gap(gap)) => {
+                output.metadata.source_gap(gap);
+                output.metadata.images.clear();
+                output.metadata.presentation = None;
+            }
+            None if output.metadata.source.is_some()
+                || !output.metadata.linked_sources.is_empty() =>
+            {
+                output.metadata.source_gap(ToolSourceGap::Unavailable);
+                output.metadata.images.clear();
+                output.metadata.presentation = None;
+                output.value = serde_json::Value::Null;
+            }
+            None => {} // Legacy events carry no authority and remain gaps.
+        }
+    }
+    check(parent)?;
+    check(child)?;
+    Ok(())
+}
+
 /// Bucket prompt-bearing events into consecutive same-`turn_id` runs.
-fn group_into_turns(records: &[SessionEventRecord]) -> Vec<TurnGroup> {
+fn group_into_turns(records: &[SessionEventRecord]) -> Vec<TurnGroup<'_>> {
     // The prompt uses journal parentage to hide internal replies. A fork copies
     // conversation history without the live journal, so filter keyed rows here.
-    let children: HashSet<_> = records
-        .iter()
-        .filter_map(|record| match &record.event {
-            SessionEvent::ToolExecutionTracked {
-                key,
-                parent: Some(_),
-                ..
-            } => Some((key.turn_id, key.call_id.as_str())),
-            _ => None,
-        })
-        .collect();
-    let mut groups: Vec<TurnGroup> = Vec::new();
+    let children = child_calls(records);
+    let mut groups: Vec<TurnGroup<'_>> = Vec::new();
     for record in records {
         if !is_prompt_bearing(&record.event) {
             continue;
@@ -537,7 +654,7 @@ fn group_into_turns(records: &[SessionEventRecord]) -> Vec<TurnGroup> {
             _ => {}
         }
         group.last_seq = record.seq;
-        group.events.push(record.event.clone());
+        group.events.push(record);
     }
     groups
 }

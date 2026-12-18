@@ -619,6 +619,14 @@ impl ProviderRegistry for MultiProviderRegistry {
 /// registry's `RwLock`, so UI-driven `set_default()` swaps are visible on the
 /// very next harness dispatch turn (no restart needed).
 impl crate::providers::DefaultProviderHandle for MultiProviderRegistry {
+    fn lock_routes(&self) -> Option<Box<dyn crate::providers::default_handle::RouteGuard + '_>> {
+        // All publications and default changes take this writer first. Never
+        // hold the state lock across I/O or recursively acquire its read side.
+        let writer = self.source.lock().unwrap_or_else(|e| e.into_inner());
+        writer.as_ref()?;
+        Some(Box::new(writer))
+    }
+
     fn current(&self) -> crate::sync_primitives::Arc<dyn crate::providers::AiProvider> {
         <Self as ProviderRegistry>::default_provider(self)
     }
@@ -815,6 +823,23 @@ mod multi_registry_tests {
         assert_eq!(r.current().name(), "openai");
         r.set_default("anthropic").unwrap();
         assert_eq!(r.current().name(), "anthropic");
+    }
+
+    #[test]
+    fn thinking_route_guard_excludes_changes_but_allows_inference_reads() {
+        use crate::providers::DefaultProviderHandle;
+        let registry = MultiProviderRegistry::new("a".into(), p("a"));
+        registry.register("b".into(), p("b"));
+        let guard = registry.lock_routes().unwrap();
+        assert!(matches!(
+            registry.source.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        assert_eq!(registry.current().name(), "a");
+        assert_eq!(registry.provider_by_name("b").unwrap().name(), "b");
+        drop(guard);
+        registry.set_default("b").unwrap();
+        assert_eq!(registry.current().name(), "b");
     }
 
     #[test]

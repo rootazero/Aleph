@@ -1,4 +1,5 @@
-import { Canvas, cleanup, effect, Path2D, reduceMotion, signal, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
+import { Canvas, Text, View, horizontalSizeClass, cleanup, effect, Path2D, reduceMotion, signal, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
+import { contextLabel, type ContextProgress } from "./contextProgress";
 import { vialState, type VialState } from "./vialLevel";
 import { VIAL_SURFACE_POINTS, createVialMotion, type VialFrame } from "./vialSurface";
 
@@ -16,7 +17,12 @@ const WIDTH = 16;
 const HEIGHT = 24;
 const TICKS = [0.25, 0.5, 0.75];
 
-export function ContextVial(props: { level: () => number | null }) {
+export function ContextVial(props: {
+  level: () => number | null;
+  progress: () => ContextProgress | null;
+  omitted: () => boolean;
+  chinese: () => boolean;
+}) {
   const moving = signal<VialFrame | null>(null);
   const motion = createVialMotion((frame) => moving.set(frame), {
     now: () => performance.now(),
@@ -34,11 +40,26 @@ export function ContextVial(props: { level: () => number | null }) {
   });
 
   return (
-    <Canvas class="shrink-0" style={{ width: WIDTH, height: HEIGHT }} accessibilityElementsHidden
-      draw={(cx, size) => {
-        const frame = moving();
-        paint(cx, size, vialState(props.level()), frame?.level ?? props.level(), frame?.offsets ?? null, colors());
-      }} />
+    <View class="shrink-0 flex-row items-center gap-1.5">
+      <Canvas class="shrink-0" style={{ width: WIDTH, height: HEIGHT }} accessibilityElementsHidden
+        draw={(cx, size) => {
+          const frame = moving();
+          paint(cx, size, vialState(props.level()), frame?.level ?? props.level(), frame?.offsets ?? null, colors());
+        }} />
+      <If when={(!props.progress() && !props.omitted()) || horizontalSizeClass() !== "compact"}>
+        <Text class="text-sm font-medium text-foreground">{props.chinese() ? "上下文" : "Context"}</Text>
+      </If>
+      <If when={props.omitted()}>
+        <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{props.chinese() ? "有省略" : "Omitted"}</Text>
+      </If>
+      <If when={props.progress() && (!props.omitted() || horizontalSizeClass() !== "compact")}>
+        <Text class={props.progress()?.phase === "failed" ? "text-xs text-destructive" : "text-xs text-foreground"}
+          accessibilityLiveRegion="polite">{contextLabel(props.progress(), props.chinese())}</Text>
+      </If>
+      <If when={vialState(props.level()) === "overflow"}>
+        <Text class="text-xs font-semibold text-destructive" style={{ fontVariant: ["tabular-nums"] }}>{">100%"}</Text>
+      </If>
+    </View>
   );
 }
 

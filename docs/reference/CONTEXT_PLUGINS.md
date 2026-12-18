@@ -68,13 +68,27 @@ With an authenticated, attended operator turn:
 
 ## Execution and fallback / 执行与回退
 
+通过 [context_plugin](../../src/builtin_tools/context_plugin.rs) 的 status 查询当前会话策略。以 {"action":"set_mode","mode":"off"} 关闭压缩，操作须按原参数确认。切换模式不等于挂载或授权。
+
+| 模式 | 请求侧行为 |
+|---|---|
+| builtin_allowed | 默认允许内置处理。有效的替换插件成功时跳过重复的内置摘要，外部处理失败可回退内置实现。 |
+| plugin_only | 持久折叠依赖有效的插件替换。替换缺失或失败时使用原文窗口，不调用内置摘要器。预检独立授权，缺少替换时仍可在原文上执行已授权的组合处理器。 |
+| off | 忽略历史折叠，使用原文窗口。context_status 不返回候选折叠范围。 |
+
+[请求装配](../../src/context/compact/request.rs) 仍执行授权、内容防护和窗口限制。取消不会启动新的摘要。
+
+[工具交付校验](../../src/tools/result_processing/delivery.rs) 将入境结果绑定到会话、调用、工具、原文引用、生成者及入境时的授权快照。仅在模型请求中复用已验证的结果。关闭、授权或模式变化、卸载、原文回退都会使入境改写失效。Hook 提醒单独附在选定正文之前。Hook 安全替换只交付验证过的替换文本，原文保持缺口。普通缺口、旧预览和校验失败的替换仍只交付回执。
+
+Core verifies the session, call, tool, source references, producer and admission grants before reusing an admitted result in a model request. Mode or authorization changes, unload and original-only recovery invalidate rewrites. Hook reminders precede the selected body. A verified Hook replacement leaves the original unavailable. Unverified gaps confer no permission to render a preview.
+
 `ContextFabricBuilder` receives the existing native pipeline and compactor, the shared plugin registry and a dynamic handler resolver. Root and child runs keep their own existing native configuration and cache/reuse differences. The shared registry permits explicit grants made after facade construction to become visible.
 
-- Preflight preserves native pressure floors, quantized cuts, minimum savings, tool-pair structure and the protected native tail.
+- [Think](../../src/harness/agent/think.rs)、溢出重试与宽限请求经 [RequestHistory::preflight](../../src/context/compact/request.rs) 调用 Fabric。预检授权独立于持久折叠授权。只暴露可编辑窗口，保护最近交互组和瞬态后缀，改写后重新测压。
 - A successful Replace avoids a duplicate native summary call. Compose and Interceptor run in stable registry order after the selected base result, including admission. Builtin fallback retains its real native strategy in telemetry.
 - Cancellation rolls back staged changes and does not trigger a new native summarizer. External deadlines do not shorten the built-in compactor's own deadline/fallback rules.
 - Tool admission runs at `ScopedToolService`'s pre-ingress result boundary. Original output enters the existing result store before replacement. Exact-read calls with no result budget keep their existing semantics. Delegated runs bind their actual harness session rather than borrowing a parent TurnContext.
-- Manual compaction retains the existing cut/focus/instructions/savings checks and atomic `emit_batch`. Its fold owner comes from the selected result. Legacy folds with no owner remain builtin; foreign historical owners use explicit degraded Core recovery from retained event text.
+手动压缩由 Core 校验范围、指令、收益和策略版本。`commit_folds` 在同一事务保存私有折叠集、回执及公开引用。插件只提供转换结果，不能直接变更原文。
 
 插件输出需通过声明预算、实际 UTF-8 字节/token 估算、输入内容指纹和消息结构校验；不能只信插件自行填写的计数。无 handler、超时、错误或失效授权立即回退；取消则终止当次操作。
 
@@ -96,13 +110,13 @@ The phase-specific body is `request.snapshot.payload`; the result body is **`res
 |---|---|---|
 | Admission | Original tool JSON for Replace; the native model-facing string for the first Compose/Interceptor, then the preceding stage's output | JSON value; Core performs final ingress cleaning/budgeting |
 | Preflight | Public `Vec<UnifiedMessage>` for the editable window only | Replacement `Vec<UnifiedMessage>` for that window |
-| Automatic compaction / 自动压缩 | Public editable message array | Replacement message array |
-| Manual compaction / 手动压缩 | `{messages, focus, instructions, summary}`; `summary` is null before the base result and a string for subsequent stages | Non-empty summary string |
+| 旧 `ContextFabric::compact` 消息变换 | 可编辑消息数组 | 替换消息数组 |
+| 压力、溢出与显式范围折叠 `summarize_slice` | `{messages, focus, instructions, summary}`，首次 `summary` 为空，组合阶段为前一阶段摘要 | 非空摘要字符串 |
 | Lifecycle | `{"event":"before_preflight"}` or another subscribed event | Any bounded JSON value; validated and discarded |
 
-`ContextTransformResult` requires `input_fingerprint`, `output`, `output_bytes`, `output_tokens`, `strategy` and `quality` (`exact`, `condensed` or `lossy`); `continuation` and `degraded` are optional. Echo the host request's fingerprint. Byte/token counters describe the serialized `output` value, and Core independently measures them. Message JSON comes from `crates/aleph-slot-api/src/ai_message.rs`; handlers supporting Compaction must distinguish the automatic array from the manual object. The host alone reattaches protected native context.
+`ContextTransformResult` 需要 `input_fingerprint`、`output`、`output_bytes`、`output_tokens`、`strategy` 和 `quality`（`exact`、`condensed` 或 `lossy`），`continuation` 和 `degraded` 可选。原样回传请求指纹。字节和令牌计数针对序列化的 `output`，Core 独立核验并恢复受保护的尾部。消息类型见 `crates/aleph-slot-api/src/ai_message.rs`。
 
-各阶段共用同一 wire DTO，但 payload 形状按上述真实消费者区分；插件不能把手动摘要字符串当作自动压缩的消息数组返回。输出字段名为 `output`，字节/token 指标针对该 JSON 值，而不是整个外层 WASM envelope。
+**既有插件迁移**　按输入形状分派。数组保留原有消息变换，收到对象时读取 `messages` 并结合 `focus`、`instructions` 与已有 `summary` 返回摘要字符串。仅实现数组接口的插件不能接管持久折叠。对象分支若返回数组，Core 会拒绝结果，并按当前模式回退。
 
 ## Reasoning and durable state / 推理与持久状态
 
@@ -112,11 +126,9 @@ Core 只为公共内容完全一致的原始帧恢复协议重放所需的私有
 
 普通隐藏推理默认不进入持久化和最终答案。提供商工具协议必需的推理/签名由 Core 按本次实际请求绑定的 `ProviderResponse.reasoning_replay` 保留，以便重启续跑；这一例外不适用于插件、摘要或通用检索。响应完成后不能读取可能已热切换的“当前提供商”来猜重放策略。
 
-`session_events` remains the only durable recovery source. Plugin state is disposable derived state; unloading/remounting can discard it. Existing compaction caches and fold ledgers are reused. Current WASM support does not grant arbitrary disk cache, network, project writes or cross-session access.
+[会话原文视图](../../src/session/raw_view.rs) 从事件和调用绑定的工具归档重建。旧退休内容必须保有相应的见证，硬清除和回退会撤销见证。插件卸载不影响 Core 对仍获授权原文的读取。
 
-`session_decompress` uses the injected session and one Core read snapshot, including when the original fold owner is unavailable. Before emitting a page, SQLite checks the whole requested interval: each retired content row needs its matching `(session_id, seq)` FTS entry. Hard clear/rewind removes the witness; FTS text is not used to reconstruct the body. Witnessed suffix payloads are decoded only when needed. The page accounts for compact JSON and can resume an oversized event using `next_from_seq` and optional `next_from_byte`. Keep the fold ID and upper sequence bound when continuing.
-
-`session_decompress` 在同一读快照内先验证整个请求范围，再读取当前页；外部 owner 不在时也不绕过此规则。硬退休内容不再由该路径读出，FTS 只是见证，原文仍从事件日志取。超长事件按 UTF-8 字节续读。恢复本身不重发或解退休旧事件，正常 `ToolResult` 仍可能落盘，后续清除不追溯撤回已交付副本；整轮预算仍可能转存回包。 Neither previously returned copies nor physical media are erased by the recovery read.
+[session_decompress](../../src/builtin_tools/decompress.rs) 在交付前检查范围、来源与当前权限。续读时保留折叠标识和上界，沿用返回的 next_from_seq 和可选的 next_from_byte。展开不会改写原事件。工具返回的副本仍受常规回包预算与持久化规则约束。
 
 ## Verification and boundaries / 验证与边界
 

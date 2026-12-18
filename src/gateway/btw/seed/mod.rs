@@ -185,7 +185,7 @@ pub(crate) async fn ensure_seeded(
         // that half is stated in the module doc, not fixed here.
         None => {
             let source = fork::snapshot(session, main).await?;
-            let plan = fork::plan(settled_prefix(&source), budget);
+            let mut plan = fork::plan(settled_prefix(&source), budget);
             if plan.is_empty() {
                 None
             } else {
@@ -194,7 +194,7 @@ pub(crate) async fn ensure_seeded(
                         .await
                         .map_err(|e| format!("btw: {e}"))?;
                 }
-                fork::seed_events(session, side, &plan.events)
+                fork::seed_events(session, main, side, &mut plan)
                     .await
                     .map_err(|e| format!("btw: seed side session: {e}"))?;
                 Some(plan)
@@ -211,16 +211,20 @@ pub(crate) async fn ensure_seeded(
                 .get_events(main, Some(c.saturating_add(1)), None)
                 .await
                 .map_err(|e| format!("btw: read main log: {e}"))?;
+            // Warm side sessions bypass fork::snapshot and read a delta directly.
+            if crate::research::is_private_session(&main.to_key_string()) {
+                return Err(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+            }
             delta.truncate(settled_prefix(&delta).len());
             retain_new_turn_replies(&mut delta);
-            let plan = fork::plan(&delta, &delta_budget());
+            let mut plan = fork::plan(&delta, &delta_budget());
             if plan.is_empty() {
                 None
             } else {
                 // Not `fork::seed`: re-emitting `SessionForked` on every top-up
                 // would claim N forks where one happened, and the provenance
                 // classification reads that marker.
-                fork::seed_events(session, side, &plan.events)
+                fork::seed_events(session, main, side, &mut plan)
                     .await
                     .map_err(|e| format!("btw: seed side session: {e}"))?;
                 Some(plan)

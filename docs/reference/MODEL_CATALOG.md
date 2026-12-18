@@ -229,7 +229,7 @@ Moonshot 的闸曾经写 `false`——那在只有 K2.x 的时代是对的，K3 
 现在闸开在端点（端点确实认识这个字段），约束落在模型家族：`supported_efforts` 对 K3 返回 `["low","high","max"]`，对**其它任何 kimi/moonshot id 返回空集**（空集 ⇒ `clamp_effort` 返 `None` ⇒ 不发这个字段）。空集分支是 fail-closed 的兜底——将来的 `kimi-k4` 也走它，不会继承通用阶梯去撞 400。
 
 两条配套：
-- **`xhigh` 与 `max` 是同一格，只是两家拼法不同**（OpenAI / Anthropic 4.7+ 叫 `xhigh`，Kimi / Anthropic 4.6 叫 `max`），所以它们在 `effort_ordinal` 里共用序号 5。给两个不同序号的话，请求 `xhigh` 会和 `high` 并列距离 1、按"平手取便宜"落到 `high`——`max` 就成了**列在支持表里却没有任何请求能到达的值**，和不支持它是同一种缺陷。
+- [思考档位](THINKING_LEVELS.md)中的 `xhigh` 与 `max` 各自独立。对 K3 这类支持 `max` 但不支持 `xhigh` 的 OpenAI 兼容模型，解析器将旧 `xhigh` 意图映射到 `max`，菜单只展示实际支持的档位。
 - **K3 的支持表刻意不含 `none`**。在 Kimi 上"关闭 thinking"不是一个档位而是**换模型**——厂商文档明说关掉 thinking 的请求会被路由到 K2.6。所以 `ThinkLevel::Off` 向上夹到 `low`（thinking 开着、最便宜的一档、仍然是 K3），而不是发 `none` 让用户在毫不知情的情况下拿到另一个模型的回答。
 
 ---
@@ -630,7 +630,7 @@ RouteLLM 可提炼的三条资产——score→threshold 决策契约、"阈值=
 | `supports_thinking_block_binding` | 仅 1P（Claude API） | 与模型事实 `binds_thinking_to_prefix` 相与、且不在 OAuth 身份路径上时，`build_beta_headers` **只发** beta 头 `thinking-binding-controls-2026-08-01`（单独发头即选中 beta 默认 `drop_block`，`thinking` body 不变）。被丢掉的回放 thinking 由响应的 `input_transformations` 报告，SSE `message_start` 处记 info 日志 |
 | `supports_context_editing` | 仅 1P | 见下 |
 
-**gen-5 的 Off**：`AnthropicProtocol::omits_disabled_thinking`——Claude 5.x 上请求 Off 时省略 `thinking` 字段；省略即默认自适应思考，逐模型语义（哪些模型 `disabled` 是 400、哪些接受）写在该函数 doc 上，不在这里抄。
+**自适应模型的关闭选项**由[档位解析器](../../src/providers/model_catalog/thinking.rs)根据 `AnthropicProtocol::requires_thinking` 决定。强制思考的型号不提供关闭选项，允许关闭的型号可发送 `disabled`。
 
 **服务端上下文编辑 · Server-side context editing**（默认关，U3）：
 

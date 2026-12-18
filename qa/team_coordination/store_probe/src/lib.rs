@@ -7,6 +7,30 @@ mod experiment;
 #[cfg(feature = "store-experiment")]
 pub use experiment::run;
 
+// The standalone probe has no capability registry. Treat the four built-in
+// concrete modes as installed, while keeping invalid declarations invalid.
+pub mod config {
+    pub mod types {
+        pub mod policies {
+            pub struct SessionMode;
+            impl SessionMode {
+                pub fn from_id(id: &str) -> Option<Self> {
+                    matches!(id, "chat" | "work" | "code" | "design").then_some(Self)
+                }
+            }
+        }
+    }
+}
+
+pub mod capability {
+    pub mod mode {
+        use crate::config::types::policies::SessionMode;
+        pub fn require_mode(mode: SessionMode) -> Result<SessionMode, String> {
+            Ok(mode)
+        }
+    }
+}
+
 pub mod sync_primitives {
     pub use std::sync::Arc;
 }
@@ -115,11 +139,55 @@ pub mod event {
 }
 
 pub mod workflow {
+    pub const WORKFLOW_NOTIFIED_KEY: &str = "workflow_notified";
+    #[cfg(session_workflows)]
+    pub mod archive {
+        pub use crate::tasks::coordination::store::archive::ArchiveState;
+    }
+    // The standalone probe has no request principal, review permission or channel.
+    #[cfg(session_workflows)]
+    pub mod control {
+        use crate::error::Result;
+        use crate::tasks::coordination::{CoordTask, CoordTaskStore};
+        pub const UNKNOWN: &str = "workflow_dispatch_unknown";
+        pub enum WorkflowAction {
+            Retry,
+        }
+        #[derive(Debug, Clone)]
+        pub(crate) enum ReviewPermit {}
+        impl ReviewPermit {
+            pub(crate) fn comments(&self) -> &[String] {
+                match *self {}
+            }
+        }
+        pub async fn authorize_step(_: &dyn CoordTaskStore, _: &CoordTask) -> Result<()> {
+            unreachable!("session workflow authorization requires the Core")
+        }
+        pub fn require_direction(_: &str, _: WorkflowAction, _: bool) -> Result<()> {
+            unreachable!("session workflow authorization requires the Core")
+        }
+    }
     pub mod clarify {
+        #[cfg(session_workflows)]
+        pub use super::delivery::*;
         pub const CLARIFY_OWNER: &str = "__clarify__";
         pub const CLARIFY_META_KEY: &str = "clarify";
         pub const CLARIFY_DELIVERY_PENDING_KEY: &str = "clarify_delivery_pending";
         pub const CLARIFY_DELIVERED_AT_KEY: &str = "clarify_delivered_at";
+    }
+    #[cfg(session_workflows)]
+    mod delivery {
+        use crate::tasks::coordination::{ClaimedTask, CoordTask, CoordTaskUpdate};
+        pub const DELIVERY_TIMEOUT_SECS: u64 = 30;
+        pub fn awaiting_reply(_: &CoordTask) -> bool {
+            unreachable!("no channel in store probe")
+        }
+        pub fn clarify_delivery_pending_at(_: &serde_json::Value) -> Option<u64> {
+            unreachable!("no channel in store probe")
+        }
+        pub fn unconfirmed(_: &ClaimedTask) -> CoordTaskUpdate {
+            unreachable!("no channel in store probe")
+        }
     }
     pub mod compile {
         pub const WORKFLOW_STEP_KEY: &str = "workflow_step";

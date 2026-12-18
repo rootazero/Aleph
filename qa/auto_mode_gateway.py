@@ -48,8 +48,17 @@ def attach_route_timings(home, rows):
                 elapsed = re.search(r'\belapsed_ms=(\d+)\b', line)
                 if run and elapsed:
                     by_run.setdefault(run[1], []).append(int(elapsed[1]))
+    # The server scrubs groups of 16 digits even inside UUIDs. Match only an
+    # exact logged key and reject collisions, never infer a time from row order.
+    consumed = set()
     for row in rows:
-        values = by_run.get(row['run_id'], [])
+        key = row['run_id']
+        if key not in by_run:
+            key = re.sub(r'\b\d{4}-?\d{4}-?\d{4}-?\d{4}\b', '[CREDIT_CARD]', key)
+        values = by_run.get(key, [])
+        if values and key in consumed:
+            raise ValueError('Ambiguous scrubbed route timer')
+        consumed.add(key)
         if len(values) != int(row['eligible']):
             raise ValueError(f'Unexpected route timer count for {row["run_id"]}: {len(values)}')
         row['routing_ms'] = values[0] if values else None

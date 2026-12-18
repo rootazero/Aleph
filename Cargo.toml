@@ -33,6 +33,7 @@ members = [
     "crates/aleph-harness-runtime",
     "crates/aleph-subagents-provider",
     "crates/aleph-subagents-provider-ipc",
+    "crates/aleph-framing",
     "crates/aleph-sandbox-provider-ipc",
     "crates/aleph-sandbox-provider",
     "crates/aleph-terminal-provider",
@@ -728,9 +729,8 @@ required-features = ["test-helpers"]
 
 # Development profile
 #
-# Keep incremental compilation enabled for day-to-day development. The large
-# root crate otherwise repeats substantial frontend work after local edits.
-# Incremental artifacts use additional disk space under target/debug/incremental.
+# Incremental compilation speeds up repeated local builds at the cost of
+# additional `target/debug/incremental` disk usage.
 [profile.dev]
 incremental = true
 # Keep debug info, but only line tables.
@@ -761,7 +761,7 @@ strip = true
 [patch.crates-io]
 whatsapp-rust-sqlite-storage = { path = "vendor/whatsapp-rust-sqlite-storage" }
 proc-macro-error2 = { path = "vendor/proc-macro-error2" }
-# Carry the embedded AppView fixes missing from the NSH 0.8.0 Linux and Windows releases.
+# Carry the embedded AppView fixes missing from the NSH 0.10.0 Linux and Windows releases.
 # Keep the generated runner's patches in desktop/nsh-shell/.cargo/config.toml in sync.
 nsh-platform-linux = { path = "vendor/nsh-platform-linux" }
 nsh-platform-windows = { path = "vendor/nsh-platform-windows" }

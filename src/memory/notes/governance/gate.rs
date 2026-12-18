@@ -36,6 +36,10 @@ pub struct CandidateNote {
     /// default for rows enqueued before this field existed).
     #[serde(default)]
     pub replay_op: Option<serde_json::Value>,
+    /// Core-resolved raw IDs from the admitted batch. Absent on legacy rows,
+    /// whose note and replay payloads may contain unchecked model citations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_source_ids: Option<Vec<String>>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -178,6 +182,7 @@ mod tests {
             bypass_review: false,
             contradicts_existing: false,
             replay_op: None,
+            verified_source_ids: None,
         }
     }
 

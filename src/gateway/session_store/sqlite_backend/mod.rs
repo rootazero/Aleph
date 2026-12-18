@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
+use super::thinking::{self, ThinkingChange, ThinkingSnapshot};
 use crate::gateway::router::SessionKey;
 use crate::gateway::session_manager::ops::{map_session_metadata, NewMessage, SESSION_COLUMNS};
 use crate::gateway::session_manager::{SessionManager, SessionManagerConfig, SessionState};
@@ -49,6 +50,45 @@ fn search_result_to_hit(r: crate::gateway::session_manager::SessionSearchResult)
 
 #[async_trait]
 impl SessionStore for SessionManager {
+    fn thinking_default(&self, subject: &str) -> Option<crate::agents::thinking::ThinkLevel> {
+        self.thinking.level(subject)
+    }
+    async fn thinking_snapshot(
+        &self,
+        subject: &str,
+        key: &SessionKey,
+        model: &str,
+    ) -> Result<ThinkingSnapshot, SessionStoreError> {
+        // Keep the connection through the cache read. Writers acquire the
+        // connection before publishing both halves under the cache lock.
+        let conn = self.conn.lock().map_err(thinking::db)?;
+        let meta = conn
+            .query_row(
+                &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE key=?"),
+                [key.to_key_string()],
+                map_session_metadata,
+            )
+            .optional()
+            .map_err(thinking::db)?
+            .ok_or_else(|| SessionStoreError::NotFound(key.to_key_string()))?;
+        Ok(self.thinking.snapshot(&meta, subject, model))
+    }
+    async fn save_thinking(
+        &self,
+        change: ThinkingChange,
+    ) -> Result<ThinkingSnapshot, SessionStoreError> {
+        #[cfg(test)]
+        thinking::before_save().await;
+        let conn = self.conn.clone();
+        let cache = self.thinking.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = conn.lock().map_err(thinking::db)?;
+            thinking::save_sqlite(&mut conn, &cache, change)
+        })
+        .await
+        .map_err(thinking::db)?
+    }
+
     /// Messages live in rows, not a file — there is nothing a hook could open.
     /// A `transcript.jsonl` left by an earlier file-backend install is not
     /// this session's transcript, so it is not an answer.

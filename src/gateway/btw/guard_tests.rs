@@ -779,7 +779,13 @@ fn promote_is_the_only_crossing_back_into_the_main_conversation() {
         // Reads of the main log, and a marker written onto the SIDE session
         // that merely names the main one in its payload.
         "src/gateway/btw/seed/mod.rs: get_events(main)",
+        // Read the research privacy flag before copying a warm-session delta.
+        "src/gateway/btw/seed/mod.rs: is_private_session(&main.to_key_string())",
         "src/gateway/btw/seed/mod.rs: mark_forked(main)",
+        // Cold seed and warm top-up both recheck the live main log and read
+        // its tool sources. Both archive and emit exclusively into the side.
+        "src/gateway/btw/seed/mod.rs: seed_events(main)",
+        "src/gateway/btw/seed/mod.rs: seed_events(main)",
         "src/gateway/btw/seed/mod.rs: snapshot(main)",
     ]
     .into_iter()

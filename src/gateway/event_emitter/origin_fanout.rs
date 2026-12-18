@@ -56,6 +56,8 @@ pub fn channel_registry() -> Option<Arc<ChannelRegistry>> {
 /// Decorator that mirrors a run's final reply to a bound origin channel while
 /// delegating every event to the inner (primary) emitter.
 pub struct OriginFanoutEmitter {
+    // RunComplete carries no session key. Only the accepted run may mirror a reply.
+    accepted: OnceLock<(String, String)>,
     inner: Arc<dyn EventEmitter + Send + Sync>,
     registry: Arc<ChannelRegistry>,
     origin_channel: ChannelId,
@@ -75,6 +77,7 @@ impl OriginFanoutEmitter {
         origin_conversation: impl Into<String>,
     ) -> Self {
         Self {
+            accepted: OnceLock::new(),
             inner,
             registry,
             origin_channel: ChannelId::new(origin_channel),
@@ -157,11 +160,28 @@ impl EventEmitter for OriginFanoutEmitter {
         // origin channel never receives raw `<think>`/completion markers (which
         // `summary.final_response` still carries verbatim) and a pure-thinking
         // turn delivers nothing instead of leaking noise.
-        let mirror = match event {
-            StreamEvent::RunComplete { ref summary, .. } => summary
-                .final_response
-                .as_deref()
-                .and_then(crate::gateway::reply_emitter::sanitize_final_response),
+        let mirror = match &event {
+            StreamEvent::RunAccepted {
+                run_id,
+                session_key,
+                ..
+            } => {
+                // An already-private run stays ineligible even if a later reset
+                // removes its research rows before a late completion arrives.
+                if !session_key.is_empty() && !crate::research::is_private_session(session_key) {
+                    let _ = self.accepted.set((run_id.clone(), session_key.clone()));
+                }
+                None
+            }
+            StreamEvent::RunComplete {
+                run_id, summary, ..
+            } => self
+                .accepted
+                .get()
+                .filter(|(accepted, _)| accepted == run_id)
+                .and_then(|(_, session)| {
+                    summary.final_response.clone().map(|text| (session, text))
+                }),
             _ => None,
         };
 
@@ -172,8 +192,13 @@ impl EventEmitter for OriginFanoutEmitter {
         // remote round-trip. The mirror is best-effort by contract; the primary
         // stream is not, so it goes first.
         let forwarded = self.inner.emit(event).await;
-        if let Some(text) = mirror {
-            self.deliver_final(&text).await;
+        if let Some((session, text)) = mirror {
+            // Recheck at delivery: a tool may have introduced private evidence mid-run.
+            if !crate::research::is_private_session(session) {
+                if let Some(text) = crate::gateway::reply_emitter::sanitize_final_response(&text) {
+                    self.deliver_final(&text).await;
+                }
+            }
         }
         forwarded
     }
@@ -184,7 +209,30 @@ impl EventEmitter for OriginFanoutEmitter {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_private_research(session: &str) {
+    let path = crate::utils::paths::get_data_dir()
+        .unwrap()
+        .join("research.sqlite");
+    let db = rusqlite::Connection::open(path).unwrap();
+    // Let the production reader initialize its own schema in the isolated home.
+    assert!(!crate::research::is_private_session(session));
+    db.execute(
+        r#"INSERT INTO research_studies(session,id,origin,body) VALUES(?, 'study', 'run', '{"private":true}')"#,
+        [session],
+    ).unwrap();
+    assert!(crate::research::is_private_session(session));
+}
+
+#[cfg(test)]
 mod tests {
+    fn accepted(run: &str, session: &str) -> StreamEvent {
+        StreamEvent::RunAccepted {
+            run_id: run.into(),
+            session_key: session.into(),
+            accepted_at: String::new(),
+        }
+    }
+
     use super::*;
     use crate::gateway::event_emitter::{CollectingEventEmitter, RunSummary};
 
@@ -268,6 +316,10 @@ mod tests {
     /// behind a single `warn!`.
     #[tokio::test]
     async fn the_origin_fanout_chunks_against_the_channels_declared_cap() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         use crate::gateway::channel::{
             Channel, ChannelCapabilities, ChannelInfo, ChannelResult, ChannelState, ChannelStatus,
             MessageId, SendOperation, SendResult,
@@ -324,12 +376,43 @@ mod tests {
             }))
             .await;
 
-        let fanout = OriginFanoutEmitter::new(
-            Arc::new(CollectingEventEmitter::new()),
-            Arc::new(registry),
-            "discordish",
-            "chat-cap",
-        );
+        let registry = Arc::new(registry);
+        let inner = Arc::new(CollectingEventEmitter::new());
+        let private =
+            OriginFanoutEmitter::new(inner.clone(), registry.clone(), "discordish", "chat-cap");
+        let completion = |run: &str| StreamEvent::RunComplete {
+            run_id: run.into(),
+            seq: 0,
+            total_duration_ms: 0,
+            summary: RunSummary {
+                final_response: Some("private summary".into()),
+                ..Default::default()
+            },
+        };
+        private.emit(completion("unbound")).await.unwrap();
+        private
+            .emit(accepted("r-private", "agent:private:main"))
+            .await
+            .unwrap();
+        private.emit(completion("other-run")).await.unwrap();
+        seed_private_research("agent:private:main");
+        private.emit(completion("r-private")).await.unwrap();
+        assert!(seen.lock().await.is_empty());
+        assert_eq!(inner.events().await.len(), 4);
+        let late =
+            OriginFanoutEmitter::new(inner.clone(), registry.clone(), "discordish", "chat-cap");
+        late.emit(accepted("late", "agent:private:main"))
+            .await
+            .unwrap();
+        crate::research::purge("agent:private:main").unwrap();
+        late.emit(completion("late")).await.unwrap();
+        assert!(seen.lock().await.is_empty());
+
+        let fanout = OriginFanoutEmitter::new(inner, registry, "discordish", "chat-cap");
+        fanout
+            .emit(accepted("r-cap", "agent:cap:main"))
+            .await
+            .unwrap();
         fanout
             .emit(StreamEvent::RunComplete {
                 run_id: "r-cap".to_string(),
@@ -421,6 +504,10 @@ mod tests {
             "explicit-origin",
             "chat-explicit",
         );
+        fanout
+            .emit(accepted("r-explicit", "agent:explicit:main"))
+            .await
+            .unwrap();
 
         fanout
             .emit(StreamEvent::RunComplete {

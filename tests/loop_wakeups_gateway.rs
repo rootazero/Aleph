@@ -24,8 +24,9 @@ use alephcore::{
         state_version::StateVersionTracker,
         GatewayServer,
     },
-    looping::{self, LoopRegistry, LoopStore},
+    looping::{self, task_events::TaskEvents, LoopRegistry, LoopStore},
     routing::SessionKey,
+    tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskFilter, CoordTaskStore},
     tools::registry::ToolHandlerRegistry,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -113,7 +114,16 @@ async fn verified_owner_controls_the_wakeup_through_the_mounted_gateway() {
 
     let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
     assert!(host.wait_until_ready().await);
-    looping::control::mount(&host, sessions.clone(), None).unwrap();
+    let tasks = Arc::new(SqliteCoordTaskStore::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    tasks.migrate().await.unwrap();
+    looping::control::mount(
+        &host,
+        sessions.clone(),
+        Some(TaskEvents::new(tasks.clone(), None)),
+    )
+    .unwrap();
     set_projection_host(host.clone());
     let security = Arc::new(SecurityStore::in_memory().unwrap());
     security
@@ -149,6 +159,47 @@ async fn verified_owner_controls_the_wakeup_through_the_mounted_gateway() {
 
     let mut owner = Peer::connect(addr, &tokens, "alice").await;
     let mut other = Peer::connect(addr, &tokens, "bob").await;
+    // Verified Gateway ownership allows wakeup control but carries no initiating message.
+    for selection in [
+        json!({"mode":"registered", "name":"pipeline", "input":"topic"}),
+        json!({"mode":"stages", "objective":"topic", "stages":[{"agent":"writer", "prompt":"write"}]}),
+    ] {
+        let rejected = owner
+            .rpc(
+                "loop.wakeup.manage",
+                json!({
+                    "action":"start", "session":session, "prompt":"watch",
+                    "trigger":{"kind":"workflow", "selection":selection}
+                }),
+            )
+            .await;
+        assert!(
+            rejected["error"]
+                .to_string()
+                .contains("initiating conversation turn"),
+            "{rejected}"
+        );
+    }
+    let missing = owner
+        .rpc(
+            "loop.wakeup.manage",
+            json!({
+                "action":"start", "session":session, "prompt":"watch",
+                "trigger":{"kind":"workflow", "selection":{"mode":"attach", "run_id":"missing"}}
+            }),
+        )
+        .await;
+    assert!(missing.get("error").is_some(), "{missing}");
+    assert!(tasks
+        .list_tasks(CoordTaskFilter {
+            team_id: None,
+            status: None
+        })
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(looping::global().unwrap().get(&session).is_none());
+
     let created = owner
         .rpc(
             "loop.wakeup.manage",

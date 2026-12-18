@@ -182,6 +182,8 @@ pub enum ApprovalSource {
 /// arrives in the same commit as the producer that emits it — a variant is a
 /// claim about what the log can contain, and an unproduced one is false.
 pub enum ErrorKind {
+    /// Terminal failure of a registered workflow child.
+    Subagent,
     /// A guardrail refused the run's input. Produced by
     /// [`crate::orchestrator::harness_bridge`] when a run finishes having
     /// screened its input and said nothing.
@@ -371,7 +373,9 @@ impl SessionEvent {
 // `crate::session::events::ToolImage` path keeps compiling
 // unchanged.
 // =============================================================================
-pub use aleph_slot_api::tool::{ToolImage, ToolOutput, ToolOutputMetadata};
+pub use aleph_slot_api::tool::{
+    ToolImage, ToolOutput, ToolOutputMetadata, ToolResultSource, ToolSourceGap,
+};
 
 /// Terminal disposition of a harness run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -872,6 +876,11 @@ pub enum SessionEvent {
         at: Timestamp,
     },
 
+    /// Opaque witness only. Private payloads require a live, authorized join.
+    ViewFoldsCommitted {
+        reference: String,
+    },
+
     /// The fold-registry record for one compaction (Context Fabric, spec
     /// 2026-10-01 §3.1a): the retired span made addressable. Emitted in the
     /// SAME `emit_batch` as the `CompactionPerformed` it annotates — both land
@@ -1032,6 +1041,7 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
         | SessionEvent::ToolError { .. }
         | SessionEvent::RunStarted { .. }
         | SessionEvent::ResumeAttempted { .. }
+        | SessionEvent::ViewFoldsCommitted { .. }
         | SessionEvent::UserMessage { .. } => Durability::Barrier,
         SessionEvent::SessionWoken { .. }
         | SessionEvent::RunFinished { .. }
@@ -1352,6 +1362,12 @@ pub(crate) mod fixtures {
                     to_seq: 1,
                     summary_ref: "s".into(),
                     at: 0,
+                },
+            ),
+            (
+                "ViewFoldsCommitted",
+                SessionEvent::ViewFoldsCommitted {
+                    reference: "opaque".into(),
                 },
             ),
             (
@@ -2348,7 +2364,8 @@ mod tests {
                 "ToolExecutionSettled",
                 "ToolExecutionTracked",
                 "ToolResult",
-                "UserMessage"
+                "UserMessage",
+                "ViewFoldsCommitted"
             ]
         );
         assert!(

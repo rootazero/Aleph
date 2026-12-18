@@ -99,6 +99,7 @@ pub mod pii;
 pub mod pricing;
 pub mod projects;
 pub mod providers;
+pub mod research;
 pub mod routing;
 pub mod runtimes;
 pub mod sandbox;

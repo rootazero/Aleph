@@ -411,6 +411,34 @@ async fn render_dependency(
     }
 }
 
+pub(crate) fn append_workflow_context(out: &mut String, task: &CoordTask) {
+    if let Some(frame) = task
+        .metadata
+        .get(crate::workflow::WORKFLOW_STRATEGY_KEY)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str("\n## Global Strategy (context — your specific task is below)\n");
+        out.push_str(&truncate_utf8(frame, MAX_SECTION_BYTES));
+        out.push('\n');
+    }
+    if let Some(schema) = task
+        .metadata
+        .get(crate::workflow::WORKFLOW_SCHEMA_KEY)
+        .filter(|v| !v.is_null())
+    {
+        let rendered = serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string());
+        out.push_str(
+            "\n## Output Contract\nEnd your run with a final message whose body is a single \
+             JSON document matching this schema — no prose around it, no code fence. \
+             Downstream steps read that document as your output.\n```json\n",
+        );
+        out.push_str(&truncate_utf8(&rendered, MAX_SECTION_BYTES));
+        out.push_str("\n```\n");
+    }
+}
+
 /// Build the handoff context block for `task`.
 ///
 /// Sections (each individually byte-capped): the task instruction, the team's
@@ -437,51 +465,7 @@ pub async fn build_handoff_context(
     }
     out.push('\n');
 
-    // --- Global Strategy (workflow run-global frame) ---
-    // Stamped by `workflow::materialize` under `WORKFLOW_STRATEGY_KEY`: the
-    // run-global objective + cross-cutting guardrails (no phases — the DAG is
-    // the phase structure). Placed AFTER the task so the per-node task
-    // description stays the authoritative local instruction; this is context.
-    // Absent for plain team tasks and pre-strategy runs (byte-identical).
-    if let Some(frame) = task
-        .metadata
-        .get(crate::workflow::WORKFLOW_STRATEGY_KEY)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        out.push_str("\n## Global Strategy (context — your specific task is below)\n");
-        out.push_str(&truncate_utf8(frame, MAX_SECTION_BYTES));
-        out.push('\n');
-    }
-
-    // --- Output Contract (workflow step with a pinned schema) ---
-    // Stamped by `workflow::materialize` under `WORKFLOW_SCHEMA_KEY` from the
-    // manifest's per-step `schema`. The `.workflow.js` format's `opts.schema`
-    // makes a subagent return a validated object; Aleph has no structured-output
-    // channel on `RunRequest` (adding one is a harness change, R10's 12-file
-    // budget), so what it can honestly do is *tell the member the shape*. The
-    // wording below says "return exactly this" without claiming the runtime
-    // checks it — the reviewer or the downstream step is what checks it, and
-    // pretending otherwise would be the more expensive lie.
-    //
-    // Placed after the task and before dependency results, so the member reads
-    // its output obligation before the inputs it must fold together. Absent for
-    // steps with no schema (envelope byte-identical to the legacy one).
-    if let Some(schema) = task
-        .metadata
-        .get(crate::workflow::WORKFLOW_SCHEMA_KEY)
-        .filter(|v| !v.is_null())
-    {
-        let rendered = serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string());
-        out.push_str(
-            "\n## Output Contract\nEnd your run with a final message whose body is a single \
-             JSON document matching this schema — no prose around it, no code fence. \
-             Downstream steps read that document as your output.\n```json\n",
-        );
-        out.push_str(&truncate_utf8(&rendered, MAX_SECTION_BYTES));
-        out.push_str("\n```\n");
-    }
+    append_workflow_context(&mut out, task);
     // --- Acceptance criteria (the task's definition of done) ---
     // Read straight from the metadata channel and rendered as a checklist so
     // the member knows the completion bar before starting. Empty for tasks that
@@ -540,8 +524,8 @@ pub async fn build_handoff_context(
     let mut unreadable = String::new();
     for dep_id in &task.dependencies {
         match coord_store.get_task(dep_id).await {
-            Ok(Some(dep)) => fetched.push(dep),
-            Ok(None) => {
+            Ok(Some(dep)) if dep.scope == task.scope => fetched.push(dep),
+            Ok(Some(_)) | Ok(None) => {
                 tracing::warn!(task_id = %task.id, dep_id = %dep_id, "Handoff: dependency task not found");
                 unreadable.push_str(&format!(
                     "### Dependency `{dep_id}`\n*(missing from store)*\n"
@@ -952,9 +936,15 @@ mod tests {
     async fn no_recovery_or_notes_on_first_attempt() {
         let cs = coord_store().await;
         let ts = team_store().await;
-        let task = cs.create_task(plain_task("Fresh task")).await.unwrap();
+        let task = cs
+            .create_task(NewCoordTask {
+                team_id: Some("team".into()),
+                ..plain_task("Fresh task")
+            })
+            .await
+            .unwrap();
         let claim = cs
-            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();
@@ -971,12 +961,15 @@ mod tests {
         let cs = coord_store().await;
         let ts = team_store().await;
         let task = cs
-            .create_task(plain_task("Migrate the parser"))
+            .create_task(NewCoordTask {
+                team_id: Some("team".into()),
+                ..plain_task("Migrate the parser")
+            })
             .await
             .unwrap();
 
         let first = cs
-            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();
@@ -1007,7 +1000,7 @@ mod tests {
 
         let pending = cs.get_task(&task.id).await.unwrap().unwrap();
         let second = cs
-            .claim_scheduled_task(&pending, ScheduledClaim::Run)
+            .claim_scoped(&pending.scope, &pending, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();

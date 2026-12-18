@@ -449,6 +449,7 @@ impl Transcript {
             | AgentTraceEvent::WorktreeCleanedUp { .. }
             | AgentTraceEvent::McpScopeAttached { .. }
             | AgentTraceEvent::McpScopeCleaned { .. }
+            | AgentTraceEvent::ContextProgress { .. }
             | AgentTraceEvent::ProviderUsage { .. }
             | AgentTraceEvent::MoaTurnTrace { .. } => Vec::new(),
         }

@@ -36,11 +36,24 @@ impl ProtocolAdapter for GeminiProtocol {
         let contents = Self::convert_messages(payload.messages);
         let system_instruction = Self::build_system_instruction(payload.system_prompt);
 
-        // Build generation config
-        let thinking_config = payload
-            .think_level
-            .as_ref()
-            .and_then(|level| Self::map_think_level(level, normalized_model.as_ref()));
+        let mut limit = payload
+            .max_tokens
+            .or(config.max_tokens)
+            .unwrap_or(DEFAULT_MAX_TOKENS);
+        let thinking_config = if let Some(level) = payload.think_level {
+            let profile = crate::providers::model_catalog::ThinkingProfile::for_protocol(
+                "gemini",
+                &normalized_model,
+                config,
+            );
+            limit = profile.output_limit(limit);
+            let resolved = profile
+                .resolve(level, limit)
+                .map_err(|error| AlephError::invalid_config(error.to_string()))?;
+            Self::thinking_config(resolved.wire)
+        } else {
+            None
+        };
 
         // Stop sequences: parse the comma-separated provider-config value
         // (same convention as the OpenAI-chat adapter).
@@ -66,10 +79,7 @@ impl ProtocolAdapter for GeminiProtocol {
 
         // Per-request overrides provider config
         let generation_config = crate::providers::gemini::GenerationConfig {
-            max_output_tokens: payload
-                .max_tokens
-                .or(config.max_tokens)
-                .or(Some(DEFAULT_MAX_TOKENS)),
+            max_output_tokens: Some(limit),
             temperature: payload.temperature.or(config.temperature),
             top_p: config.top_p,
             top_k: config.top_k,
@@ -398,6 +408,12 @@ impl ProtocolAdapter for GeminiProtocol {
     ///   (same for `gemini-flash-1.5`, etc.) — Google flipped the family /
     ///   version order in late 2024 and SDKs sometimes lag.
     fn normalize_model_id<'a>(&self, model_id: &'a str) -> std::borrow::Cow<'a, str> {
+        Self::normalize_gemini_model_id(model_id)
+    }
+}
+
+impl GeminiProtocol {
+    pub(crate) fn normalize_gemini_model_id(model_id: &str) -> std::borrow::Cow<'_, str> {
         let trimmed = model_id.trim();
         let stripped = trimmed
             .strip_prefix("models/")

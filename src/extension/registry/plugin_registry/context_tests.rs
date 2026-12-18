@@ -1071,3 +1071,47 @@ fn namespace_handle_names_cannot_authorize_a_different_kind_of_resource() {
     };
     assert!(ContextGrant::host_issue(&cross, "two", &caller("a"), wrong_namespace, NOW).is_err());
 }
+
+#[test]
+fn view_policy_matrix_epoch_regrant_replaces_only_the_reset_session() {
+    for owner in ["one", "two"] {
+        let mut registry = registry();
+        let old = registration(
+            "one",
+            "compact",
+            ContextPhase::Compaction,
+            ContextCapabilityMode::Replace,
+        );
+        let lease = tokio_util::sync::CancellationToken::new();
+        assert!(registry
+            .register_current_context_bundle(vec![old.clone()], NOW, 1, &lease)
+            .is_err());
+        lease.cancel();
+        assert!(registry
+            .register_current_context_bundle(vec![old.clone()], NOW, 0, &lease)
+            .is_err());
+        assert!(registry.eligible_context_keys("a", NOW).is_empty());
+        registry.register_context(old.clone(), NOW).unwrap();
+        registry
+            .register_context(for_session(old.clone(), "b"), NOW)
+            .unwrap();
+        let mut new = registration(
+            owner,
+            "compact",
+            ContextPhase::Compaction,
+            ContextCapabilityMode::Replace,
+        );
+        new.grants.get_mut("a").unwrap().session_epoch = 1;
+        registry.register_context(new, NOW).unwrap();
+        assert_eq!(
+            registry.eligible_context_keys("a", NOW),
+            [format!("{owner}:compact")]
+        );
+        assert_eq!(registry.eligible_context_keys("b", NOW), ["one:compact"]);
+        assert!(registry.register_context(old.clone(), NOW).is_err());
+        assert_eq!(registry.revoke_context_grants(owner, "a"), 1);
+        assert!(registry.register_context(old, NOW).is_err());
+        assert!(registry.eligible_context_keys("a", NOW).is_empty());
+        assert_eq!(registry.eligible_context_keys("b", NOW), ["one:compact"]);
+    }
+}

@@ -1,10 +1,10 @@
 use std::io;
 
-use aleph_protocol::framing::{decode_header, encode_header, HEADER_BYTES};
+use aleph_framing::{decode_header, encode_header, HEADER_BYTES};
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub use aleph_protocol::framing::DEFAULT_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES;
+pub use aleph_framing::DEFAULT_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES;
 
 pub async fn read_frame<R, T>(reader: &mut R) -> io::Result<Option<T>>
 where
@@ -65,7 +65,7 @@ impl io::Write for Payload {
     }
 }
 
-fn frame_error(error: aleph_protocol::framing::FrameError) -> io::Error {
+fn frame_error(error: aleph_framing::FrameError) -> io::Error {
     invalid_data(format!("invalid sandbox provider frame: {error:?}"))
 }
 

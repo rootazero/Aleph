@@ -449,6 +449,13 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
     // can catch a suffix added later. Everything under a non-empty team id is
     // that team's. The directory update carries its id in the payload.
     if let Some(team_id) = team_topic_id(topic) {
+        // A payload must never retarget a task to a different team's audience.
+        if data
+            .and_then(|data| data.get("team_id"))
+            .is_some_and(|id| id.as_str() != Some(team_id))
+        {
+            return Some(SessionIdentity::Withheld);
+        }
         return Some(SessionIdentity::ByTeamId(team_id.to_string()));
     }
     Some(match topic {
@@ -554,7 +561,8 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // whole answer: its `running` array is narrowed per connection by
         // [`EventVisibilityIndex::project_for`]. Gating the topic instead would
         // extinguish every member's OWN red dot; see the module doc.
-        aleph_protocol::plan::PLAN_CHANGED_TOPIC => match str_field(data,"session_key") {
+        crate::gateway::event_emitter::research::TOPIC
+        | aleph_protocol::plan::PLAN_CHANGED_TOPIC => match str_field(data,"session_key") {
             Some(k) if SessionKey::from_key_string(&k).is_some_and(|key|key.to_key_string()==k) => SessionIdentity::BySessionKey(k),
             _ => SessionIdentity::Withheld,
         },
@@ -1178,6 +1186,17 @@ impl EventVisibilityIndex {
                 let Some(caller) = caller_user else {
                     return false;
                 };
+                if topic == crate::gateway::event_emitter::research::TOPIC {
+                    let Some(key) = SessionKey::from_key_string(&session_key) else {
+                        return false;
+                    };
+                    return matches!(caller_role, Some("operator" | "member"))
+                        && !caller.trim().is_empty()
+                        && !key.is_tool_operation()
+                        && matches!(store.get_metadata(&key).await, Ok(Some(meta))
+                            if crate::gateway::visibility::effective_owner(&meta) == caller
+                                && crate::gateway::visibility::session_visible_to(&meta, caller));
+                }
                 if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
                     let Some(key) = SessionKey::from_key_string(&session_key) else {
                         return false;
@@ -2442,6 +2461,51 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn research_changed_reaches_only_the_session_owner() {
+        let (store, _temp) = test_store();
+        let key = SessionKey::main("research");
+        stamp_owner(&store, &key, "alice").await;
+        let store: Arc<dyn SessionStore> = Arc::new(store);
+        let index = EventVisibilityIndex::new();
+        let ping = crate::gateway::event_emitter::research::event(
+            &key.to_key_string(),
+            "study",
+            "9007199254740993",
+        );
+        assert_eq!(ping.topic, "research.changed");
+        assert_eq!(
+            ping.data,
+            serde_json::json!({
+                "session_key": key.to_key_string(), "study_id": "study", "revision": "9007199254740993"
+            })
+        );
+        for (caller, admin, allowed) in [
+            ("alice", false, true),
+            ("bob", false, false),
+            ("bob", true, false),
+        ] {
+            assert_eq!(
+                index
+                    .event_admits(
+                        &ping.topic,
+                        Some(&ping.data),
+                        Some(caller),
+                        admin,
+                        &store,
+                        None
+                    )
+                    .await,
+                allowed
+            );
+        }
+        assert!(
+            !index
+                .event_admits(&ping.topic, None, Some("alice"), true, &store, None)
+                .await
+        );
+    }
+
     /// N6 (r11): `session.artifact` names the session whose artifact list
     /// changed. It sat on `_ => Global`, so every connection was told every
     /// other user's session keys as their runs produced artifacts.
@@ -2531,6 +2595,17 @@ mod tests {
     }
 
     // ── the `team.<id>.*` plane ─────────────────────────────────────────
+
+    #[test]
+    fn scope_mismatched_task_topic_is_withheld() {
+        assert!(matches!(
+            classify(
+                "team.a.task.created",
+                Some(&serde_json::json!({"team_id":"b"}))
+            ),
+            Some(SessionIdentity::Withheld)
+        ));
+    }
 
     async fn team_store() -> Arc<dyn TeamStore> {
         let s = crate::teams::SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());

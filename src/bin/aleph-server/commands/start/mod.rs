@@ -2285,6 +2285,25 @@ async fn start_server_body(
         wakeup_tasks.clone(),
     )?;
     let clarification_manager = Arc::new(alephcore::clarification::ClarificationManager::new());
+    // Use the same live provider handle as the orchestrator, including env-only deployments.
+    let thinking = agent_result.agent_registry.clone().and_then(|agents| {
+        let providers: Arc<dyn alephcore::providers::DefaultProviderHandle> =
+            if let Some(registry) = agent_result.multi_registry.clone() {
+                registry
+            } else {
+                Arc::new(alephcore::providers::StaticDefault::new(
+                    agent_result.default_provider.clone()?,
+                ))
+            };
+        Some(Arc::new(
+            alephcore::gateway::thinking::ThinkingResource::new(
+                projection_host.clone(),
+                session_store.clone(),
+                agents,
+                providers,
+            ),
+        ))
+    });
     register_session_handlers(
         &mut server,
         &session_store,
@@ -2294,6 +2313,7 @@ async fn start_server_body(
         exec_approval_manager.clone(),
         clarification_manager.clone(),
         Some(app_config.clone()),
+        thinking,
         args.daemon,
     );
     // Artifact metadata (`artifacts.list`, `session.export_html`). The byte
@@ -3974,16 +3994,37 @@ async fn start_server_body(
         agent_result.execution_adapter.clone(),
         alephcore::session::service::global_session_service(),
     ) {
-        startup_resources.install_wakeup_runtime(alephcore::looping::runtime::WakeupRuntime::new(
-            loops,
-            agents,
-            adapter,
-            session_store.clone(),
-            journal,
-            event_bus.clone(),
-            wakeup_tasks,
-            subagents.clone(),
-        ));
+        if let Some(store) = &agent_result.workflow_store {
+            alephcore::workflow::archive::WorkflowArchive::attach_session_observer(
+                &journal,
+                store.connection_handle(),
+                app_config.clone(),
+                agent_result.memory_ext_registry.clone(),
+                &memory_runtime,
+            )
+            .await?;
+        } else {
+            tracing::warn!("Workflow archive disabled because coordination storage is unavailable");
+        }
+        let dispatch_config = app_config_snapshot.team_dispatcher.as_ref();
+        startup_resources.install_wakeup_runtime(
+            alephcore::looping::runtime::WakeupRuntime::new(
+                loops,
+                agents,
+                adapter,
+                session_store.clone(),
+                journal,
+                event_bus.clone(),
+                wakeup_tasks,
+                subagents.clone(),
+            )
+            .with_workflow_store(
+                agent_result.workflow_store.clone(),
+                channel_registry.clone(),
+                dispatch_config.and_then(|cfg| cfg.task_timeout_secs),
+                dispatch_config.and_then(|cfg| cfg.default_max_retries),
+            ),
+        );
     }
 
     let inbound_worker = initialize_inbound_router(

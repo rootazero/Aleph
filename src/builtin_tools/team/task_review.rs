@@ -1,9 +1,9 @@
 //! `TaskReviewTool` — the team leader's explicit acceptance/verification tool
 //! (strategy round 2, group-chat path). After reading a member's submitted
 //! deliverable (`task_read_artifact`), the leader accepts or rejects the owning
-//! coord_task: approve → Completed (downstream dependents unblock); reject →
-//! Pending (the owner redoes it; the leader's feedback rides along as a task
-//! comment). Mirrors
+//! coord_task. Approval unblocks dependents. Rejection requeues ordinary team
+//! tasks with feedback and fails Workflow steps until a user requests retry.
+//! Mirrors
 //! `WorkflowStepReviewTool` but uses a flat verdict arg and carries a soft
 //! leader-only guard (a non-leader caller is a no-op — prompt-gating is the
 //! primary gate; this is defense-in-depth, R7/R9).
@@ -22,6 +22,7 @@ use crate::tasks::coordination::{
 };
 use crate::teams::TeamStore;
 use crate::tools::AlephTool;
+use crate::workflow::{control, WORKFLOW_RUN_ID_KEY};
 
 /// Accept / reject discriminator (snake_case on the wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -100,7 +101,8 @@ pub struct TaskReviewArgs {
     /// assigning, which the member echoes back on submit.
     pub task_id: String,
     /// `approve` → the task is completed and downstream dependents unblock;
-    /// `reject` → the task is re-queued (pending) for the owner to redo.
+    /// `reject` → ordinary team tasks are requeued. Workflow steps fail until
+    /// the user directs a retry.
     pub decision: ReviewDecision,
     /// Optional feedback, stored on the task (shown to the owner on a reject).
     #[serde(default)]
@@ -126,22 +128,42 @@ pub struct TaskReviewOutput {
     pub message: String,
 }
 
-/// Map a verdict to the coord_task status it sets. `Approve` → Completed
-/// (satisfies downstream deps); `Reject` → Pending (re-queue for the owner —
-/// strategy round 2 chose redo-in-place over the sibling `workflow_step_review`'s
-/// terminal Failed). Pure / host-testable.
-///
-/// A rejection means "do it again", and the only status the scheduler ever
-/// claims is `Pending` (`select_schedulable`). Parking the redo in
-/// `InProgress` made it depend on a crash-recovery janitor noticing an orphan
-/// — and `reclaim_orphaned` only touches dispatcher-managed rows, so a task
-/// created by `team_delegate` (no `managed_by` stamp) simply stopped there
-/// forever, with the leader told it had been sent back.
-#[must_use]
-fn target_status(decision: ReviewDecision) -> CoordTaskStatus {
+impl TaskReviewOutput {
+    fn not_found(task_id: String) -> Self {
+        Self {
+            task_id,
+            status: "not_found".into(),
+            newly_unblocked: Vec::new(),
+            message: "no coord_task with that id — nothing to review".into(),
+        }
+    }
+}
+
+/// Keep the response paired with the transition submitted to the store.
+/// Only ordinary team rejections may schedule another attempt immediately.
+fn team_verdict(
+    decision: ReviewDecision,
+    legacy_workflow: bool,
+    feedback: Option<&str>,
+) -> (TaskReviewVerdict, CoordTaskStatus, &'static str) {
     match decision {
-        ReviewDecision::Approve => CoordTaskStatus::Completed,
-        ReviewDecision::Reject => CoordTaskStatus::Pending,
+        ReviewDecision::Approve => (
+            TaskReviewVerdict::Approve,
+            CoordTaskStatus::Completed,
+            "approved → completed",
+        ),
+        ReviewDecision::Reject if legacy_workflow => (
+            TaskReviewVerdict::Fail {
+                replacement_result: feedback.map(str::to_owned),
+            },
+            CoordTaskStatus::Failed,
+            "Workflow step rejected. A retry requires user direction.",
+        ),
+        ReviewDecision::Reject => (
+            TaskReviewVerdict::Requeue,
+            CoordTaskStatus::Pending,
+            "rejected → re-queued (pending)",
+        ),
     }
 }
 
@@ -196,8 +218,9 @@ impl AlephTool for TaskReviewTool {
         "Accept or reject a team member's submitted deliverable (leader only). \
          Call this after reading the member's artifact (task_read_artifact) for \
          a task the member submitted: decision='approve' marks the task \
-         completed and unblocks dependents; decision='reject' sends it back to \
-         re-queued for the owner to redo — put what to fix in `feedback`. The \
+         completed and unblocks dependents; decision='reject' requeues ordinary \
+         team tasks and fails Workflow steps until the user requests a retry. \
+         Put what to fix in `feedback`. The \
          member's result is a self-report, not a verified fact: before approving \
          claims with external side-effects (files written, requests sent, things \
          published), verify the handle it returned (path, URL, id) yourself. \
@@ -217,28 +240,40 @@ impl AlephTool for TaskReviewTool {
             .ok()
             .flatten()
         else {
-            return Ok(TaskReviewOutput {
-                task_id: args.task_id,
-                status: "not_found".into(),
-                newly_unblocked: Vec::new(),
-                message: "no coord_task with that id — nothing to review".into(),
-            });
+            return Ok(TaskReviewOutput::not_found(args.task_id));
         };
-        // Ownership first, and with the predicate built for it. The
-        // `ScopedTeamStore` decorator answers a foreign team with `Ok(None)`,
-        // which is indistinguishable from "no team" once it has been folded
-        // into `leader` below — so the distinction has to be drawn here, while
-        // both answers are still separable. Refusal reuses the not-found output
-        // above verbatim: a task belonging to someone else and a task that does
-        // not exist must read identically.
-        if !crate::teams::task_team_reachable(Some(&self.team_store), task.team_id.as_deref()).await
-        {
+        // Never reveal a foreign task through review errors or evidence validation.
+        use crate::tasks::coordination::TaskScope;
+        if matches!(task.scope, TaskScope::Workflow { .. }) {
+            if control::authorize_step(self.coord_store.as_ref(), &task)
+                .await
+                .is_err()
+            {
+                return Ok(TaskReviewOutput::not_found(args.task_id));
+            }
+            let approve = matches!(args.decision, ReviewDecision::Approve);
+            control::review(
+                self.coord_store.as_ref(),
+                &task,
+                approve,
+                args.feedback.as_deref(),
+                args.grounding.as_ref(),
+            )
+            .await?;
             return Ok(TaskReviewOutput {
                 task_id: args.task_id,
-                status: "not_found".into(),
+                status: if approve { "completed" } else { "failed" }.into(),
                 newly_unblocked: Vec::new(),
-                message: "no coord_task with that id — nothing to review".into(),
+                message: if approve {
+                    "Workflow step approved"
+                } else {
+                    "Workflow step rejected. A retry requires user direction."
+                }
+                .into(),
             });
+        }
+        if !super::team_task_reachable(Some(&self.team_store), &task).await {
+            return Ok(TaskReviewOutput::not_found(args.task_id));
         }
         let leader = match task.team_id.as_deref() {
             Some(team_id) => match self.team_store.get_team(team_id).await {
@@ -284,13 +319,12 @@ impl AlephTool for TaskReviewTool {
             });
         }
 
-        let status = target_status(args.decision);
+        let (verdict, status, message) = team_verdict(
+            args.decision,
+            task.metadata[WORKFLOW_RUN_ID_KEY].is_string(),
+            args.feedback.as_deref(),
+        );
         debug!(task_id = %args.task_id, ?status, "task_review verdict");
-
-        let verdict = match args.decision {
-            ReviewDecision::Approve => TaskReviewVerdict::Approve,
-            ReviewDecision::Reject => TaskReviewVerdict::Requeue,
-        };
         self.coord_store
             .submit_review(
                 &task,
@@ -327,15 +361,11 @@ impl AlephTool for TaskReviewTool {
             ReviewDecision::Reject => Vec::new(),
         };
 
-        let message = match args.decision {
-            ReviewDecision::Approve => "approved → completed".to_string(),
-            ReviewDecision::Reject => "rejected → re-queued (pending)".to_string(),
-        };
         Ok(TaskReviewOutput {
             task_id: args.task_id,
             status: status.as_str().to_string(),
             newly_unblocked,
-            message,
+            message: message.into(),
         })
     }
 }
@@ -343,17 +373,190 @@ impl AlephTool for TaskReviewTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::coordination::{
+        store::SqliteCoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority, ScheduledClaim,
+        ScheduledRunOutcome, SettlementDisposition, TaskRunStatus, TaskScope,
+    };
+    use crate::teams::{NewTeam, SqliteTeamStore};
+    use serde_json::json;
+
+    async fn review_tool() -> TaskReviewTool {
+        let store = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        let teams = SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        TaskReviewTool::new(Arc::new(store), Arc::new(teams), "lead".into())
+    }
+
+    fn submission(team_id: Option<String>, metadata: serde_json::Value) -> NewCoordTask {
+        NewCoordTask {
+            team_id,
+            subject: "deliverable".into(),
+            description: String::new(),
+            owner: Some("worker".into()),
+            priority: Priority::Normal,
+            blocked_by: vec![],
+            metadata,
+        }
+    }
+
+    fn reject(task_id: &str) -> TaskReviewArgs {
+        TaskReviewArgs {
+            task_id: task_id.into(),
+            decision: ReviewDecision::Reject,
+            feedback: Some("needs tests".into()),
+            grounding: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn control_task_review_foreign_workflow_matches_missing() {
+        use crate::routing::session_key::SessionKey;
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+
+        let tool = review_tool().await;
+        let task = tool
+            .coord_store
+            .create_scoped(
+                &TaskScope::Workflow {
+                    root: SessionKey::main("alice").to_key_string(),
+                    run: "run-1".into(),
+                    step: "step".into(),
+                },
+                submission(None, json!({})),
+            )
+            .await
+            .unwrap();
+        let other = TurnContext {
+            session_key: SessionKey::main("bob"),
+            run_id: "other-turn".into(),
+            channel_id: String::new(),
+            conversation_id: String::new(),
+            caller_role: None,
+            channel_tool_permissions: None,
+            unattended: false,
+            plan_gate: None,
+            side_question: false,
+            telecom_authority: None,
+        };
+        TURN_CONTEXT
+            .scope(other, async {
+                let missing = tool.call(reject("missing")).await.unwrap();
+                assert_eq!(missing.status, "not_found");
+                let mut foreign = tool.call(reject(&task.id)).await.unwrap();
+                assert_eq!(foreign.task_id, task.id);
+                // Only the echoed request ID may differ.
+                foreign.task_id = missing.task_id.clone();
+                assert_eq!(
+                    serde_json::to_value(foreign).unwrap(),
+                    serde_json::to_value(missing).unwrap()
+                );
+            })
+            .await;
+        assert_eq!(
+            tool.coord_store
+                .get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            CoordTaskStatus::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn control_task_review_only_legacy_workflow_requires_directed_retry() {
+        use crate::builtin_tools::team::workflow_step::{
+            WorkflowStepReviewArgs, WorkflowStepReviewTool,
+        };
+        use crate::workflow::control::LEGACY_TEST_TEXT;
+
+        let tool = review_tool().await;
+        let team = tool
+            .team_store
+            .create_team(NewTeam {
+                name: "reviewers".into(),
+                description: String::new(),
+                leader_id: "lead".into(),
+            })
+            .await
+            .unwrap();
+        let store = &tool.coord_store;
+        for (metadata, expected) in [
+            (json!({}), CoordTaskStatus::Pending),
+            (json!({"workflow_run_id":"old-42"}), CoordTaskStatus::Failed),
+        ] {
+            let task = store
+                .create_task(submission(Some(team.id.clone()), metadata))
+                .await
+                .unwrap();
+            let claim = store
+                .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .unwrap();
+            let outcome = ScheduledRunOutcome {
+                status: TaskRunStatus::Completed,
+                summary: None,
+                error: None,
+                update: CoordTaskUpdate {
+                    status: Some(CoordTaskStatus::WaitingReview),
+                    ..Default::default()
+                },
+            };
+            assert_eq!(
+                store.settle_scheduled_run(&claim, outcome).await.unwrap(),
+                SettlementDisposition::Applied
+            );
+            let result = tool.call(reject(&task.id)).await.unwrap();
+            assert_eq!(result.status, expected.as_str());
+            let current = || store.get_task(&task.id);
+            assert_eq!(current().await.unwrap().unwrap().status, expected);
+            if expected == CoordTaskStatus::Failed {
+                assert!(result.message.contains("retry"));
+                let step = WorkflowStepReviewTool::new(Arc::clone(store), "lead".into())
+                    .with_team_store(Some(Arc::clone(&tool.team_store)));
+                let retry = || {
+                    step.call(WorkflowStepReviewArgs::Retry {
+                        task_id: task.id.clone(),
+                    })
+                };
+                assert!(LEGACY_TEST_TEXT
+                    .scope("retry old-41".into(), retry())
+                    .await
+                    .is_err());
+                assert_eq!(
+                    current().await.unwrap().unwrap().status,
+                    CoordTaskStatus::Failed
+                );
+                LEGACY_TEST_TEXT
+                    .scope("retry old-42".into(), retry())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    current().await.unwrap().unwrap().status,
+                    CoordTaskStatus::Pending
+                );
+            }
+        }
+    }
 
     #[test]
     fn target_status_maps_verdict() {
-        assert_eq!(
-            target_status(ReviewDecision::Approve),
-            CoordTaskStatus::Completed
-        );
-        assert_eq!(
-            target_status(ReviewDecision::Reject),
-            CoordTaskStatus::Pending
-        );
+        for legacy in [false, true] {
+            assert!(matches!(
+                team_verdict(ReviewDecision::Approve, legacy, None),
+                (TaskReviewVerdict::Approve, CoordTaskStatus::Completed, _)
+            ));
+        }
+        assert!(matches!(
+            team_verdict(ReviewDecision::Reject, false, None),
+            (TaskReviewVerdict::Requeue, CoordTaskStatus::Pending, _)
+        ));
+        assert!(matches!(
+            team_verdict(ReviewDecision::Reject, true, None),
+            (TaskReviewVerdict::Fail { .. }, CoordTaskStatus::Failed, _)
+        ));
     }
 
     #[test]

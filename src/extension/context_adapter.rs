@@ -109,6 +109,18 @@ impl WasmContextAdapter {
         caller: &AuthenticatedCaller,
         now: u64,
     ) -> ExtensionResult<ContextTransformResult> {
+        self.invoke_json_checked(loader, request, grant, caller, now, || Ok(()))
+    }
+
+    fn invoke_json_checked(
+        &self,
+        loader: &PluginLoader,
+        request: &ContextCapabilityRequest,
+        grant: &ContextGrant,
+        caller: &AuthenticatedCaller,
+        now: u64,
+        before_guest: impl FnOnce() -> ExtensionResult<()>,
+    ) -> ExtensionResult<ContextTransformResult> {
         if !self.binding.context_effect_free() || !loader.wasm_binding_is_current(&self.binding) {
             return Err(rejected("effect-free WASM binding is no longer mounted"));
         }
@@ -158,7 +170,7 @@ impl WasmContextAdapter {
         }
         let args = serde_json::to_value(request).map_err(rejected)?;
         check_wire_size(&args, descriptor.input_budget.max_bytes)?;
-        let output = loader.call_bound(&self.binding, args)?;
+        let output = loader.call_bound_checked(&self.binding, args, before_guest)?;
         check_wire_size(&output, descriptor.output_budget.max_bytes)?;
         let result: ContextTransformResult = serde_json::from_value(output).map_err(rejected)?;
         result.validate_for(&admitted).map_err(rejected)?;
@@ -276,7 +288,7 @@ struct MountedContextHandler {
     registry: SharedRegistry,
 }
 
-fn now_seconds() -> u64 {
+pub(super) fn now_seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
@@ -308,6 +320,11 @@ fn authorized_adapter(
         .grant_for_session(caller.session_id())
         .ok_or("context grant is unavailable")?
         .clone();
+    if caller.grant_issuance.is_some_and(|id| id != grant.issuance)
+        || caller.session_epoch != grant.session_epoch
+    {
+        return Err("context grant changed before WASM invocation".into());
+    }
     Ok((
         WasmContextAdapter {
             declaration: declaration.clone(),
@@ -327,10 +344,11 @@ impl crate::context::fabric::ContextHandler for MountedContextHandler {
         Err("WASM context invocation requires the authenticated host boundary".into())
     }
 
-    async fn invoke_authenticated(
+    async fn invoke_guarded(
         &self,
         request: ContextCapabilityRequest,
         caller: &AuthenticatedCaller,
+        delivery: crate::context::fabric::runtime::ContextDelivery,
     ) -> Result<ContextTransformResult, String> {
         let initial_grant = {
             let mut registry = self.registry.write().await;
@@ -364,7 +382,30 @@ impl crate::context::fabric::ContextHandler for MountedContextHandler {
                 return Err("context grant changed before native execution".into());
             }
             adapter
-                .invoke_json(&loader, &call_request, &grant, &call_caller, now_seconds())
+                .invoke_json_checked(
+                    &loader,
+                    &call_request,
+                    &grant,
+                    &call_caller,
+                    now_seconds(),
+                    || {
+                        let mut registry = registry
+                            .try_write()
+                            .map_err(|_| rejected("context registry busy before delivery"))?;
+                        let (_, current) = authorized_adapter(
+                            &mut registry,
+                            &key,
+                            &binding,
+                            &call_request,
+                            &call_caller,
+                        )
+                        .map_err(rejected)?;
+                        if current != expected_grant || !delivery.allows(&call_caller) {
+                            return Err(rejected("context authorization expired before delivery"));
+                        }
+                        Ok(())
+                    },
+                )
                 .map_err(|e| e.to_string())
         })
         .await
@@ -794,12 +835,35 @@ mod tests {
     /// using a guest that derives its result from each actual request.
     #[tokio::test]
     async fn lifecycle_mount_dynamic_resolver_grant_revoke_and_replacement() {
+        let store = crate::context::fabric::runtime_task3_tests::policy_store(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        );
+        crate::context::fabric::tool_admission::TEST_SESSION_STORE
+            .scope(store.clone(), exercise_context_lifecycle(store))
+            .await;
+    }
+
+    async fn current_delivery(
+        fabric: &crate::context::fabric::ContextFabric,
+    ) -> crate::context::fabric::runtime::ContextDelivery {
+        let policy = fabric.policy_for(&caller()).await.unwrap();
+        fabric
+            .delivery(&caller(), &policy, Default::default())
+            .await
+            .unwrap()
+    }
+
+    async fn exercise_context_lifecycle(
+        store: std::sync::Arc<crate::session::store::SqliteEventStore>,
+    ) {
+        use crate::context::fabric::ContextMode;
         use crate::context::fabric::{ContextFabric, ContextOwner};
         use crate::discovery::{DiscoveryConfig, ProjectPluginParent};
         use crate::extension::plugin_state::{PluginEntryConfig, PluginsConfig};
         use crate::extension::runtime::wasm::tests::guest_fixture::manifest_with_context_identity_guest;
         use crate::extension::{ExtensionConfig, ExtensionManager};
         use crate::providers::message::UnifiedMessage;
+        use crate::session::SessionEventStore;
         let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("plugins/context-guest");
@@ -859,6 +923,7 @@ mod tests {
         let context = format!("{key}:fixture/context");
         let resolver = manager.context_handler_resolver();
         let fabric = ContextFabric::builder(manager.plugin_registry_handle())
+            .policy_store(store.clone())
             .handler_resolver(resolver.clone())
             .build();
         assert!(resolver(&context).is_none());
@@ -988,9 +1053,127 @@ mod tests {
         direct.operation = ContextOperation::Preflight;
         assert!(retained.invoke(direct.clone()).await.is_err());
         assert!(retained
-            .invoke_authenticated(direct.clone(), &caller())
+            .invoke_guarded(direct.clone(), &caller(), current_delivery(&fabric).await)
             .await
             .is_ok());
+        // A reset before the first registration cannot leave a stale owner,
+        // even when the registry has never seen this session before.
+        let late = crate::session::SessionId::ephemeral("first-issuance");
+        let late_caller = AuthenticatedCaller::from_host_boundary(late.to_key_string()).unwrap();
+        let late_ids = [first.descriptor.id.clone()];
+        // Simulate an approval that expired while waiting for the registry.
+        let mut expired = approval.clone();
+        expired.expires_at = now_seconds();
+        let issued = expired.expires_at - 1;
+        assert!(manager
+            .grant_context_capabilities(&key, &late_ids, &late_caller, expired, issued)
+            .await
+            .is_err());
+        let lock = manager.load_guard.lock().await;
+        let issuing = manager.grant_context_capabilities(
+            &key,
+            &late_ids,
+            &late_caller,
+            approval.clone(),
+            now_seconds(),
+        );
+        tokio::pin!(issuing);
+        assert!(futures::poll!(issuing.as_mut()).is_pending());
+        store.retire_from(&late, 1).await.unwrap();
+        drop(lock);
+        assert!(issuing.await.is_err());
+        assert!(manager
+            .plugin_registry_handle()
+            .read()
+            .await
+            .eligible_context_keys(late_caller.session_id(), now_seconds())
+            .is_empty());
+        let binding = manager
+            .get_plugin_loader()
+            .await
+            .context_binding(&context)
+            .unwrap();
+        for change in ["off", "cancel", "revoke", "reset"] {
+            let id = crate::session::SessionId::ephemeral("queued");
+            let who = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+            let ids = [first.descriptor.id.clone()];
+            manager
+                .grant_context_capabilities(&key, &ids, &who, approval.clone(), now_seconds())
+                .await
+                .unwrap();
+            let mut queued = direct.clone();
+            queued.snapshot.as_mut().unwrap().session_id = who.session_id().into();
+            let token = tokio_util::sync::CancellationToken::new();
+            let policy = fabric.policy_for(&who).await.unwrap();
+            let delivery = fabric.delivery(&who, &policy, token.clone()).await.unwrap();
+            let (ready, locked) = tokio::sync::oneshot::channel();
+            let (waiting, queued_at_mutex) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let held = binding.clone();
+            let holder = tokio::task::spawn_blocking(move || {
+                held.hold_instance_for_test(ready, waiting, wait)
+            });
+            locked.await.unwrap();
+            let before = binding.guest_calls_for_test();
+            assert!(
+                before > 0,
+                "the live guest must have been called by the positive control"
+            );
+            let invocation = retained.invoke_guarded(queued, &who, delivery);
+            tokio::pin!(invocation);
+            tokio::select! {
+                result=&mut invocation=>panic!("invocation ended before queueing: {result:?}"),
+                ready=queued_at_mutex=>ready.unwrap(),
+            }
+            match change {
+                "off" => {
+                    store
+                        .set_context_mode(&who, ContextMode::Off)
+                        .await
+                        .unwrap();
+                }
+                "cancel" => token.cancel(),
+                "revoke" => {
+                    assert_eq!(
+                        manager
+                            .plugin_registry_handle()
+                            .write()
+                            .await
+                            .revoke_context_grants(&key, who.session_id()),
+                        1
+                    );
+                }
+                "reset" => {
+                    store.retire_from(&id, 1).await.unwrap();
+                }
+                _ => unreachable!(),
+            }
+            release.send(()).unwrap();
+            let result = invocation.await;
+            holder.await.unwrap();
+            assert!(result.is_err(), "{change}");
+            assert_eq!(binding.guest_calls_for_test() - before, 0, "{change}");
+            if change == "reset" {
+                let mut fresh = who.clone();
+                fresh.session_epoch = store.context_policy(&who).await.unwrap().session_epoch;
+                manager
+                    .grant_context_capabilities(&key, &ids, &fresh, approval.clone(), now_seconds())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    manager
+                        .plugin_registry_handle()
+                        .write()
+                        .await
+                        .revoke_context_grants(&key, who.session_id()),
+                    1
+                );
+                assert!(manager
+                    .grant_context_capabilities(&key, &ids, &who, approval.clone(), now_seconds())
+                    .await
+                    .is_err());
+            }
+        }
         let registry = manager.plugin_registry_handle();
         assert_eq!(
             registry
@@ -1000,7 +1183,7 @@ mod tests {
             2
         );
         assert!(retained
-            .invoke_authenticated(direct.clone(), &caller())
+            .invoke_guarded(direct.clone(), &caller(), current_delivery(&fabric).await)
             .await
             .is_err());
         assert!(!registry
@@ -1034,14 +1217,14 @@ mod tests {
             .unwrap();
         assert!(
             retained
-                .invoke_authenticated(direct.clone(), &caller())
+                .invoke_guarded(direct.clone(), &caller(), current_delivery(&fabric).await)
                 .await
                 .is_err(),
             "old handler must not rebind to the replacement"
         );
         assert!(resolver(&context)
             .unwrap()
-            .invoke_authenticated(direct, &caller())
+            .invoke_guarded(direct, &caller(), current_delivery(&fabric).await)
             .await
             .is_ok());
     }

@@ -17,6 +17,100 @@ fn raw(id: &str, created_at: i64, agent: &str, path: &str) -> RawMemory {
 }
 
 #[tokio::test]
+async fn raw_memory_archive_generation_survives_reopen_and_delayed_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let generation = uuid::Uuid::new_v4().to_string();
+    let removed = raw(&format!("wf:{generation}:a"), 1, "owner", "before");
+    let delayed = raw(&format!("wf:{generation}:b"), 2, "owner", "late");
+    let first = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let concurrent = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    first.insert_raw_memory(&removed).await.unwrap();
+    assert!(!first.remove_raw(&removed.id, "other").await.unwrap());
+    assert!(!concurrent.workflow_deleted(&generation).await.unwrap());
+    assert!(first.remove_raw(&removed.id, "owner").await.unwrap());
+    concurrent
+        .insert_raw_memory_or_ignore(&delayed)
+        .await
+        .unwrap();
+    drop((first, concurrent));
+    let reopened = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    reopened
+        .insert_raw_memory_or_ignore(&removed)
+        .await
+        .unwrap();
+    let resurrected_rows = reopened
+        .get_raws_by_ids("owner", &[removed.id, delayed.id])
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(resurrected_rows, 0);
+    assert!(reopened.workflow_deleted(&generation).await.unwrap());
+}
+
+#[tokio::test]
+async fn archive_chunk_batch_rolls_back_then_retries_and_deletes_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let generation = uuid::Uuid::new_v4().to_string();
+    let chunk = |part: usize, content: &str| {
+        let mut row = RawMemory::new(
+            content.into(),
+            RawMemorySource::Delegation {
+                child_agent_id: "child".into(),
+            },
+        )
+        .with_agent("owner")
+        .with_session("root");
+        row.id = format!("wf:{generation}:{part}");
+        row
+    };
+    store
+        .db
+        .lock()
+        .await
+        .execute_batch(
+            "CREATE TEMP TRIGGER abort_tail BEFORE INSERT ON raw_memory_index
+         WHEN NEW.id GLOB 'wf:*:1' BEGIN SELECT RAISE(ABORT, 'tail failure'); END;",
+        )
+        .unwrap();
+    let first = chunk(0, "first");
+    assert!(store
+        .insert_workflow_event(vec![first.clone(), chunk(1, "tail")])
+        .await
+        .is_err());
+    assert!(!store.workflow_event_recorded(&first.id).await.unwrap());
+    assert!(store.raw_owner(&first.id).await.unwrap().is_none());
+    store
+        .db
+        .lock()
+        .await
+        .execute_batch("DROP TRIGGER abort_tail")
+        .unwrap();
+    let rows = vec![chunk(0, "replacement"), chunk(1, "new"), chunk(2, "end")];
+    let ids: Vec<_> = rows.iter().map(|row| row.id.clone()).collect();
+    store.insert_workflow_event(rows.clone()).await.unwrap();
+    let (path, _) = deletion_paths(&store, &ids[2]).await;
+    let hidden = path.with_extension("hidden");
+    std::fs::rename(&path, &hidden).unwrap();
+    assert!(store.remove_raw(&ids[1], "owner").await.is_err());
+    std::fs::rename(&hidden, &path).unwrap();
+    let saved = store.get_raws_by_ids("owner", &ids).await.unwrap();
+    assert_eq!(saved.len(), rows.len());
+    assert!(saved.iter().any(|row| row.content == "replacement"));
+    assert!(store.remove_raw(&ids[1], "owner").await.unwrap());
+    let other = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    assert!(other.workflow_event_recorded(&ids[0]).await.unwrap());
+    assert!(!other.workflow_deleted(&generation).await.unwrap());
+    other.insert_workflow_event(rows).await.unwrap();
+    other.insert_raw_memory_or_ignore(&first).await.unwrap();
+    assert!(other
+        .get_raws_by_ids("owner", &ids)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
 async fn memory_connection_closes_while_raw_archival_continues() {
     use crate::memory::notes::store::NoteStore;
     use crate::memory::store::sqlite::SqliteMemoryBackend;
@@ -977,4 +1071,172 @@ async fn correction_upgrade_preserves_existing_sequence_and_fence() {
         .unwrap();
     assert_eq!(page[0].raw.id, "later");
     assert!(page[0].seq > original_seq);
+}
+
+fn session_batch(agent: &str, seqs: &[u64]) -> RawMemory {
+    let mut batch = RawMemory::new(
+        String::new(),
+        RawMemorySource::SessionEnd {
+            reason: crate::memory::store::raw_memory::SessionEndReason::Disconnect,
+        },
+    )
+    .with_agent(agent)
+    .with_session("agent:a:main:s2");
+    for &seq in seqs {
+        batch.push_session_line(&format!("user: 消息 {seq}\n🙂"), Some(seq));
+    }
+    batch
+}
+
+#[tokio::test]
+async fn view_memory_sources_atomic_overlap_survives_processing_restart_and_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = session_batch("a", &[1, 2]);
+    {
+        let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+        store.insert_raw_memory(&first).await.unwrap();
+        store
+            .mark_raw_as_processed(&[first.id.clone()])
+            .await
+            .unwrap();
+        store
+            .insert_raw_memory(&session_batch("a", &[1, 2]))
+            .await
+            .unwrap();
+        assert_eq!(store.count_unprocessed("a").await.unwrap(), 0);
+        assert!(!store.remove_raw(&first.id, "b").await.unwrap());
+        assert!(store.remove_raw(&first.id, "a").await.unwrap());
+        assert!(store
+            .source_keys_for_raw_ids("a", std::slice::from_ref(&first.id))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    store
+        .insert_raw_memory_or_ignore(&session_batch("a", &[2, 3, 3]))
+        .await
+        .unwrap();
+    let rows = store.get_unprocessed_raw_memories("a", 8).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].content, "user: 消息 3\n🙂");
+    assert!(rows[0].valid_source_spans());
+    assert_eq!(rows[0].source_keys.len(), 1);
+    store
+        .insert_raw_memory(&session_batch("b", &[1, 2]))
+        .await
+        .unwrap();
+    assert_eq!(store.count_unprocessed("b").await.unwrap(), 1);
+    let mut mixed = session_batch("a", &[1]);
+    mixed.push_session_line("assistant: legacy", None);
+    mixed.push_session_line("user: again", Some(2));
+    mixed.push_session_line("user: last", Some(4));
+    store.insert_raw_memory(&mixed).await.unwrap();
+    let rows = store.get_raws_by_ids("a", &[mixed.id]).await.unwrap();
+    assert_eq!(rows[0].content, "assistant: legacy\nuser: last");
+    assert_eq!(rows[0].source_keys[0].seq, 4);
+    assert!(rows[0].valid_source_spans());
+}
+
+#[tokio::test]
+async fn view_memory_sources_concurrent_connections_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let right = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let a = session_batch("a", &[1, 2]);
+    let b = session_batch("a", &[2, 3]);
+    let (one, two) = tokio::join!(left.insert_raw_memory(&a), right.insert_raw_memory(&b));
+    one.unwrap();
+    two.unwrap();
+    let rows = left.get_unprocessed_raw_memories("a", 8).await.unwrap();
+    let mut seqs: Vec<_> = rows
+        .iter()
+        .flat_map(|r| r.source_keys.iter().map(|k| k.seq))
+        .collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, [1, 2, 3]);
+    let failing = session_batch("a", &[4]);
+    left.db.lock().await.execute_batch("CREATE TRIGGER fail_capture BEFORE INSERT ON raw_memory_index BEGIN SELECT RAISE(ABORT, 'blocked'); END;").unwrap();
+    assert!(left.insert_raw_memory(&failing).await.is_err());
+    left.db
+        .lock()
+        .await
+        .execute_batch("DROP TRIGGER fail_capture")
+        .unwrap();
+    right.insert_raw_memory(&failing).await.unwrap();
+    assert_eq!(left.count_unprocessed("a").await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn view_memory_sources_indivisible_replay_and_invalid_overlap_do_not_consume_new_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let mut first = session_batch("a", &[1]);
+    first.source = RawMemorySource::Attachment;
+    first.attachment_text = Some("already authorized".into());
+    first.source_spans.clear();
+    store.insert_raw_memory(&first).await.unwrap();
+    store.insert_raw_memory(&first).await.unwrap();
+    let mut invalid = session_batch("a", &[1, 2]);
+    invalid.source_spans.clear();
+    assert!(store.insert_raw_memory(&invalid).await.is_err());
+    let mut valid = session_batch("a", &[1, 2]);
+    store.insert_raw_memory(&valid).await.unwrap();
+    let rows = store
+        .get_raws_by_ids("a", &[valid.id.clone()])
+        .await
+        .unwrap();
+    assert_eq!(rows[0].source_keys, valid.source_keys[1..]);
+    valid.source_keys[0].session = "agent:a:main:s3".into();
+    assert!(store.insert_raw_memory(&valid).await.is_err());
+    let mut branch = session_batch("a", &[1, 2]);
+    for key in &mut branch.source_keys {
+        key.branch = "child".into();
+    }
+    store.insert_raw_memory(&branch).await.unwrap();
+    let rows = store.get_raws_by_ids("a", &[branch.id]).await.unwrap();
+    assert_eq!(rows[0].source_keys.len(), 2);
+    assert_eq!(store.count_unprocessed("a").await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn view_memory_sources_ignored_index_conflict_and_queue_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let first = session_batch("a", &[1]);
+    store.insert_raw_memory(&first).await.unwrap();
+    let mut second = session_batch("a", &[2]);
+    second.id.clone_from(&first.id);
+    store.insert_raw_memory_or_ignore(&second).await.unwrap();
+    assert_eq!(store.count_unprocessed("a").await.unwrap(), 1);
+    store
+        .mark_raw_as_processed(std::slice::from_ref(&first.id))
+        .await
+        .unwrap();
+    store
+        .db
+        .lock()
+        .await
+        .execute("DELETE FROM raw_memory_index WHERE is_processed = 1", [])
+        .unwrap();
+    drop(store);
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let retained = store
+        .source_keys_for_raw_ids("a", std::slice::from_ref(&first.id))
+        .await
+        .unwrap();
+    assert_eq!(retained[&first.id], first.source_keys);
+    assert!(store
+        .source_keys_for_raw_ids("b", std::slice::from_ref(&first.id))
+        .await
+        .unwrap()
+        .is_empty());
+    store
+        .insert_raw_memory(&session_batch("a", &[1, 2]))
+        .await
+        .unwrap();
+    let rows = store.get_unprocessed_raw_memories("a", 8).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].source_keys, second.source_keys);
+    assert_eq!(rows[0].content, second.content);
 }

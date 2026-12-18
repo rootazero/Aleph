@@ -105,6 +105,38 @@ pub(super) async fn finish_task_run(
     Ok(())
 }
 
+/// Close only the current attempt, leaving settled history and receipts intact.
+pub(super) fn abandon_current(
+    tx: &Connection,
+    task: &CoordTask,
+    reason: &str,
+) -> crate::error::Result<()> {
+    if let Some(claim) = &task.claim_id {
+        tx.execute(
+            "UPDATE coord_task_runs SET status = 'abandoned', ended_at = ?1, error = ?2
+             WHERE id = ?3 AND task_id = ?4 AND status = 'running'",
+            params![now_epoch(), reason, claim.as_str(), task.id],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Older cancellations left a running attempt with no scheduler left to settle it.
+/// Match both IDs so neither team history nor superseded claims are swept up.
+pub(super) fn repair_cancelled_workflow_runs(conn: &Connection) -> crate::error::Result<()> {
+    conn.execute(
+        "UPDATE coord_task_runs AS r SET status = 'abandoned', ended_at = ?1,
+             error = COALESCE(r.error, 'Workflow step cancelled')
+         FROM coord_tasks AS t WHERE t.scope_run IS NOT NULL AND t.team_id IS NULL
+         AND t.status = 'cancelled' AND r.id = t.claim_id AND r.task_id = t.id
+         AND r.status = 'running'",
+        [now_epoch()],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 pub(super) async fn abandon_orphaned_runs(
     store: &SqliteCoordTaskStore,
     live_run_ids: &[String],
@@ -116,7 +148,7 @@ pub(super) async fn abandon_orphaned_runs(
     let sql = format!(
         "UPDATE coord_task_runs \
          SET status = 'abandoned', ended_at = ?1, error = ?2 \
-         WHERE status = 'running'{}",
+         WHERE status = 'running' AND task_id IN (SELECT id FROM coord_tasks WHERE team_id IS NOT NULL AND trim(team_id) <> ''){}",
         if live_run_ids.is_empty() {
             String::new()
         } else {
@@ -300,7 +332,12 @@ pub(super) async fn read_review_target(
     store: &SqliteCoordTaskStore,
     observed: &CoordTask,
 ) -> crate::error::Result<Option<ReviewTarget>> {
-    if !verdict_admissible(observed.status) {
+    let workflow = matches!(observed.scope, super::super::TaskScope::Workflow { .. });
+    if !verdict_admissible(observed.status)
+        || (workflow
+            && (observed.status != super::super::CoordTaskStatus::WaitingReview
+                || observed.claim_id.is_none()))
+    {
         return Ok(None);
     }
     let conn = store.conn.lock().await;
@@ -315,12 +352,14 @@ pub(super) async fn read_review_target(
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM coord_task_runs WHERE id = ?1 AND task_id = ?2
          AND ((ended_at IS NOT NULL AND status <> 'running') OR (?4 AND status = 'running'))
+         AND (NOT ?5 OR status = 'completed')
          AND (review_verdict IS NULL OR ?3))",
             params![
                 run_id,
                 observed.id,
                 observed.claim_id.is_none(),
-                can_review_open_submission(observed)
+                !workflow && can_review_open_submission(observed),
+                workflow
             ],
             |row| row.get::<_, bool>(0),
         )
@@ -328,6 +367,7 @@ pub(super) async fn read_review_target(
     Ok(eligible.then(|| ReviewTarget {
         task: observed.clone(),
         run_id,
+        workflow_permit: None,
     }))
 }
 
@@ -338,6 +378,11 @@ pub(super) fn apply_review(
     reviewer_kind: ReviewerKind,
     reviewer_id: Option<&str>,
 ) -> crate::error::Result<bool> {
+    if matches!(target.task.scope, super::super::TaskScope::Workflow { .. })
+        && target.workflow_permit.is_none()
+    {
+        return Ok(false);
+    }
     if !verdict_admissible(target.task.status) {
         return Ok(false);
     }
@@ -349,23 +394,38 @@ pub(super) fn apply_review(
     {
         return Ok(false);
     }
-    tx.execute(
-        "UPDATE coord_task_runs SET review_verdict = ?1,
+    let applied = tx
+        .execute(
+            "UPDATE coord_task_runs SET review_verdict = ?1,
          reviewer_kind = CASE WHEN review_verdict IS NULL THEN ?2 ELSE reviewer_kind END,
          reviewer_id = CASE WHEN review_verdict IS NULL THEN ?3 ELSE reviewer_id END
          WHERE id = ?4 AND task_id = ?5
          AND ((ended_at IS NOT NULL AND status <> 'running') OR (?7 AND status = 'running'))
+         AND (NOT ?8 OR status = 'completed')
          AND (review_verdict IS NULL OR (?6 AND review_verdict = ?1))",
-        params![
-            verdict.as_str(),
-            reviewer_kind.as_str(),
-            reviewer_id,
-            target.run_id,
-            target.task.id,
-            target.task.claim_id.is_none(),
-            can_review_open_submission(&target.task),
-        ],
-    )
-    .map(|rows| rows != 0)
-    .map_err(db_err)
+            params![
+                verdict.as_str(),
+                reviewer_kind.as_str(),
+                reviewer_id,
+                target.run_id,
+                target.task.id,
+                target.task.claim_id.is_none(),
+                can_review_open_submission(&target.task),
+                target.workflow_permit.is_some(),
+            ],
+        )
+        .map_err(db_err)?;
+    if applied != 0 {
+        if let Some(permit) = &target.workflow_permit {
+            for note in permit.comments() {
+                super::comments::insert_comment(
+                    tx,
+                    &target.task.id,
+                    reviewer_id.unwrap_or_default(),
+                    note,
+                )?;
+            }
+        }
+    }
+    Ok(applied != 0)
 }

@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 pub mod acceptance;
 pub mod dag;
 pub mod retry;
+mod scope;
+pub use scope::TaskScope;
 pub mod store;
+pub use store::launch::{CompiledLaunch, MaterializedWorkflow};
 pub mod timeout;
 
 // ---------------------------------------------------------------------------
@@ -227,6 +230,9 @@ impl std::fmt::Display for CoordTaskStatus {
 /// A unit of coordinated work.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoordTask {
+    /// Decoded from immutable columns, never from metadata or agent identity.
+    #[serde(default)]
+    pub scope: TaskScope,
     pub id: CoordTaskId,
     pub team_id: Option<String>,
     pub subject: String,
@@ -797,6 +803,7 @@ pub enum ScheduledClaim {
 pub struct ReviewTarget {
     task: CoordTask,
     run_id: String,
+    pub(crate) workflow_permit: Option<crate::workflow::control::ReviewPermit>,
 }
 
 pub enum TaskReviewVerdict {
@@ -842,9 +849,45 @@ pub(crate) fn verdict_admissible(status: CoordTaskStatus) -> bool {
 /// Async persistence interface for coordination tasks.
 #[async_trait]
 pub trait CoordTaskStore: Send + Sync {
+    /// Only confirmed questions from this principal's live root incarnation.
+    async fn workflow_questions(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        session_created_at: i64,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+
+    /// Trusted lineage lookup for child transcript archival.
+    async fn workflow_dispatch(
+        &self,
+        id: &str,
+    ) -> crate::error::Result<Option<store::dispatch::DispatchRef>>;
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;
+
+    async fn create_scoped(
+        &self,
+        scope: &TaskScope,
+        input: NewCoordTask,
+    ) -> crate::error::Result<CoordTask>;
+
+    /// Exact scope, including the step for a workflow.
+    async fn list_scoped(
+        &self,
+        scope: &TaskScope,
+        filter: CoordTaskFilter,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+    async fn list_workflow_tasks(
+        &self,
+        root: &str,
+        run: &str,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+    async fn list_team_tasks(
+        &self,
+        filter: CoordTaskFilter,
+    ) -> crate::error::Result<Vec<CoordTask>>;
 
     /// Atomically create one ordered run or return its current canonical rows
     /// in chain order on an exact replay. A changed request for the same run
@@ -862,6 +905,47 @@ pub trait CoordTaskStore: Send + Sync {
         &self,
         run_id: &str,
         tasks: Vec<NewCoordTask>,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+
+    async fn replay_launch(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        message_id: &str,
+        created_at: i64,
+        plan_digest: &str,
+    ) -> crate::error::Result<Option<MaterializedWorkflow>>;
+
+    async fn commit_launch(
+        &self,
+        graph: &CompiledLaunch,
+    ) -> crate::error::Result<MaterializedWorkflow>;
+
+    async fn archive_state(
+        &self,
+        run: &str,
+    ) -> crate::error::Result<crate::workflow::archive::ArchiveState>;
+
+    async fn launch_history(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+
+    /// Release an ordered run only after the durable owner watch is visible.
+    async fn activate_loop_launch(&self, root: &str, run: &str) -> crate::error::Result<()>;
+
+    /// Poll an already authorized loop subscription without a live user turn.
+    async fn observe_launch(&self, root: &str, run: &str) -> crate::error::Result<Vec<CoordTask>>;
+
+    async fn launch_tasks(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        run: &str,
     ) -> crate::error::Result<Vec<CoordTask>>;
 
     async fn get_task(&self, id: &str) -> crate::error::Result<Option<CoordTask>>;
@@ -907,8 +991,9 @@ pub trait CoordTaskStore: Send + Sync {
     ) -> crate::error::Result<CoordTaskStatus>;
 
     /// Claim a selected task only while its dispatch inputs still match the stored task.
-    async fn claim_scheduled_task(
+    async fn claim_scoped(
         &self,
+        scope: &TaskScope,
         selected: &CoordTask,
         claim: ScheduledClaim,
     ) -> crate::error::Result<Option<ClaimedTask>>;

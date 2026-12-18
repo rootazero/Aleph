@@ -25,6 +25,11 @@ def grid(manifest):
                                side=side, trial=trial, phase=phase)
 
 
+def validate_batches(expected: list[dict], actual: list[dict]) -> None:
+    if not expected or expected != actual:
+        raise ValueError('Missing, extra or reordered experiment batches')
+
+
 def validate(rows, manifest):
     for i, (expected, observed) in enumerate(zip_longest(grid(manifest), rows)):
         if expected is None or observed is None or any(observed.get(k) != v for k, v in expected.items()):
@@ -51,6 +56,9 @@ def estimate(pairs, metric):
     if [(p['group'], p['launch'], p['first']) for p in pairs] != schedule_groups():
         raise ValueError('Expected four balanced process groups')
     relative = not metric.startswith('disk_') and all(p['base'][metric] != 0 for p in pairs)
+    if metric.endswith('.bound95') and not relative:
+        return dict(metric=metric, resolved=False, relative=True, interval=None,
+                    consistent=False, reason='Zero lower bound, relative gain undefined')
     strata = defaultdict(list)
     differences, raw = [], []
     for p in pairs:

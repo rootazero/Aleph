@@ -808,7 +808,20 @@ const BUDGETED: [&str; 15] = [
 /// 2026-12-11 — Include the local and companion control adapters. Move inline
 /// tests to `tests/` so the line and backend checks read complete source files.
 /// 2026-12-14 — Think shares tool schema accounting with the context budget.
-const CEILING: usize = 5766;
+/// 2026-12-15 — Memo hits reuse the success event, trace and timeline writer.
+/// 2026-12-16 — Share the prompt reply lookup and child-call filter with the
+/// session view. The same 15 production files now measure 5743 lines (−41).
+/// 2026-12-16 — Ordered controls and shared request projections, including
+/// the terminal grace turn, bring the same 15 files to 5699 lines (−44).
+/// 2026-12-16 — Share grace request fitting and settle screened input at
+/// the verified boundary. The same 15 files now measure 5684 lines (−15).
+/// 2026-12-16 — Share automatic fold recovery with overflow retries.
+/// The same 15 files now measure 5676 lines (−8).
+/// 2026-12-17 — Share schema estimation and grace fitting with request preflight.
+/// The same 15 files now measure 5664 lines (−12).
+/// 2026-12-18 — Merge workflow receipts with layered context delivery.
+/// Shared success persistence and schema accounting keep the same 15 files at 5647 lines.
+const CEILING: usize = 5647;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
