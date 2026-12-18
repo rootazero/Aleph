@@ -987,6 +987,7 @@ mod tests {
         Personal,
         Team,
         BeforeModel,
+        NoticeRetry,
         RevokedSession,
         DuringModel,
         OldBill,
@@ -1030,6 +1031,10 @@ mod tests {
     #[tokio::test]
     async fn swarm_real_runtime_authority_notice_during_model() {
         swarm_loop(Scenario::DuringModel).await;
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_authority_notice_write_failure_retries() {
+        swarm_loop(Scenario::NoticeRetry).await;
     }
     #[tokio::test]
     async fn swarm_real_runtime_authority_notice_before_model() {
@@ -1117,6 +1122,7 @@ mod tests {
                 | Scenario::DuringModel
                 | Scenario::BeforeClaim
                 | Scenario::BeforeModel
+                | Scenario::NoticeRetry
                 | Scenario::RevokedSession
         );
         let text = if is_team {
@@ -1289,7 +1295,13 @@ mod tests {
             )
             .await
             .unwrap()
-            .len();
+            .iter()
+            .filter(|m| {
+                m.metadata
+                    .as_ref()
+                    .is_some_and(|v| v["notice_kind"] == "summary")
+            })
+            .count();
             assert_eq!((new_dispatches, final_notices), (0, 0));
             let input = format!("/swarm --control {id} increase 1 0");
             let (control_turn, mut author) = parent(&input, true);
@@ -1384,6 +1396,20 @@ mod tests {
             .await
             .unwrap();
             assert!(calls.try_recv().is_err());
+            scheduler.dispatch_once().await;
+            scheduler.dispatch_once().await;
+            let history = sessions.get_history(&key, None).await.unwrap();
+            assert_eq!(
+                history
+                    .iter()
+                    .filter(|m| m
+                        .metadata
+                        .as_ref()
+                        .is_some_and(|v| v["notice_kind"] == "summary"
+                            && v["run_ref"]["run_id"] == receipt.run_id))
+                    .count(),
+                1
+            );
             runtime.stop().await.unwrap();
             return;
         }
@@ -1438,6 +1464,7 @@ mod tests {
                 assert_eq!(q["tasks"], json!([]));
                 send.send(json!({"id":format!("req{n}"),"version":q["version"],"reason":"verify","changes":[{"action":"workflow","step":"saved","name":"saved","input":format!("case{n}")}]})).unwrap();
                 wait("approval").await;
+                scheduler.dispatch_once().await;
                 let input = loop {
                     let messages = crate::gateway::session_store::SessionStore::get_history(
                         sessions.as_ref(),
@@ -1502,6 +1529,7 @@ mod tests {
             );
             send.send(json!({"id":"summary","version":q["version"],"reason":"verified","changes":[{"action":"summarize","summary":"verified result","evidence":["saved"]}]})).unwrap();
             assert_eq!(wait("completed").await.budget.dispatches_used, 1);
+            scheduler.dispatch_once().await;
             loop {
                 let messages = crate::gateway::session_store::SessionStore::get_history(
                     sessions.as_ref(),
@@ -1543,6 +1571,14 @@ mod tests {
                 assert!(history.is_empty());
                 return;
             }
+            let history: Vec<_> = history
+                .iter()
+                .filter(|m| {
+                    m.metadata
+                        .as_ref()
+                        .is_some_and(|v| v["notice_kind"] == "authority")
+                })
+                .collect();
             assert_eq!(
                 history.len(),
                 1,
@@ -1557,8 +1593,14 @@ mod tests {
                 assert!(!history[0].content.contains(private));
             }
         };
-        if matches!(scenario, Scenario::BeforeModel | Scenario::RevokedSession) {
+        if matches!(
+            scenario,
+            Scenario::BeforeModel | Scenario::RevokedSession | Scenario::NoticeRetry
+        ) {
             teams.remove_member(&team.id, "coder").await.unwrap();
+            if scenario == Scenario::NoticeRetry {
+                session_db.execute_batch("CREATE TRIGGER fail_notice BEFORE INSERT ON messages WHEN NEW.content LIKE '%授权%' BEGIN SELECT RAISE(ABORT,'session unavailable'); END;").unwrap();
+            }
             if scenario == Scenario::RevokedSession {
                 assert_eq!(
                     session_db
@@ -1572,8 +1614,19 @@ mod tests {
             }
         }
         scheduler.dispatch_once().await;
-        if matches!(scenario, Scenario::BeforeModel | Scenario::RevokedSession) {
+        if matches!(
+            scenario,
+            Scenario::BeforeModel | Scenario::RevokedSession | Scenario::NoticeRetry
+        ) {
             assert_eq!(wait("authority").await.budget.rounds_used, 0);
+            if scenario == Scenario::NoticeRetry {
+                assert!(sessions.get_history(&key, None).await.unwrap().is_empty());
+                session_db
+                    .execute_batch("DROP TRIGGER fail_notice")
+                    .unwrap();
+                check_notice().await;
+                assert!(calls.try_recv().is_err());
+            }
             check_notice().await;
             runtime.stop().await.unwrap();
             return;
@@ -1701,6 +1754,7 @@ mod tests {
         }
         respond.send(json!({"id":"summary","version":current["version"],"reason":"all done","changes":[{"action":"summarize","summary":"delivered","evidence":["one"]}]})).unwrap();
         let s = wait("completed").await;
+        scheduler.dispatch_once().await;
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let history = crate::gateway::session_store::SessionStore::get_history(

@@ -28,6 +28,25 @@ impl TaskScheduler {
                 .await;
             return;
         };
+        // Run-bound questions are queued by the claim transaction. The scheduler
+        // stamps delivery after persisting the question in the original conversation.
+        match self.coord_store.task_run(&task.id).await {
+            Ok(Some(spec)) if !spec.authorization_digest.is_empty() => {
+                if let Err(error) = self
+                    .coord_store
+                    .claim_scheduled_task(task, ScheduledClaim::Clarification)
+                    .await
+                {
+                    tracing::warn!(task_id=%task.id,%error,"Failed to queue clarification");
+                }
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error,"Failed to resolve clarification origin");
+                return;
+            }
+            Ok(_) => (),
+        }
         let Some(channels) = self.channels.as_ref().and_then(|c| c.get()).cloned() else {
             self.fail_task(
                 task,

@@ -52,8 +52,9 @@ pub(super) async fn list_run_ids(
     let run_id = run_id_sql("metadata");
     let sql = format!(
         "SELECT DISTINCT ({run_id}) AS run_id FROM coord_tasks
-         WHERE ({run_id}) > ?1 AND (team_id IS NOT NULL OR NOT EXISTS
-            (SELECT 1 FROM coord_run_steps s WHERE s.task_id=coord_tasks.id)) ORDER BY run_id LIMIT ?2"
+         WHERE ({run_id}) > ?1 AND NOT EXISTS
+            (SELECT 1 FROM coord_run_steps s JOIN coord_runs r USING(run_id) WHERE s.task_id=coord_tasks.id
+             AND (coord_tasks.team_id IS NULL OR json_extract(r.spec,'$.authorization_digest')<>'')) ORDER BY run_id LIMIT ?2"
     );
     let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
     let limit = i64::try_from(limit.get()).unwrap_or(i64::MAX);

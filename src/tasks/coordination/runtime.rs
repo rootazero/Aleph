@@ -217,7 +217,7 @@ pub struct CoordRuntime {
     pub(crate) admission: Arc<RwLock<()>>,
     resume_dispatch: AtomicBool,
     teams: Arc<TeamsRuntime>,
-    bus: Arc<GatewayEventBus>,
+    pub(super) bus: Arc<GatewayEventBus>,
     owner: Weak<Self>,
     dispatcher: OnceLock<Weak<TaskScheduler>>,
     notifier: OnceLock<Weak<crate::teams::messages::Aggregator>>,
@@ -413,7 +413,7 @@ impl CoordRuntime {
             generation: Some(generation),
         }))
     }
-    async fn store(
+    pub(super) async fn store(
         &self,
         generation: Option<&(Source, u64)>,
     ) -> Result<tokio::sync::RwLockReadGuard<'_, Option<SqliteCoordTaskStore>>> {
@@ -690,6 +690,7 @@ macro_rules! task_operations {
 }
 
 task_operations! {
+    team_run_refs(team: &str) -> Vec<super::store::delivery::RunRef>;
     dispatch_evidence(claim: &ClaimedTask) -> recovery::DispatchEvidence;
     record_dispatch_result(claim: &ClaimedTask, outcome: &ScheduledRunOutcome) -> bool;
     create_task(task: NewCoordTask) -> CoordTask => wake;

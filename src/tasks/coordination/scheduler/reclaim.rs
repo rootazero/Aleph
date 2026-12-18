@@ -607,6 +607,12 @@ impl TaskScheduler {
             else {
                 continue; // delivered (awaiting answer) or manually paused
             };
+            // A durable notice retries independently, without charging another claim.
+            match self.coord_store.task_run(&task.id).await {
+                Ok(Some(spec)) if !spec.authorization_digest.is_empty() => continue,
+                Err(_) => continue,
+                Ok(_) => (),
+            }
             if now.saturating_sub(pending_at) < REDELIVERY_GRACE_SECS {
                 continue; // possibly a live delivery on this very tick
             }

@@ -21,6 +21,7 @@ mod comments;
 mod crud;
 pub(super) use crud::claim_with_admission;
 pub(crate) use crud::workflow_task_id;
+pub(crate) mod delivery;
 mod deps;
 mod helpers;
 mod journal;
@@ -208,6 +209,7 @@ impl SqliteCoordTaskStore {
         schema::migrate(&conn)?;
         swarm::migrate(&conn)?;
         observation::migrate(&conn)?;
+        delivery::migrate(&conn)?;
         settlement::migrate(&conn)
     }
 }
@@ -369,6 +371,23 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         outcome: super::ScheduledRunOutcome,
     ) -> crate::error::Result<super::SettlementDisposition> {
         crud::settle_scheduled_run(self, claim, outcome).await
+    }
+
+    async fn team_run_refs(&self, team: &str) -> crate::error::Result<Vec<delivery::RunRef>> {
+        let db = self.conn.lock().await;
+        let mut stmt=db.prepare("SELECT s.run_id,coalesce((SELECT max(version) FROM coord_notices n WHERE n.run_id=s.run_id),0),s.step_id,s.task_id FROM coord_run_steps s JOIN coord_tasks t ON t.id=s.task_id WHERE t.team_id=?1").map_err(helpers::db_err)?;
+        let rows = stmt
+            .query_map([team], |r| {
+                Ok(delivery::RunRef {
+                    run_id: r.get(0)?,
+                    version: r.get(1)?,
+                    step_id: r.get(2)?,
+                    task_id: r.get(3)?,
+                })
+            })
+            .map_err(helpers::db_err)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(helpers::db_err)
     }
 
     async fn task_run(&self, id: &str) -> crate::error::Result<Option<super::run::RunSpec>> {

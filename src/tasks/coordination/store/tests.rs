@@ -2388,14 +2388,17 @@ async fn create_task_without_an_ambient_person_leaves_metadata_untouched() {
     assert_eq!(task.metadata, json!({ "tag": "x" }));
 }
 
-mod run_graph {
+pub(super) mod run_graph {
     use super::*;
     use crate::gateway::{
         caller_identity::CALLER_USER, event_bus::GatewayEventBus, execution_engine::AUTHOR_USER_KEY,
     };
     use crate::tasks::coordination::run::*;
 
-    fn request(team: &str, request_id: &str) -> (RunSpec, Vec<StepDraft>) {
+    pub(in crate::tasks::coordination::store) fn request(
+        team: &str,
+        request_id: &str,
+    ) -> (RunSpec, Vec<StepDraft>) {
         let spec = RunSpec {
             kind: RunKind::Workflow,
             target: RunTarget::Team {

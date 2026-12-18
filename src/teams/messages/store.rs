@@ -230,6 +230,19 @@ impl SqliteMessageStore {
         Ok(())
     }
 
+    pub(crate) async fn persist_run_notice(
+        &self,
+        team: &str,
+        id: &str,
+        text: &str,
+    ) -> crate::error::Result<()> {
+        let db = self.conn.lock().await?;
+        db.execute("INSERT INTO team_messages(id,team_id,from_agent,msg_type,subject,content,thread_id,created_at)
+           VALUES(?1,?2,?3,'system_notification','',?4,?1,?5) ON CONFLICT(id) DO NOTHING",
+           params![id,team,crate::teams::broadcast::SYSTEM_HANDLE,text,Utc::now().to_rfc3339()]).map_err(db_err)?;
+        Ok(())
+    }
+
     /// Resolve the `thread_id` for a new message.
     /// If `reply_to` is set, inherit the replied message's `thread_id`.
     /// Otherwise the message starts a new thread (`thread_id` = its own id).
@@ -975,6 +988,27 @@ impl MessageStore for SqliteMessageStore {
 mod tests {
     use super::*;
     use crate::teams::messages::types::*;
+
+    #[tokio::test]
+    async fn run_notice_is_durable_without_attachments_and_idempotent_by_id() {
+        let store = SqliteMessageStore::new_in_memory().await;
+        for id in ["first", "first", "second"] {
+            store
+                .persist_run_notice("team", id, "same title")
+                .await
+                .unwrap();
+        }
+        let rows = store.list_team_messages("team", 200).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|m| m.attachments.is_empty()
+            && m.content == "same title"
+            && m.recipients.is_empty()));
+        assert!(store
+            .list_team_messages("private", 200)
+            .await
+            .unwrap()
+            .is_empty());
+    }
 
     fn make_msg(team_id: &str, from: &str, recipients: Vec<Recipient>) -> NewMessage {
         NewMessage {

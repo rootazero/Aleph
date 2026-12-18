@@ -23,7 +23,7 @@ pub mod visibility;
 mod workflow;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use canvas::*;
 pub use crud::*;

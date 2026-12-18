@@ -1,7 +1,6 @@
 use super::{Proposal, Snapshot};
 use crate::{
     error::{AlephError, Result},
-    gateway::channel::{ChannelId, OutboundMessage},
     providers::{adapter::RequestPayload, message::UnifiedMessage},
     tasks::coordination::{
         run::{RunSpec, RunTarget},
@@ -108,65 +107,11 @@ impl TaskScheduler {
         &self,
         store: &crate::tasks::coordination::store::SqliteCoordTaskStore,
         id: &str,
-        spec: &RunSpec,
+        _spec: &RunSpec,
         version: Option<u64>,
     ) -> Result<()> {
-        // Only the transition winner may notify. Never fan out to a revoked team or channel.
-        if store.wait_for_authority(id, version).await? {
-            self.append_swarm_message(
-                spec,
-                id,
-                "Swarm 已暂停，协调者或执行者的授权已变更。",
-                true,
-                None,
-            )
-            .await;
-        }
+        store.wait_for_authority(id, version).await?;
         Ok(())
-    }
-    async fn append_swarm_message(
-        &self,
-        spec: &RunSpec,
-        id: &str,
-        text: &str,
-        authority_notice: bool,
-        preview_version: Option<u64>,
-    ) {
-        if let Some(key) =
-            crate::routing::session_key::SessionKey::from_key_string(&spec.origin.session)
-        {
-            if authority_notice
-                && (key.to_key_string() != spec.origin.session
-                    || self.origin_authority(spec, &key).await.is_err())
-            {
-                return;
-            }
-            let message = crate::gateway::session_store::types::MessageRecord {
-                id: if let Some(version) = preview_version {
-                    format!("swarm-approval-{id}-{version}")
-                } else if authority_notice {
-                    format!("swarm-authority-{id}")
-                } else {
-                    format!("swarm-{id}")
-                },
-                role: "assistant".into(),
-                content: text.to_owned(),
-                timestamp: chrono::Utc::now().timestamp_millis(),
-                metadata: Some(json!({"swarm_run_id":id})),
-                input_tokens: 0,
-                output_tokens: 0,
-                tool_call_id: None,
-                tool_name: None,
-            };
-            if let Err(error) = self
-                .context
-                .session_store()
-                .append_message(&key, message)
-                .await
-            {
-                tracing::warn!(%error,"Swarm session delivery failed");
-            }
-        }
     }
     pub(crate) async fn coordinate_swarm(
         self: &Arc<Self>,
@@ -240,7 +185,7 @@ impl TaskScheduler {
         let guard = runtime.swarm_store().await?;
         let store = guard.as_ref().ok_or_else(unavailable)?;
         let id = &s.run_id;
-        let result = async {
+        let result: Result<Option<String>> = async {
             let response = self.propose(&s, executors).await?;
             if let Some(usage) = response.usage.as_ref() {
                 if !crate::gateway::goal_budget::bill_swarm_response(
@@ -267,7 +212,8 @@ impl TaskScheduler {
             }
             let text = proposal.delivery();
             let _permit = runtime.admission.read().await;
-            if !runtime.swarm_available() || (s.spec.parent_run.is_some() && !runtime.workflow_available())
+            if !runtime.swarm_available()
+                || (s.spec.parent_run.is_some() && !runtime.workflow_available())
                 || (matches!(s.spec.target, RunTarget::Team { .. })
                     && !runtime.member_dispatch_available())
             {
@@ -278,60 +224,19 @@ impl TaskScheduler {
                     .await?;
                 return Ok(None);
             }
-            let workflow=matches!(proposal.changes.as_slice(),[super::Change::Workflow{..}]);
-            if workflow && !runtime.workflow_available(){return Err(AlephError::invalid_input("Workflow unavailable"))}
-            store.apply_proposal(id, proposal).await?;
-            if workflow {
-                let pending=store.swarm_snapshot(id).await?;
-                if let Some(preview)=pending.feedback.filter(|_| pending.state=="approval"){
-                    let team=match &s.spec.target{RunTarget::Team{team_id,..}=>format!(" --team {team_id}"),_=>String::new()};
-                    let value:serde_json::Value=serde_json::from_str(&preview).map_err(|_|unavailable())?;
-                    let token=value["authorization"].as_str().ok_or_else(unavailable)?;
-                    let text=format!("申请运行已保存的工作流。请核对输入、版本和预算。\n{preview}\n/swarm --control {id} approve {token}{team}\n/swarm --control {id} decline {token}{team}");
-                    self.append_swarm_message(&s.spec,id,&text,false,Some(pending.version)).await;
-                    if let (Some(channels),Some(route))=(self.channels.as_ref().and_then(|c|c.get()),s.spec.origin.reply_to.as_ref()) {
-                        if let (Some(channel),Some(conversation))=(route["channel_id"].as_str(),route["conversation_id"].as_str()) {
-                            if let Err(error)=channels.send(&ChannelId::new(channel),OutboundMessage::text(conversation.to_owned(),text)).await {tracing::warn!(%error,"Child approval delivery failed");}
-                        }
-                    }
-                }
+            let workflow = matches!(
+                proposal.changes.as_slice(),
+                [super::Change::Workflow { .. }]
+            );
+            if workflow && !runtime.workflow_available() {
+                return Err(AlephError::invalid_input("Workflow unavailable"));
             }
+            store.apply_proposal(id, proposal).await?;
             Ok(text)
         }
         .await;
-        match result {
-            Err(e) => store.decision_failed(id, s.version, &e.to_string()).await?,
-            Ok(Some(_)) if s.spec.parent_run.is_some() => (),
-            Ok(Some(text)) => {
-                self.append_swarm_message(&s.spec, id, &text, false, None)
-                    .await;
-                if let Some(origin) = s.spec.origin.reply_to.as_ref() {
-                    if let (Some(channels), Some(channel), Some(conversation)) = (
-                        self.channels.as_ref().and_then(|c| c.get()),
-                        origin["channel_id"].as_str(),
-                        origin["conversation_id"].as_str(),
-                    ) {
-                        if let Err(error) = channels
-                            .send(
-                                &ChannelId::new(channel),
-                                OutboundMessage::text(conversation.to_owned(), text.clone()),
-                            )
-                            .await
-                        {
-                            if let RunTarget::Team { team_id, .. } = &s.spec.target {
-                                crate::gateway::event_emitter::team_fanout::publish_team_event(
-                                    team_id,
-                                    "system",
-                                    json!({"text":text}),
-                                );
-                            } else {
-                                tracing::warn!(%error,"Swarm summary delivery failed");
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(None) => {}
+        if let Err(e) = result {
+            store.decision_failed(id, s.version, &e.to_string()).await?;
         }
         Ok(())
     }

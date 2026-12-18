@@ -1,0 +1,670 @@
+//! The coordination transaction owns notices. Only the scheduler drains them.
+use super::{helpers::db_err, SqliteCoordTaskStore};
+use crate::{
+    error::{AlephError, Result},
+    routing::session_key::SessionKey,
+    tasks::coordination::{
+        run::{RunKind, RunSpec, RunTarget},
+        scheduler::TaskScheduler,
+    },
+    teams::messages::SqliteMessageStore,
+};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunRef {
+    pub run_id: String,
+    pub version: u64,
+    pub step_id: Option<String>,
+    pub task_id: Option<String>,
+}
+
+pub(crate) struct Notice {
+    reference: RunRef,
+    kind: String,
+    target: RunSpec,
+    summary: String,
+}
+impl Notice {
+    fn key(&self) -> String {
+        format!("coord:{}", json!([self.kind, self.reference]))
+    }
+    fn room(&self, key: &SessionKey) -> Result<Option<&str>> {
+        if let SessionKey::Task {
+            task_type, task_id, ..
+        } = key
+        {
+            if task_type == crate::teams::run_mode::TEAM_CHAT_TASK_TYPE {
+                if let RunTarget::Team { team_id, .. } = &self.target.target {
+                    if team_id == task_id {
+                        return Ok(Some(team_id));
+                    }
+                }
+                return Err(denied());
+            }
+        }
+        Ok(None)
+    }
+    fn text(&self) -> Result<String> {
+        if self.kind == "clarify" {
+            let meta: crate::workflow::clarify::ClarifyTaskMeta =
+                serde_json::from_str(&self.summary).map_err(db_err)?;
+            return Ok(meta.rendered_prompt());
+        }
+        if self.kind != "approval" {
+            return Ok(self.summary.clone());
+        }
+        let preview: serde_json::Value = serde_json::from_str(&self.summary).map_err(db_err)?;
+        let token = preview["authorization"].as_str().ok_or_else(denied)?;
+        let team = match &self.target.target {
+            RunTarget::Team { team_id, .. } => format!(" --team {team_id}"),
+            _ => String::new(),
+        };
+        let id = &self.reference.run_id;
+        Ok(format!("申请运行已保存的工作流。请核对输入、版本和预算。\n{preview}\n/swarm --control {id} approve {token}{team}\n/swarm --control {id} decline {token}{team}"))
+    }
+}
+impl RunRef {
+    pub(crate) fn from_message_id(id: &str) -> Option<Self> {
+        let (_, reference): (String, Self) =
+            serde_json::from_str(id.strip_prefix("coord:")?).ok()?;
+        Some(reference)
+    }
+}
+fn denied() -> AlephError {
+    AlephError::invalid_input("Run notification destination unavailable")
+}
+
+// Triggers include control, recovery and review writes made outside settlement.
+// Each payload is a snapshot, so a later retry cannot change an earlier result.
+pub(super) fn migrate(db: &Connection) -> Result<()> {
+    db.execute_batch(r#"
+    CREATE TABLE IF NOT EXISTS coord_notices(
+      run_id TEXT NOT NULL REFERENCES coord_runs(run_id),version INTEGER NOT NULL,
+      kind TEXT NOT NULL, step_id TEXT,task_id TEXT,summary TEXT NOT NULL,
+      published INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id,version));
+    CREATE INDEX IF NOT EXISTS coord_pending_notices ON coord_notices(published) WHERE published=0;
+    CREATE TRIGGER IF NOT EXISTS coord_notice_started AFTER INSERT ON coord_runs
+    WHEN json_extract(NEW.spec,'$.parent_run') IS NULL AND json_extract(NEW.spec,'$.authorization_digest')<>'' BEGIN
+      INSERT INTO coord_notices(run_id,version,kind,summary) VALUES(NEW.run_id,1,'started',
+        json_extract(NEW.spec,'$.kind') || ' 已启动 ' || NEW.run_id);
+    END;
+    CREATE VIEW IF NOT EXISTS coord_notice_steps AS
+      SELECT s.*,t.result,CASE WHEN t.status='pending' AND json_type(t.metadata,'$.tolerate_failed_deps') IS NOT 'true'
+        AND EXISTS(SELECT 1 FROM coord_task_dependencies d JOIN coord_tasks p ON p.id=d.depends_on
+          WHERE d.task_id=s.task_id AND p.status IN ('failed','cancelled')) THEN 'unsatisfiable' ELSE t.status END AS state
+      FROM coord_run_steps s LEFT JOIN coord_tasks t ON t.id=s.task_id;
+    CREATE TRIGGER IF NOT EXISTS coord_notice_task AFTER UPDATE OF status ON coord_tasks
+    WHEN NEW.status<>OLD.status AND EXISTS(SELECT 1 FROM coord_run_steps WHERE task_id=NEW.id) BEGIN
+      INSERT INTO coord_notices(run_id,version,kind,step_id,task_id,summary)
+        SELECT s.run_id,1+coalesce((SELECT max(version) FROM coord_notices WHERE run_id=s.run_id),0),
+          CASE WHEN json_type(NEW.metadata,'$.clarify_delivery_pending')='integer' THEN 'clarify' ELSE NEW.status END,
+          s.step_id,s.task_id,CASE WHEN json_type(NEW.metadata,'$.clarify_delivery_pending')='integer'
+            THEN json_extract(NEW.metadata,'$.clarify') ELSE s.step_id || ' ' || NEW.status || char(10) || coalesce(NEW.result,NEW.subject) END
+        FROM coord_run_steps s JOIN coord_runs r USING(run_id) WHERE s.task_id=NEW.id
+          AND json_extract(r.spec,'$.authorization_digest')<>''
+          AND NEW.status IN ('paused','waiting_review');
+      INSERT INTO coord_notices(run_id,version,kind,summary)
+        SELECT s.run_id,1+coalesce((SELECT max(version) FROM coord_notices WHERE run_id=s.run_id),0),'summary',
+          'Workflow ' || s.run_id || char(10) || (SELECT group_concat(line,char(10)) FROM
+            (SELECT step_id || ' ' || state || ' ' || coalesce(result,'') AS line FROM coord_notice_steps WHERE run_id=s.run_id ORDER BY position))
+        FROM coord_run_steps s JOIN coord_runs r USING(run_id) WHERE s.task_id=NEW.id
+          AND json_extract(r.spec,'$.authorization_digest')<>''
+          AND json_extract(r.spec,'$.kind')='workflow' AND json_extract(r.spec,'$.parent_run') IS NULL
+          AND OLD.status NOT IN ('completed','failed','cancelled','skipped')
+          AND NEW.status IN ('completed','failed','cancelled','skipped')
+          AND NOT EXISTS(SELECT 1 FROM coord_notice_steps v WHERE v.run_id=s.run_id AND (state IS NULL OR state NOT IN ('completed','failed','cancelled','skipped','unsatisfiable')));
+    END;
+    CREATE TRIGGER IF NOT EXISTS coord_notice_swarm AFTER UPDATE OF state ON coord_swarm
+    WHEN NEW.state<>OLD.state AND NEW.state IN ('authority','budget','approval','completed','partial','failed','cancelled') BEGIN
+      INSERT INTO coord_notices(run_id,version,kind,summary)
+      SELECT NEW.run_id,1+coalesce((SELECT max(version) FROM coord_notices WHERE run_id=NEW.run_id),0),
+        CASE WHEN NEW.state IN ('authority','budget','approval') THEN NEW.state ELSE 'summary' END,
+        CASE NEW.state WHEN 'authority' THEN 'Swarm 已暂停，协调者或执行者的授权已变更。'
+          WHEN 'budget' THEN 'Swarm 已暂停，等待预算。' WHEN 'approval' THEN NEW.feedback ELSE coalesce(NEW.summary,NEW.state) END
+      FROM coord_runs WHERE run_id=NEW.run_id AND (json_extract(spec,'$.parent_run') IS NULL OR NEW.state IN ('authority','budget','approval'));
+    END;
+    "#).map_err(db_err)
+}
+
+impl SqliteCoordTaskStore {
+    async fn pending_notices(&self) -> Result<Vec<Notice>> {
+        let db = self.conn.lock().await;
+        let mut stmt=db.prepare("SELECT n.run_id,n.version,n.step_id,n.task_id,n.kind,r.spec,n.summary FROM coord_notices n JOIN coord_runs r USING(run_id) WHERE n.published=0 ORDER BY n.rowid").map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    RunRef {
+                        run_id: r.get(0)?,
+                        version: r.get(1)?,
+                        step_id: r.get(2)?,
+                        task_id: r.get(3)?,
+                    },
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(db_err)?;
+        rows.map(|row| {
+            let (reference, kind, spec, summary) = row.map_err(db_err)?;
+            Ok(Notice {
+                reference,
+                kind,
+                target: serde_json::from_str(&spec).map_err(db_err)?,
+                summary,
+            })
+        })
+        .collect()
+    }
+    async fn mark_published(&self, n: &Notice) -> Result<()> {
+        self.conn
+            .lock()
+            .await
+            .execute(
+                "UPDATE coord_notices SET published=1 WHERE run_id=?1 AND version=?2",
+                params![n.reference.run_id, n.reference.version],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+impl TaskScheduler {
+    pub(super) async fn deliver(&self, notice: &Notice) -> Result<()> {
+        let runtime = self
+            .runtime
+            .get()
+            .and_then(|r| r.upgrade())
+            .ok_or_else(denied)?;
+        let spec = &notice.target;
+        let key = SessionKey::from_key_string(&spec.origin.session)
+            .filter(|k| k.to_key_string() == spec.origin.session)
+            .ok_or_else(denied)?;
+        let room = notice.room(&key)?;
+        match &spec.target {
+            RunTarget::Personal { .. } => {
+                self.personal_authority(spec).await?;
+            }
+            RunTarget::Team { team_id, .. } => {
+                self.origin_authority(spec, &key).await?;
+                if room.is_some() || notice.kind != "authority" {
+                    if !runtime.member_dispatch_available() {
+                        return Err(denied());
+                    }
+                    let teams = self.team_store.as_ref().ok_or_else(denied)?;
+                    let team = teams.get_team(team_id).await?.ok_or_else(denied)?;
+                    let mut members = teams.get_members(team_id).await?;
+                    members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+                    if team.status != crate::teams::TeamStatus::Active
+                        || !crate::gateway::visibility::owner_and_scope_visible_to(
+                            team.owner_user_id.as_deref(),
+                            team.scope_id.as_deref(),
+                            &spec.origin.user,
+                        )
+                        || spec.snapshot["access"]["roster"]
+                            != crate::tasks::coordination::launch::digest(json!([team, members]))
+                    {
+                        return Err(denied());
+                    }
+                }
+            }
+        }
+        let id = notice.key();
+        let mut text = notice.text()?;
+        if let Some(team) = room {
+            SqliteMessageStore::deferred(&runtime)
+                .persist_run_notice(team, &id, &text)
+                .await?;
+            crate::gateway::event_emitter::team_fanout::publish_team_event_on(
+                &runtime.bus,
+                team,
+                "system",
+                json!({"message_id":id,"run_ref":notice.reference,"text":text}),
+            );
+            return Ok(());
+        }
+        let route = spec
+            .origin
+            .reply_to
+            .as_ref()
+            .filter(|r| r["session_key"] == spec.origin.session)
+            .and_then(|r| Some((r["channel_id"].as_str()?, r["conversation_id"].as_str()?)))
+            .filter(|(channel, _)| {
+                !channel.is_empty() && !channel.starts_with("gui:") && notice.kind != "authority"
+            });
+        let mut metadata =
+            json!({"notice_id":id,"run_ref":notice.reference,"notice_kind":notice.kind});
+        if spec.kind == RunKind::Swarm {
+            metadata["swarm_run_id"] = json!(notice.reference.run_id);
+        }
+        if route.is_some() {
+            metadata["external_delivery"] = json!("unknown");
+            text.push_str("\n外部渠道送达状态未知");
+        }
+        let sessions = self.context.session_store();
+        // Reconcile against the entire session, including notices older than a history page.
+        let exists = sessions
+            .get_history(&key, None)
+            .await
+            .map_err(db_err)?
+            .iter()
+            .any(|m| m.id == id || m.metadata.as_ref().is_some_and(|v| v["notice_id"] == id));
+        if !exists {
+            sessions
+                .append_message(
+                    &key,
+                    crate::gateway::session_store::types::MessageRecord {
+                        id,
+                        role: "assistant".into(),
+                        content: text,
+                        timestamp: chrono::Utc::now().timestamp_millis(),
+                        metadata: Some(metadata),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tool_call_id: None,
+                        tool_name: None,
+                    },
+                )
+                .await
+                .map_err(db_err)?;
+        }
+        runtime
+            .bus
+            .publish_frame(&crate::gateway::events::GatewayEventFrame::SessionUpdated {
+                session_key: spec.origin.session.clone(),
+                origin_channel: None,
+                origin_run_id: Some(notice.reference.run_id.clone()),
+            })
+            .map_err(db_err)?;
+        // An interrupted send has unknown outcome. Never resend it after local persistence.
+        if !exists {
+            if let (Some((channel, conversation)), Some(channels)) =
+                (route, self.channels.as_ref().and_then(|c| c.get()))
+            {
+                use crate::gateway::channel::{ChannelId, OutboundMessage};
+                if let Err(error) = channels
+                    .send(
+                        &ChannelId::new(channel),
+                        OutboundMessage::text(conversation.to_owned(), notice.text()?),
+                    )
+                    .await
+                {
+                    tracing::warn!(%error,"External run notification unconfirmed");
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(crate) async fn deliver_pending_notices(&self) -> Result<()> {
+        let Some(runtime) = self.runtime.get().and_then(|r| r.upgrade()) else {
+            return Ok(());
+        };
+        let guard = runtime.store(None).await?;
+        let store = guard.as_ref().ok_or_else(denied)?;
+        for notice in store.pending_notices().await? {
+            if !(match notice.target.kind {
+                RunKind::Swarm => runtime.swarm_available(),
+                RunKind::Workflow => runtime.workflow_available(),
+            }) {
+                continue;
+            }
+            use crate::tasks::coordination::{CoordTaskStore, CoordTaskUpdate, TaskMetadataUpdate};
+            let clarify = if notice.kind == "clarify" {
+                let id = notice.reference.task_id.as_deref().ok_or_else(denied)?;
+                let Some(task) = store.get_task(id).await?.filter(|t| {
+                    crate::workflow::clarify::clarify_delivery_pending_at(&t.metadata).is_some()
+                }) else {
+                    store.mark_published(&notice).await?;
+                    continue;
+                };
+                Some(task)
+            } else {
+                None
+            };
+            match self.deliver(&notice).await {
+                Ok(()) => {
+                    if let Some(task) = clarify {
+                        store
+                            .complete_claim(
+                                &task,
+                                CoordTaskUpdate {
+                                    metadata: Some(TaskMetadataUpdate(json!({
+                                        crate::workflow::clarify::CLARIFY_DELIVERED_AT_KEY:Self::now_epoch(),
+                                        crate::workflow::CLARIFY_DELIVERY_PENDING_KEY:null
+                                    }))),
+                                    ..Default::default()
+                                },
+                            )
+                            .await?;
+                    }
+                    store.mark_published(&notice).await?;
+                }
+                Err(error) => {
+                    tracing::warn!(%error,run_id=%notice.reference.run_id,"Run notice pending retry")
+                }
+            }
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::super::{tests::run_graph::request, SqliteCoordTaskStore};
+    use crate::{
+        routing::session_key::SessionKey, tasks::coordination::CoordTaskStore,
+        teams::messages::SqliteMessageStore,
+    };
+    use rusqlite::Connection;
+
+    #[tokio::test]
+    async fn run_summary_replays_after_publish_loss() {
+        use crate::{
+            gateway::{
+                handlers::teams::{
+                    handle_chat_history,
+                    tests::chat_send_gate_tests::{gateway_context, team_owned_by},
+                },
+                protocol::JsonRpcRequest,
+                security::SecurityStore,
+            },
+            tasks::coordination::{
+                runtime::{CoordRuntime, Source},
+                scheduler::TaskScheduler,
+            },
+        };
+        use serde_json::json;
+        use std::sync::Arc;
+        let (dir, context) = gateway_context();
+        let user = crate::gateway::visibility::owner_or_legacy(None);
+        let (teams, team) = team_owned_by(user).await;
+        let key = SessionKey::task("leader", "team_chat", &team);
+        let row = context.session_store().get_or_create(&key).await.unwrap();
+        let roster = crate::tasks::coordination::launch::digest(json!([
+            teams.get_team(&team).await.unwrap().unwrap(),
+            teams.get_members(&team).await.unwrap()
+        ]));
+        let open =
+            || SqliteCoordTaskStore::new(Connection::open(dir.path().join("coord.db")).unwrap());
+        let history =
+            || SqliteMessageStore::new(Connection::open(dir.path().join("teams.db")).unwrap());
+        let store = open();
+        store.migrate().await.unwrap();
+        let messages = history();
+        messages.migrate().await.unwrap();
+        let (mut spec, drafts) = request(&team, "first");
+        spec.origin.user = user.into();
+        spec.origin.project = None;
+        spec.origin.session = key.to_key_string();
+        let directory = row.identity_meta.as_ref().map(|meta| {
+            crate::tasks::coordination::launch::digest(json!([
+                meta.custom.get(crate::projects::DIRECTORY_KEY),
+                meta.custom.get("project_root")
+            ]))
+        });
+        spec.snapshot["access"] = json!({"legacy":true,"owner":row.owner_user_id,"scope":row.scope_id,"roster":roster,"directory":directory});
+        let receipt = store.commit_run(&spec, drafts.clone()).await.unwrap();
+        store
+            .conn
+            .lock()
+            .await
+            .execute(
+                "UPDATE coord_tasks SET status='completed',result='plain text'",
+                [],
+            )
+            .unwrap();
+        let pending = store.pending_notices().await.unwrap();
+        assert_eq!(pending.len(), 2);
+        let n = &pending[1];
+        messages
+            .persist_run_notice(&team, &n.key(), &n.summary)
+            .await
+            .unwrap();
+        for i in 0..205 {
+            messages
+                .persist_run_notice(&team, &format!("old-{i}"), "old")
+                .await
+                .unwrap();
+        }
+        drop((store, messages));
+        let runtime = CoordRuntime::new(
+            Some(dir.path().to_owned()),
+            Arc::new(crate::gateway::event_bus::GatewayEventBus::new()),
+        );
+        for name in ["tasks", "teams", "workflow"] {
+            runtime
+                .mount(
+                    name,
+                    Source {
+                        provider: crate::capability::collaboration::ingress(name),
+                        calls: Default::default(),
+                        withdrawn: Default::default(),
+                        retired: Default::default(),
+                    },
+                )
+                .unwrap();
+        }
+        let db = runtime.acquire().await.unwrap();
+        let scheduler = Arc::new(TaskScheduler::new(
+            db.clone(),
+            Some(teams.clone()),
+            None,
+            None,
+            context.as_ref().clone(),
+            Arc::new(crate::projects::ProjectStore::new(
+                Connection::open_in_memory().unwrap(),
+            )),
+            Default::default(),
+            Default::default(),
+        ));
+        runtime.install_dispatcher(&scheduler);
+        let mut events = runtime.bus.subscribe();
+        assert_eq!(db.commit_run(&spec, drafts).await.unwrap(), receipt);
+        scheduler.dispatch_once().await;
+        scheduler.dispatch_once().await;
+        let mut summaries = 0;
+        while let Ok(event) = events.try_recv() {
+            let frame: serde_json::Value = serde_json::from_str(&event).unwrap();
+            if frame["data"]["message_id"] == n.key() {
+                summaries += 1;
+            }
+        }
+        assert_eq!(summaries, 1);
+        let store = open();
+        assert!(store.pending_notices().await.unwrap().is_empty());
+        let page = |before: Option<String>| {
+            handle_chat_history(
+                JsonRpcRequest::new(
+                    "teams.chat.history",
+                    Some(json!({"team_id":team,"before_message_id":before})),
+                    Some(json!(1)),
+                ),
+                teams.clone(),
+                Arc::new(history()),
+                Arc::new(SecurityStore::in_memory().unwrap()),
+            )
+        };
+        let latest = page(None).await.result.unwrap();
+        assert_eq!(latest["items"].as_array().unwrap().len(), 200);
+        let older = page(Some(
+            latest["items"][0]["message_id"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        ))
+        .await
+        .result
+        .unwrap();
+        let rows = older["items"].as_array().unwrap();
+        assert_eq!(rows[0]["run_ref"]["run_id"], receipt.run_id);
+        let history_rows = rows
+            .iter()
+            .filter(|m| m["content"].as_str().unwrap().contains("plain text"))
+            .count();
+        let rerun_steps: usize = store
+            .conn
+            .lock()
+            .await
+            .query_row("SELECT count(*) FROM coord_task_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((history_rows, rerun_steps), (1, 0));
+        let board_request = || {
+            JsonRpcRequest::new(
+                "teams.list_tasks",
+                Some(json!({"team_id":team})),
+                Some(json!(2)),
+            )
+        };
+        let board = crate::gateway::handlers::teams::handle_list_tasks(
+            board_request(),
+            teams.clone(),
+            db.clone(),
+        )
+        .await
+        .result
+        .unwrap();
+        let thread = crate::gateway::handlers::teams::handle_chat_thread(
+            board_request(),
+            teams.clone(),
+            db.clone(),
+            None,
+        )
+        .await
+        .result
+        .unwrap();
+        for items in [&board["tasks"], &thread["items"]] {
+            assert!(items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["task_id"] == receipt.task_ids[0]
+                    && item["run_id"] == receipt.run_id
+                    && item["step_id"] == "join"));
+        }
+        // The same workflow selected from a private conversation must not publish to the room.
+        let private = SessionKey::main("leader");
+        context
+            .session_store()
+            .get_or_create(&private)
+            .await
+            .unwrap();
+        spec.origin.session = private.to_key_string();
+        spec.origin.reply_to = Some(
+            json!({"channel_id":"external","conversation_id":"private","session_key":spec.origin.session}),
+        );
+        let other = db
+            .commit_run(&spec, request(&team, "first").1)
+            .await
+            .unwrap();
+        assert_ne!(other.run_id, receipt.run_id);
+        store.conn.lock().await.execute("UPDATE coord_tasks SET status='completed',result='private result' WHERE status='pending'",[]).unwrap();
+        scheduler.dispatch_once().await;
+        let private_rows = context
+            .session_store()
+            .get_history(&private, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            private_rows
+                .iter()
+                .filter(|m| m.content.contains("private result")
+                    && m.metadata.as_ref().unwrap()["external_delivery"] == "unknown")
+                .count(),
+            1
+        );
+        assert_eq!(page(None).await.result.unwrap(), latest);
+        assert!(db
+            .list_workflow_settlement_run_ids(None, std::num::NonZeroUsize::new(200).unwrap())
+            .await
+            .unwrap()
+            .is_empty());
+        runtime.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_materialization_keeps_one_settlement_path() {
+        let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        let (mut spec, mut steps) = request("team", "legacy");
+        for step in &mut steps {
+            step.task.metadata["managed_by"] = serde_json::json!("dispatcher");
+        }
+        spec.authorization_digest.clear();
+        let old = store.commit_run(&spec, steps.clone()).await.unwrap();
+        let (spec, _) = request("team", "new");
+        let new = store.commit_run(&spec, steps).await.unwrap();
+        store
+            .conn
+            .lock()
+            .await
+            .execute("UPDATE coord_tasks SET status='completed'", [])
+            .unwrap();
+        let ids = store
+            .list_workflow_settlement_run_ids(None, std::num::NonZeroUsize::new(200).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(ids, [old.run_id]);
+        let notices = store.pending_notices().await.unwrap();
+        assert_eq!(notices.len(), 2);
+        assert!(notices.iter().all(|n| n.reference.run_id == new.run_id));
+    }
+
+    #[tokio::test]
+    async fn notice_insert_failure_rolls_back_start_review_and_summary() {
+        let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        let (spec, mut steps) = request("team", "rollback");
+        let steps = vec![steps.pop().unwrap()];
+        let fail = || async {
+            store.conn.lock().await.execute_batch("CREATE TRIGGER fail_delivery BEFORE INSERT ON coord_notices BEGIN SELECT RAISE(ABORT,'queue full'); END;").unwrap()
+        };
+        let recover = || async {
+            store
+                .conn
+                .lock()
+                .await
+                .execute_batch("DROP TRIGGER fail_delivery")
+                .unwrap()
+        };
+        fail().await;
+        assert!(store.commit_run(&spec, steps.clone()).await.is_err());
+        recover().await;
+        let receipt = store.commit_run(&spec, steps).await.unwrap();
+        for (before, after) in [
+            ("pending", "waiting_review"),
+            ("waiting_review", "completed"),
+        ] {
+            fail().await;
+            let db = store.conn.lock().await;
+            assert!(db
+                .execute("UPDATE coord_tasks SET status=?1", [after])
+                .is_err());
+            assert_eq!(
+                db.query_row("SELECT status FROM coord_tasks", [], |r| r
+                    .get::<_, String>(0))
+                    .unwrap(),
+                before
+            );
+            drop(db);
+            recover().await;
+            store
+                .conn
+                .lock()
+                .await
+                .execute("UPDATE coord_tasks SET status=?1", [after])
+                .unwrap();
+        }
+        let notices = store.pending_notices().await.unwrap();
+        assert_eq!(
+            notices.iter().map(|n| n.kind.as_str()).collect::<Vec<_>>(),
+            ["started", "waiting_review", "summary"]
+        );
+        assert_eq!(
+            notices[1].reference.task_id.as_ref(),
+            Some(&receipt.task_ids[0])
+        );
+        assert_eq!(notices[1].reference.step_id.as_deref(), Some("start"));
+    }
+}

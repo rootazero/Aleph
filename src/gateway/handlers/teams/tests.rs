@@ -1782,7 +1782,7 @@ mod chat_cancel_gate_tests {
 /// stamped from the ambient caller — `gate_team` must admit whichever
 /// `CALLER_USER` each test scopes the call under, which the unowned literal-id
 /// fixture (`super::tests::team_store_with`) cannot provide.
-mod chat_send_gate_tests {
+pub(crate) mod chat_send_gate_tests {
     use super::*;
 
     use async_trait::async_trait;
@@ -1900,7 +1900,7 @@ mod chat_send_gate_tests {
         }
     }
 
-    fn gateway_context() -> (tempfile::TempDir, Arc<GatewayContext>) {
+    pub(crate) fn gateway_context() -> (tempfile::TempDir, Arc<GatewayContext>) {
         let temp = tempfile::tempdir().expect("tempdir");
         let session_store: Arc<dyn SessionStore> = Arc::new(
             SqliteSessionStore::new(SqliteSessionStoreConfig {
@@ -1924,7 +1924,7 @@ mod chat_send_gate_tests {
     /// caller at creation — `TeamStore::create_team`'s doc). Whichever caller
     /// a test scopes `handle_chat_send` under must equal `owner`, or
     /// `gate_team` 404s before any of the new machinery runs.
-    async fn team_owned_by(owner: &str) -> (Arc<dyn crate::teams::TeamStore>, String) {
+    pub(crate) async fn team_owned_by(owner: &str) -> (Arc<dyn crate::teams::TeamStore>, String) {
         let conn = rusqlite::Connection::open_in_memory().expect("open in-memory db");
         let raw_store = SqliteTeamStore::new(conn);
         raw_store.migrate().await.expect("migrate");

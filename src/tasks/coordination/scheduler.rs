@@ -522,6 +522,9 @@ impl TaskScheduler {
         //     to its origin channel (R5 — the launching user hears the end of
         //     an autonomous run instead of polling `status`). Once-only via
         //     in-process claim + durable `workflow_notified` marker.
+        if let Err(error) = self.deliver_pending_notices().await {
+            tracing::warn!(%error, "Run notice sweep failed");
+        }
         self.notify_settled_workflow_runs().await;
 
         // 2e. Reset clarify tasks stranded Paused by a crash between park and

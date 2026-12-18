@@ -996,6 +996,13 @@ pub trait CoordTaskStore: Send + Sync {
         }
     }
 
+    async fn team_run_refs(
+        &self,
+        _team: &str,
+    ) -> crate::error::Result<Vec<store::delivery::RunRef>> {
+        Ok(Vec::new())
+    }
+
     async fn task_run(&self, id: &str) -> crate::error::Result<Option<run::RunSpec>>;
     async fn select_tasks(
         &self,
