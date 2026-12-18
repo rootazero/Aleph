@@ -456,7 +456,16 @@ mod tests {
             .unwrap(),
         );
         let agents = Arc::new(crate::gateway::AgentRegistry::new());
-        let text = "/workflow run report";
+        let source = format!(
+            "{}只引用已核实的证据，禁止对外发布。",
+            "请核对原始资料。".repeat(200)
+        );
+        let command_text = format!("/workflow run report --input {source}");
+        let text = if case == Case::Handoff {
+            command_text.as_str()
+        } else {
+            "/workflow run report"
+        };
         let (turn, mut origin) = parent(text, true);
         let key = turn.session_key.clone();
         sessions.get_or_create(&key).await.unwrap();
@@ -527,6 +536,9 @@ mod tests {
             def.steps.truncate(2);
             def.steps[1].depends_on = vec!["a".into()];
             def.steps[1].timeout_seconds = Some(1);
+        }
+        if case == Case::Handoff {
+            def.steps[1].prompt = "汇总指令：{input}".into();
         }
         let manifest = WorkflowManifest::from_def(&def);
         let service = LaunchService::new(db.as_ref(), None, &manifest, &def).unregistered();
@@ -619,12 +631,11 @@ mod tests {
             .unwrap();
             let (dispatch, input, token) = adapter.calls.lock().unwrap()[0].clone();
             if case == Case::Handoff {
-                for expected in [
-                    "second",
-                    "upstream finding",
-                    "source_ids",
-                    "quote the evidence",
-                ] {
+                let instruction = format!("汇总指令：{source}");
+                assert!(instruction.len() > 4096);
+                assert_eq!(input.matches(&instruction).count(), 1);
+                assert_eq!(input.matches("汇总指令：").count(), 1);
+                for expected in ["upstream finding", "source_ids", "quote the evidence"] {
                     assert!(input.contains(expected), "{input}");
                 }
             } else {

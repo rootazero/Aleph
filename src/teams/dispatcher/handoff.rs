@@ -457,7 +457,12 @@ async fn render_handoff(
     out.push_str(&truncate_utf8(&task.subject, MAX_SECTION_BYTES));
     if !task.description.is_empty() {
         out.push('\n');
-        out.push_str(&truncate_utf8(&task.description, MAX_SECTION_BYTES));
+        if team_store.is_some() {
+            out.push_str(&truncate_utf8(&task.description, MAX_SECTION_BYTES));
+        } else {
+            // The rendered prompt is the personal child's only instruction.
+            out.push_str(&task.description);
+        }
     }
     out.push('\n');
 
@@ -662,6 +667,26 @@ mod tests {
             blocked_by: vec![],
             metadata: serde_json::json!({}),
         }
+    }
+
+    #[tokio::test]
+    async fn personal_handoff_preserves_only_the_full_instruction() {
+        let cs = coord_store().await;
+        let ts = team_store().await;
+        let mut spec = plain_task("report");
+        spec.description = format!("{}仅输出匿名摘要。", "材料".repeat(800));
+        let strategy = format!("{}策略末尾", "策略".repeat(800));
+        spec.metadata[crate::workflow::WORKFLOW_STRATEGY_KEY] = serde_json::json!(strategy);
+        let mut task = cs.create_task(spec).await.unwrap();
+        let personal = personal_handoff(&cs, &task).await;
+        let capped = truncate_utf8(&strategy, MAX_SECTION_BYTES);
+        assert!(personal.contains(&capped));
+        assert!(!personal.contains("策略末尾"));
+        task.team_id = Some("team".into());
+        let team = build_handoff_context(&cs, &ts, None, None, &task).await;
+        assert!(team.contains(&truncate_utf8(&task.description, MAX_SECTION_BYTES)));
+        assert!(!team.contains("仅输出匿名摘要。"));
+        assert_eq!(personal.matches(&task.description).count(), 1);
     }
 
     async fn artifact_store() -> Arc<dyn ArtifactStore> {
