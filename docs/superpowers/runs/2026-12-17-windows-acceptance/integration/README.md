@@ -1,5 +1,7 @@
 # 主线集成复验 / Integration checks
 
+[12 月 18 日最终源码复验 / Final-source recheck](recheck/README.md) 补齐 Debian 未分片清单，并更新 Windows 编译、RDP、线上和双会话结果。The follow-up covers the final Debian binary and updates Windows build, RDP, live and dual-session results.
+
 对照为 `83464d9b95`，候选为 `27876dc2f9`。早期结果见[上一轮](../../2026-12-16-mode-recovery/README.md)。所有计时均为毫秒。`early` 表示旧候选 `72911502b6` 对 `6194261dd5`，含主线改动。`integrated` 表示当前主线对集成后的候选。两组均为 Debian 13 x86_64、单任务、无调试符号的开发构建。
 
 The control is `83464d9b95` and the candidate is `27876dc2f9`. The early comparison includes intervening main changes. The integrated comparison isolates this branch on the new base. Debian measurements used serial development builds without debug symbols. All times are in milliseconds.
