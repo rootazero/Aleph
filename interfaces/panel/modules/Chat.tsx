@@ -1,3 +1,4 @@
+import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
 import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
@@ -2142,6 +2143,7 @@ export function Chat(props: {
     },
     deleted: (key) => {
       desktopDrafts.delete(key);
+      sdk.dropSheets?.(key);
       if (key === sessionKey() && switchConversation(null, true)) notice.set("Conversation deleted.");
     },
     openTeam,
@@ -2544,6 +2546,15 @@ export function Chat(props: {
     }
   };
   effect(() => { void discoverResearch(); });
+  effect(() => {
+    if (!workbench.available("sheet") || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
+    return sdk.on("workbench.changed", ({ topic, data }) => {
+      const event = data as { session_key: string; run_id?: string; kind: string; id: string };
+      if (topic !== "workbench.changed" || event?.kind !== "sheet" || event.session_key !== sessionKey() ||
+          !event.run_id || event.run_id !== activeRun() || !event.id || workbench.loaded()?.sheet?.key.id === event.id) return;
+      workbench.offerResource({ session: event.session_key, kind: "sheet", id: event.id }, event.run_id);
+    });
+  });
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
     if (topic === "research.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey()) {
       void discoverResearch();
@@ -2905,7 +2916,14 @@ export function Chat(props: {
           </If>
         </View>
       </View>} render={{
-        files: () => <ConversationFiles sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
+        sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
+          open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
+          feedback={text => {
+            if (workbench.loaded()?.sheet?.key.session !== sessionKey() || visibleWorkspace() !== "sheet") return;
+            draft.set(draft() ? `${draft()}\n${text}` : text);
+            workbench.close();
+          }} />,
+        files: () => <ConversationFiles sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} chinese={chinese} run={researchRun}
           selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} capture={workbench.capture}

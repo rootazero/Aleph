@@ -1,0 +1,258 @@
+import { expect, open, test } from "nsh/test";
+import { cellInput } from "./SheetEditor";
+import { offlineTable } from "./WorkbenchPreview";
+import { createDraft, type SheetMemory } from "./workbenchDraft";
+import type { PanelSdk } from "../../shell/sdk";
+
+const key = { session: "s", kind: "sheet" as const, id: "a" };
+const op = (text: string) => ({ op: "set_cell" as const, row_id: "r", column_id: "c", text });
+
+test("composition commits once", () => {
+  const committedValues: string[] = [];
+  const input = cellInput("", value => committedValues.push(value));
+  input.composition(true);
+  input.change("zhong");
+  input.change("中国");
+  const writesDuringComposition = committedValues.length;
+  expect(writesDuringComposition).toBe(0);
+  input.composition(false);
+  input.change("中国");
+  input.blur();
+  expect(committedValues).toEqual(["中国"]);
+});
+
+test("cancel blur reconnect", async () => {
+  let writesAfterCancel = 0;
+  const input = cellInput("", () => ++writesAfterCancel);
+  input.composition(true);
+  input.change("zhong");
+  input.blur();
+  input.composition(false);
+  input.change("zhong");
+  expect(writesAfterCancel).toBe(0);
+  const calls: string[] = [];
+  let revision = "9007199254740993";
+  let request_id = "";
+  const sdk = fake(async (method, params) => {
+    calls.push(method);
+    if (method === "workbench.apply") {
+      expect(params.edit.base_revision).toBe(revision);
+      request_id = params.edit.request_id;
+      revision = "9007199254740994";
+      throw new Error("lost response");
+    }
+    if (method === "workbench.receipt") return { key, request_id, revision };
+    return presentation(revision);
+  });
+  const memory: SheetMemory = { staged: [] };
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([op("中国")]);
+  await draft.flush();
+  const reconnected = createDraft(sdk, key);
+  await reconnected.recover();
+  expect(draft.writable()).toBe(false);
+  expect(calls).toEqual(["workbench.get", "workbench.apply", "workbench.receipt", "workbench.get"]);
+  expect(reconnected.document()?.revision).toBe(revision);
+});
+
+test("render never saves", async () => {
+  const calls: string[] = [];
+  const draft = createDraft(fake(async method => { calls.push(method); return presentation("1", false); }), key);
+  await draft.recover();
+  draft.stage([op("forbidden")]);
+  await draft.flush();
+  expect(calls).toEqual(["workbench.get"]);
+  expect(offlineTable("<table><tr><td>&lt;script&gt;</td></tr></table>")).toContain("&lt;script&gt;");
+  for (const html of ["<script>1</script>", "<table onclick='x'></table>", "<img src='https://example.org'>"]) {
+    expect(offlineTable(html)).toBe("");
+  }
+});
+
+function presentation(revision: string, can_edit = true) {
+  return { document: { key, revision, body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } }, can_edit };
+}
+function fake(invokeOnConnection: (method: string, params: any) => Promise<unknown>): PanelSdk {
+  return { invokeOnConnection, active: () => true, workspaceGeneration: () => 1,
+    workspaceViews: () => [{ id: "sheet", status: "enabled", permissions: ["workbench.create", "workbench.apply"] }],
+    connection: () => ({ subject: "a", endpoint: "ipc", state: "connected", workspace_v1: true }) } as unknown as PanelSdk;
+}
+
+test("conflict keeps local input until explicit reapply, external edits expire undo", async () => {
+  let revision = 1;
+  let text = "initial";
+  const ids: string[] = [];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      ids.push(params.edit.request_id);
+      if (params.edit.base_revision !== String(revision)) throw { code: -32031 };
+      text = params.edit.ops[0].text;
+      return { key, request_id: params.edit.request_id, revision: String(++revision) };
+    }
+    const value = presentation(String(revision));
+    value.document.body.cells = { r: { c: text } };
+    return value;
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([op("mine")]);
+  revision++; text = "theirs";
+  await draft.flush();
+  expect(draft.status()).toBe("conflict");
+  expect(draft.text("r", "c")).toBe("mine");
+  expect(draft.document()?.body.cells.r.c).toBe("theirs");
+  expect(ids.length).toBe(1);
+  draft.resolve(true);
+  await draft.flush();
+  expect(text).toBe("mine");
+  await draft.undo();
+  expect(text).toBe("theirs");
+  await draft.redo();
+  expect(text).toBe("mine");
+  expect(new Set(ids).size).toBe(4);
+  expect(revision).toBe(5);
+  revision++; text = "external";
+  await draft.recover();
+  expect(draft.canUndo()).toBe(false);
+  expect(draft.canRedo()).toBe(false);
+});
+
+test("account change invalidates pending editor and revoked read clears content", async () => {
+  let granted = true;
+  const sdk = fake(async () => { if (!granted) throw { code: -32009 }; return presentation("1"); });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  granted = false;
+  await draft.recover();
+  expect(draft.document()).toBe(null);
+  expect(draft.writable()).toBe(false);
+  granted = true;
+  await draft.recover();
+  const old = sdk.connection();
+  sdk.connection = () => ({ ...old, subject: "other" });
+  draft.stage([op("old account")]);
+  expect(draft.local()).toEqual([]);
+  expect(draft.writable()).toBe(false);
+});
+
+const declaration = {
+  descriptor: { key: { plugin_id: "aleph", tab_id: "sheet" }, icon: "sheet", label: "sheet", order: 8, entry: "./workspace/sheet",
+    api_major: 1, trust: "verified", permissions: ["workbench.create", "workbench.apply"], status: "enabled", status_detail: null, slot: "workspace", view_id: "sheet",
+    renderer: "native", document_kind: "sheet", accepts: ["sheet"], capability: "sheet", availability: "session", context: ["session", "project"] },
+  origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
+};
+for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, async () => {
+  const endpoint = "https://aleph.test";
+  const subject = "0123456789abcdef0123456789abcdef";
+  let revision = 1;
+  let doc: ReturnType<typeof presentation>["document"] | undefined;
+  const writes: string[] = [];
+  const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
+    storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
+    host: { handlers: {
+      "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true }),
+      "aleph.rpc": ({ method, params }: { method: string; params: any }) => {
+        const ok = (result: unknown) => ({ result });
+        switch (method) {
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [declaration], project_context: { project_id: null, generation: 0 } });
+          case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
+          case "sessions.directory": return ok({ state: "default", revision: 0 });
+          case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
+          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "workbench.list": return ok(doc ? [doc.key] : []);
+          case "workbench.create": doc = { ...params.document, revision: "1" }; return ok({ key: doc?.key, revision: "1", request_id: params.request_id });
+          case "workbench.get": return ok({ document: doc, can_edit: true, preview_html: params.presentation === "preview" ? "<table><tr><td>中国</td></tr></table>" : undefined });
+          case "workbench.apply": {
+            const edit = params.edit;
+            writes.push(edit.ops[0].text);
+            doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells: { "1": { A: edit.ops[0].text } } } };
+            return ok({ key: doc.key, request_id: edit.request_id, revision: doc.revision });
+          }
+        }
+        return { error: { code: -32601, message: "Unavailable" } };
+      },
+    } } });
+  await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions"));
+  if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
+  await app.press("label:Open sessions");
+  await app.press("label:Open chat Sheet room");
+  await app.waitFor("Sheet ready");
+  await app.press("label:Open workspace");
+  await app.press("New sheet");
+  await app.waitFor("label:A 1");
+  await app.compose("label:A 1", "zhong");
+  expect(writes.length).toBe(0);
+  await app.compose("label:A 1", "");
+  expect(writes.length).toBe(0);
+  await app.paste("label:A 1", { text: "中国" });
+  await app.waitFor("Saved v2");
+  expect(writes).toEqual(["中国"]);
+  if (width === 1300) {
+    await app.press("Undo");
+    await app.waitFor("Saved v3");
+    expect(app.value("label:A 1")).toBe("");
+    await app.press("Redo");
+    await app.waitFor("Saved v4");
+    expect(app.value("label:A 1")).toBe("中国");
+  }
+  const beforePreview = String(revision);
+  await app.press("HTML preview");
+  await app.waitFor(`HTML · v${beforePreview}`);
+  await app.press("Back to sheet");
+  await app.press("label:Close sheet");
+  await app.press("label:Open workspace");
+  await app.waitFor("label:A 1");
+  expect(app.value("label:A 1")).toBe("中国");
+  await app.type("label:Selection note", "Review");
+  if (width === 540) {
+    doc = { ...doc!, revision: String(++revision) };
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s", kind: "sheet", id: doc.key.id, revision: doc.revision } });
+    await app.waitFor("Saved v3");
+    await app.press("Return selection to chat");
+    await app.waitFor("Sheet changed. Refresh selection.");
+    await app.compose("label:A 1", "");
+  }
+  await app.press("Return selection to chat");
+  await app.waitFor("label:Message");
+  expect(JSON.parse(app.value("label:Message")!)).toEqual({ key: doc!.key, revision: String(revision), selection: { row_id: "1", column_id: "A" }, note: "Review" });
+  expect(writes).toEqual(width === 1300 ? ["中国", "", "中国"] : ["中国"]);
+});
+
+test("unconfirmed request is checked before identical retry, different session stays isolated", async () => {
+  const calls: string[] = [];
+  const payloads: unknown[] = [];
+  const memory: SheetMemory = { staged: [] };
+  const sdk = fake(async (method, params) => {
+    calls.push(method);
+    if (method === "workbench.apply") {
+      payloads.push(params.edit);
+      if (payloads.length === 1) throw new Error("Disconnected");
+      return { key, revision: "2", request_id: params.edit.request_id };
+    }
+    if (method === "workbench.receipt") return null;
+    return presentation(payloads.length === 2 ? "2" : "1");
+  });
+  sdk.sheetMemory = session => session === key.session ? memory : null;
+  const first = createDraft(sdk, key);
+  await first.recover();
+  first.stage([op("kept")]);
+  await first.flush();
+  expect(createDraft(sdk, { ...key, session: "new" }).local()).toEqual([]);
+  await createDraft(sdk, key).recover();
+  expect(calls).toEqual(["workbench.get", "workbench.apply", "workbench.receipt", "workbench.get", "workbench.apply", "workbench.get"]);
+  expect(payloads[1]).toEqual(payloads[0]);
+});
+
+test("read-only projection suppresses writes even if document allows edits", async () => {
+  const calls: string[] = [];
+  const sdk = fake(async method => { calls.push(method); return presentation("3"); });
+  const view = sdk.workspaceViews()[0];
+  sdk.workspaceViews = () => [{ ...view, permissions: [] }];
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([op("denied")]);
+  await draft.flush();
+  expect(draft.editable()).toBe(false);
+  expect(calls).toEqual(["workbench.get"]);
+});

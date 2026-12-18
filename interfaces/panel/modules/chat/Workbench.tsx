@@ -1,3 +1,4 @@
+import { createDraft, type Draft } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
 import { PanelAction, PanelStatus, PanelTabs } from "../../ui";
@@ -16,6 +17,7 @@ export const labels = {
   tray: ["Tray", "托盘", "File tray", "文件托盘"],
   activity: ["Activity", "活动", "Conversation activity", "会话活动"],
   approvals: ["Approvals", "审批", "Execution approvals", "执行审批"],
+  sheet: ["Sheets", "表格", "Sheets", "表格", "Close sheet", "关闭表格"],
 } satisfies Record<ViewId, string[]>;
 
 export function visibleViewer(id: ViewId | null, views: readonly WorkspaceViewSpec[], visible: boolean) {
@@ -27,7 +29,7 @@ export function restoreOpener(visible: boolean, focus: (() => void) | undefined,
   else composer();
 }
 
-export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage"; id: string };
+export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet"; id: string };
 type Resource = { key: ResourceKey; view: ViewId; revision: number | string };
 export type Viewport = { scroll: number; zoom: number; draft?: string; selection?: string; base_revision?: number | string };
 type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
@@ -36,7 +38,7 @@ type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
-type ViewData = { canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
+type ViewData = { sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
 type Context = {
   sdk: PanelSdk;
@@ -59,6 +61,13 @@ type Context = {
 
 async function read(sdk: PanelSdk, key: ResourceKey, run?: string): Promise<Read | null> {
   switch (key.kind) {
+    case "sheet": {
+      const sheet = createDraft(sdk, { ...key, kind: "sheet" });
+      await sheet.recover(!run);
+      const doc = sheet.document();
+      if (!doc && sheet.status() === "unknown") throw new Error("Cannot read sheet");
+      return doc ? { revision: doc.revision, sheet } : null;
+    }
     case "canvas": {
       const reply = await sdk.invoke("canvas.get", { canvas_id: key.id }) as { canvas?: { id: string; revision: number } };
       return reply?.canvas?.id === key.id ? { revision: reply.canvas.revision, canvas: reply } : null;
@@ -183,7 +192,7 @@ export function createWorkbench(ctx: Context) {
     let status = "denied";
     try {
       data = listed ?? await read(sdk, key, run);
-      if (data && (typeof data.revision === "string" ? key.kind === "research" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
+      if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
@@ -191,7 +200,7 @@ export function createWorkbench(ctx: Context) {
     save();
     const result = dispatch({ type: "resolve", scope: origin, key, request: begin.request,
       result: status === "granted" ? { status, revision: data?.revision } : { status },
-      activity: { editing: ctx.editing(), composing: ctx.composing(), dirty: ctx.dirty(), opening: false,
+      activity: { editing: ctx.editing(), composing: ctx.composing(), dirty: ctx.dirty() || !!loaded()?.sheet, opening: false,
         fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
     if (result.effect === "hint") hint.set(result.resource);
     if (result.effect === "close" || result.effect === "explain") {

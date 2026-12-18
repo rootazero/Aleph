@@ -1552,6 +1552,8 @@ impl HandlerRegistry {
             if let Some(context) = panel_context {
                 panel_capabilities::project_workspace(result, &context.caller, |method| {
                     matches!(self.handlers.get(method), Some(RegisteredHandler::Plain(_)))
+                        && (method != "workbench.list"
+                            || crate::capability::workbench::acquire().is_ok())
                 });
             }
             let voice_available = voice_events_live

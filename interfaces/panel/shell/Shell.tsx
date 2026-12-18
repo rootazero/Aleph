@@ -1,3 +1,4 @@
+import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // The Panel shell: a fixed two-column frame (menu on the left, the mounted
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
@@ -191,6 +192,13 @@ export function Shell() {
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
+  const sheets = new Map<string, Map<string, SheetMemory>>();
+  function clearSheets() {
+    for (const documents of sheets.values()) {
+      for (const memory of documents.values()) memory.owner = undefined;
+    }
+    sheets.clear();
+  }
   const researchDrafts = new Map<string, ResearchDrafts>();
   // Session composers are generation-bound. Unbound drafts can follow the same identity across reconnects.
   const chatComposers = new Map<string, ChatComposerState>();
@@ -205,6 +213,7 @@ export function Shell() {
     intents.clear();
     observationPositions.clear();
     researchDrafts.clear();
+    clearSheets();
     chatComposers.clear();
     composerSettlements.clear();
     chatSendFiles.clear();
@@ -299,6 +308,10 @@ export function Shell() {
   }
 
   const workspacePending = signal(false);
+  effect(() => {
+    const current = view();
+    if (current && !workspacePending() && !current.workspace.some(row => row.id === "sheet" && row.status === "enabled")) clearSheets();
+  });
   let snapshotRequest = 0;
   let projectGeneration = 0;
   let snapshotRevision = 0;
@@ -543,6 +556,19 @@ export function Shell() {
       }
       if (observationPositions.get("aleph:chat")?.target !== sessionKey) observationPositions.delete("aleph:chat");
       return true;
+    },
+    dropSheets(sessionKey) {
+      for (const memory of sheets.get(sessionKey)?.values() ?? []) memory.owner = undefined;
+      sheets.delete(sessionKey);
+    },
+    sheetMemory(sessionKey, id) {
+      const state = connection();
+      if (state.state !== "connected" || !state.subject || !state.workspace_v1) return null;
+      let documents = sheets.get(sessionKey);
+      if (!documents) { documents = new Map(); sheets.set(sessionKey, documents); }
+      let memory = documents.get(id);
+      if (!memory) { memory = { staged: [] }; documents.set(id, memory); }
+      return memory;
     },
     researchDrafts(sessionKey) {
       if (connection().state !== "connected") return null;

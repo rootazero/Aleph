@@ -148,6 +148,7 @@ pub enum ViewId {
     Tray,
     Activity,
     Approvals,
+    Sheet,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -213,6 +214,7 @@ impl ViewId {
             Self::Tray => "tray",
             Self::Activity => "activity",
             Self::Approvals => "approvals",
+            Self::Sheet => "sheet",
         }
     }
 
@@ -261,6 +263,12 @@ impl ViewId {
                 Availability::Session,
                 vec![Session, Run],
             ),
+            Self::Sheet => (
+                "sheet",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Project],
+            ),
             Self::Approvals => (
                 "approval",
                 Renderer::Native,
@@ -284,6 +292,7 @@ pub fn is_workspace_key(key: &PanelTabKey) -> bool {
     key.plugin_id == PANEL_BUILTIN_NAMESPACE
         && ViewId::LEGACY
             .iter()
+            .chain([&ViewId::Sheet])
             .any(|view| view.as_str() == key.tab_id)
 }
 
@@ -301,8 +310,15 @@ pub fn valid_placement(row: &PanelTabDescriptor) -> bool {
 }
 
 pub fn legacy_workspace_declarations() -> Vec<PanelUiCapabilityDeclaration> {
-    ViewId::LEGACY
-        .into_iter()
+    declarations(ViewId::LEGACY.into_iter())
+}
+
+pub fn workspace_declarations() -> Vec<PanelUiCapabilityDeclaration> {
+    declarations(ViewId::LEGACY.into_iter().chain([ViewId::Sheet]))
+}
+
+fn declarations(views: impl Iterator<Item = ViewId>) -> Vec<PanelUiCapabilityDeclaration> {
+    views
         .enumerate()
         .map(|(order, view)| {
             let id = view.as_str();
@@ -331,4 +347,20 @@ pub fn legacy_workspace_declarations() -> Vec<PanelUiCapabilityDeclaration> {
             }
         })
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presentation {
+    Editor,
+    Preview,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresentedDocument {
+    pub document: Document,
+    pub can_edit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_html: Option<String>,
 }

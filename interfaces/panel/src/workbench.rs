@@ -18,9 +18,12 @@ impl WorkbenchModel {
 
     /// Dispatches a workspace event and returns the shared model effect.
     pub fn dispatch(&mut self, mut event: JsonValue) -> JsonValue {
-        // Research sends decimal strings so revisions never round through a JS number.
-        let research = event.pointer("/key/kind").and_then(JsonValue::as_str) == Some("research");
-        if research {
+        // Research and Sheet send decimal strings so revisions never round through a JS number.
+        let decimal = matches!(
+            event.pointer("/key/kind").and_then(JsonValue::as_str),
+            Some("research" | "sheet")
+        );
+        if decimal {
             for path in ["/result/revision", "/revision"] {
                 if let Some(value) = event.pointer_mut(path) {
                     if let Some(n) = value.as_str().and_then(|s| s.parse::<u64>().ok()) {
@@ -36,7 +39,7 @@ impl WorkbenchModel {
             },
         };
         let mut response = serde_json::json!(effect);
-        if research {
+        if decimal {
             for path in ["/resource/revision", "/viewport/base_revision"] {
                 if let Some(value) = response.pointer_mut(path) {
                     *value = JsonValue::String(value.to_string());

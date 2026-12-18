@@ -101,6 +101,7 @@ export function ConversationFiles(props: {
   projectId?: string | null;
   sdk: PanelSdk;
   files?: ReturnType<typeof createConversationFiles>;
+  sheets?: () => void;
   pin?: (id: string) => Promise<void>;
   chinese: () => boolean;
 }) {
@@ -254,6 +255,7 @@ export function ConversationFiles(props: {
   return (
     <View class="min-h-0 flex-1 gap-2 p-3">
       <View class="flex-row flex-wrap items-center gap-2">
+        <If when={props.sheets}><Button onPress={() => props.sheets?.()}><Text>{label("表格", "Sheets")}</Text></Button></If>
         <If when={props.projectId}>
           <Button onPress={() => workspace.set(!workspace())}>
             <Text>{showWorkspace() ? label("已发布文件", "Published files") : label("项目工作区", "Project workspace")}</Text>

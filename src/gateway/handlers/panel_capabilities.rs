@@ -149,7 +149,7 @@ pub(crate) fn project_workspace(
     caller: &crate::gateway::panel_project_context::PanelCallerContext,
     mounted: impl Fn(&str) -> bool,
 ) {
-    use aleph_protocol::workbench::{legacy_workspace_declarations, PanelPlacement, ViewId};
+    use aleph_protocol::workbench::{workspace_declarations, PanelPlacement, ViewId};
     if !caller.workspace_v1() || !caller.has_verified_principal() {
         return;
     }
@@ -159,7 +159,11 @@ pub(crate) fn project_workspace(
     let Some(rows) = result["declarations"].as_array_mut() else {
         return;
     };
-    let mut workspace = legacy_workspace_declarations();
+    let mut workspace = if caller.workspace_sheet_v1 {
+        workspace_declarations()
+    } else {
+        aleph_protocol::workbench::legacy_workspace_declarations()
+    };
     for row in &mut workspace {
         row.source_revision = revision;
         let descriptor = &mut row.descriptor;
@@ -167,6 +171,16 @@ pub(crate) fn project_workspace(
             continue;
         };
         let (method, available) = match spec.view_id {
+            ViewId::Sheet => {
+                if mounted("workbench.receipt") {
+                    for method in ["workbench.apply", "workbench.create"] {
+                        if mounted(method) {
+                            descriptor.permissions.push(method.into());
+                        }
+                    }
+                }
+                ("workbench.list", mounted("workbench.get"))
+            }
             ViewId::Files => ("artifacts.summary", true),
             ViewId::Canvas => ("canvas.list", true),
             ViewId::Research => ("research.list", true),
@@ -187,6 +201,7 @@ pub(crate) fn project_workspace(
         };
         if !available || !mounted(method) {
             descriptor.status = PanelTabStatus::Disabled;
+            descriptor.permissions.clear();
             descriptor.status_detail = Some(
                 if !available {
                     "connection_unavailable"
@@ -420,6 +435,10 @@ mod tests {
                         )
                     })
                     .count();
+                assert_eq!(
+                    rows.iter().any(|r| r["descriptor"]["view_id"] == "sheet"),
+                    false
+                );
                 assert_eq!(legacy_wire_count, if both_new { 8 } else { 0 });
                 assert_eq!(result["project_context"]["generation"], 3);
                 if both_new {
@@ -629,5 +648,56 @@ mod tests {
 
         assert!(response.result.is_some());
         assert!(response.error.is_none());
+    }
+}
+
+#[test]
+fn workbench_read_only_projection_does_not_offer_mutations() {
+    use crate::gateway::panel_project_context::PanelCallerContext;
+    use aleph_protocol::system_hello::Feature;
+    let caller = PanelCallerContext::local_owner()
+        .with_features(&[Feature::WorkspaceV1, Feature::WorkspaceSheetV1]);
+    let mut snapshot = serde_json::json!({"revision": 1, "declarations": []});
+    project_workspace(&mut snapshot, &caller, |method| {
+        matches!(method, "workbench.get" | "workbench.list")
+    });
+    let sheet = snapshot["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["descriptor"]["view_id"] == "sheet")
+        .unwrap();
+    assert_eq!(sheet["descriptor"]["status"], "enabled");
+    assert_eq!(sheet["descriptor"]["permissions"], serde_json::json!([]));
+}
+
+#[test]
+fn workbench_sheet_requires_both_features_and_a_live_capability() {
+    use crate::gateway::panel_project_context::PanelCallerContext;
+    use aleph_protocol::system_hello::Feature::{WorkspaceSheetV1, WorkspaceV1};
+    for (features, count) in [
+        (vec![], 0),
+        (vec![WorkspaceSheetV1], 0),
+        (vec![WorkspaceV1], 8),
+        (vec![WorkspaceV1, WorkspaceSheetV1], 9),
+    ] {
+        for live in [false, true] {
+            let caller = PanelCallerContext::local_owner().with_features(&features);
+            let mut snapshot = serde_json::json!({"revision": 1, "declarations": []});
+            project_workspace(&mut snapshot, &caller, |method| {
+                method != "workbench.list" || live
+            });
+            let rows = snapshot["declarations"].as_array().unwrap();
+            assert_eq!(rows.len(), count);
+            if count == 9 {
+                let sheet = &rows[8]["descriptor"];
+                assert_eq!(sheet["view_id"], "sheet");
+                assert_eq!(sheet["status"], if live { "enabled" } else { "disabled" });
+                assert_eq!(
+                    sheet["permissions"].as_array().unwrap().len(),
+                    if live { 2 } else { 0 }
+                );
+            }
+        }
     }
 }

@@ -15,7 +15,7 @@ from auto_mode_gateway import desktop_profile, desktop_rpc, native_endpoint, sta
 from gateway_network_access import SET, assert_state, edit, fixture_env, status, tcp_listeners
 from gateway_network_live import wait_state
 from model_usage_gateway import Refused, paired_web_rpc, paired_web_session
-from workbench.production_clients import BASELINE, build_client, verify_clients
+from workbench.production_clients import BASELINE, PRE_SHEET, build_client, verify_clients
 from websockets.exceptions import ConnectionClosed
 
 
@@ -113,10 +113,14 @@ def exercise_conflict(calls, run, gate):
 def verify_negotiation(calls, run):
     views = {'files', 'canvas', 'research', 'browser', 'design', 'tray', 'activity', 'approvals'}
     negotiated = run['new_client'] and run['new_core']
+    sheet = run['sheet_client'] and negotiated
+    if sheet:
+        views.add('sheet')
     for peer in run['peers']:
         hello = calls[peer['channel']].hello
         assert ('workspace_v1' in hello['features']) == negotiated, hello
         assert 'workspace_tray' in hello['features'], hello
+        assert ('workspace_sheet_v1' in hello['features']) == sheet, hello
         peer['features'] = hello['features']
 
     def check(side):
@@ -125,7 +129,7 @@ def verify_negotiation(calls, run):
         rows = [item for item in result['declarations'] if item['descriptor'].get('slot') == 'workspace']
         assert all(item['source_revision'] == result['revision'] for item in rows)
         states = {item['descriptor']['view_id']: item['descriptor']['status'] for item in rows}
-        assert len(rows) == len(states) and views.intersection(states) == (views if negotiated else set()), states
+        assert len(rows) == len(states) and set(states) == (views if negotiated else set()), states
         if negotiated:
             assert states['tray'] == 'enabled', states
             for key in ('browser', 'design'):
@@ -144,6 +148,39 @@ def verify_negotiation(calls, run):
             raise AssertionError('Snapshot accepted a client grant')
     run['spoofed_grant_denied'] = True
     require_live_peers(run['peers'], check)
+
+
+def verify_editing(calls, run, sessions):
+    first, second = run['order']
+    writer, reader = calls[first], calls[second]
+    assert all(run[side]['sheet'] == 'enabled' for side in run['order'])
+    key = {'session': run['session_key'], 'kind': 'sheet', 'id': 'same-id'}
+    document = {'key': key, 'revision': '0', 'body': {'kind': 'sheet', 'rows': ['r'], 'columns': ['c'], 'cells': {}}}
+    assert reader('workbench.list', {'session': key['session']}) == []
+    writer('workbench.create', {'document': document, 'request_id': str(uuid4())})
+    assert reader('workbench.list', {'session': key['session']}) == [key]
+    text = '中国 <script>alert(1)</script><img src="https://example.org" onerror="x"> & ' + first
+    edit = sheet_edit(key, 1, text)
+    written = reader('workbench.apply', {'edit': edit})
+    assert writer('workbench.receipt', {'key': key, 'request_id': edit['request_id']}) == written
+    for side in run['order']:
+        rpc = calls[side]
+        default = rpc('workbench.get', {'key': key})
+        assert set(default) == {'key', 'revision', 'body'} and default['revision'] == '2'
+        assert default['body']['cells']['r']['c'] == text
+        assert rpc('workbench.get', {'key': key, 'presentation': 'editor'}) == {'can_edit': True, 'document': default}
+        preview = rpc('workbench.get', {'key': key, 'presentation': 'preview'})
+        assert preview['document'] == default and preview['can_edit']
+        assert '<script' not in preview['preview_html'] and '<img' not in preview['preview_html']
+        assert '&lt;script&gt;' in preview['preview_html'] and '&amp;' in preview['preview_html']
+        assert rpc('workbench.get', {'key': key}) == default
+    for session in sessions:
+        if session != key['session']:
+            prior = reader('workbench.get', {'key': dict(key, session=session)})
+            assert prior['revision'] == '2' and prior['body']['cells']['r']['c'].endswith(second)
+            run['assertions'].append('separate_sheet_unchanged')
+    run['assertions'].extend(['sheet_reopen', 'editor_permission', 'preview_escaped_same_revision', 'preview_zero_revision_change'])
+    run['channel_test'] = 'Panel protocol clients, no GUI'
 
 
 def exercise(binary, output, receipt, *, new_core=None, client=None):
@@ -167,10 +204,10 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
               start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
             features = None
-            if receipt['case'] == 'legacy':
+            if receipt['case'] in ('legacy', 'editing'):
                 receipt['server_id'] = process.pid
                 endpoint = native_endpoint(binary, home, process)
-                features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1']
+                features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1', 'workspace_sheet_v1']
             elif new_core is None:
                 receipt['server_id'] = process.pid
             else:
@@ -178,6 +215,8 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 features = ['live_events', 'chat_transcript', 'workspace_tray']
                 if client['modern']:
                     features.append('workspace_v1')
+                if client['modern'] and client['revision'] != PRE_SHEET:
+                    features.append('workspace_sheet_v1')
             sessions = {}
             for order in [('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]:
                 run = {'order': order, 'peers': [], 'assertions': []}
@@ -194,11 +233,11 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
-                    if receipt['case'] == 'legacy':
-                        run.update(new_client=True, new_core=True)
+                    if receipt['case'] in ('legacy', 'editing'):
+                        run.update(new_client=True, new_core=True, sheet_client=True)
                         verify_negotiation(calls, run)
                     elif features is not None:
-                        run.update(new_client=client['modern'], new_core=new_core)
+                        run.update(new_client=client['modern'], new_core=new_core, sheet_client='workspace_sheet_v1' in features)
                         verify_negotiation(calls, run)
                         session = paired_web_session(binary, home.parent, fixture_env(home), home, port, 'u-owner')
                         verify_clients(client, run, endpoint, *session)
@@ -221,6 +260,8 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
+                    if receipt['case'] == 'editing':
+                        verify_editing(calls, run, sessions)
                     if receipt['case'] == 'legacy':
                         canvas = calls[order[0]]('canvas.create', {'title': markers[0], 'idempotency_key': str(uuid4())})['canvas']
 
@@ -567,7 +608,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -578,16 +619,18 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case == 'resources':
+        if args.case in ('editing', 'resources', 'negotiation'):
             tempfile.tempdir = str(output)
+        if args.case == 'resources':
             resources(args.binary.resolve(), output, receipt)
         elif args.case == 'negotiation':
             baseline = Path('target/workbench/before/source/target/release/aleph-server').resolve(strict=True)
             clients = [build_client(output / 'clients', BASELINE, False),
+                       build_client(output / 'clients', PRE_SHEET, True),
                        build_client(output / 'clients', receipt['commit'], True)]
             for new_core, binary in [(False, baseline), (True, args.binary.resolve())]:
                 for client in clients:
-                    folder = output / f"core-{int(new_core)}-client-{int(client['modern'])}"
+                    folder = output / f"core-{int(new_core)}-client-{client['revision'][:10]}"
                     exercise(binary, folder, receipt, new_core=new_core, client=client)
         else:
             exercise(args.binary.resolve(), output, receipt)

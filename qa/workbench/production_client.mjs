@@ -70,5 +70,6 @@ console.log(JSON.stringify({
   state: connection.state, negotiated: connection.workspace_v1, native: connection.native_browser_workspace,
   tray: connection.workspace_tray, error: view.projectionError,
   wire: snapshot.declarations.filter(row => row.descriptor.slot === 'workspace').map(row => row.descriptor.view_id),
+  sheetPermissions: (view.workspace ?? []).find(row => row.id === "sheet")?.permissions,
   workspace: Object.fromEntries((view.workspace ?? []).map(row => [row.id, row.status])),
 }));

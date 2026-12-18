@@ -1,3 +1,4 @@
+import type { SheetMemory } from "../modules/chat/workbenchDraft";
 import type { WorkspaceViewSpec } from "./view";
 import type { DraftFile } from "../modules/chat/draftAttachments";
 // The SDK one mounted Panel module gets. It is bound to one tab key and one
@@ -201,6 +202,8 @@ export type ShellAccess = {
   rememberChat(sessionKey: string | null): boolean;
   /** The composer kept for `sessionKey` on this live connection, if any. */
   chatComposer(sessionKey: string | null): ChatComposerState | null;
+  dropSheets?(sessionKey: string): void;
+  sheetMemory?(sessionKey: string, id: string): SheetMemory | null;
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
@@ -327,6 +330,8 @@ export type PanelSdk = {
   intent(): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
   chatComposer(sessionKey: string | null): ChatComposerState | null;
+  dropSheets?(sessionKey: string): void;
+  sheetMemory?(sessionKey: string, id: string): SheetMemory | null;
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
@@ -659,6 +664,8 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       ? { room_project_id: room.room_project_id, session_key: room.session_key }
       : shell.intent(key),
     rememberChat: (sessionKey) => ownsChat() && (room ? sessionKey === room.session_key : shell.rememberChat(sessionKey)),
+    dropSheets: sessionKey => { if (ownsChatSession(sessionKey)) shell.dropSheets?.(sessionKey); },
+    sheetMemory: (sessionKey, id) => ownsChatSession(sessionKey) ? shell.sheetMemory?.(sessionKey, id) ?? null : null,
     researchDrafts: (sessionKey) => ownsChatSession(sessionKey) ? shell.researchDrafts(sessionKey) : null,
     chatComposer: (sessionKey) => ownsChatSession(sessionKey) ? shell.chatComposer(sessionKey) : null,
     rememberChatComposer(sessionKey, state) {

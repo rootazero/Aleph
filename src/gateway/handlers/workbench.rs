@@ -14,6 +14,7 @@ use crate::{
     sync_primitives::Arc,
     workbench::{Access, Action, Command, DocumentCall, Store, WorkbenchError as Error},
 };
+use aleph_protocol::workbench::{Body, Document, Presentation, PresentedDocument};
 use serde_json::{json, Value};
 
 tokio::task_local! { pub(crate) static PANEL: PanelShellOrigin; }
@@ -31,6 +32,55 @@ fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     serde_json::from_value(params).map_err(|_| Error::Invalid)
 }
 
+fn parse_panel(method: &str, mut params: Value) -> Result<(Command, Option<Presentation>), Error> {
+    let presentation = if method == "workbench.get" {
+        params
+            .as_object_mut()
+            .and_then(|p| p.remove("presentation"))
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| Error::Invalid)?
+    } else {
+        None
+    };
+    Ok((parse(method, params)?, presentation))
+}
+
+fn preview(document: &Document) -> Result<String, Error> {
+    let Body::Sheet(grid) = &document.body;
+    const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
+    let mut html = String::from("<table>");
+    for row in &grid.rows {
+        html.push_str("<tr>");
+        for column in &grid.columns {
+            html.push_str("<td>");
+            if let Some(text) = grid.cells.get(row).and_then(|cells| cells.get(column)) {
+                for ch in text.chars() {
+                    if html.len() >= MAX_PREVIEW_BYTES {
+                        return Err(Error::TooLarge);
+                    }
+                    match ch {
+                        '&' => html.push_str("&amp;"),
+                        '<' => html.push_str("&lt;"),
+                        '>' => html.push_str("&gt;"),
+                        _ => html.push(ch),
+                    }
+                }
+            }
+            html.push_str("</td>");
+            if html.len() > MAX_PREVIEW_BYTES - 13 {
+                return Err(Error::TooLarge);
+            }
+        }
+        html.push_str("</tr>");
+        if html.len() > MAX_PREVIEW_BYTES - 8 {
+            return Err(Error::TooLarge);
+        }
+    }
+    html.push_str("</table>");
+    Ok(html)
+}
+
 pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
@@ -44,13 +94,15 @@ pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> Js
         {
             return Err(Error::Denied);
         }
-        let command = parse(&request.method, request.params.unwrap_or_default())?;
+        let (command, presentation) =
+            parse_panel(&request.method, request.params.unwrap_or_default())?;
         execute(
             store,
             command,
             origin.user_id().to_owned(),
             Some(origin),
             None,
+            presentation,
         )
         .await
     }
@@ -83,7 +135,7 @@ pub(crate) async fn agent(store: Arc<dyn SessionStore>, command: Command) -> Res
         return Err(Error::Denied);
     }
     let actor = visibility::ambient_principal().ok_or(Error::Denied)?;
-    execute(store, command, actor, None, Some(turn.run_id)).await
+    execute(store, command, actor, None, Some(turn.run_id), None).await
 }
 
 fn unavailable(e: impl std::fmt::Debug) -> Error {
@@ -96,6 +148,7 @@ async fn execute(
     actor: String,
     origin: Option<PanelShellOrigin>,
     run: Option<String>,
+    presentation: Option<Presentation>,
 ) -> Result<Value, Error> {
     let lease = workbench::acquire().map_err(unavailable)?;
     let key = SessionKey::from_key_string(command.session())
@@ -147,6 +200,7 @@ async fn execute(
                         .transpose()
                         .map_err(|_| Error::Denied)
                 };
+                let can_edit = origin.is_some() && access.actions.contains(&Action::Edit);
                 let reply = DocumentCall {
                     instance: instance.as_deref(),
                     store: &mut documents,
@@ -155,6 +209,20 @@ async fn execute(
                 .execute(access, command)?;
                 if let Some(receipt) = reply.changed() {
                     crate::gateway::event_emitter::workbench::publish(receipt, run.as_deref());
+                }
+                if let Some(mode) = presentation {
+                    let crate::workbench::Reply::Document(document) = reply else {
+                        return Err(Error::Invalid);
+                    };
+                    let preview_html = match mode {
+                        Presentation::Editor => None,
+                        Presentation::Preview => Some(preview(&document)?),
+                    };
+                    return Ok(serde_json::to_value(PresentedDocument {
+                        document,
+                        can_edit,
+                        preview_html,
+                    })?);
                 }
                 Ok(serde_json::to_value(reply)?)
             })
@@ -330,7 +398,14 @@ mod tests {
         let first = create_session(store.clone()).await;
         let instance = store.workbench_instance(&key).await.unwrap();
         let call = |store: Arc<FileSessionStore>, command| {
-            execute(store, command, "alice".into(), None, Some("run".into()))
+            execute(
+                store,
+                command,
+                "alice".into(),
+                None,
+                Some("run".into()),
+                None,
+            )
         };
         let held = store.lock_metadata(&session).await.unwrap();
         let list = call(
@@ -464,6 +539,7 @@ mod tests {
                 "alice".into(),
                 None,
                 Some("run".into()),
+                None,
             )
         };
         let db = crate::utils::paths::get_data_dir()
@@ -551,4 +627,30 @@ mod tests {
             assert!(parse("workbench.list", json!({"session":"s",(name):"work"})).is_err());
         }
     }
+}
+
+#[test]
+fn workbench_presentation_is_panel_only_and_inert() {
+    let key = json!({"session":"s","kind":"sheet","id":"a"});
+    let query = json!({"key":key,"presentation":"preview"});
+    assert!(parse("workbench.get", query.clone()).is_err());
+    assert!(matches!(
+        parse_panel("workbench.get", query),
+        Ok((_, Some(Presentation::Preview)))
+    ));
+    assert!(parse_panel("workbench.get", json!({"key":key,"presentation":null})).is_err());
+    let doc: Document = serde_json::from_value(json!({"key":key,"revision":"9007199254740993","body":{"kind":"sheet","rows":["r"],"columns":["c"],"cells":{"r":{"c":"<script>&"}}}})).unwrap();
+    assert_eq!(
+        preview(&doc).unwrap(),
+        "<table><tr><td>&lt;script&gt;&amp;</td></tr></table>"
+    );
+    let mut oversized = doc.clone();
+    let Body::Sheet(grid) = &mut oversized.body;
+    grid.cells
+        .get_mut("r")
+        .unwrap()
+        .insert("c".into(), "&".repeat(220_000));
+    assert!(matches!(preview(&oversized), Err(Error::TooLarge)));
+    let default = serde_json::to_value(crate::workbench::Reply::Document(doc)).unwrap();
+    assert!(serde_json::from_value::<Document>(default).is_ok());
 }

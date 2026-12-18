@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 BASELINE = 'dac5ae9c90707ab4e707da640d9a9a0949d17ebd'
+PRE_SHEET = '4d913dc951cccf91595257e7e374ec7b5b2b6751'
 DESKTOP = '''
 #[test]
 fn workbench_desktop_probe() {
@@ -57,6 +58,8 @@ def build_client(output, revision, modern):
 def verify_clients(client, run, endpoint, origin, certificate, cookie):
     result = run['production'] = {'revision': client['revision']}
     expected = {'files', 'canvas', 'research', 'browser', 'design', 'tray', 'activity', 'approvals'}
+    if run['sheet_client'] and run['new_core']:
+        expected.add('sheet')
     for channel in run['order']:
         desktop = channel == 'desktop_ipc'
         transport = dict(endpoint=str(endpoint)) if desktop else dict(origin=origin, certificate=str(certificate), cookie=cookie)
@@ -72,6 +75,8 @@ def verify_clients(client, run, endpoint, origin, certificate, cookie):
         assert len(set(row['wire'])) == len(row['wire']), row
         assert set(row['wire']) == (expected if negotiated else set()), row
         assert set(row['workspace']) == (expected if modern else set()), row
+        if 'sheet' in expected:
+            assert set(row['sheetPermissions']) == {'workbench.create', 'workbench.apply'}, row
         if modern:
             assert row.get('tray') and bool(row.get('native')) == desktop, row
             for key in expected:

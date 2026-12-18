@@ -56,6 +56,8 @@ pub enum Feature {
     /// Caller-private workspace tray operations.
     WorkspaceTray,
     WorkspaceV1,
+    /// The Panel can decode the sheet workspace descriptor in a snapshot.
+    WorkspaceSheetV1,
     /// An unrecognized feature string from a newer version.
     Unknown(String),
 }
@@ -69,6 +71,7 @@ impl Serialize for Feature {
             Feature::LiveEvents => s.serialize_str("live_events"),
             Feature::ChatTranscript => s.serialize_str("chat_transcript"),
             Feature::WorkspaceV1 => s.serialize_str("workspace_v1"),
+            Feature::WorkspaceSheetV1 => s.serialize_str("workspace_sheet_v1"),
             Feature::WorkspaceTray => s.serialize_str("workspace_tray"),
             Feature::Unknown(name) => s.serialize_str(name),
         }
@@ -85,6 +88,7 @@ impl<'de> Deserialize<'de> for Feature {
             "live_events" => Feature::LiveEvents,
             "chat_transcript" => Feature::ChatTranscript,
             "workspace_v1" => Feature::WorkspaceV1,
+            "workspace_sheet_v1" => Feature::WorkspaceSheetV1,
             "workspace_tray" => Feature::WorkspaceTray,
             _ => Feature::Unknown(s),
         })
@@ -103,6 +107,7 @@ impl Feature {
                 | Feature::ChatTranscript
                 | Feature::WorkspaceTray
                 | Feature::WorkspaceV1
+                | Feature::WorkspaceSheetV1
         )
     }
 }

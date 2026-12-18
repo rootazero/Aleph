@@ -17,6 +17,7 @@ pub(crate) struct PanelCallerContext {
     device_id: Option<String>,
     local_owner: bool,
     workspace_v1: bool,
+    pub(crate) workspace_sheet_v1: bool,
     pub(crate) workspace_tray: bool,
     pub(crate) desktop_ipc: bool,
 }
@@ -28,6 +29,7 @@ impl PanelCallerContext {
     ) -> Self {
         use aleph_protocol::system_hello::Feature;
         self.workspace_v1 = granted.contains(&Feature::WorkspaceV1);
+        self.workspace_sheet_v1 = granted.contains(&Feature::WorkspaceSheetV1);
         self.workspace_tray = granted.contains(&Feature::WorkspaceTray);
         self
     }
