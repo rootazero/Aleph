@@ -46,13 +46,18 @@ class Trace:
                 self.active -= 1
                 self.condition.notify_all()
 
-    def finish(self, *, trailer=()):
-        deadline = time.monotonic() + self.shutdown_timeout
+    def wait_for_requests(self, deadline):
         with self.condition:
             if self.closed or not self.condition.wait_for(
                 lambda: not self.active, timeout=deadline - time.monotonic()
             ):
                 raise RuntimeError("trace shutdown incomplete")
+
+    def finish(self, *, trailer=(), deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + self.shutdown_timeout
+        with self.condition:
+            self.wait_for_requests(deadline)
             # Client exits delimit trials in live_report. Keep late request events inside.
             for line in trailer:
                 self.record(line)

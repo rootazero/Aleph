@@ -129,6 +129,45 @@ class SinkShutdown(unittest.TestCase):
         self.assertEqual([c.get('invalid_reply') for c in cases], [None, None, 'failure'])
         self.assertEqual(lines[-2:], exits)
 
+    def test_close_does_not_interrupt_active_rpc(self):
+        from contextlib import contextmanager
+
+        trace = Trace(Mock())
+        entered = threading.Event()
+        release = threading.Event()
+        closed_while_active = []
+        jobs = [Mock(), Mock()]
+        jobs[0].close.side_effect = lambda: closed_while_active.append(trace.active)
+
+        def request():
+            with trace.request(2):
+                entered.set()
+                release.wait(2)
+
+        worker = threading.Thread(target=request)
+        @contextmanager
+        def gateway(*args, **kwargs):
+            worker.start()
+            self.assertTrue(entered.wait(1))
+            yield Mock(side_effect=OSError('disconnected')), None, None, 0
+
+        wait_for = trace.condition.wait_for
+        def wake(predicate, timeout):
+            release.set()
+            return wait_for(predicate, timeout)
+
+        try:
+            with (patch.object(trace.condition, 'wait_for', side_effect=wake),
+                  patch.object(live, 'Trace', return_value=trace),
+                  patch.object(live, 'Inference', side_effect=jobs),
+                  patch.object(live.gateway, 'desktop_core', gateway)):
+                with self.assertRaises(OSError):
+                    live.trial(Mock(), None, '', '')
+        finally:
+            release.set()
+            worker.join()
+        self.assertEqual(closed_while_active, [0])
+
     def test_both_clients_close_on_error(self):
         jobs = [Mock(), Mock()]
         jobs[0].close.side_effect = ValueError('client')
