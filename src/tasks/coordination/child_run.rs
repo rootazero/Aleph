@@ -35,6 +35,7 @@ pub(crate) enum ChildSpec {
         budget: Budget,
     },
     Workflow {
+        approval_version: Option<u64>,
         manifest: WorkflowManifest,
         input: String,
         budget: Budget,
@@ -109,6 +110,7 @@ pub(crate) fn pinned_child(
             (RunKind::Swarm, target, binding)
         }
         ChildSpec::Workflow {
+            approval_version,
             manifest,
             input,
             budget,
@@ -122,6 +124,10 @@ pub(crate) fn pinned_child(
                 return Err(denied());
             }
             let mut snapshot = json!({"launch_version":1,"revision":workflow::launch::manifest_revision(&manifest)?,"manifest":manifest,"definition":def,"input":input,"budget":budget,"access":parent.snapshot["access"],"workspace":parent.snapshot["workspace"],"roles":{}});
+            // Older approved snapshots have no generation and keep their original digest.
+            if let Some(version) = approval_version {
+                snapshot["approval_version"] = json!(version);
+            }
             if def
                 .steps
                 .iter()
@@ -161,7 +167,7 @@ pub(crate) fn pinned_child(
         }
     };
     snapshot["ancestors"] = json!(ancestors);
-    Ok(RunSpec {
+    let spec = RunSpec {
         kind,
         request_id: digest(json!(["child", id, step])),
         authorization_digest: digest(json!([
@@ -176,7 +182,56 @@ pub(crate) fn pinned_child(
         snapshot,
         parent_run: Some(id.into()),
         parent_step: Some(step.into()),
-    })
+    };
+    // Render before showing a preview, using the same inputs as graph materialization.
+    if kind == RunKind::Workflow {
+        declared_swarms(&spec, &spec.request_id)?;
+    }
+    Ok(spec)
+}
+pub(crate) fn declared_swarms(spec: &RunSpec, id: &str) -> Result<Vec<RunSpec>> {
+    let mut children = Vec::new();
+    if spec.kind == RunKind::Workflow && spec.snapshot.get("swarm_binding").is_some() {
+        let def: crate::workflow::WorkflowDef =
+            serde_json::from_value(spec.snapshot["definition"].clone()).map_err(|_| denied())?;
+        let inputs = crate::workflow::RunInputs {
+            input: spec.snapshot["request"]["input"]
+                .as_str()
+                .or(spec.snapshot["input"].as_str())
+                .unwrap_or_default()
+                .into(),
+            args: serde_json::from_value(
+                spec.snapshot["request"]
+                    .get("args")
+                    .cloned()
+                    .unwrap_or(json!({})),
+            )
+            .map_err(|_| denied())?,
+        };
+        for step in def.steps {
+            if let crate::workflow::WorkflowStepKind::Swarm { rounds, dispatches } = step.kind {
+                let goal = crate::workflow::def::render_prompt(&step.prompt, &inputs);
+                let child = pinned_child(
+                    spec,
+                    id,
+                    &step.id,
+                    ChildSpec::Swarm {
+                        goal,
+                        budget: if spec.parent_run.is_some() {
+                            Budget::new(rounds, dispatches).bounded(
+                                serde_json::from_value(spec.snapshot["budget"].clone())
+                                    .map_err(|_| denied())?,
+                            )
+                        } else {
+                            Budget::new(rounds, dispatches)
+                        },
+                    },
+                )?;
+                children.push(child);
+            }
+        }
+    }
+    Ok(children)
 }
 impl SqliteCoordTaskStore {
     pub(crate) async fn start_child(
@@ -233,27 +288,37 @@ impl SqliteCoordTaskStore {
             if !teams && team(&spec.target).is_some() {
                 continue;
             }
-            let budget =
-                serde_json::from_value(spec.snapshot["budget"].clone()).map_err(|_| denied())?;
-            let child = match spec.kind {
-                RunKind::Swarm => ChildSpec::Swarm {
-                    goal: spec.snapshot["goal"].as_str().ok_or_else(denied)?.into(),
-                    budget,
-                },
-                RunKind::Workflow => ChildSpec::Workflow {
-                    manifest: serde_json::from_value(spec.snapshot["manifest"].clone())
-                        .map_err(|_| denied())?,
-                    input: spec.snapshot["input"].as_str().ok_or_else(denied)?.into(),
-                    budget,
-                },
-            };
-            self.start_child(
-                spec.parent_run.as_deref().ok_or_else(denied)?,
-                spec.parent_step.as_deref().ok_or_else(denied)?,
-                child,
-            )
-            .await?;
+            if let Err(error) = self.start_approved_child(&spec).await {
+                tracing::warn!(%error,parent=?spec.parent_run,step=?spec.parent_step,"Child launch failed");
+                if matches!(error, AlephError::InvalidConfig { .. }) {
+                    self.fail_child_start(&spec, &error.to_string()).await?;
+                }
+            }
         }
+        Ok(())
+    }
+    async fn start_approved_child(&self, spec: &RunSpec) -> Result<()> {
+        let budget =
+            serde_json::from_value(spec.snapshot["budget"].clone()).map_err(|_| denied())?;
+        let child = match spec.kind {
+            RunKind::Swarm => ChildSpec::Swarm {
+                goal: spec.snapshot["goal"].as_str().ok_or_else(denied)?.into(),
+                budget,
+            },
+            RunKind::Workflow => ChildSpec::Workflow {
+                approval_version: spec.snapshot["approval_version"].as_u64(),
+                manifest: serde_json::from_value(spec.snapshot["manifest"].clone())
+                    .map_err(|_| denied())?,
+                input: spec.snapshot["input"].as_str().ok_or_else(denied)?.into(),
+                budget,
+            },
+        };
+        self.start_child(
+            spec.parent_run.as_deref().ok_or_else(denied)?,
+            spec.parent_step.as_deref().ok_or_else(denied)?,
+            child,
+        )
+        .await?;
         Ok(())
     }
 }
@@ -408,5 +473,44 @@ mod tests {
                 .status,
             CoordTaskStatus::Unsatisfiable
         );
+    }
+
+    #[test]
+    fn nested_runs_stay_in_scope_preflight_rendered_goal() {
+        use super::*;
+        let parent = RunSpec {
+            kind: RunKind::Swarm,
+            target: RunTarget::Team {
+                team_id: "t".into(),
+                members: Default::default(),
+            },
+            origin: RunOrigin {
+                user: "u".into(),
+                session: "s".into(),
+                project: None,
+                reply_to: None,
+            },
+            request_id: "r".into(),
+            authorization_digest: "proof".into(),
+            snapshot: json!({"goal":"compare"}),
+            parent_run: None,
+            parent_step: None,
+        };
+        let def:workflow::WorkflowDef=serde_json::from_value(json!({"name":"fixed","steps":[{"id":"again","kind":{"swarm":{"rounds":2,"dispatches":2}},"prompt":"{input}"}]})).unwrap();
+        let check = |goal: &str| {
+            pinned_child(
+                &parent,
+                "p",
+                "fixed",
+                ChildSpec::Workflow {
+                    approval_version: Some(1),
+                    manifest: WorkflowManifest::from_def(&def),
+                    input: goal.into(),
+                    budget: Budget::default(),
+                },
+            )
+        };
+        assert!(check("different").is_ok());
+        assert!(check("compare").is_err());
     }
 }

@@ -832,12 +832,13 @@ async fn nested_runs_stay_in_scope_saved_workflow() {
     };
     template("original {input}");
     let (db, id) = setup(1).await;
+    let mut previous = None;
     for (n, accept) in [false, true].into_iter().enumerate() {
         let d = db.next_decision().await.unwrap().unwrap();
         let change = Change::Workflow {
-            step: format!("fixed{n}"),
+            step: "fixed1".into(),
             name: "fixed".into(),
-            input: "scope".into(),
+            input: if accept { "scope" } else { "rejected" }.into(),
         };
         db.apply_proposal_at(&id, proposal(d.version, vec![change]), files.path())
             .await
@@ -846,6 +847,14 @@ async fn nested_runs_stay_in_scope_saved_workflow() {
         let preview: serde_json::Value =
             serde_json::from_str(s.feedback.as_deref().unwrap()).unwrap();
         let token = preview["authorization"].as_str().unwrap().to_string();
+        if let Some(old) = previous.take() {
+            assert_ne!(old, token);
+            assert!(db
+                .control_swarm(&verified(&s, "stale", Control::Approve(old)))
+                .await
+                .is_err());
+        }
+        previous = Some(token.clone());
         let mut wrong = verified(&s, "wrong", Control::Approve(token.clone()));
         wrong.origin.user = "outsider".into();
         assert!(db.control_swarm(&wrong).await.is_err());
@@ -1025,4 +1034,157 @@ async fn nested_runs_stay_in_scope_charge_ancestors_and_reject_recursion() {
             .dispatches_used,
         1
     );
+}
+
+async fn approve_pair(db: &SqliteCoordTaskStore, id: &str) {
+    let files = tempfile::tempdir().unwrap();
+    let def:crate::workflow::WorkflowDef=serde_json::from_value(json!({"name":"pair","steps":[{"id":"a","agent":"research","prompt":"first"},{"id":"b","agent":"research","prompt":"second"}]})).unwrap();
+    crate::workflow::store::save_at(
+        files.path(),
+        &crate::workflow::WorkflowManifest::from_def(&def),
+    )
+    .unwrap();
+    let d = db.next_decision().await.unwrap().unwrap();
+    assert_eq!(d.run_id, id);
+    db.apply_proposal_at(
+        id,
+        proposal(
+            d.version,
+            vec![Change::Workflow {
+                step: "pair".into(),
+                name: "pair".into(),
+                input: "scope".into(),
+            }],
+        ),
+        files.path(),
+    )
+    .await
+    .unwrap();
+    let s = db.swarm_snapshot(id).await.unwrap();
+    let preview: serde_json::Value = serde_json::from_str(s.feedback.as_deref().unwrap()).unwrap();
+    db.control_swarm(&verified(
+        &s,
+        id,
+        Control::Approve(preview["authorization"].as_str().unwrap().into()),
+    ))
+    .await
+    .unwrap();
+}
+async fn pair(limit: u32) -> (SqliteCoordTaskStore, Snapshot, CoordTask, CoordTask) {
+    let (db, id) = setup(limit).await;
+    approve_pair(&db, &id).await;
+    db.advance_children(true).await.unwrap();
+    let s = db.swarm_snapshot(&id).await.unwrap();
+    let tasks = db.list_tasks(Default::default()).await.unwrap();
+    let task = |name: &str| {
+        tasks
+            .iter()
+            .find(|t| t.description == name)
+            .unwrap()
+            .clone()
+    };
+    (db, s, task("first"), task("second"))
+}
+#[tokio::test]
+async fn nested_runs_stay_in_scope_pause_in_flight() {
+    let (db, s, a, b) = pair(3).await;
+    let wait = &s.tasks[0].id;
+    db.control_task(&b.id, TaskControl::Pause).await.unwrap();
+    let old = db
+        .claim_scheduled_task(&a, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    db.begin_dispatch(&old).await.unwrap();
+    db.control_task(wait, TaskControl::Pause).await.unwrap();
+    db.control_task(wait, TaskControl::Resume).await.unwrap();
+    let resumed = db.get_task(&a.id).await.unwrap().unwrap();
+    assert_eq!(resumed.status, CoordTaskStatus::Pending);
+    assert_eq!(
+        db.get_task(&b.id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Paused
+    );
+    assert!(!db.begin_dispatch(&old).await.unwrap());
+    let fresh = db
+        .claim_scheduled_task(&resumed, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(old.claim_id(), fresh.claim_id());
+    assert!(db
+        .claim_scheduled_task(&resumed, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .is_none());
+    let late = ScheduledRunOutcome {
+        status: TaskRunStatus::Completed,
+        summary: Some("old".into()),
+        error: None,
+        update: CoordTaskUpdate {
+            status: Some(CoordTaskStatus::Completed),
+            result: Some("old".into()),
+            ..Default::default()
+        },
+    };
+    assert_eq!(
+        db.settle_scheduled_run(&old, late).await.unwrap(),
+        SettlementDisposition::Stale
+    );
+    assert_eq!(
+        settle(&db, &fresh, "new", false).await.result.as_deref(),
+        Some("new")
+    );
+}
+#[tokio::test]
+async fn nested_runs_stay_in_scope_finish_partial_child() {
+    let (db, s, a, b) = pair(1).await;
+    finish(&db, &a, "first deliverable").await;
+    assert!(db
+        .claim_scheduled_task(&b, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .is_none());
+    let end = db
+        .control_swarm(&verified(
+            &s,
+            "finish",
+            Control::Budget(BudgetDecision::Finish),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(end["state"], "partial");
+    let child = a.metadata["workflow_run_id"].as_str().unwrap();
+    for text in ["first deliverable", child, "\"a\"", "\"b\""] {
+        assert!(end["summary"].as_str().unwrap().contains(text), "{end}")
+    }
+    assert_eq!(
+        db.get_task(&b.id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Cancelled
+    );
+    let status = db
+        .control_swarm(&verified(&s, "check", Control::Status))
+        .await
+        .unwrap();
+    assert_eq!(status["summary"], end["summary"]);
+}
+#[tokio::test]
+async fn nested_runs_stay_in_scope_isolate_failed_grant() {
+    let (db, id) = setup(8).await;
+    approve_pair(&db, &id).await;
+    let mut another = db.swarm_snapshot(&id).await.unwrap().spec;
+    another.request_id = "other".into();
+    db.record_launch(&another, LaunchAction::Prepare)
+        .await
+        .unwrap();
+    let bad = db.commit_run(&another, vec![]).await.unwrap().run_id;
+    approve_pair(&db, &bad).await;
+    db.connection_handle().lock().await.execute("UPDATE coord_children SET spec=json_set(spec,'$.snapshot.input','changed') WHERE parent=?1",[&bad]).unwrap();
+    for _ in 0..2 {
+        let _ = db.advance_children(true).await;
+    }
+    assert_eq!(db.swarm_snapshot(&id).await.unwrap().tasks.len(), 1);
+    let rejected = db.swarm_snapshot(&bad).await.unwrap();
+    assert_ne!(rejected.state, "approved");
+    assert!(rejected.feedback.unwrap().contains("pair"));
+    assert!(rejected.tasks.is_empty());
 }

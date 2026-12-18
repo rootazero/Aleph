@@ -996,7 +996,17 @@ mod tests {
         Unreadable,
         Workflow,
         Nested,
+        Reverse,
         Restart,
+    }
+    #[tokio::test]
+    async fn nested_runs_stay_in_scope_reverse_production() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let def:WorkflowDef=serde_json::from_value(json!({"name":"saved","binding":"roles","steps":[{"id":"one","agent":"coder","prompt":"verify {input}"}]})).unwrap();
+        crate::workflow::store::save(&WorkflowManifest::from_def(&def)).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), swarm_loop(Scenario::Reverse))
+            .await
+            .unwrap();
     }
     #[tokio::test]
     async fn budget_pause_survives_restart_scheduler() {
@@ -1077,7 +1087,7 @@ mod tests {
                 retired: Default::default(),
             };
             runtime.mount(name, source.clone()).unwrap();
-            if name == stopped && scenario != Scenario::Nested {
+            if name == stopped && !matches!(scenario, Scenario::Nested | Scenario::Reverse) {
                 source.withdrawn.cancel();
                 runtime.stop_source(name).await.unwrap();
             }
@@ -1395,7 +1405,7 @@ mod tests {
             sessions.delete_session(&key).await.unwrap();
         }
         runtime.install_dispatcher(&scheduler);
-        assert!(!runtime.workflow_available());
+        assert_eq!(runtime.workflow_available(), scenario == Scenario::Reverse);
         let snapshot = || async {
             runtime
                 .swarm_store()
@@ -1420,6 +1430,95 @@ mod tests {
             .await
             .unwrap_or_else(|_| panic!("{scenario:?} did not reach {state}"))
         };
+        if scenario == Scenario::Reverse {
+            let id = &receipt.run_id;
+            scheduler.dispatch_once().await;
+            for (n, verb) in ["decline", "approve"].into_iter().enumerate() {
+                let (q, send) = calls.recv().await.unwrap();
+                assert_eq!(q["tasks"], json!([]));
+                send.send(json!({"id":format!("req{n}"),"version":q["version"],"reason":"verify","changes":[{"action":"workflow","step":"saved","name":"saved","input":format!("case{n}")}]})).unwrap();
+                wait("approval").await;
+                let input = loop {
+                    let messages = crate::gateway::session_store::SessionStore::get_history(
+                        sessions.as_ref(),
+                        &key,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                    if let Some(cmd) = messages
+                        .iter()
+                        .find(|m| m.content.contains(&format!("case{n}")))
+                        .and_then(|m| {
+                            m.content.lines().find(|line| {
+                                line.starts_with(&format!("/swarm --control {id} {verb} "))
+                            })
+                        })
+                    {
+                        break cmd.to_owned();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                };
+                assert!(db.list_tasks(Default::default()).await.unwrap().is_empty());
+                let (control_turn, mut author) = parent(&input, true);
+                author.sessions = Some(sessions.clone());
+                crate::workflow::launch::tests::read_only_workspace(&mut author, dir);
+                let args = parse_run_command(&input)
+                    .unwrap()
+                    .unwrap()
+                    .arguments()
+                    .unwrap();
+                crate::tools::turn_context::TURN_CONTEXT
+                    .scope(
+                        control_turn,
+                        PARENT.scope(
+                            Some(author),
+                            crate::builtin_tools::swarm::launch(db.as_ref(), None, args),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                scheduler.dispatch_once().await;
+            }
+            let (q, send) = loop {
+                scheduler.dispatch_once().await;
+                if let Ok(call) = calls.try_recv() {
+                    break call;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            assert_eq!(q["tasks"][0]["step"], "saved");
+            assert!(q["tasks"][0]["result"]
+                .as_str()
+                .unwrap()
+                .contains("child summary"));
+            assert!(
+                db.list_tasks(Default::default())
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|t| t.description == "verify case1"
+                        && t.status == CoordTaskStatus::Completed)
+            );
+            send.send(json!({"id":"summary","version":q["version"],"reason":"verified","changes":[{"action":"summarize","summary":"verified result","evidence":["saved"]}]})).unwrap();
+            assert_eq!(wait("completed").await.budget.dispatches_used, 1);
+            loop {
+                let messages = crate::gateway::session_store::SessionStore::get_history(
+                    sessions.as_ref(),
+                    &key,
+                    None,
+                )
+                .await
+                .unwrap();
+                if messages.iter().any(|m| m.content == "verified result") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            runtime.stop().await.unwrap();
+            return;
+        }
+
         let session_db = Connection::open(dir.join("sessions.db")).unwrap();
         let fail_one_bill = || {
             session_db.execute_batch("CREATE TABLE attempts(n INTEGER); CREATE TRIGGER fail_one BEFORE UPDATE OF input_tokens ON sessions WHEN NOT EXISTS(SELECT 1 FROM attempts) BEGIN INSERT INTO attempts VALUES(1); SELECT RAISE(IGNORE); END;").unwrap()

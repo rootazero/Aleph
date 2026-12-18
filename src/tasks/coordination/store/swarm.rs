@@ -10,7 +10,8 @@ use crate::{
     swarm::{Budget, Change, Outcome, Proposal, Snapshot},
     tasks::coordination::{
         child_run::{
-            pinned_child, BudgetDecision, ChildSpec, Control, VerifiedControl, CHILD_OWNER,
+            declared_swarms, pinned_child, BudgetDecision, ChildSpec, Control, VerifiedControl,
+            CHILD_OWNER,
         },
         run::{RunKind, RunSpec, RunTarget},
         CoordTaskStatus as Status, NewCoordTask, Priority,
@@ -52,12 +53,17 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
  BEGIN
    UPDATE coord_swarm SET version=version+1,state=CASE WHEN NEW.status IN ('cancelled','failed','skipped') THEN 'cancelled' WHEN state='deciding' THEN 'ready' ELSE state END
    WHERE run_id IN (SELECT run_id FROM coord_child_tree WHERE task_id=NEW.id) AND state NOT IN ('failed','completed','partial','cancelled');
-   INSERT OR IGNORE INTO coord_child_pauses SELECT NEW.id,id FROM coord_tasks WHERE NEW.status='paused' AND status='pending' AND id IN
+   INSERT OR IGNORE INTO coord_child_pauses(parent_task,task_id)
+   SELECT NEW.id,id FROM coord_tasks
+   WHERE NEW.status='paused' AND status IN ('pending','in_progress') AND id IN
     (SELECT task_id FROM coord_run_steps WHERE run_id IN (SELECT run_id FROM coord_child_tree WHERE task_id=NEW.id));
    UPDATE coord_tasks SET status=CASE WHEN NEW.status='paused' THEN 'paused' ELSE 'cancelled' END,claim_id=NULL,locked_by=NULL,locked_at=NULL
    WHERE NEW.status!='pending' AND (status IN ('pending','in_progress') OR (NEW.status!='paused' AND status IN ('paused','waiting_review')))
     AND id IN (SELECT task_id FROM coord_run_steps WHERE run_id IN (SELECT run_id FROM coord_child_tree WHERE task_id=NEW.id));
-   UPDATE coord_tasks SET status='pending' WHERE NEW.status='pending' AND status='paused' AND id IN (SELECT task_id FROM coord_child_pauses WHERE parent_task=NEW.id);
+   UPDATE coord_tasks SET status='pending',started_at=NULL
+   WHERE NEW.status='pending' AND status='paused' AND id IN
+     (SELECT task_id FROM coord_child_pauses WHERE parent_task=NEW.id)
+     AND NOT EXISTS (SELECT 1 FROM coord_child_pauses other WHERE other.task_id=coord_tasks.id AND other.parent_task!=NEW.id);
    DELETE FROM coord_child_pauses WHERE parent_task=NEW.id AND NEW.status!='paused';
  END;
  DROP TRIGGER IF EXISTS coord_swarm_feedback;
@@ -358,6 +364,7 @@ impl SqliteCoordTaskStore {
                 run_id,
                 step,
                 ChildSpec::Workflow {
+                    approval_version: Some(s.version),
                     manifest,
                     input: input.clone(),
                     budget: s.budget.bounded(s.budget),
@@ -653,16 +660,23 @@ fn run_spec(db: &Connection, id: &str) -> Result<RunSpec> {
     serde_json::from_str(&raw).map_err(db_err)
 }
 fn reserve_child(db: &Connection, spec: &RunSpec, state: &str) -> Result<()> {
-    db.execute(
-        "INSERT INTO coord_children(parent,step,spec,state) VALUES(?1,?2,?3,?4)",
-        params![
-            spec.parent_run,
-            spec.parent_step,
-            json!(spec).to_string(),
-            state
-        ],
-    )
-    .map_err(db_err)?;
+    let changed = db
+        .execute(
+            "INSERT INTO coord_children(parent,step,spec,state) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(parent,step) DO UPDATE SET spec=excluded.spec,state='approval'
+         WHERE excluded.state='approval' AND coord_children.state='declined'
+           AND coord_children.child IS NULL",
+            params![
+                spec.parent_run,
+                spec.parent_step,
+                json!(spec).to_string(),
+                state
+            ],
+        )
+        .map_err(db_err)?;
+    if changed != 1 {
+        return Err(invalid("Child step already reserved"));
+    }
     Ok(())
 }
 // Called in the graph transaction, before a single child task can become visible.
@@ -718,47 +732,49 @@ pub(super) fn bind_child(db: &Connection, id: &str, spec: &RunSpec) -> Result<()
         }
         _ => return Err(invalid("Incomplete parent binding")),
     }
-    if spec.kind == RunKind::Workflow && spec.snapshot.get("swarm_binding").is_some() {
-        let def: crate::workflow::WorkflowDef =
-            serde_json::from_value(spec.snapshot["definition"].clone()).map_err(db_err)?;
-        let inputs = crate::workflow::RunInputs {
-            input: spec.snapshot["request"]["input"]
-                .as_str()
-                .or(spec.snapshot["input"].as_str())
-                .unwrap_or_default()
-                .into(),
-            args: serde_json::from_value(
-                spec.snapshot["request"]
-                    .get("args")
-                    .cloned()
-                    .unwrap_or(json!({})),
-            )
-            .map_err(db_err)?,
-        };
-        for step in def.steps {
-            if let crate::workflow::WorkflowStepKind::Swarm { rounds, dispatches } = step.kind {
-                let goal = crate::workflow::def::render_prompt(&step.prompt, &inputs);
-                let child = pinned_child(
-                    spec,
-                    id,
-                    &step.id,
-                    ChildSpec::Swarm {
-                        goal,
-                        budget: if spec.parent_run.is_some() {
-                            Budget::new(rounds, dispatches).bounded(
-                                serde_json::from_value(spec.snapshot["budget"].clone())
-                                    .map_err(db_err)?,
-                            )
-                        } else {
-                            Budget::new(rounds, dispatches)
-                        },
-                    },
-                )?;
-                reserve_child(db, &child, "approved")?;
-            }
-        }
+    for child in declared_swarms(spec, id)? {
+        reserve_child(db, &child, "approved")?;
     }
     Ok(())
+}
+// Read the subtree before cancellation changes the remaining steps to cancelled.
+fn finish_evidence(db: &Connection, id: &str) -> Result<(bool, Value)> {
+    let mut rows = db
+        .prepare(
+            "WITH RECURSIVE subtree(run_id) AS (
+        SELECT ?1 UNION SELECT c.child FROM coord_children c JOIN subtree s ON c.parent=s.run_id
+        WHERE c.child IS NOT NULL AND c.state='running')
+        SELECT s.run_id,s.step_id,s.task_id FROM subtree JOIN coord_run_steps s USING(run_id)
+        ORDER BY s.run_id,s.position",
+        )
+        .map_err(db_err)?;
+    let mut results = Vec::new();
+    let mut gaps = Vec::new();
+    for row in rows
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(db_err)?
+    {
+        let (run, step, task) = row.map_err(db_err)?;
+        let task = load_task(db, &task)
+            .map_err(db_err)?
+            .ok_or_else(|| invalid("Missing nested task"))?;
+        let mut source = json!({"run_id":run,"step":step,"status":task.status});
+        if task.status == Status::Completed
+            && task.result.as_deref().is_some_and(|r| !r.trim().is_empty())
+        {
+            source["result"] = json!(task.result);
+            results.push(source);
+        } else if task.status != Status::Skipped {
+            gaps.push(source);
+        }
+    }
+    Ok((!results.is_empty(), json!({"results":results,"gaps":gaps})))
 }
 fn workflow_result(db: &Connection, id: &str) -> Result<Option<(bool, String)>> {
     let mut stmt = db
@@ -785,6 +801,29 @@ impl SqliteCoordTaskStore {
     pub(crate) async fn child_parent(&self, id: &str) -> Result<RunSpec> {
         let db = self.conn.lock().await;
         run_spec(&db, id)
+    }
+    pub(crate) async fn fail_child_start(&self, spec: &RunSpec, error: &str) -> Result<()> {
+        let mut db = self.conn.lock().await;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let parent = spec
+            .parent_run
+            .as_deref()
+            .ok_or_else(|| invalid("Missing parent"))?;
+        let step = spec
+            .parent_step
+            .as_deref()
+            .ok_or_else(|| invalid("Missing child step"))?;
+        let feedback = format!("Child {step} failed to start: {error}");
+        let changed=tx.execute("UPDATE coord_children SET state='failed' WHERE parent=?1 AND step=?2 AND child IS NULL AND state='approved' AND json_extract(spec,'$.authorization_digest')=?3", params![parent,step,spec.authorization_digest]).map_err(db_err)?;
+        if changed == 1 {
+            match spec.kind {
+                RunKind::Workflow=>tx.execute("UPDATE coord_swarm SET state='ready',feedback=?2,version=version+1 WHERE run_id=?1 AND state='approved'",params![parent,feedback]),
+                RunKind::Swarm=>tx.execute("UPDATE coord_tasks SET status='failed',result=?2,completed_at=?3 WHERE id=?1 AND status='pending'",params![workflow_task_id(parent,step),feedback,now_epoch()]),
+            }.map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)
     }
     pub(crate) async fn ready_children(&self) -> Result<Vec<RunSpec>> {
         let mut db = self.conn.lock().await;
@@ -896,7 +935,19 @@ impl SqliteCoordTaskStore {
                     Control::Approve(token) | Control::Decline(token) => {
                         let accepted = matches!(c.action, Control::Approve(_));
                         let state = if accepted { "approved" } else { "declined" };
-                        if s.state!="approval" || tx.execute("UPDATE coord_children SET state=?3 WHERE parent=?1 AND state='approval' AND json_extract(spec,'$.authorization_digest')=?2",params![id,token,state]).map_err(db_err)?!=1{return Err(invalid("Stale child approval"))}
+                        if s.state != "approval"
+                            || tx
+                                .execute(
+                                    "UPDATE coord_children SET state=?3
+                             WHERE parent=?1 AND state='approval' AND child IS NULL
+                               AND json_extract(spec,'$.authorization_digest')=?2",
+                                    params![id, token, state],
+                                )
+                                .map_err(db_err)?
+                                != 1
+                        {
+                            return Err(invalid("Stale child approval"));
+                        }
                         tx.execute("UPDATE coord_swarm SET state=?2,version=version+1,feedback=?3 WHERE run_id=?1",params![id,if accepted{"approved"}else{"ready"},if accepted{"Approved"}else{"User declined workflow"}]).map_err(db_err)?;
                     }
                     Control::Budget(BudgetDecision::Increase { rounds, dispatches }) => {
@@ -924,20 +975,15 @@ impl SqliteCoordTaskStore {
                         {
                             return Err(invalid("Run cannot be closed"));
                         }
-                        let usable = s
-                            .tasks
-                            .iter()
-                            .filter(|t| t.status == Status::Completed)
-                            .filter_map(|t| t.result.as_deref().filter(|v| !v.trim().is_empty()))
-                            .collect::<Vec<_>>();
+                        let (usable, evidence) = finish_evidence(&tx, id)?;
                         let state = if cancel {
                             "cancelled"
-                        } else if usable.is_empty() {
+                        } else if !usable {
                             "failed"
                         } else {
                             "partial"
                         };
-                        tx.execute("UPDATE coord_swarm SET state=?2,version=version+1,summary=?3 WHERE run_id=?1",params![id,state,format!("{state}: {}",usable.join("\n"))]).map_err(db_err)?;
+                        tx.execute("UPDATE coord_swarm SET state=?2,version=version+1,summary=?3 WHERE run_id=?1",params![id,state,format!("{state}: {evidence}")]).map_err(db_err)?;
                         tx.execute("UPDATE coord_tasks SET status='cancelled',completed_at=?2 WHERE id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1) AND status IN ('pending','in_progress','paused','waiting_review')",params![id,now_epoch()]).map_err(db_err)?;
                         tx.execute("UPDATE coord_children SET state='declined' WHERE parent=?1 AND child IS NULL",[id]).map_err(db_err)?;
                     }
