@@ -60,6 +60,75 @@ class SinkShutdown(unittest.TestCase):
             for timer in timers:
                 timer.cancel()
 
+    def test_route_failure_after_history_still_fails_trial(self):
+        from contextlib import contextmanager
+
+        events = []
+        trace = Trace(events.append)
+        jobs = [Mock(), Mock()]
+        jobs[0].route.side_effect = ValueError('private payload')
+
+        @contextmanager
+        def gateway(server, output, reply, observe, **kwargs):
+            observe({'method': 'stream.response_chunk', 'params': {'run_id': 'r', 'delta': 'ok'}})
+            reply({'system': 'Usage mode:', 'messages': ['task']})
+            history = {'active_run': False, 'messages': [{}, {'content': 'ok'}],
+                       'session': {'mode_route': {'mode': 'chat', 'reason': 'timeout', 'run_id': 'r'}}}
+            yield Mock(side_effect=[{'run_id': 'r', 'session_key': 's'}, history]), None, Mock(returncode=0), 0
+            kwargs['timed_turns'][0]['routing_ms'] = 5000
+            prompt = ('Available modes: Context JSON: {"current":"task","attachments":[], '
+                      '"previous_mode":null,"previous_user":null,"previous_answer":null}')
+            with trace.request(2):
+                reply({'messages': [{'content': prompt}]})
+
+        with (patch.object(live, 'Trace', return_value=trace),
+              patch.object(live, 'Inference', side_effect=jobs),
+              patch.object(live.gateway, 'desktop_core', gateway)):
+            with self.assertRaisesRegex(RuntimeError, 'ValueError'):
+                live.trial(Mock(), None, 'task', 'ok')
+        jobs[0].route.assert_called_once()
+        self.assertIn(('invalid_reply', 'failure', 'ValueError'), [row[2:] for row in events])
+        self.assertNotIn('private payload', str(events))
+        self.assertEqual(next(row[-1] for row in events if row[2] == 'first_ms'), [])
+        for job in jobs:
+            job.close.assert_called_once_with()
+
+    def test_late_request_stays_before_client_exits(self):
+        from mode_round2.live_report import parse
+
+        lines = ['sha256 pinned']
+        exits = ['client_exit 0', 'client_exit 0']
+        for _ in range(2):
+            lines.extend(exits)
+        trace = Trace(lambda row: lines.append(' '.join(row[2:])))
+        entered = threading.Event()
+        release = threading.Event()
+
+        def request():
+            with trace.request(2):
+                entered.set()
+                release.wait(2)
+                trace.record('invalid_reply', 'failure', 'ValueError')
+
+        worker = threading.Thread(target=request)
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        # Release only when finish has begun waiting for the outstanding request.
+        wait_for = trace.condition.wait_for
+        def wake(predicate, timeout):
+            release.set()
+            return wait_for(predicate, timeout)
+
+        try:
+            with patch.object(trace.condition, 'wait_for', side_effect=wake):
+                trace.finish(trailer=exits)
+        finally:
+            release.set()
+            worker.join()
+        cases = parse('\n'.join(lines), 'pinned', 'model')
+        self.assertEqual([c.get('invalid_reply') for c in cases], [None, None, 'failure'])
+        self.assertEqual(lines[-2:], exits)
+
     def test_both_clients_close_on_error(self):
         jobs = [Mock(), Mock()]
         jobs[0].close.side_effect = ValueError('client')

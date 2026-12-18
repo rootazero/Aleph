@@ -243,6 +243,11 @@ def trial(output, server, text, expected):
             trace.record("invalid_reply", "route", type(e).__name__)
             return "error"
         except Exception as e:
+            # Record a source location without logging model output or exception text.
+            frame = e.__traceback__
+            while frame.tb_next is not None and frame.tb_next.tb_frame.f_code.co_filename == __file__:
+                frame = frame.tb_next
+            trace.record("failure_site", frame.tb_frame.f_code.co_name, frame.tb_lineno)
             trace.record("invalid_reply", "failure", type(e).__name__)
             errors.append(type(e).__name__)
             return "error"
@@ -281,10 +286,10 @@ def trial(output, server, text, expected):
                 route["reason"],
                 "answer_ok",
                 ok,
-                errors,
+                errors.copy(),
             )
             rows.append({"eligible": True, "run_id": run})
-            assert ok and not errors and route["run_id"] == run
+            assert ok and route["run_id"] == run
         trace.record("route_ms", rows[0]["routing_ms"], "exit", child.returncode)
     finally:
         exits = StringIO()
@@ -293,9 +298,10 @@ def trial(output, server, text, expected):
                 for job in reversed(jobs):
                     cleanup.callback(job.close)
         finally:
-            for line in exits.getvalue().splitlines():
-                trace.record(line)
-            trace.finish()
+            trace.finish(trailer=exits.getvalue().splitlines())
+    # A timed-out route can finish after history is committed. Only finish() joins requests.
+    if errors:
+        raise RuntimeError(f"bridge failed: {errors}")
     assert sorted(calls) == ["execution", "route"], calls
 
 
