@@ -292,14 +292,16 @@ def trial(output, server, text, expected):
             assert ok and route["run_id"] == run
         trace.record("route_ms", rows[0]["routing_ms"], "exit", child.returncode)
     finally:
+        deadline = time.monotonic() + trace.shutdown_timeout
         exits = StringIO()
         try:
             with redirect_stdout(exits), ExitStack() as cleanup:
                 for job in reversed(jobs):
                     cleanup.callback(job.close)
+                # Core may have fallen back while Pi is still producing the route.
+                trace.wait_for_requests(deadline)
         finally:
-            trace.finish(trailer=exits.getvalue().splitlines())
-    # A timed-out route can finish after history is committed. Only finish() joins requests.
+            trace.finish(trailer=exits.getvalue().splitlines(), deadline=deadline)
     if errors:
         raise RuntimeError(f"bridge failed: {errors}")
     assert sorted(calls) == ["execution", "route"], calls
