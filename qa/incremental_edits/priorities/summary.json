@@ -7877,10 +7877,10 @@
         "deleted": 2,
         "dependency-or-feature": 28,
         "docs-or-ci": 333,
-        "format": 1,
-        "source": 1111,
+        "format": 3,
+        "source": 1103,
         "test": 543,
-        "test-block": 70,
+        "test-block": 76,
         "tool-or-example": 69,
         "unclassified": 5
       },
@@ -8004,27 +8004,11 @@
         },
         {
           "cross": 1,
-          "mixed": 3,
-          "package": 2,
-          "path": "desktop/shared/src/shell_auth/install/local_debian.rs",
-          "single": 1,
-          "total": 6
-        },
-        {
-          "cross": 1,
           "mixed": 1,
           "package": 2,
           "path": "src/looping/control.rs",
           "single": 1,
           "total": 4
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 2,
-          "path": "src/gateway/interfaces/webhook/process.rs",
-          "single": 1,
-          "total": 3
         },
         {
           "cross": 0,
@@ -8049,22 +8033,6 @@
           "path": "src/utils/shell.rs",
           "single": 1,
           "total": 3
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 1,
-          "path": "shared/client/src/credential_store.rs",
-          "single": 1,
-          "total": 2
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 1,
-          "path": "src/gateway/interfaces/mod.rs",
-          "single": 1,
-          "total": 2
         },
         {
           "cross": 0,
@@ -8523,20 +8491,20 @@
           "total": 7
         },
         {
-          "cross": 0,
-          "mixed": 3,
-          "package": 2,
-          "path": "src/builtin_tools/process_registry.rs",
-          "single": 0,
-          "total": 5
-        },
-        {
           "cross": 1,
           "mixed": 2,
           "package": 2,
           "path": "src/research/report.rs",
           "single": 0,
           "total": 5
+        },
+        {
+          "cross": 0,
+          "mixed": 2,
+          "package": 2,
+          "path": "src/builtin_tools/process_registry.rs",
+          "single": 0,
+          "total": 4
         },
         {
           "cross": 0,
@@ -8787,6 +8755,14 @@
           "total": 5
         },
         {
+          "cross": 1,
+          "mixed": 3,
+          "package": 1,
+          "path": "desktop/shared/src/shell_auth/install/local_debian.rs",
+          "single": 0,
+          "total": 5
+        },
+        {
           "cross": 4,
           "mixed": 0,
           "package": 1,
@@ -8975,6 +8951,14 @@
           "mixed": 1,
           "package": 1,
           "path": "src/gateway/event_visibility.rs",
+          "single": 0,
+          "total": 2
+        },
+        {
+          "cross": 0,
+          "mixed": 1,
+          "package": 1,
+          "path": "src/gateway/interfaces/webhook/process.rs",
           "single": 0,
           "total": 2
         },
@@ -9851,12 +9835,12 @@
           "total": 1
         },
         {
-          "cross": 9,
+          "cross": 7,
           "mixed": 0,
           "package": 0,
           "path": "interfaces/tui/src/tui/keys.rs",
           "single": 0,
-          "total": 9
+          "total": 7
         },
         {
           "cross": 5,
@@ -9951,14 +9935,6 @@
           "mixed": 0,
           "package": 0,
           "path": "interfaces/tui/src/tui/mod.rs",
-          "single": 0,
-          "total": 3
-        },
-        {
-          "cross": 2,
-          "mixed": 1,
-          "package": 0,
-          "path": "shared/protocol/src/lib.rs",
           "single": 0,
           "total": 3
         },
@@ -10079,6 +10055,14 @@
           "mixed": 0,
           "package": 0,
           "path": "shared/protocol/src/chat_actions.rs",
+          "single": 0,
+          "total": 2
+        },
+        {
+          "cross": 2,
+          "mixed": 0,
+          "package": 0,
+          "path": "shared/protocol/src/lib.rs",
           "single": 0,
           "total": 2
         },
@@ -10491,6 +10475,14 @@
           "total": 1
         },
         {
+          "cross": 0,
+          "mixed": 1,
+          "package": 0,
+          "path": "shared/client/src/credential_store.rs",
+          "single": 0,
+          "total": 1
+        },
+        {
           "cross": 1,
           "mixed": 0,
           "package": 0,
@@ -10775,6 +10767,14 @@
           "mixed": 1,
           "package": 0,
           "path": "src/gateway/interfaces/irc/mod.rs",
+          "single": 0,
+          "total": 1
+        },
+        {
+          "cross": 0,
+          "mixed": 1,
+          "package": 0,
+          "path": "src/gateway/interfaces/mod.rs",
           "single": 0,
           "total": 1
         },
@@ -11966,22 +11966,6 @@
         },
         {
           "cross": 1,
-          "mixed": 3,
-          "package": 2,
-          "path": "desktop/shared/src/shell_auth/install/local_debian.rs",
-          "single": 1,
-          "total": 6
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 2,
-          "path": "src/gateway/interfaces/webhook/process.rs",
-          "single": 1,
-          "total": 3
-        },
-        {
-          "cross": 1,
           "mixed": 0,
           "package": 2,
           "path": "src/looping/control.rs",
@@ -12011,22 +11995,6 @@
           "path": "src/utils/shell.rs",
           "single": 1,
           "total": 3
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 1,
-          "path": "shared/client/src/credential_store.rs",
-          "single": 1,
-          "total": 2
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 1,
-          "path": "src/gateway/interfaces/mod.rs",
-          "single": 1,
-          "total": 2
         },
         {
           "cross": 0,
@@ -12461,20 +12429,20 @@
           "total": 7
         },
         {
-          "cross": 0,
-          "mixed": 3,
-          "package": 2,
-          "path": "src/builtin_tools/process_registry.rs",
-          "single": 0,
-          "total": 5
-        },
-        {
           "cross": 1,
           "mixed": 2,
           "package": 2,
           "path": "src/research/report.rs",
           "single": 0,
           "total": 5
+        },
+        {
+          "cross": 0,
+          "mixed": 2,
+          "package": 2,
+          "path": "src/builtin_tools/process_registry.rs",
+          "single": 0,
+          "total": 4
         },
         {
           "cross": 0,
@@ -12685,6 +12653,14 @@
           "total": 5
         },
         {
+          "cross": 1,
+          "mixed": 3,
+          "package": 1,
+          "path": "desktop/shared/src/shell_auth/install/local_debian.rs",
+          "single": 0,
+          "total": 5
+        },
+        {
           "cross": 0,
           "mixed": 4,
           "package": 1,
@@ -12833,6 +12809,14 @@
           "mixed": 1,
           "package": 1,
           "path": "src/gateway/execution_engine/slash_command.rs",
+          "single": 0,
+          "total": 2
+        },
+        {
+          "cross": 0,
+          "mixed": 1,
+          "package": 1,
+          "path": "src/gateway/interfaces/webhook/process.rs",
           "single": 0,
           "total": 2
         },
@@ -13677,18 +13661,18 @@
           "total": 1
         },
         {
-          "cross": 7,
+          "cross": 5,
           "mixed": 0,
           "package": 0,
-          "path": "interfaces/tui/src/tui/keys.rs",
+          "path": "crates/aleph-sandbox-provider-ipc/src/lib.rs",
           "single": 0,
-          "total": 7
+          "total": 5
         },
         {
           "cross": 5,
           "mixed": 0,
           "package": 0,
-          "path": "crates/aleph-sandbox-provider-ipc/src/lib.rs",
+          "path": "interfaces/tui/src/tui/keys.rs",
           "single": 0,
           "total": 5
         },
@@ -14229,6 +14213,14 @@
           "total": 1
         },
         {
+          "cross": 0,
+          "mixed": 1,
+          "package": 0,
+          "path": "shared/client/src/credential_store.rs",
+          "single": 0,
+          "total": 1
+        },
+        {
           "cross": 1,
           "mixed": 0,
           "package": 0,
@@ -14241,14 +14233,6 @@
           "mixed": 0,
           "package": 0,
           "path": "shared/protocol/src/framing.rs",
-          "single": 0,
-          "total": 1
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 0,
-          "path": "shared/protocol/src/lib.rs",
           "single": 0,
           "total": 1
         },
@@ -14441,6 +14425,14 @@
           "mixed": 1,
           "package": 0,
           "path": "src/gateway/interfaces/irc/mod.rs",
+          "single": 0,
+          "total": 1
+        },
+        {
+          "cross": 0,
+          "mixed": 1,
+          "package": 0,
+          "path": "src/gateway/interfaces/mod.rs",
           "single": 0,
           "total": 1
         },
@@ -14768,27 +14760,11 @@
         },
         {
           "cross": 1,
-          "mixed": 3,
-          "package": 2,
-          "path": "desktop/shared/src/shell_auth/install/local_debian.rs",
-          "single": 1,
-          "total": 6
-        },
-        {
-          "cross": 1,
           "mixed": 1,
           "package": 2,
           "path": "src/looping/control.rs",
           "single": 1,
           "total": 4
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 2,
-          "path": "src/gateway/interfaces/webhook/process.rs",
-          "single": 1,
-          "total": 3
         },
         {
           "cross": 0,
@@ -14813,22 +14789,6 @@
           "path": "src/utils/shell.rs",
           "single": 1,
           "total": 3
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 1,
-          "path": "shared/client/src/credential_store.rs",
-          "single": 1,
-          "total": 2
-        },
-        {
-          "cross": 0,
-          "mixed": 1,
-          "package": 1,
-          "path": "src/gateway/interfaces/mod.rs",
-          "single": 1,
-          "total": 2
         },
         {
           "cross": 0,
@@ -15287,20 +15247,20 @@
           "total": 7
         },
         {
-          "cross": 0,
-          "mixed": 3,
-          "package": 2,
-          "path": "src/builtin_tools/process_registry.rs",
-          "single": 0,
-          "total": 5
-        },
-        {
           "cross": 1,
           "mixed": 2,
           "package": 2,
           "path": "src/research/report.rs",
           "single": 0,
           "total": 5
+        },
+        {
+          "cross": 0,
+          "mixed": 2,
+          "package": 2,
+          "path": "src/builtin_tools/process_registry.rs",
+          "single": 0,
+          "total": 4
         },
         {
           "cross": 0,
@@ -15551,6 +15511,14 @@
           "total": 5
         },
         {
+          "cross": 1,
+          "mixed": 3,
+          "package": 1,
+          "path": "desktop/shared/src/shell_auth/install/local_debian.rs",
+          "single": 0,
+          "total": 5
+        },
+        {
           "cross": 4,
           "mixed": 0,
           "package": 1,
@@ -15739,6 +15707,14 @@
           "mixed": 1,
           "package": 1,
           "path": "src/gateway/event_visibility.rs",
+          "single": 0,
+          "total": 2
+        },
+        {
+          "cross": 0,
+          "mixed": 1,
+          "package": 1,
+          "path": "src/gateway/interfaces/webhook/process.rs",
           "single": 0,
           "total": 2
         },
@@ -16615,12 +16591,12 @@
           "total": 1
         },
         {
-          "cross": 9,
+          "cross": 7,
           "mixed": 0,
           "package": 0,
           "path": "interfaces/tui/src/tui/keys.rs",
           "single": 0,
-          "total": 9
+          "total": 7
         },
         {
           "cross": 5,
@@ -16715,14 +16691,6 @@
           "mixed": 0,
           "package": 0,
           "path": "interfaces/tui/src/tui/mod.rs",
-          "single": 0,
-          "total": 3
-        },
-        {
-          "cross": 2,
-          "mixed": 1,
-          "package": 0,
-          "path": "shared/protocol/src/lib.rs",
           "single": 0,
           "total": 3
         },
@@ -16843,6 +16811,14 @@
           "mixed": 0,
           "package": 0,
           "path": "shared/protocol/src/chat_actions.rs",
+          "single": 0,
+          "total": 2
+        },
+        {
+          "cross": 2,
+          "mixed": 0,
+          "package": 0,
+          "path": "shared/protocol/src/lib.rs",
           "single": 0,
           "total": 2
         },
@@ -17247,6 +17223,14 @@
           "total": 1
         },
         {
+          "cross": 0,
+          "mixed": 1,
+          "package": 0,
+          "path": "shared/client/src/credential_store.rs",
+          "single": 0,
+          "total": 1
+        },
+        {
           "cross": 1,
           "mixed": 0,
           "package": 0,
@@ -17531,6 +17515,14 @@
           "mixed": 1,
           "package": 0,
           "path": "src/gateway/interfaces/irc/mod.rs",
+          "single": 0,
+          "total": 1
+        },
+        {
+          "cross": 0,
+          "mixed": 1,
+          "package": 0,
+          "path": "src/gateway/interfaces/mod.rs",
           "single": 0,
           "total": 1
         },

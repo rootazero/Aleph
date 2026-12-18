@@ -126,6 +126,44 @@ TEST = re.compile(
 TOKENS = re.compile(rb'"(?:[^"\\]|\\.)*"|\w+|[^\s]')
 
 
+# Reviewed diffs outside the conventional top-level test layout, and pure
+# module declaration reordering. Never infer intent from a commit subject.
+AUDITED = {
+    (
+        "157658bfa2e0465b8b28d1702d646e3e0450f0c4",
+        "desktop/shared/src/shell_auth/install/local_debian.rs",
+    ): "test-block",
+    (
+        "10186152b06ba5235e700e1214a618924186af2a",
+        "src/gateway/interfaces/webhook/process.rs",
+    ): "test-block",
+    (
+        "f2abe1af37f2fc87fdf4f9ec0416d08cad05aa30",
+        "shared/client/src/credential_store.rs",
+    ): "test-block",
+    (
+        "0c3f7c576e1e3dfb7b94e8c60689645e157df48a",
+        "interfaces/tui/src/tui/keys.rs",
+    ): "test-block",
+    (
+        "dc6df3484020c7123158c29160a8a7efc5337e61",
+        "interfaces/tui/src/tui/keys.rs",
+    ): "test-block",
+    (
+        "5f45f0d575a4b100aee211fc7f1105782aa8f37c",
+        "src/builtin_tools/process_registry.rs",
+    ): "test-block",
+    (
+        "f77466dc1a08ee197b66d24e01c0e570b8b12005",
+        "src/gateway/interfaces/mod.rs",
+    ): "format",
+    (
+        "7cb2f283985094a34e614672aa32d7b3f9b7405b",
+        "shared/protocol/src/lib.rs",
+    ): "format",
+}
+
+
 def reason(f, content):
     if f.get("submodule"):
         return "submodule"
@@ -199,10 +237,18 @@ def scan(base: str, limit: int = 500) -> list[dict]:
                 aliases[p] = None
             if f["status"] == "A":
                 aliases[p] = None
-            f["kind"] = reason(f, content)
+            f["kind"] = AUDITED.get((r["id"], p)) or reason(f, content)
             if f["kind"] == "source":
                 if target and category(target, owner(target, packages)) == "source":
                     f["candidate"] = target
+                    if p.endswith(".rs") and any(
+                        re.search(
+                            rb"#\[(?:cfg\(test\)|(?:tokio::)?test)\]",
+                            content.get(f[key], b""),
+                        )
+                        for key in ("a", "b")
+                    ):
+                        f["review"] = "possible-inline-tests"
                 else:
                     f["kind"] = "obsolete-or-ambiguous"
         r["scope"] = (

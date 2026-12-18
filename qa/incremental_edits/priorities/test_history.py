@@ -98,6 +98,12 @@ class History(unittest.TestCase):
         )
         self.assertEqual(rank(scan("HEAD", 1)), [])
 
+    def test_mixed_requires_review(self):
+        self.commit({"src/a.rs": "fn changed() {}\n#[test]\nfn example() {}\n"})
+        row = scan("HEAD", 1)[0]
+        self.assertTrue(row["files"][0]["review"])
+        self.assertEqual(rank([row])[0]["single"], 1)
+
     def test_empty(self):
         self.assertEqual(rank([]), [])
         self.assertEqual(
