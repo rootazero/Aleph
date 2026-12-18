@@ -342,6 +342,8 @@ mod tests {
 
     #[test]
     fn chat_safe_tools_stay_open() {
+        assert!(!tool_requires_operator("workspace_document"));
+        assert!(tool_requires_operator("workspace_manage"));
         for t in [
             "search",
             "web_fetch",

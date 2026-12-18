@@ -385,6 +385,11 @@ pub(super) const V1_METHODS: &[&str] = &[
     "sessions.directory",
     "chat.send",
     "chat.abort",
+    "workbench.list",
+    "workbench.get",
+    "workbench.create",
+    "workbench.apply",
+    "workbench.receipt",
     "research.list",
     "research.get",
     "research.update",
@@ -580,6 +585,29 @@ fn v1_teams_surface_is_exact_and_keeps_generic_tool_invocation_closed() {
             "{method}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn workbench_v1_keeps_admin_workspace_separate() {
+    use crate::gateway::{lane::Lane, method_admin::method_requires_admin};
+    for (method, lane) in [
+        ("workbench.list", Lane::Query),
+        ("workbench.get", Lane::Query),
+        ("workbench.receipt", Lane::Query),
+        ("workbench.create", Lane::Mutate),
+        ("workbench.apply", Lane::Mutate),
+    ] {
+        assert!(v1_mounted(method));
+        assert!(!method_requires_admin(method));
+        assert_eq!(Lane::for_method(method), lane);
+    }
+    for method in ["workspace.list", "workspace.create", "workspace.get"] {
+        assert!(v1_mounted(method));
+        assert!(method_requires_admin(method));
+    }
+    assert!(!v1_mounted("workspace_document"));
+    assert!(V1_EVENT_TOPICS.contains(&"workbench.changed"));
 }
 
 #[cfg(test)]
@@ -834,6 +862,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 /// topic after negotiation. Its raw source topics remain excluded.
 pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::plan::PLAN_CHANGED_TOPIC,
+    crate::gateway::event_emitter::workbench::TOPIC,
     crate::gateway::event_emitter::research::TOPIC,
     aleph_protocol::thought::THOUGHT_TRANSLATION_TOPIC,
     "stream.run_accepted",

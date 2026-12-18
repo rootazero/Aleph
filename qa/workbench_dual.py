@@ -4,7 +4,9 @@ import json
 import subprocess
 import tempfile
 import time
-from contextlib import ExitStack
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -244,11 +246,240 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     run['assertions'].append('same_ipc_survived')
 
 
+class ToolRace:
+    """Select one real tool call in the loopback provider's streaming response."""
+    def __init__(self, edit):
+        self.marker = str(uuid4())
+        self.edit = edit
+        self.ready = Event()
+        self.result = None
+        self.tools = []
+
+    def __call__(self, messages, tools):
+        if self.marker not in str(messages):
+            return
+        if self.ready.is_set():
+            for message in messages:
+                for part in message.get('content', []):
+                    if isinstance(part, dict) and part.get('type') == 'tool_result':
+                        self.result = part
+            return
+        self.tools = sorted(tools)
+        self.ready.set()
+        return 'sheet_' + self.marker, 'workspace_document', {'action': 'apply', 'edit': self.edit}
+
+
+def sheet_edit(key, base, text):
+    return {'key': key, 'base_revision': str(base), 'request_id': str(uuid4()),
+            'ops': [{'op': 'set_cell', 'row_id': 'r', 'column_id': 'c', 'text': text}]}
+
+
+def denied(call, method, params):
+    try:
+        call(method, params)
+    except (RuntimeError, Refused) as error:
+        assert 'failed:' in str(error) or isinstance(error, Refused), error
+        return str(error)
+    raise AssertionError(f'{method} unexpectedly succeeded')
+
+
+def resources(binary, output, receipt):
+    features = ['live_events', 'chat_transcript', 'workspace_v1']
+    race = None
+    gates = [HeldTurn(), HeldTurn()]
+
+    def answer(body):
+        for gate in gates:
+            if gate.marker in str(body['messages']):
+                gate.started.set()
+                assert gate.release.wait(30)
+                return None
+            if gate.draft in str(body['messages']):
+                gate.dispatched.set()
+        return 'Fixture answer'
+
+    def tool_turn(messages, tools):
+        if race:
+            return race(messages, tools)
+
+    with (desktop_profile(output, answer, web=True, tool_turn=tool_turn) as (home, port),
+          tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime):
+        config = home / 'config.toml'
+        config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false') +
+                          '\n[tools]\ncore = ["workspace_document"]\n')
+        env = fixture_env(home)
+        db = home / 'data' / 'workbench.db'
+        security = home / 'data' / 'security.db'
+        member = 'u-sheet-member'
+
+        def devices():
+            with closing(sqlite3.connect(security)) as conn:
+                return {row[0] for row in conn.execute("SELECT device_id FROM devices WHERE user_id='u-owner'")}
+
+        def connect(side, observe=None):
+            if side == 'desktop_ipc':
+                return desktop_rpc(endpoint, features=features, observe_event=observe)
+            return paired_web_rpc(binary, home.parent, env, home, port, 'u-owner', features=features, observe_event=observe)
+
+        for i, order in enumerate([('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]):
+            run = {'order': order, 'assertions': [], 'tool_events': [], 'channel_test': 'Panel protocol clients, no GUI', 'events': {side: [] for side in order}}
+            receipt['runs'].append(run)
+            observed = []
+            with (start_desktop(binary, home, output, observe=observed.append, name=f'race-{i}', tmpdir=runtime) as (control, process),
+                  ExitStack() as stack):
+                endpoint = native_endpoint(binary, home, process)
+                pid = toggle(binary, home, process.pid, port, control, True)
+                before = devices()
+                calls = {}
+                for side in order:
+                    def observe(frame, side=side):
+                        params = frame.get('params', {})
+                        if frame['method'] == 'stream.chat_tool' and side == order[1]:
+                            change = params['change']
+                            run['tool_events'].append({'run_id': params['run_id'], 'kind': change['kind'],
+                                                       'success': change.get('success')})
+                        if params.get('topic') == 'workbench.changed':
+                            run['events'][side].append(params['data'])
+                    calls[side] = stack.enter_context(connect(side, observe))
+                device, = devices() - before
+                run['peers'] = [dict(channel=side, server_id=pid, connection_id=call.hello['connection_id'],
+                                     subject=call.hello['subject']) for side, call in calls.items()]
+                require_live_peers(run['peers'], lambda side: calls[side]('workspace.list', {}))
+                ipc, web = calls['desktop_ipc'], calls['gateway:network']
+                panel, agent = (calls[side] for side in order)
+                prompt = str(uuid4())
+                session = panel('chat.send', {'message': prompt, 'mode': 'work'})['session_key']
+                history(agent, session, [prompt])
+                key = {'session': session, 'kind': 'sheet', 'id': 's'}
+                query = {'key': key}
+                denied(control, 'workbench.list', {'session': session})
+                if not i:
+                    assert not db.exists()
+                    with closing(sqlite3.connect(security)) as conn, conn:
+                        conn.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                     "VALUES (?, 'Sheet QA', 'member', 'active', 1700000000)", (member,))
+                outsider_events = []
+                outsider = stack.enter_context(paired_web_rpc(binary, home.parent, env, home, port, member,
+                                                             features=features, observe_event=outsider_events.append))
+                denied(outsider, 'workspace.list', {})
+                denied(outsider, 'workbench.get', query)
+                document = {'key': key, 'revision': '0', 'body': {'kind': 'sheet', 'rows': ['r'], 'columns': ['c'], 'cells': {}}}
+                create = {'document': document, 'request_id': str(uuid4())}
+                panel('workbench.create', create)  # Drop the result at the caller boundary.
+                original = agent('workbench.create', create)
+                assert original['revision'] == '1' and agent('workbench.list', {'session': session}) == [key]
+                ui_edit = sheet_edit(key, 1, 'panel')
+                race = ToolRace(sheet_edit(key, 1, 'agent'))
+                with closing(sqlite3.connect(db)) as barrier, ThreadPoolExecutor(max_workers=1) as pool:
+                    barrier.execute('BEGIN IMMEDIATE')
+                    sent = agent('chat.send', {'session_key': session, 'message': race.marker, 'mode': 'work'})
+                    assert race.ready.wait(15), 'Provider did not dispatch the requested turn'
+                    run['tool_advertised'] = 'workspace_document' in race.tools
+                    # Hold both writes at the real storage boundary. Reverse who enters first.
+                    try:
+                        if not i:
+                            pending = pool.submit(panel, 'workbench.apply', {'edit': ui_edit})
+                        deadline = time.monotonic() + 3
+
+                        def started():
+                            return any(e['method'] == 'stream.chat_tool' and e['params']['run_id'] == sent['run_id']
+                                       and e['params']['change']['kind'] == 'started' for e in observed)
+                        while not started() and time.monotonic() < deadline:
+                            control.read_frame('workbench tool start')
+                        if i:
+                            pending = pool.submit(panel, 'workbench.apply', {'edit': ui_edit})
+                        time.sleep(.15)
+                        run['barrier'] = {'base': '1', 'tool_requested': True, 'panel_pending': not pending.done(),
+                                          'tool_started': started()}
+                    finally:
+                        barrier.rollback()
+                    assert run['barrier']['panel_pending'] and run['barrier']['tool_started'], run
+                    try:
+                        panel_reply = pending.result(timeout=10)
+                    except (RuntimeError, Refused) as error:
+                        assert 'revision conflict' in str(error), error
+                        panel_reply = None
+                history(agent, session, [prompt, race.marker])
+                run['tool_result'] = race.result
+                assert run['tool_advertised'] and race.result, (race.tools, run)
+                winner = ui_edit if panel_reply else race.edit
+                loser = race.edit if panel_reply else ui_edit
+                assert ('revision conflict' in str(race.result['content'])) == bool(panel_reply), run
+                assert run['tool_events'][-1]['success'] == (panel_reply is None), run
+                expected = {'key': key, 'revision': '2', 'request_id': winner['request_id']}
+                assert (panel_reply or json.loads(race.result['content'])) == expected
+                for call in calls.values():
+                    latest = call('workbench.get', query)
+                    assert latest['revision'] == '2' and latest['body']['cells']['r']['c'] == winner['ops'][0]['text']
+                    assert call('workbench.receipt', dict(query, request_id=loser['request_id'])) is None
+                    assert call('workbench.receipt', dict(query, request_id=winner['request_id'])) == expected
+                run.update(winner=winner['ops'][0]['text'], receipt=expected, run_id=sent['run_id'])
+                race = None
+                panel('workbench.apply', {'edit': sheet_edit(key, 2, 'later')})
+                assert agent('workbench.apply', {'edit': winner}) == expected
+                denied(outsider, 'workbench.receipt', dict(query, request_id=winner['request_id']))
+                assert not any(e.get('params', {}).get('topic') == 'workbench.changed' for e in outsider_events)
+                for side, call in calls.items():
+                    assert call('workbench.get', query)['revision'] == '3'
+                    events = run['events'][side]
+                    assert [e['revision'] for e in events] == ['1', '2', '3'], run
+                    change = dict(session_key=session, kind='sheet', id='s', revision='2')
+                    if not panel_reply:
+                        change['run_id'] = sent['run_id']
+                    assert events[1] == change, events
+                denied(control, 'workbench.get', query)
+                assert not any(e.get('params', {}).get('topic') == 'workbench.changed' for e in observed)
+                exercise_conflict(calls, run, gates[i])
+                other_key = dict(key, session=run['conflict']['session_key'])
+                assert ipc('workbench.list', {'session': other_key['session']}) == []
+                assert web('workbench.receipt', {'key': other_key, 'request_id': winner['request_id']}) is None
+                # Revoke the actual paired device while a valid write is waiting for SQLite.
+                stale = sheet_edit(key, 3, 'revoked')
+                with closing(sqlite3.connect(db)) as lock, ThreadPoolExecutor(max_workers=1) as pool:
+                    lock.execute('BEGIN IMMEDIATE')
+                    try:
+                        waiting = pool.submit(web, 'workbench.apply', {'edit': stale})
+                        time.sleep(.25)
+                        assert not waiting.done()
+                        assert ipc('gateway.devices.revoke', {'device_id': device})['revoked']
+                    finally:
+                        lock.rollback()
+                    try:
+                        waiting.result(timeout=10)
+                    except (ConnectionClosed, Refused):
+                        run['revoked_in_flight'] = True
+                    else:
+                        raise AssertionError('Revoked queued write returned success')
+                assert ipc('workbench.receipt', dict(query, request_id=stale['request_id'])) is None
+                try:
+                    web('workbench.apply', {'edit': winner})
+                except (ConnectionClosed, Refused):
+                    run['revoked_retry_denied'] = True
+                else:
+                    raise AssertionError('Revoked peer replayed a receipt')
+                with connect('gateway:network') as fresh:
+                    assert fresh('workbench.get', query)['revision'] == '3'
+                toggle(binary, home, process.pid, port, ipc, False)
+            with start_desktop(binary, home, output, name=f'restart-{i}', tmpdir=runtime) as (control, process):
+                endpoint = native_endpoint(binary, home, process)
+                run['restart_pid'] = toggle(binary, home, process.pid, port, control, True)
+                with connect(order[1]) as fresh:
+                    assert fresh('workbench.apply', {'edit': winner}) == expected
+                    assert fresh('workbench.get', query)['revision'] == '3'
+                    fresh('sessions.delete', {'session_key': session})
+                    denied(fresh, 'workbench.get', query)
+                with closing(sqlite3.connect(db)) as conn:
+                    for table in ('documents', 'receipts'):
+                        assert not conn.execute(f'SELECT 1 FROM {table} WHERE session=?', (session,)).fetchone()
+                toggle(binary, home, process.pid, port, control, False)
+                run['deleted'] = True
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -259,7 +490,10 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case == 'negotiation':
+        if args.case == 'resources':
+            tempfile.tempdir = str(output)
+            resources(args.binary.resolve(), output, receipt)
+        elif args.case == 'negotiation':
             baseline = Path('target/workbench/before/source/target/release/aleph-server').resolve(strict=True)
             clients = [build_client(output / 'clients', BASELINE, False),
                        build_client(output / 'clients', receipt['commit'], True)]

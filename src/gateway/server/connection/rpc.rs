@@ -95,11 +95,15 @@ pub(super) fn prepare(
         "chat.queue.withdraw" | "chat.queue.recovery.ack"
     );
     let requires_stable_key = is_note_mutation || is_roster_creation || is_queue_mutation;
-    // Desktop settlements and research commands have Core receipts. Transport
+    // Desktop settlements, research and workbench commands have Core receipts. Transport
     // replay would hide settlement or skip the fresh session and lease checks.
     let uses_core_receipt = matches!(
         req.method.as_str(),
-        DESKTOP_ACT_METHOD | DESKTOP_BATCH_METHOD | "research.update"
+        DESKTOP_ACT_METHOD
+            | DESKTOP_BATCH_METHOD
+            | "research.update"
+            | "workbench.apply"
+            | "workbench.create"
     );
     let raw_key = req
         .params
@@ -389,6 +393,32 @@ impl RpcExecutor {
                 "Invalid mutation receipt",
             ))
             .unwrap_or_default(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn workbench_writes_skip_transport_response_caching() {
+    let caller = crate::gateway::server::connection::dispatch::CallerSnapshot {
+        role: Some("member".into()),
+        user: Some("alice".into()),
+        verified_user: Some("alice".into()),
+        device_id: Some("device".into()),
+    };
+    for method in ["workbench.create", "workbench.apply"] {
+        for params in [
+            serde_json::json!({}),
+            serde_json::json!({"idempotency_key":"old"}),
+        ] {
+            let req = crate::gateway::protocol::JsonRpcRequest::with_id(
+                method,
+                Some(params),
+                serde_json::json!(1),
+            );
+            let plan = prepare(&req, &caller, true).unwrap();
+            assert!(plan.key.is_none());
+            assert_eq!(plan.lane, Lane::Mutate);
         }
     }
 }

@@ -998,6 +998,22 @@ pub(super) async fn dispatch_for_peer(
 ) -> String {
     let view = peer.view();
     let dispatch = dispatch_ordinary(text, mc, &view, &req.method, req.id.clone(), start, permit);
+    // Preserve the same verified connection and revocation proof until the transaction starts.
+    if req.method.starts_with("workbench.") {
+        if !peer.bound.as_ref().is_some_and(|bound| {
+            bound
+                .granted
+                .contains(&aleph_protocol::system_hello::Feature::WorkspaceV1)
+        }) {
+            return viewer_denied_response(req.id.clone());
+        }
+        let Some(origin) = peer.panel_shell_origin(start).await else {
+            return viewer_denied_response(req.id.clone());
+        };
+        return crate::gateway::handlers::workbench::PANEL
+            .scope(origin, dispatch)
+            .await;
+    }
     if req.method == "chat.send" {
         let origin = peer.panel_shell_origin(start).await;
         return PANEL_SHELL_ORIGIN.scope(origin, dispatch).await;

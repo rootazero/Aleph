@@ -141,6 +141,7 @@ pub mod user_profile;
 pub mod vault_store;
 pub mod voice_tools;
 pub mod web_fetch;
+pub mod workbench;
 pub mod workflow_tool;
 pub mod workspace_manage;
 

@@ -592,6 +592,11 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("memory.listFacts", Treatment::PartitionChecked),
     ("memory.stats", Treatment::PartitionChecked),
     ("graph.query", Treatment::PartitionChecked),
+    ("workbench.list", Treatment::KeyChecked),
+    ("workbench.get", Treatment::KeyChecked),
+    ("workbench.create", Treatment::KeyChecked),
+    ("workbench.apply", Treatment::KeyChecked),
+    ("workbench.receipt", Treatment::KeyChecked),
     ("research.list", Treatment::KeyChecked),
     ("research.get", Treatment::KeyChecked),
     ("research.update", Treatment::KeyChecked),
@@ -993,6 +998,11 @@ mod tests {
     #[test]
     fn task_7_addressed_key_methods_are_key_checked() {
         for m in [
+            "workbench.list",
+            "workbench.get",
+            "workbench.create",
+            "workbench.apply",
+            "workbench.receipt",
             "research.list",
             "research.get",
             "research.update",

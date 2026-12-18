@@ -342,6 +342,9 @@ async fn handle_delete_db_inner(
 
             match manager.delete_session(&session_key).await {
                 Ok(result) => {
+                    let workbench_cleanup =
+                        crate::gateway::handlers::workbench::purge(session_key.to_key_string())
+                            .await;
                     let research_cleanup = crate::research::purge(&session_key.to_key_string());
                     // The transcript is gone; the bytes it produced must go
                     // with it. Without this the store keeps up to
@@ -362,6 +365,13 @@ async fn handle_delete_db_inner(
                     // SessionEnd — the session has been removed; extension
                     // observers witness the teardown.
                     fire_session_end_hook(&session_key).await;
+                    if workbench_cleanup.is_err() {
+                        return JsonRpcResponse::error(
+                            request.id,
+                            INTERNAL_ERROR,
+                            "Failed to purge workbench documents",
+                        );
+                    }
                     if let Err(error) = research_cleanup {
                         return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
                     }

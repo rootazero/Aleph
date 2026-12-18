@@ -84,6 +84,10 @@ pub struct BuiltinToolDefinition {
 /// Both `BuiltinToolRegistry` and `AlephToolServer` use this list.
 pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
     BuiltinToolDefinition {
+        name: "workspace_document",
+        description: <crate::builtin_tools::workbench::WorkbenchTool as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
         name: "research_contribute",
         description: <crate::builtin_tools::research::ResearchTool as crate::tools::AlephTool>::DESCRIPTION,
     },
@@ -969,6 +973,11 @@ pub fn create_tool_boxed(
                     .cloned(),
             ),
         )),
+        "workspace_document" => Some(Box::new(crate::builtin_tools::workbench::WorkbenchTool(
+            config
+                .and_then(|c| c.gateway_context.as_ref())
+                .map(|ctx| ctx.session_store().clone()),
+        ))),
         "research_contribute" => Some(Box::new(crate::builtin_tools::research::ResearchTool)),
         "search" => {
             // A live handle wins: the tool then reads every `[search]`
@@ -3150,7 +3159,8 @@ mod tests {
     // as prose; `doc_markdown` would flag every one of them.
     #[allow(clippy::doc_markdown)]
     // Research contributes 318 bytes for the evidence and approval boundary.
-    const CATALOG_DESCRIPTION_CEILING_BYTES: usize = 120_636;
+    // workspace_document adds 199 bytes for optimistic writes and retries.
+    const CATALOG_DESCRIPTION_CEILING_BYTES: usize = 120_835;
     #[test]
     fn catalog_description_bytes_ratchet() {
         let catalog: usize = BUILTIN_TOOL_DEFINITIONS
@@ -3696,7 +3706,8 @@ mod tests {
     /// `desktop` -18).
     // 2026-12-14: the runtime now registers project_manage (+768 measured bytes).
     // Contribution's six tagged variants measured 1,832 bytes with schemars 1.2.3.
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 106_785;
+    // The five typed workspace_document commands add 2,672 bytes.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 109_457;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3772,6 +3783,7 @@ mod tests {
         ("recall_events", 553),
         ("remember", 1907),
         ("research_contribute", 1832),
+        ("workspace_document", 2672),
         ("runtime_manage", 528),
         ("scratchpad", 4014),
         ("search", 2411),

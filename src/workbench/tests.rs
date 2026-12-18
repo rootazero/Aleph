@@ -337,3 +337,154 @@ fn request_ids_are_scoped_to_full_key() {
         Err(WorkbenchError::RequestMismatch)
     ));
 }
+
+#[tokio::test]
+async fn revoked_receipt_denied() {
+    use crate::capability::{
+        ownership::OwnershipTree,
+        projection_host::ProjectionHost,
+        workbench::{id, Lease},
+    };
+    let tree = Arc::new(OwnershipTree::new());
+    let host = ProjectionHost::mount(
+        crate::tools::registry::ToolHandlerRegistry::new(),
+        tree.clone(),
+    );
+    host.mount_gateway_resources().unwrap();
+    let lease = Lease::capture(&host).unwrap();
+    let (_dir, mut store) = setup();
+    let receipt = Command::Receipt {
+        key: key(),
+        request_id: "new".into(),
+    };
+    assert!(lease
+        .with_current(|| DocumentCall {
+            store: &mut store,
+            current: || Ok(())
+        }
+        .execute(access(), receipt.clone()))
+        .unwrap()
+        .is_ok());
+    assert!(tree.revoke(&id()));
+    let after_revoke = lease.with_current(|| {
+        DocumentCall {
+            store: &mut store,
+            current: || Ok(()),
+        }
+        .execute(access(), receipt)
+    });
+    assert!(after_revoke.is_err());
+    host.close_and_await().await;
+}
+
+#[test]
+fn agent_cannot_assert_owner() {
+    for field in ["owner", "actor", "project", "subject", "actions"] {
+        assert!(serde_json::from_value::<Command>(
+            serde_json::json!({"action":"list","session":"session",(field):"owner"})
+        )
+        .is_err());
+    }
+}
+
+#[tokio::test]
+async fn disabled_never_opens_db() {
+    use crate::capability::{
+        ownership::OwnershipTree, projection_host::ProjectionHost, workbench::Lease,
+    };
+    let host = ProjectionHost::mount(
+        crate::tools::registry::ToolHandlerRegistry::new(),
+        Arc::new(OwnershipTree::new()),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("workbench.db");
+    assert!(Lease::capture(&host)
+        .map(|lease| lease.with_current(|| Store::open(&db)))
+        .is_err());
+    assert!(!db.exists());
+    host.close_and_await().await;
+}
+
+#[test]
+fn retry_publishes_nothing() {
+    let (_dir, mut store) = setup();
+    let reply = DocumentCall {
+        store: &mut store,
+        current: || Ok(()),
+    }
+    .execute(
+        access(),
+        Command::Create {
+            document: document(),
+            request_id: "new".into(),
+        },
+    )
+    .unwrap();
+    let published_for_retry = reply.changed().into_iter().count();
+    assert_eq!(published_for_retry, 0);
+}
+
+#[tokio::test]
+async fn workbench_shutdown_drains_transaction_and_rejects_old_lease_after_restart() {
+    use crate::capability::{
+        ownership::OwnershipTree, projection_host::ProjectionHost, workbench::Lease,
+    };
+    let mount = || {
+        let host = ProjectionHost::mount(
+            crate::tools::registry::ToolHandlerRegistry::new(),
+            Arc::new(OwnershipTree::new()),
+        );
+        host.mount_gateway_resources().unwrap();
+        host
+    };
+    let host = mount();
+    let old = Lease::capture(&host).unwrap();
+    let transaction = old.enter().await;
+    let closing = tokio::spawn(host.clone().close_and_await());
+    while !host.is_closing() {
+        tokio::task::yield_now().await;
+    }
+    assert!(old.validate().is_err());
+    assert!(!closing.is_finished());
+    drop(transaction);
+    closing.await.unwrap();
+    let restarted = mount();
+    assert!(Lease::capture(&restarted).unwrap().validate().is_ok());
+    assert!(old.with_current(|| ()).is_err());
+    restarted.close_and_await().await;
+}
+
+#[test]
+fn workbench_checks_authority_inside_the_write_transaction_before_replay() {
+    let (dir, mut store) = setup();
+    let other = rusqlite::Connection::open(dir.path().join("workbench.db")).unwrap();
+    other.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let deny = || {
+        let busy = other.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+        assert_eq!(
+            busy.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        Err::<(), _>(WorkbenchError::Denied)
+    };
+    for command in [
+        Command::Create {
+            document: document(),
+            request_id: "new".into(),
+        },
+        Command::Apply {
+            edit: edit("later", 1, "blocked"),
+        },
+    ] {
+        assert!(matches!(
+            DocumentCall {
+                store: &mut store,
+                current: deny
+            }
+            .execute(access(), command),
+            Err(WorkbenchError::Denied)
+        ));
+    }
+    assert_eq!(store.get(&access(), &key()).unwrap().revision, Revision(1));
+    assert!(store.receipt(&access(), &key(), "later").unwrap().is_none());
+}

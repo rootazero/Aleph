@@ -170,7 +170,7 @@ def exercise_interrupts(call, calls, chunks, started, release):
 
 
 @contextmanager
-def desktop_profile(output, reply, *, web=False, cron=False):
+def desktop_profile(output, reply, *, web=False, cron=False, tool_turn=None):
     output.mkdir(parents=True, exist_ok=True)
     failures = []
 
@@ -193,7 +193,7 @@ def desktop_profile(output, reply, *, web=False, cron=False):
             '[gateway]\n', f'[gateway]\nnetwork_enabled = {str(web).lower()}\n'), encoding='utf-8')
         release = root / 'release'
         release.touch()
-        provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply)
+        provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply, tool_turn=tool_turn)
         try:
             yield home, port
         finally:

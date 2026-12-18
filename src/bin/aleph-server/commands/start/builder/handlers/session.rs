@@ -20,8 +20,18 @@ pub(in crate::commands::start) fn register_session_handlers(
     thinking: Option<Arc<alephcore::gateway::thinking::ThinkingResource>>,
     daemon: bool,
 ) {
-    use alephcore::gateway::handlers::research;
+    use alephcore::gateway::handlers::{research, workbench};
 
+    register_handler!(server, "workbench.list", workbench::handle, session_store);
+    register_handler!(server, "workbench.get", workbench::handle, session_store);
+    register_handler!(server, "workbench.create", workbench::handle, session_store);
+    register_handler!(server, "workbench.apply", workbench::handle, session_store);
+    register_handler!(
+        server,
+        "workbench.receipt",
+        workbench::handle,
+        session_store
+    );
     register_handler!(server, "research.list", research::handle, session_store);
     register_handler!(server, "research.get", research::handle, session_store);
     if let Some(runs) = &run_manager {

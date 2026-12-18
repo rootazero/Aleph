@@ -263,6 +263,7 @@ async fn admit_with_presentation(
                 (None, None)
                     if topic.starts_with("team.")
                         || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                        || topic == crate::gateway::event_emitter::workbench::TOPIC
                         || topic == crate::gateway::event_emitter::research::TOPIC =>
                 {
                     false
@@ -285,6 +286,7 @@ async fn admit_with_presentation(
             && (receipt
                 || deleted_ownership.is_some()
                 || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                || topic == crate::gateway::event_emitter::workbench::TOPIC
                 || topic == crate::gateway::event_emitter::research::TOPIC
                 || topic == "team.changed"
                 || matches!(topic, "presence.joined" | "presence.left")
@@ -430,6 +432,7 @@ pub(super) enum V1Event {
 /// [`V1EventFeed::admit`] in the branch body, never inside the select — the
 /// admission awaits, and a cancelled admission would drop a frame silently.
 pub(super) struct V1EventFeed {
+    workspace: bool,
     pub(super) receiver: broadcast::Receiver<String>,
     conn_id: String,
     device_id: Option<String>,
@@ -448,6 +451,7 @@ impl V1EventFeed {
         features: &[Feature],
     ) -> Self {
         Self {
+            workspace: features.contains(&Feature::WorkspaceV1),
             receiver: ctx.event_bus.subscribe(),
             conn_id,
             device_id,
@@ -503,6 +507,9 @@ impl V1EventFeed {
             return Some(V1Event::Send(overflow_warning_frame(1, self.overflow)));
         };
         let (topic, _) = extract_topic_and_data(&frame);
+        if topic == crate::gateway::event_emitter::workbench::TOPIC && !self.workspace {
+            return None;
+        }
         Some(if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
             V1Event::Plan(wire)
         } else if tool_presentation {

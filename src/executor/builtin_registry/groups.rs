@@ -80,6 +80,7 @@ pub static TOOL_CATEGORIES: &[ToolCategory] = &[
         id: "content_gen",
         name: "内容生成",
         tools: &[
+            "workspace_document",
             "image_generate",
             "video_generate",
             "audio_generate",

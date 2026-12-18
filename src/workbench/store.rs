@@ -75,7 +75,17 @@ impl Store {
         document: Document,
         request_id: &str,
     ) -> Result<Commit> {
-        self.commit(access, request_id, Mutation::Create(document))
+        self.create_commit_checked(access, document, request_id, || Ok(()))
+    }
+
+    pub(super) fn create_commit_checked<G>(
+        &mut self,
+        access: &Access,
+        document: Document,
+        request_id: &str,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Commit> {
+        self.commit(access, request_id, Mutation::Create(document), current)
     }
 
     pub fn apply(&mut self, access: &Access, edit: Edit) -> Result<Receipt> {
@@ -83,13 +93,36 @@ impl Store {
     }
 
     pub fn apply_commit(&mut self, access: &Access, edit: Edit) -> Result<Commit> {
-        self.commit(access, &edit.request_id.clone(), Mutation::Edit(edit))
+        self.apply_commit_checked(access, edit, || Ok(()))
     }
 
-    fn commit(&mut self, access: &Access, request: &str, mutation: Mutation) -> Result<Commit> {
+    pub(super) fn apply_commit_checked<G>(
+        &mut self,
+        access: &Access,
+        edit: Edit,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Commit> {
+        self.commit(
+            access,
+            &edit.request_id.clone(),
+            Mutation::Edit(edit),
+            current,
+        )
+    }
+
+    fn commit<G>(
+        &mut self,
+        access: &Access,
+        request: &str,
+        mutation: Mutation,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Commit> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // SQLite can wait for another writer. Acquire live authority only after that wait,
+        // and retain it through both receipt lookup and commit.
+        let _authority = current()?;
         let (key, action) = match &mutation {
             Mutation::Create(doc) => (&doc.key, Action::Create),
             Mutation::Edit(edit) => (&edit.key, Action::Edit),

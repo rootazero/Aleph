@@ -122,6 +122,7 @@ pub mod secrets;
 pub mod security_config;
 pub mod services;
 pub mod session;
+pub mod workbench;
 
 pub mod dreaming;
 pub mod extensions;

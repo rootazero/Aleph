@@ -96,6 +96,13 @@ impl BuiltinToolRegistry {
         );
         reg(
             tools,
+            "workspace_document",
+            crate::builtin_tools::workbench::WorkbenchTool::DESCRIPTION,
+            crate::builtin_tools::workbench::WorkbenchTool::MAX_RESULT_TOKENS,
+            tool_schema::<crate::workbench::Command>("workspace_document"),
+        );
+        reg(
+            tools,
             "research_contribute",
             crate::builtin_tools::research::ResearchTool::DESCRIPTION,
             crate::builtin_tools::research::ResearchTool::MAX_RESULT_TOKENS,

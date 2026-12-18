@@ -38,6 +38,8 @@ impl Commit {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkbenchError {
+    #[error("workbench unavailable: {0}")]
+    Unavailable(String),
     #[error("workbench access denied")]
     Denied,
     #[error("invalid workbench request")]
@@ -56,4 +58,93 @@ pub enum WorkbenchError {
     Database(#[from] rusqlite::Error),
     #[error("workbench encoding error: {0}")]
     Encoding(#[from] serde_json::Error),
+}
+
+use aleph_protocol::workbench::{Document, Edit, ResourceKey};
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    List {
+        session: String,
+    },
+    Get {
+        key: ResourceKey,
+    },
+    Create {
+        document: Document,
+        request_id: String,
+    },
+    Apply {
+        edit: Edit,
+    },
+    Receipt {
+        key: ResourceKey,
+        request_id: String,
+    },
+}
+
+impl Command {
+    pub(crate) fn session(&self) -> &str {
+        match self {
+            Self::List { session } => session,
+            Self::Get { key } | Self::Receipt { key, .. } => &key.session,
+            Self::Create { document, .. } => &document.key.session,
+            Self::Apply { edit } => &edit.key.session,
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum Reply {
+    Keys(Vec<ResourceKey>),
+    Document(Document),
+    Receipt(Option<Receipt>),
+    Written(Receipt),
+}
+impl Reply {
+    pub(crate) fn changed(&self) -> Option<&Receipt> {
+        if let Self::Written(r) = self {
+            Some(r)
+        } else {
+            None
+        }
+    }
+}
+pub(crate) struct DocumentCall<'a, F> {
+    pub(crate) store: &'a mut Store,
+    pub(crate) current: F,
+}
+
+impl<G, F: FnOnce() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
+    pub(crate) fn execute(self, access: Access, command: Command) -> Result<Reply, WorkbenchError> {
+        let Self { store, current } = self;
+        let commit = match command {
+            Command::List { session } if session == access.session => {
+                let _authority = current()?;
+                return store.list(&access).map(Reply::Keys);
+            }
+            Command::List { .. } => return Err(WorkbenchError::Denied),
+            Command::Get { key } => {
+                let _authority = current()?;
+                return store.get(&access, &key).map(Reply::Document);
+            }
+            Command::Receipt { key, request_id } => {
+                let _authority = current()?;
+                return store
+                    .receipt(&access, &key, &request_id)
+                    .map(Reply::Receipt);
+            }
+            Command::Create {
+                document,
+                request_id,
+            } => store.create_commit_checked(&access, document, &request_id, current)?,
+            Command::Apply { edit } => store.apply_commit_checked(&access, edit, current)?,
+        };
+        Ok(match commit {
+            Commit::Written(r) => Reply::Written(r),
+            Commit::Replay(r) => Reply::Receipt(Some(r)),
+        })
+    }
 }
