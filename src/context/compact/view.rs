@@ -5,7 +5,7 @@ use super::{
     folds::FoldRecord,
 };
 use crate::{
-    context::fabric::AuthenticatedCaller,
+    context::fabric::{AuthenticatedCaller, PolicySnapshot},
     harness::agent::prompt::parse_tool_use_block,
     providers::message::ContentBlock,
     session::{
@@ -94,8 +94,9 @@ impl HydratedSnapshot {
         revision: &RawRevision,
         folds: &[ViewFold],
         receipts: &ModelReceipts,
+        policy: Option<&PolicySnapshot>,
     ) -> Result<Self, SessionError> {
-        Self::hydrate_inner(store, caller, id, revision, folds, Some(receipts)).await
+        Self::hydrate_inner(store, caller, id, revision, folds, Some((receipts, policy))).await
     }
 
     async fn hydrate_inner(
@@ -104,7 +105,7 @@ impl HydratedSnapshot {
         id: &SessionId,
         revision: &RawRevision,
         folds: &[ViewFold],
-        receipts: Option<&ModelReceipts>,
+        model: Option<(&ModelReceipts, Option<&PolicySnapshot>)>,
     ) -> Result<Self, SessionError> {
         let mut result_hashes = BTreeMap::new();
         let mut withheld = BTreeSet::new();
@@ -112,18 +113,33 @@ impl HydratedSnapshot {
         spans.sort_unstable();
         let mut spans = spans.into_iter().peekable();
         let mut covered = None;
-        let raw = read_bodies(store, caller, id, revision, None, |row, body| {
+        let raw = read_bodies(store, caller, id, revision, None, |row, body, tool| {
             // Recheck even folded objects: existence alone cannot detect corruption.
             result_hashes.insert(row.seq, row_hash(row)?);
             while let Some((_, end)) = spans.next_if(|&(start, _)| start <= row.seq) {
                 covered = covered.max(Some(end));
             }
-            let receipt = match receipts {
-                Some(receipts) if body.is_none() => model_receipt(row, receipts)?,
+            let receipt = match model {
+                Some((receipts, _)) if body.is_none() => model_receipt(row, receipts)?,
                 _ => None,
             };
-            let SessionEvent::ToolResult { output, .. } = &mut row.event else {
+            let SessionEvent::ToolResult {
+                output, call_id, ..
+            } = &mut row.event
+            else {
                 unreachable!()
+            };
+            let render = |output: &crate::session::events::ToolOutput,
+                          original: Option<&serde_json::Value>| {
+                let (_, policy) = model?;
+                crate::tools::result_processing::delivery::render(
+                    caller.session_id(),
+                    call_id,
+                    tool?,
+                    output,
+                    original,
+                    policy,
+                )
             };
             output.value = match body {
                 None => {
@@ -131,14 +147,22 @@ impl HydratedSnapshot {
                     output.metadata.presentation = None;
                     const UNAVAILABLE: &str =
                         "[Execution receipt only. Original unavailable. Do not repeat the action.]";
-                    receipt.unwrap_or_else(|| serde_json::Value::String(UNAVAILABLE.into()))
+                    receipt
+                        .or_else(|| render(output, None))
+                        .unwrap_or_else(|| serde_json::Value::String(UNAVAILABLE.into()))
                 }
                 Some(_) if covered.is_some_and(|end| row.seq <= end) => {
                     withheld.insert(row.seq);
                     serde_json::Value::Null
                 }
-                Some(body) if body.linked.is_empty() => serde_json::Value::String(body.primary),
-                Some(body) => serde_json::json!({"primary":body.primary,"linked":body.linked}),
+                Some(body) => {
+                    let original = if body.linked.is_empty() {
+                        serde_json::Value::String(body.primary)
+                    } else {
+                        serde_json::json!({"primary":body.primary,"linked":body.linked})
+                    };
+                    render(output, Some(&original)).unwrap_or(original)
+                }
             };
             Ok(())
         })

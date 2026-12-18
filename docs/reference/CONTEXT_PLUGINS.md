@@ -78,6 +78,10 @@ With an authenticated, attended operator turn:
 
 [请求装配](../../src/context/compact/request.rs) 仍执行授权、内容防护和窗口限制。取消不会启动新的摘要。
 
+[工具交付校验](../../src/tools/result_processing/delivery.rs) 将入境结果绑定到会话、调用、工具、原文引用、生成者及入境时的授权快照。仅在模型请求中复用已验证的结果。关闭、授权或模式变化、卸载、原文回退都会使入境改写失效。Hook 提醒单独附在选定正文之前。Hook 安全替换只交付验证过的替换文本，原文保持缺口。普通缺口、旧预览和校验失败的替换仍只交付回执。
+
+Core verifies the session, call, tool, source references, producer and admission grants before reusing an admitted result in a model request. Mode or authorization changes, unload and original-only recovery invalidate rewrites. Hook reminders precede the selected body. A verified Hook replacement leaves the original unavailable. Unverified gaps confer no permission to render a preview.
+
 `ContextFabricBuilder` receives the existing native pipeline and compactor, the shared plugin registry and a dynamic handler resolver. Root and child runs keep their own existing native configuration and cache/reuse differences. The shared registry permits explicit grants made after facade construction to become visible.
 
 - [Think](../../src/harness/agent/think.rs)、溢出重试与宽限请求经 [RequestHistory::preflight](../../src/context/compact/request.rs) 调用 Fabric。预检授权独立于持久折叠授权。只暴露可编辑窗口，保护最近交互组和瞬态后缀，改写后重新测压。

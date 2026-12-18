@@ -1081,7 +1081,7 @@ async fn view_policy_matrix_scoped_admission_without_grant_and_after_unload() {
                     SESSION.into(),
                     CancellationToken::new(),
                     tool_admission::admit_scoped_tool_output(
-                        "bash", "call", &mut value, None, None, recovery,
+                        "bash", "call", &mut value, None, None, recovery, &mut None,
                     ),
                 ),
             )

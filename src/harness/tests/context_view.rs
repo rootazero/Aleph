@@ -423,6 +423,7 @@ async fn view_continue_same_run_ephemeral_uses_own_store_without_fabric() {
 enum RetryProbe {
     First,
     OrderedTools,
+    Delivery,
     CorrectDuringSummary,
     Empty,
     Resume,
@@ -508,6 +509,18 @@ impl crate::providers::AiProvider for RequestProbe {
         drop(payloads);
         Box::pin(async move {
             use crate::providers::adapter::{ProviderResponse, StopReason};
+            if attempt == 0 && self.retry == RetryProbe::Delivery {
+                return Ok(ProviderResponse {
+                    stop_reason: StopReason::ToolUse,
+                    tool_calls: vec![NativeToolCall {
+                        id: "call-delivery".into(),
+                        name: "delivery_probe".into(),
+                        arguments: serde_json::json!({}),
+                        thought_signature: None,
+                    }],
+                    ..Default::default()
+                });
+            }
             if attempt == 0 && self.retry == RetryProbe::OrderedTools {
                 return Ok(ProviderResponse {
                     stop_reason: StopReason::ToolUse,
@@ -1990,4 +2003,202 @@ async fn view_continue_same_run_owned_dispatch_preserves_denial_and_cancellation
     cancel.cancel();
     tokio::spawn(owned).await.unwrap();
     assert!(context_access().unwrap().is_none());
+}
+
+struct DeliveryProbe(String);
+
+#[async_trait::async_trait]
+impl LoopTool for DeliveryProbe {
+    fn name(&self) -> &str {
+        "delivery_probe"
+    }
+    fn description(&self) -> &str {
+        "Return a fixture"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type":"object"})
+    }
+    fn max_result_tokens(&self) -> Option<usize> {
+        Some(128)
+    }
+    async fn execute(&self, _: serde_json::Value, _: CancellationToken) -> ToolResult {
+        ToolResult::Success {
+            output: serde_json::Value::String(self.0.clone()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn view_model_delivery_rechecks_admission_at_provider() {
+    use crate::context::fabric::ContextCapabilityMode::{Compose, Interceptor, Replace};
+    for owner in [Some(Replace), Some(Compose), Some(Interceptor), None] {
+        check_model_delivery(owner, None).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn view_model_delivery_preserves_hooks_without_restoring_discarded_output() {
+    for hook in ["before", "after", "replace"] {
+        check_model_delivery(None, Some(hook)).await;
+    }
+}
+
+async fn check_model_delivery(
+    owner: Option<crate::context::fabric::ContextCapabilityMode>,
+    hook: Option<&str>,
+) {
+    use crate::context::fabric::{
+        runtime_task3_tests::{descriptor, handler, registry_for},
+        AuthenticatedCaller, ContextFabric, ContextMode, ContextPhase,
+    };
+    use crate::extension::{
+        hooks::HookExecutor, HookAction, HookConfig, HookEvent, HookKind, HookPriority,
+    };
+    let (session, id) = fresh_session("delivery").await;
+    let store = session
+        .raw_store(crate::session::service::RawStoreAccess(()))
+        .unwrap();
+    let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+    let plugins = registry_for(
+        &caller,
+        owner
+            .into_iter()
+            .map(|mode| ("view", descriptor("edit", ContextPhase::Admission, mode)))
+            .collect(),
+    );
+    let fabric = Arc::new(
+        ContextFabric::builder(plugins.clone())
+            .policy_store(store.clone())
+            .handler(
+                "view:edit",
+                handler(|_| Ok(plugin_result(serde_json::json!("admitted-marker")))),
+            )
+            .build(),
+    );
+    let raw = if owner.is_none() && hook.is_none() {
+        format!(
+            "{}original-marker{}",
+            "begin ".repeat(1200),
+            " end".repeat(1200)
+        )
+    } else {
+        "original-marker".to_owned()
+    };
+    let archive = ToolResultStore::for_session(
+        &crate::tools::result_store::install_test_tool_result_store(),
+        id.to_key_string(),
+    );
+    let mut registry = LoopToolRegistry::new();
+    registry.register(Box::new(DeliveryProbe(raw.clone())));
+    let mut tools = crate::tools::ScopedToolService::new(Arc::new(registry), Default::default())
+        .with_result_store(archive.clone());
+    if let Some(kind) = hook {
+        let command = if kind == "replace" {
+            "echo 'update_output: safe-marker'"
+        } else {
+            "echo 'context: hook-marker'"
+        };
+        let config = HookConfig {
+            event: if kind == "before" {
+                HookEvent::BeforeToolCall
+            } else {
+                HookEvent::AfterToolCall
+            },
+            kind: HookKind::Interceptor,
+            priority: HookPriority::Normal,
+            matcher: None,
+            actions: vec![HookAction::Command {
+                command: command.into(),
+            }],
+            plugin_name: "test".into(),
+            plugin_root: std::env::temp_dir(),
+            handler: None,
+            timeout_secs: None,
+            declared_event: None,
+            scope_key: crate::extension::visibility::ScopeKey::Global,
+        };
+        tools = tools.with_hook_executor(
+            Arc::new(HookExecutor::new(vec![config])),
+            id.to_key_string(),
+        );
+    }
+    let tools = Arc::new(tools);
+    let llm = Arc::new(RequestProbe {
+        retry: RetryProbe::Delivery,
+        append: (session.clone(), id.clone()),
+        reply: "finished",
+        payloads: Mutex::default(),
+    });
+    let run = || {
+        let mut deps = minimal_deps(session.clone(), tools.clone(), llm.clone());
+        deps.result_store = Some(archive.clone());
+        deps.context_fabric = Some(fabric.clone());
+        AgentHarness::new(deps)
+    };
+    run()
+        .run(&id, &mut ReceiptCallback(None), &CancellationToken::new())
+        .await
+        .unwrap();
+    let events = session.get_events(&id, None, None).await.unwrap();
+    let output = events
+        .iter()
+        .find_map(|r| match &r.event {
+            SessionEvent::ToolResult { output, .. } => Some(output),
+            _ => None,
+        })
+        .unwrap();
+    let visible = output.value.as_str().unwrap();
+    assert!(output.metadata.model_delivery.is_some());
+    if hook == Some("replace") {
+        assert_eq!(
+            output.metadata.source,
+            Some(ToolResultSource::Gap(ToolSourceGap::Protected))
+        );
+        assert_eq!(visible, "safe-marker");
+    } else {
+        let Some(ToolResultSource::Archived(source)) = &output.metadata.source else {
+            panic!("missing L0")
+        };
+        assert_eq!(archive.read_raw(source).unwrap(), raw);
+        if owner.is_some() {
+            assert_eq!(visible, "admitted-marker");
+        }
+        if hook.is_some() {
+            assert!(visible.contains("<system-reminder>") && visible.contains("hook-marker"));
+        } else {
+            assert!(visible.len() < raw.len() || owner.is_some());
+        }
+    }
+    let first = llm.payloads.lock().unwrap()[1].clone();
+    assert!(first.contains(visible), "{first}");
+    if owner.is_some() || hook == Some("replace") {
+        assert!(!first.contains("original-marker"));
+    }
+    if owner.is_some() {
+        plugins.write().await.unregister_plugin("view");
+    } else {
+        store
+            .set_context_mode(&caller, ContextMode::Off)
+            .await
+            .unwrap();
+    }
+    session
+        .emit_event(&id, user_event("check again"))
+        .await
+        .unwrap();
+    run()
+        .run(&id, &mut ReceiptCallback(None), &CancellationToken::new())
+        .await
+        .unwrap();
+    let second = llm.payloads.lock().unwrap()[2].clone();
+    assert!(!second.contains("admitted-marker"));
+    if hook == Some("replace") {
+        assert!(second.contains("safe-marker") && !second.contains("original-marker"));
+    } else {
+        assert!(second.contains(&raw));
+        if hook.is_some() {
+            assert!(second.contains("hook-marker"));
+        }
+    }
 }

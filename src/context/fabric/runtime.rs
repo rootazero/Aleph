@@ -573,22 +573,15 @@ impl ContextFabric {
     }
 
     /// Keep the blocking ingress offload only for a permitted native-only pass.
-    pub(crate) async fn needs_scoped_admission(
-        &self,
-        caller: &AuthenticatedCaller,
-    ) -> Result<bool, ContextFabricError> {
-        let policy = self.policy_for(caller).await?;
-        Ok(policy.mode != ContextMode::BuiltinAllowed
+    pub(super) fn needs_scoped_admission(policy: &PolicySnapshot) -> bool {
+        policy.mode != ContextMode::BuiltinAllowed
             || policy.owners.iter().any(|(_, mode, phases)| {
                 phases.contains(&ContextPhase::Admission)
-                    && matches!(
+                    && !matches!(
                         mode,
-                        ContextCapabilityMode::Replace
-                            | ContextCapabilityMode::Bundle
-                            | ContextCapabilityMode::Compose
-                            | ContextCapabilityMode::Interceptor
+                        ContextCapabilityMode::Builtin | ContextCapabilityMode::Observer
                     )
-            }))
+            })
     }
 
     /// Existing synchronous native admission path. It performs no registry
@@ -635,6 +628,36 @@ impl ContextFabric {
     ) -> Result<AdmissionOutcome, ContextFabricError> {
         check_cancel(cancel)?;
         let policy = &self.policy_for(caller).await?;
+        self.admit_tool_output_for_policy(
+            capability_key,
+            tool_name,
+            tool_call_id,
+            value,
+            budget,
+            store,
+            recovery,
+            caller,
+            cancel,
+            policy,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn admit_tool_output_for_policy(
+        &self,
+        capability_key: &str,
+        tool_name: &str,
+        tool_call_id: &str,
+        value: &mut Value,
+        budget: Option<usize>,
+        store: Option<&crate::tools::result_store::ToolResultStore>,
+        recovery: crate::tools::result_processing::RecoveryTools,
+        caller: &AuthenticatedCaller,
+        cancel: Option<&CancellationToken>,
+        policy: &PolicySnapshot,
+    ) -> Result<AdmissionOutcome, ContextFabricError> {
+        check_cancel(cancel)?;
         let entries = self.phase_entries(ContextPhase::Admission, policy).await?;
         let replace = entries.iter().find(|(_, _, mode)| {
             matches!(

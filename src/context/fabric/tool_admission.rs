@@ -141,6 +141,7 @@ pub(crate) async fn admit_scoped_tool_output(
     budget: Option<usize>,
     store: Option<&ToolResultStore>,
     recovery: RecoveryTools,
+    delivery: &mut Option<super::PolicySnapshot>,
 ) -> Result<Option<(AdmissionOutcome, String)>, ContextFabricError> {
     let Some(frame) = current_frame()? else {
         return Ok(None);
@@ -158,6 +159,7 @@ pub(crate) async fn admit_scoped_tool_output(
             return Err(ContextFabricError::Cancelled);
         }
         if settings.mode == super::ContextMode::BuiltinAllowed {
+            *delivery = Some(native_policy(&frame.caller, settings));
             return Ok(None);
         }
         let result = ContextFabric::raw_tool_output(value);
@@ -171,7 +173,8 @@ pub(crate) async fn admit_scoped_tool_output(
             original,
         )));
     };
-    if !fabric.needs_scoped_admission(&frame.caller).await? {
+    let policy = delivery.insert(fabric.policy_for(&frame.caller).await?);
+    if !ContextFabric::needs_scoped_admission(policy) {
         if frame.cancel.is_cancelled() {
             return Err(ContextFabricError::Cancelled);
         }
@@ -179,7 +182,7 @@ pub(crate) async fn admit_scoped_tool_output(
     }
     let original = crate::providers::message::value_as_model_text(value).into_owned();
     fabric
-        .admit_tool_output_with_context(
+        .admit_tool_output_for_policy(
             "", // Select the live authorized owner at invocation.
             name,
             call_id,
@@ -189,7 +192,23 @@ pub(crate) async fn admit_scoped_tool_output(
             recovery,
             &frame.caller,
             Some(&frame.cancel),
+            policy,
         )
         .await
         .map(|outcome| Some((outcome, original)))
+}
+
+/// A host without a plugin fabric may only attest its own native policy.
+pub(crate) fn native_policy(
+    caller: &AuthenticatedCaller,
+    settings: super::SessionContextPolicy,
+) -> super::PolicySnapshot {
+    super::PolicySnapshot {
+        session_id: caller.session_id().into(),
+        mode: settings.mode,
+        policy_version: settings.version,
+        session_epoch: settings.session_epoch,
+        authorization_version: "native-only".into(),
+        owners: vec![],
+    }
 }
