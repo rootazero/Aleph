@@ -89,6 +89,15 @@ class History(unittest.TestCase):
         )
         self.assertEqual(rank(scan("HEAD", 1))[0]["package"], 1)
 
+    def test_support_paths(self):
+        self.commit(
+            {
+                "src/adapter_tests/a.rs": "fn helper() {}",
+                "src/test_support.rs": "fn sample() {}",
+            }
+        )
+        self.assertEqual(rank(scan("HEAD", 1)), [])
+
     def test_empty(self):
         self.assertEqual(rank([]), [])
         self.assertEqual(
