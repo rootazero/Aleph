@@ -877,6 +877,9 @@ pub(crate) mod tests {
         parent.workspace =
             json!({"path":dir,"evidence":crate::session::events::WorkspaceEvidence::Unverified});
     }
+    pub(crate) fn pin_model(parent: &mut ParentTurn, provider: &str, model: &str) {
+        parent.model = json!({"provider":provider,"model":model});
+    }
     pub(crate) fn parent(text: &str, slash: bool) -> (TurnContext, ParentTurn) {
         let turn = TurnContext {
             session_key: SessionKey::main("main"),

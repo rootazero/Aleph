@@ -151,6 +151,12 @@ pub async fn tree_budget_refusal(
 
 /// Dynamic work cannot spend against an unreadable parent budget.
 pub(crate) async fn swarm_budget_available(store: &Arc<dyn SessionStore>, session: &str) -> bool {
+    let Some(key) = SessionKey::from_key_string(session) else {
+        return false;
+    };
+    if !matches!(store.get_total_tokens(&key).await, Ok(Some(_))) {
+        return false;
+    }
     let Some(goals) = crate::goal::global() else {
         return true;
     };
@@ -159,13 +165,33 @@ pub(crate) async fn swarm_budget_available(store: &Arc<dyn SessionStore>, sessio
         Ok(_) => return true,
         Err(_) => return false,
     };
-    let Some(key) = SessionKey::from_key_string(session) else {
-        return false;
-    };
     goal.baseline_captured
         && read_tree_tokens(store, &goal, &key, true)
             .await
             .is_some_and(|total| !goal.over_budget(total))
+}
+
+/// Bill the original session before interpreting a model response, including stale or invalid JSON.
+pub(crate) async fn bill_swarm_response(
+    store: &Arc<dyn SessionStore>,
+    session: &str,
+    usage: &crate::providers::TokenUsage,
+) -> bool {
+    let Some(key) = SessionKey::from_key_string(session) else {
+        return false;
+    };
+    let bill = crate::gateway::session_store::RunBill {
+        input_tokens: usage.prompt_tokens_total() as i64,
+        output_tokens: i64::from(usage.output_tokens),
+        cost_usd: usage
+            .cost
+            .as_ref()
+            .map_or(0.0, |cost| cost.calculate(usage)),
+        cost_coverage: None,
+        model: None,
+        model_provider: None,
+    };
+    store.bill_coordination(&key, bill).await.is_ok()
 }
 
 /// Fold the current turn's session key into a coordination task's metadata as

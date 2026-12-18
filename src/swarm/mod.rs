@@ -11,6 +11,6 @@ pub fn help() -> String {
 pub mod capability;
 mod proposal;
 pub use budget::Budget;
-pub use proposal::{Change, Proposal, Snapshot};
+pub use proposal::{Change, Outcome, Proposal, Snapshot};
 #[cfg(test)]
 mod tests;

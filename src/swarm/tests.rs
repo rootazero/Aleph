@@ -136,6 +136,7 @@ async fn swarm_adapts_once_to_conflicting_evidence() {
     let verify = super::coordinator::ask(&model, "test", &feedback, json!(["research"]), 10)
         .await
         .unwrap();
+    let verify: Proposal = serde_json::from_str(&verify.text_content()).unwrap();
     store.apply_proposal(&id, verify.clone()).await.unwrap();
     store.apply_proposal(&id, verify).await.unwrap();
     let workflow_extra = store
@@ -384,7 +385,11 @@ impl crate::providers::AiProvider for ConflictModel {
     > {
         Box::pin(async move {
             let prompt = format!("{:?}", p.messages);
-            assert!(prompt.contains("yes") && prompt.contains("no"));
+            if self.0.version == 1 {
+                assert_eq!(p.model.as_deref(), Some("vendor/model"));
+            } else {
+                assert!(prompt.contains("yes") && prompt.contains("no"));
+            }
             assert!(p.tools.is_none());
             Ok(crate::providers::adapter::ProviderResponse::text_only(
                 serde_json::to_string(&self.0).unwrap(),
@@ -536,4 +541,174 @@ async fn swarm_team_stop_invalidates_in_flight_proposal_without_refunding_round(
         .await
         .is_err());
     assert!(store.swarm_snapshot(&id).await.unwrap().tasks.is_empty());
+}
+
+#[tokio::test]
+async fn swarm_replay_cannot_strand_later_decision() {
+    let (db, id) = setup(4).await;
+    let s = db.next_decision().await.unwrap().unwrap();
+    let first = proposal(s.version, vec![add("one")]);
+    db.apply_proposal(&id, first.clone()).await.unwrap();
+    let task = db.swarm_snapshot(&id).await.unwrap().tasks.remove(0);
+    finish(&db, &task, "evidence").await;
+    let current = db.next_decision().await.unwrap().unwrap();
+    assert!(
+        db.apply_proposal(&id, first).await.is_err(),
+        "historical success must not consume the current request"
+    );
+    db.decision_failed(&id, current.version, "old response")
+        .await
+        .unwrap();
+    assert!(db.next_decision().await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn swarm_model_preserves_wire_id() {
+    let (db, _) = setup(2).await;
+    let s = db.next_decision().await.unwrap().unwrap();
+    let model = ConflictModel(proposal(s.version, vec![add("wire")]));
+    super::coordinator::ask(&model, "vendor/model", &s, json!(["research"]), 10)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn swarm_failed_task_can_finish_with_explicit_gaps() {
+    let (db, id) = setup(2).await;
+    let s = db.next_decision().await.unwrap().unwrap();
+    db.apply_proposal(&id, proposal(s.version, vec![add("lost")]))
+        .await
+        .unwrap();
+    let task = db.swarm_snapshot(&id).await.unwrap().tasks.remove(0);
+    db.update_task(
+        &task.id,
+        CoordTaskUpdate {
+            status: Some(CoordTaskStatus::Failed),
+            result: Some("no source".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let s = db.next_decision().await.unwrap().unwrap();
+    let change: Change = serde_json::from_value(
+        json!({"action":"finish","outcome":"failed","summary":"missing report","gaps":["lost"]}),
+    )
+    .unwrap();
+    db.apply_proposal(&id, proposal(s.version, vec![change]))
+        .await
+        .unwrap();
+    assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, "failed");
+    assert!(db.next_decision().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn swarm_unreadable_parent_session_denies_spend() {
+    use crate::gateway::session_store::{
+        sqlite_backend::{SqliteSessionStore, SqliteSessionStoreConfig},
+        SessionStore,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions: std::sync::Arc<dyn SessionStore> = std::sync::Arc::new(
+        SqliteSessionStore::new(SqliteSessionStoreConfig {
+            db_path: tmp.path().join("session.db"),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let key = crate::routing::session_key::SessionKey::main("absent");
+    assert!(
+        !crate::gateway::goal_budget::swarm_budget_available(&sessions, &key.to_key_string()).await
+    );
+}
+
+#[tokio::test]
+async fn swarm_terminal_outcomes_preserve_failure_history_and_cannot_reopen() {
+    for (outcome, failed, expected) in [
+        (Some(Outcome::Partial), CoordTaskStatus::Failed, "partial"),
+        (
+            Some(Outcome::Cancelled),
+            CoordTaskStatus::Cancelled,
+            "cancelled",
+        ),
+        (None, CoordTaskStatus::Failed, "completed"),
+    ] {
+        let (db, id) = setup(4).await;
+        let s = db.next_decision().await.unwrap().unwrap();
+        db.apply_proposal(
+            &id,
+            proposal(s.version, vec![add("lost"), add("replacement")]),
+        )
+        .await
+        .unwrap();
+        let tasks = db.swarm_snapshot(&id).await.unwrap().tasks;
+        db.update_task(
+            &tasks[0].id,
+            CoordTaskUpdate {
+                status: Some(failed),
+                result: Some("no source".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        finish(&db, &tasks[1], "valid evidence").await;
+        let s = db.next_decision().await.unwrap().unwrap();
+        let summary = Change::Summarize {
+            summary: "checked".into(),
+            evidence: vec!["replacement".into()],
+        };
+        assert!(db
+            .apply_proposal(&id, proposal(s.version, vec![summary.clone()]))
+            .await
+            .is_err());
+        assert!(db
+            .apply_proposal(
+                &id,
+                proposal(
+                    s.version,
+                    vec![Change::Finish {
+                        outcome: Outcome::Partial,
+                        summary: "missing".into(),
+                        gaps: vec![]
+                    }]
+                )
+            )
+            .await
+            .is_err());
+        let changes = match outcome {
+            Some(outcome) => vec![Change::Finish {
+                outcome,
+                summary: "missing".into(),
+                gaps: vec!["lost".into()],
+            }],
+            None => vec![
+                Change::Resolve {
+                    step: "lost".into(),
+                    replacement: "replacement".into(),
+                },
+                summary,
+            ],
+        };
+        let p = proposal(s.version, changes);
+        if outcome.is_some() {
+            assert!(p.delivery().unwrap().contains("lost"));
+        }
+        let v = db.apply_proposal(&id, p.clone()).await.unwrap();
+        assert_eq!(db.apply_proposal(&id, p).await.unwrap(), v);
+        let final_state = db.swarm_snapshot(&id).await.unwrap();
+        assert_eq!(final_state.tasks[0].status, failed);
+        assert_eq!(final_state.state, expected);
+        db.update_task(
+            &tasks[0].id,
+            CoordTaskUpdate {
+                result: Some("late".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(db.next_decision().await.unwrap().is_none());
+        assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, expected);
+    }
 }

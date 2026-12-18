@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     error::{AlephError, Result},
-    swarm::{Budget, Change, Proposal, Snapshot},
+    swarm::{Budget, Change, Outcome, Proposal, Snapshot},
     tasks::coordination::{
         run::{RunSpec, RunTarget},
         CoordTaskStatus as Status, NewCoordTask, Priority,
@@ -25,15 +25,19 @@ fn invalid(s: &str) -> AlephError {
     AlephError::invalid_input(s.to_owned())
 }
 pub(super) fn migrate(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS coord_swarm(
+    let migration = db.unchecked_transaction().map_err(db_err)?;
+    migration.execute_batch("CREATE TABLE IF NOT EXISTS coord_swarm(
  run_id TEXT PRIMARY KEY REFERENCES coord_runs(run_id), version INTEGER NOT NULL DEFAULT 1,
  state TEXT NOT NULL DEFAULT 'ready', rounds INTEGER NOT NULL, dispatches INTEGER NOT NULL,
  rounds_used INTEGER NOT NULL DEFAULT 0, dispatches_used INTEGER NOT NULL DEFAULT 0, feedback TEXT, summary TEXT);
  CREATE TABLE IF NOT EXISTS coord_swarm_proposals(run_id TEXT REFERENCES coord_swarm(run_id), id TEXT, body TEXT NOT NULL, reason TEXT NOT NULL, evidence TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(run_id,id));
- CREATE TRIGGER IF NOT EXISTS coord_swarm_feedback AFTER UPDATE OF status,result ON coord_tasks
+ CREATE TABLE IF NOT EXISTS coord_swarm_resolutions(run_id TEXT REFERENCES coord_swarm(run_id), failed_step TEXT, replacement TEXT NOT NULL, PRIMARY KEY(run_id,failed_step));
+ DROP TRIGGER IF EXISTS coord_swarm_feedback;
+ CREATE TRIGGER coord_swarm_feedback AFTER UPDATE OF status,result ON coord_tasks
  WHEN (NEW.status IS NOT OLD.status OR OLD.result IS NOT NEW.result) AND NEW.status!='in_progress'
  BEGIN UPDATE coord_swarm SET version=version+1,state=CASE WHEN state='budget' THEN state ELSE 'ready' END
- WHERE run_id=(SELECT run_id FROM coord_run_steps WHERE task_id=NEW.id) AND state!='completed'; END;").map_err(db_err)
+ WHERE run_id=(SELECT run_id FROM coord_run_steps WHERE task_id=NEW.id) AND state IN ('ready','waiting','deciding','budget'); END;").map_err(db_err)?;
+    migration.commit().map_err(db_err)
 }
 pub(super) fn initialize(db: &Connection, id: &str, spec: &RunSpec) -> Result<()> {
     let b: Budget = serde_json::from_value(spec.snapshot["budget"].clone()).map_err(db_err)?;
@@ -80,10 +84,10 @@ pub(super) fn charge_claim(db: &Connection, task: &str) -> Result<bool> {
         .optional()
         .map_err(db_err)?;
     let Some(id) = id else { return Ok(true) };
-    let ok=db.execute("UPDATE coord_swarm SET dispatches_used=dispatches_used+1 WHERE run_id=?1 AND state NOT IN ('budget','completed') AND dispatches_used<dispatches",[&id]).map_err(db_err)?==1;
+    let ok=db.execute("UPDATE coord_swarm SET dispatches_used=dispatches_used+1 WHERE run_id=?1 AND state IN ('ready','waiting','deciding') AND dispatches_used<dispatches",[&id]).map_err(db_err)?==1;
     if !ok {
         db.execute(
-            "UPDATE coord_swarm SET state='budget' WHERE run_id=?1 AND state!='completed'",
+            "UPDATE coord_swarm SET state='budget' WHERE run_id=?1 AND state IN ('ready','waiting','deciding')",
             [&id],
         )
         .map_err(db_err)?;
@@ -91,12 +95,19 @@ pub(super) fn charge_claim(db: &Connection, task: &str) -> Result<bool> {
     Ok(ok)
 }
 impl SqliteCoordTaskStore {
+    pub(crate) async fn wait_for_authority(&self, id: &str, version: Option<u64>) -> Result<()> {
+        self.conn.lock().await.execute(
+            "UPDATE coord_swarm SET state='authority',version=version+1,feedback='Coordinator or executor authorization changed' WHERE run_id=?1 AND (?2 IS NULL OR version=?2) AND state IN ('ready','waiting','deciding')",
+            params![id,version],
+        ).map_err(db_err)?;
+        Ok(())
+    }
     pub(crate) async fn wait_for_budget(&self, id: &str) -> Result<()> {
         self.conn
             .lock()
             .await
             .execute(
-                "UPDATE coord_swarm SET state='budget' WHERE run_id=?1 AND state!='completed'",
+                "UPDATE coord_swarm SET state='budget' WHERE run_id=?1 AND state IN ('ready','waiting','deciding')",
                 [id],
             )
             .map_err(db_err)?;
@@ -126,10 +137,28 @@ impl SqliteCoordTaskStore {
     pub(crate) async fn next_decision(&self) -> Result<Option<Snapshot>> {
         self.next_available_decision(true).await
     }
+    #[cfg(test)]
     pub(crate) async fn next_available_decision(
         &self,
         teams_enabled: bool,
     ) -> Result<Option<Snapshot>> {
+        let Some(mut s) = self.pending_decision(teams_enabled).await? else {
+            return Ok(None);
+        };
+        Ok(self.begin_decision(&mut s).await?.then_some(s))
+    }
+    pub(crate) async fn begin_decision(&self, s: &mut Snapshot) -> Result<bool> {
+        let changed=self.conn.lock().await.execute(
+            "UPDATE coord_swarm SET state='deciding',rounds_used=rounds_used+1 WHERE run_id=?1 AND version=?2 AND state='ready' AND rounds_used<rounds",
+            params![s.run_id,s.version],
+        ).map_err(db_err)?;
+        if changed == 1 {
+            s.budget.rounds_used += 1;
+            s.state = "deciding".into();
+        }
+        Ok(changed == 1)
+    }
+    pub(crate) async fn pending_decision(&self, teams_enabled: bool) -> Result<Option<Snapshot>> {
         let mut db = self.conn.lock().await;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -150,11 +179,6 @@ impl SqliteCoordTaskStore {
             .optional()
             .map_err(db_err)?;
         let result = if let Some(id) = id {
-            tx.execute(
-                "UPDATE coord_swarm SET state='deciding',rounds_used=rounds_used+1 WHERE run_id=?1",
-                [&id],
-            )
-            .map_err(db_err)?;
             Some(snapshot(&tx, &id)?)
         } else {
             None
@@ -183,14 +207,14 @@ impl SqliteCoordTaskStore {
             )
             .optional()
             .map_err(db_err)?;
+        let s = snapshot(&tx, run_id)?;
         if let Some((old, v)) = prev {
-            return if old == body {
+            return if old == body && s.state != "deciding" {
                 Ok(v)
             } else {
                 Err(invalid("Reused proposal ID"))
             };
         }
-        let s = snapshot(&tx, run_id)?;
         if proposal.version != s.version || s.state != "deciding" {
             return Err(invalid(&format!(
                 "Stale proposal, current version {}",
@@ -204,43 +228,99 @@ impl SqliteCoordTaskStore {
             return Err(invalid("Missing proposal ID, changes or visible reason"));
         }
         let mut state = "waiting";
-        let mut summary = None;
+        let summary = proposal.delivery();
         let mut position = s.tasks.len();
         let mut changed = HashSet::new();
-        for change in &proposal.changes {
-            let (step, owner, subject, description, modify) = match change {
-                Change::Wait if proposal.changes.len() == 1 => continue,
-                Change::Summarize {
-                    summary: text,
-                    evidence,
-                } if proposal.changes.len() == 1 => {
-                    let completed: HashSet<_> = s
-                        .tasks
-                        .iter()
-                        .filter(|t| {
-                            t.status == Status::Completed
-                                && t.result.as_ref().is_some_and(|v| !v.trim().is_empty())
-                        })
-                        .filter_map(|t| t.metadata[WORKFLOW_STEP_KEY].as_str())
-                        .collect();
-                    let in_flight:bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM coord_task_runs JOIN coord_run_steps USING(task_id) WHERE run_id=?1 AND status='running')",
-                        [run_id],|row| row.get(0)).map_err(db_err)?;
-                    if in_flight
-                        || text.trim().is_empty()
-                        || completed.is_empty()
-                        || completed.len()
-                            != s.tasks
-                                .iter()
-                                .filter(|t| t.status != Status::Skipped)
-                                .count()
+        if let Some(text) = &summary {
+            let in_flight:bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM coord_task_runs JOIN coord_run_steps USING(task_id) WHERE run_id=?1 AND status='running')",
+                [run_id],|row| row.get(0)).map_err(db_err)?;
+            if in_flight || text.trim().is_empty() {
+                return Err(invalid("Active attempt or missing summary"));
+            }
+            let mut completed = HashSet::new();
+            let mut missing = HashSet::new();
+            let mut cancelled = false;
+            for task in &s.tasks {
+                let step = task.metadata[WORKFLOW_STEP_KEY]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing step"))?;
+                match task.status {
+                    Status::Skipped => (),
+                    Status::Completed
+                        if task.result.as_ref().is_some_and(|v| !v.trim().is_empty()) =>
+                    {
+                        completed.insert(step);
+                    }
+                    Status::Failed
+                    | Status::Cancelled
+                    | Status::Completed
+                    | Status::Unsatisfiable => {
+                        missing.insert(step);
+                        cancelled |= task.status == Status::Cancelled;
+                    }
+                    _ => return Err(invalid("Outstanding work or review")),
+                }
+            }
+            match proposal.changes.as_slice() {
+                [Change::Finish {
+                    outcome,
+                    summary,
+                    gaps,
+                }] => {
+                    if summary.trim().is_empty()
+                        || missing.is_empty()
+                        || gaps.iter().map(String::as_str).collect::<HashSet<_>>() != missing
+                        || !match outcome {
+                            Outcome::Partial => !completed.is_empty(),
+                            Outcome::Failed => completed.is_empty(),
+                            Outcome::Cancelled => cancelled,
+                        }
+                    {
+                        return Err(invalid("Outcome must match results and list every gap"));
+                    }
+                    state = outcome.state();
+                }
+                [resolutions @ .., Change::Summarize { evidence, .. }] => {
+                    for resolution in resolutions {
+                        let Change::Resolve { step, replacement } = resolution else {
+                            return Err(invalid("Only resolutions may precede a summary"));
+                        };
+                        if !missing.remove(step.as_str())
+                            || !completed.contains(replacement.as_str())
+                            || !s.tasks.iter().any(|task| {
+                                task.metadata[WORKFLOW_STEP_KEY] == step.as_str()
+                                    && task.status == Status::Failed
+                            })
+                        {
+                            return Err(invalid(
+                                "Resolution needs a failed step and completed replacement",
+                            ));
+                        }
+                        tx.execute(
+                            "INSERT INTO coord_swarm_resolutions VALUES(?1,?2,?3)",
+                            params![run_id, step, replacement],
+                        )
+                        .map_err(db_err)?;
+                    }
+                    if completed.is_empty()
+                        || !missing.is_empty()
                         || evidence.iter().map(String::as_str).collect::<HashSet<_>>() != completed
                     {
                         return Err(invalid("Incomplete tasks or evidence"));
                     }
                     state = "completed";
-                    summary = Some(text);
-                    continue;
+                }
+                _ => return Err(invalid("Invalid terminal proposal")),
+            }
+        }
+        for change in &proposal.changes {
+            let (step, owner, subject, description, modify) = match change {
+                Change::Wait if proposal.changes.len() == 1 => continue,
+                Change::Finish { .. } | Change::Summarize { .. } | Change::Resolve { .. }
+                    if summary.is_some() =>
+                {
+                    continue
                 }
                 Change::Withdraw { step } => {
                     let id = workflow_task_id(run_id, step);
@@ -364,7 +444,9 @@ impl SqliteCoordTaskStore {
             return Err(invalid("Cyclic dependencies"));
         }
         let pending:u32=tx.query_row("SELECT count(*) FROM coord_tasks t JOIN coord_run_steps s ON t.id=s.task_id WHERE s.run_id=?1 AND t.status='pending'",[run_id],|r|r.get(0)).map_err(db_err)?;
-        if pending > s.budget.dispatches.saturating_sub(s.budget.dispatches_used) {
+        if summary.is_none()
+            && pending > s.budget.dispatches.saturating_sub(s.budget.dispatches_used)
+        {
             return Err(invalid("Insufficient dispatch budget"));
         }
         let after = snapshot(&tx, run_id)?;

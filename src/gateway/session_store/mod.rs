@@ -413,6 +413,16 @@ pub trait SessionStore: Send + Sync {
         let _ = key;
         Ok(None)
     }
+    /// A coordinator call has no chat projection row to stamp.
+    async fn bill_coordination(
+        &self,
+        _key: &SessionKey,
+        _bill: RunBill,
+    ) -> Result<(), SessionStoreError> {
+        Err(SessionStoreError::DatabaseError(
+            "Coordination usage accounting unavailable".into(),
+        ))
+    }
     /// The file holding this session's transcript, when this store keeps one
     /// and it exists — what a Claude Code hook is handed as `transcript_path`
     /// ([`hook_transcripts`]). A store that keeps no transcript file answers

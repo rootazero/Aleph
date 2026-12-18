@@ -37,10 +37,53 @@ pub enum Change {
         question: String,
     },
     Wait,
+    Resolve {
+        step: String,
+        replacement: String,
+    },
+    Finish {
+        outcome: Outcome,
+        summary: String,
+        gaps: Vec<String>,
+    },
     Summarize {
         summary: String,
         evidence: Vec<String>,
     },
+}
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Partial,
+    Failed,
+    Cancelled,
+}
+impl Outcome {
+    pub(crate) fn state(self) -> &'static str {
+        match self {
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+impl Proposal {
+    pub(crate) fn delivery(&self) -> Option<String> {
+        self.changes.iter().find_map(|change| match change {
+            Change::Summarize { summary, .. } => Some(summary.clone()),
+            Change::Finish {
+                outcome,
+                summary,
+                gaps,
+            } => Some(format!(
+                "{} · {} · 缺项 {}",
+                outcome.state(),
+                summary,
+                gaps.join("、")
+            )),
+            _ => None,
+        })
+    }
 }
 #[derive(Debug)]
 pub struct Snapshot {

@@ -344,6 +344,7 @@ mod tests {
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Case {
+        Team,
         Diamond,
         Restart,
         LiveRestart,
@@ -362,11 +363,31 @@ mod tests {
     impl ExecutionAdapter for Local {
         async fn execute(
             &self,
-            _: RunRequest,
-            _: Arc<AgentInstance>,
+            request: RunRequest,
+            agent: Arc<AgentInstance>,
             _: Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync>,
         ) -> std::result::Result<(), ExecutionError> {
-            panic!("unexpected team dispatch")
+            assert!(self.case == Case::Team);
+            let sessions = agent.session_store();
+            sessions.get_or_create(&request.session_key).await.unwrap();
+            sessions
+                .append_message(
+                    &request.session_key,
+                    crate::gateway::session_store::types::MessageRecord {
+                        id: request.run_id.clone(),
+                        role: "assistant".into(),
+                        content: "child summary".into(),
+                        timestamp: 1,
+                        metadata: Some(json!({"run_id":request.run_id})),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tool_call_id: None,
+                        tool_name: None,
+                    },
+                )
+                .await
+                .unwrap();
+            Ok(())
         }
         async fn cancel(&self, _: &str) -> std::result::Result<(), ExecutionError> {
             panic!("unexpected team cancel")
@@ -919,5 +940,418 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
+    }
+    type Reply = tokio::sync::oneshot::Sender<serde_json::Value>;
+    struct Script(tokio::sync::mpsc::UnboundedSender<(serde_json::Value, Reply)>);
+    impl AiProvider for Script {
+        fn process<'a>(
+            &'a self,
+            req: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                assert_eq!(req.model.as_deref(), Some("vendor/model"));
+                let (send, recv) = tokio::sync::oneshot::channel();
+                self.0
+                    .send((
+                        serde_json::from_str(&req.messages[0].text_content()).unwrap(),
+                        send,
+                    ))
+                    .unwrap();
+                let mut response = ProviderResponse::text_only(recv.await.unwrap().to_string());
+                response.usage = Some(crate::providers::TokenUsage {
+                    input_tokens: 7,
+                    output_tokens: 3,
+                    ..Default::default()
+                });
+                Ok(response)
+            })
+        }
+        fn name(&self) -> &str {
+            "test"
+        }
+        fn color(&self) -> &str {
+            "blue"
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Scenario {
+        Personal,
+        Team,
+        DuringModel,
+        BeforeClaim,
+        Replay,
+        Unreadable,
+        Workflow,
+    }
+
+    #[tokio::test]
+    async fn swarm_real_runtime_personal_and_team_without_workflow() {
+        for scenario in [Scenario::Personal, Scenario::Team] {
+            swarm_loop(scenario).await;
+        }
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_feedback_supersedes_in_flight_model() {
+        swarm_loop(Scenario::Replay).await;
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_checks_team_during_model_and_before_claim() {
+        for scenario in [Scenario::DuringModel, Scenario::BeforeClaim] {
+            swarm_loop(scenario).await;
+        }
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_no_round_for_unreadable_parent() {
+        swarm_loop(Scenario::Unreadable).await;
+    }
+    #[tokio::test]
+    async fn swarm_real_runtime_workflow_runs_with_swarm_stopped() {
+        swarm_loop(Scenario::Workflow).await;
+    }
+
+    async fn swarm_loop(scenario: Scenario) {
+        use crate::{
+            tasks::coordination::runtime::{CoordRuntime, Source},
+            teams::{
+                types::{NewTeam, NewTeamMember},
+                SqliteTeamStore, TeamStore,
+            },
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let runtime = CoordRuntime::new(
+            Some(dir.to_owned()),
+            Arc::new(crate::gateway::event_bus::GatewayEventBus::new()),
+        );
+        let stopped = if scenario == Scenario::Workflow {
+            "swarm"
+        } else {
+            "workflow"
+        };
+        for name in ["tasks", "teams", "workflow", "swarm"] {
+            let source = Source {
+                provider: crate::capability::collaboration::ingress(name),
+                calls: Default::default(),
+                withdrawn: Default::default(),
+                retired: Default::default(),
+            };
+            runtime.mount(name, source.clone()).unwrap();
+            if name == stopped {
+                source.withdrawn.cancel();
+                runtime.stop_source(name).await.unwrap();
+            }
+        }
+        let db = runtime.acquire().await.unwrap();
+        let teams = Arc::new(SqliteTeamStore::new(Connection::open_in_memory().unwrap()));
+        teams.migrate().await.unwrap();
+        let team = teams
+            .create_team(NewTeam {
+                name: "test".into(),
+                description: String::new(),
+                leader_id: "main".into(),
+            })
+            .await
+            .unwrap();
+        teams
+            .add_member(NewTeamMember {
+                team_id: team.id.clone(),
+                agent_id: "coder".into(),
+                role: "research".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let is_team = matches!(
+            scenario,
+            Scenario::Team | Scenario::DuringModel | Scenario::BeforeClaim
+        );
+        let text = if is_team {
+            format!("/swarm research --team {}", team.id)
+        } else if scenario == Scenario::Workflow {
+            "/workflow run report".to_owned()
+        } else {
+            "/swarm research".to_owned()
+        };
+        let sessions = Arc::new(
+            SqliteSessionStore::new(SqliteSessionStoreConfig {
+                db_path: dir.join("sessions.db"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let agents = Arc::new(crate::gateway::AgentRegistry::new());
+        let (turn, mut origin) = parent(&text, true);
+        if scenario == Scenario::Personal {
+            crate::workflow::launch::tests::pin_model(&mut origin, "test", "vendor/model");
+        }
+        let key = turn.session_key.clone();
+        sessions.get_or_create(&key).await.unwrap();
+        origin.sessions = Some(sessions.clone());
+        crate::workflow::launch::tests::read_only_workspace(&mut origin, dir);
+        let conn = Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let history = Arc::new(InProcessActorSessionService::new(Arc::new(
+            SqliteEventStore::new(conn),
+        )));
+        let capability = Arc::new(crate::gateway::subagents::SubagentsCapability::default());
+        let tracker: &Arc<BackgroundAgentTracker> = capability.tracker();
+        tracker.store().enable_for_test(dir.join("children"));
+        let model = Arc::new(Model {
+            entered: Barrier::new(1),
+            release: Semaphore::new(1),
+            active: AtomicUsize::new(0),
+        });
+        let tool = SubagentTool::new(
+            model.clone(),
+            crate::harness::chain_context::ChainContext::new(),
+            Arc::new(crate::agents::AgentRegistry::with_builtins()),
+            tracker.clone(),
+            history.clone(),
+            Arc::new(crate::agents::subagent_spawner::tests::AlwaysOkTools),
+        )
+        .with_parent_session_id(key.to_key_string())
+        .with_parent_agent_id("main");
+        let adapter = Arc::new(Local {
+            tool,
+            case: if is_team { Case::Team } else { Case::Diamond },
+            tracker: tracker.clone(),
+            calls: Default::default(),
+        });
+        let artifacts = Arc::new(CountedArtifacts {
+            calls: AtomicUsize::new(0),
+            store: SqliteArtifactStore::new_in_memory().await,
+        });
+        let context = GatewayContext::new(
+            sessions.clone(),
+            agents.clone(),
+            adapter.clone(),
+            Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
+        )
+        .with_subagents(capability.clone());
+        let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let models = Arc::new(crate::MultiProviderRegistry::new(
+            "test".into(),
+            Arc::new(Script(tx)),
+        ));
+        let scheduler = Arc::new(
+            TaskScheduler::new(
+                db.clone(),
+                Some(teams.clone()),
+                Some(artifacts.clone()),
+                None,
+                context,
+                Arc::new(crate::projects::ProjectStore::new(
+                    Connection::open_in_memory().unwrap(),
+                )),
+                Default::default(),
+                Default::default(),
+            )
+            .with_swarm_models(models),
+        );
+        for name in ["main", "coder"] {
+            agents
+                .register(
+                    AgentInstance::new(
+                        AgentInstanceConfig {
+                            agent_id: name.into(),
+                            model: "test/vendor/model".into(),
+                            workspace: dir.join("workspace"),
+                            agent_dir: dir.join(name),
+                            ..Default::default()
+                        },
+                        sessions.clone(),
+                    )
+                    .unwrap(),
+                )
+                .await;
+        }
+        let command = parse_run_command(&text).unwrap().unwrap();
+        if scenario == Scenario::Workflow {
+            let def:WorkflowDef=serde_json::from_value(json!({"name":"report","binding":"roles","steps":[{"id":"a","agent":"coder","prompt":"first"}]})).unwrap();
+            let manifest = WorkflowManifest::from_def(&def);
+            let service = LaunchService::new(db.as_ref(), None, &manifest, &def).unregistered();
+            let result = crate::tools::turn_context::TURN_CONTEXT
+                .scope(turn, PARENT.scope(Some(origin), service.launch(command)))
+                .await
+                .unwrap();
+            let LaunchDecision::Started(receipt) = result else {
+                panic!("expected immediate launch")
+            };
+            runtime.install_dispatcher(&scheduler);
+            assert!(!runtime.swarm_available());
+            scheduler.dispatch_once().await;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let task = db.get_task(&receipt.task_ids[0]).await.unwrap().unwrap();
+                    if task.status == CoordTaskStatus::Completed {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(calls.try_recv().is_err());
+            runtime.stop().await.unwrap();
+            return;
+        }
+        let receipt = crate::tools::turn_context::TURN_CONTEXT
+            .scope(
+                turn,
+                PARENT.scope(
+                    Some(origin),
+                    crate::workflow::launch::launch_swarm(
+                        db.as_ref(),
+                        Some(teams.as_ref()),
+                        command,
+                    ),
+                ),
+            )
+            .await
+            .unwrap();
+        if scenario == Scenario::Unreadable {
+            sessions.delete_session(&key).await.unwrap();
+        }
+        runtime.install_dispatcher(&scheduler);
+        assert!(!runtime.workflow_available());
+        let snapshot = || async {
+            runtime
+                .swarm_store()
+                .await
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .swarm_snapshot(&receipt.run_id)
+                .await
+                .unwrap()
+        };
+        let wait = |state: &'static str| async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let s = snapshot().await;
+                    if s.state == state {
+                        return s;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{scenario:?} did not reach {state}"))
+        };
+        scheduler.dispatch_once().await;
+        if scenario == Scenario::Unreadable {
+            assert_eq!(wait("budget").await.budget.rounds_used, 0);
+            assert!(calls.try_recv().is_err());
+            runtime.stop().await.unwrap();
+            return;
+        }
+        let (prompt, send) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let first = json!({"id":"first","version":prompt["version"],"reason":"research","changes":[{"action":"add","step":"one","owner":"coder","task":"research","deliverable":"result"}]});
+        if scenario == Scenario::DuringModel {
+            teams.remove_member(&team.id, "coder").await.unwrap();
+        }
+        send.send(first.clone()).unwrap();
+        if scenario == Scenario::DuringModel {
+            let s = wait("authority").await;
+            assert!(s.tasks.is_empty());
+            assert!(s.feedback.is_some());
+            runtime.stop().await.unwrap();
+            return;
+        }
+        let assigned = wait("waiting").await;
+        if scenario == Scenario::BeforeClaim {
+            teams.remove_member(&team.id, "coder").await.unwrap();
+            scheduler.dispatch_once().await;
+            let s = wait("authority").await;
+            assert_eq!(s.budget.dispatches_used, 0);
+            assert_eq!(s.tasks[0].status, CoordTaskStatus::Pending);
+            runtime.stop().await.unwrap();
+            return;
+        }
+        scheduler.dispatch_once().await;
+        wait("ready").await;
+        scheduler.dispatch_once().await;
+        let (mut current, mut respond) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current["tasks"][0]["result"], "child summary");
+        if scenario == Scenario::Replay {
+            runtime
+                .swarm_store()
+                .await
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .update_task(
+                    &assigned.tasks[0].id,
+                    CoordTaskUpdate {
+                        result: Some("new evidence".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            scheduler.dispatch_once().await;
+            let (newer, second) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(newer["version"], current["version"]);
+            respond.send(json!({"id":"late","version":newer["version"],"reason":"late","changes":[{"action":"summarize","summary":"wrong","evidence":["one"]}]})).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while sessions.get_total_tokens(&key).await.unwrap() != Some(20) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            second.send(first).unwrap();
+            wait("ready").await;
+            scheduler.dispatch_once().await;
+            (current, respond) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(current["tasks"][0]["result"], "new evidence");
+        }
+        respond.send(json!({"id":"summary","version":current["version"],"reason":"all done","changes":[{"action":"summarize","summary":"delivered","evidence":["one"]}]})).unwrap();
+        let s = wait("completed").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let history = crate::gateway::session_store::SessionStore::get_history(
+                    sessions.as_ref(),
+                    &key,
+                    None,
+                )
+                .await
+                .unwrap();
+                if history.iter().any(|m| m.content == "delivered") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.budget.dispatches_used, 1);
+        assert_eq!(
+            sessions.get_total_tokens(&key).await.unwrap(),
+            Some(u64::from(s.budget.rounds_used) * 10)
+        );
+        let history =
+            crate::gateway::session_store::SessionStore::get_history(sessions.as_ref(), &key, None)
+                .await
+                .unwrap();
+        assert_eq!(
+            history.iter().filter(|m| m.content == "delivered").count(),
+            1
+        );
+        assert!(!history.iter().any(|m| m.content == "wrong"));
+        runtime.stop().await.unwrap();
     }
 }

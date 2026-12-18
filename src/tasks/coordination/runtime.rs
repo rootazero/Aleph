@@ -639,6 +639,15 @@ macro_rules! task_operations {
             ) -> Result<Option<ClaimedTask>> {
                 let store = self.runtime.store(self.generation.as_ref()).await?;
                 self.runtime.admit_claim(selected)?;
+                if let Some(id)=selected.metadata["swarm_run_id"].as_str(){
+                    let db=store.as_ref().expect("initialized");
+                    let spec=db.task_run(&selected.id).await?.ok_or_else(||failure("Missing Swarm launch binding"))?;
+                    let scheduler=self.runtime.dispatcher.get().and_then(Weak::upgrade).ok_or_else(||failure("Swarm scheduler unavailable"))?;
+                    if scheduler.swarm_authority(&spec).await.is_err(){
+                        db.wait_for_authority(id,None).await?;
+                        return Ok(None);
+                    }
+                }
                 let admit = || {
                     let permit = self.runtime.admission.try_read().map_err(|_| failure("collaboration stopping"))?;
                     self.runtime.admit_claim(selected)?;

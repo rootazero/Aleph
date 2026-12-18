@@ -612,6 +612,22 @@ impl TaskScheduler {
                 let Some(session) = task.metadata["origin_session"].as_str() else {
                     continue;
                 };
+                let Ok(Some(spec)) = self.coord_store.task_run(&task.id).await else {
+                    continue;
+                };
+                if self.swarm_authority(&spec).await.is_err() {
+                    if let (Ok(db), Some(id)) = (
+                        runtime.swarm_store().await,
+                        task.metadata["swarm_run_id"].as_str(),
+                    ) {
+                        if let Some(store) = db.as_ref() {
+                            if let Err(error) = store.wait_for_authority(id, None).await {
+                                tracing::warn!(%error,"Could not pause unauthorized Swarm");
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if !crate::gateway::goal_budget::swarm_budget_available(
                     self.context.session_store(),
                     session,

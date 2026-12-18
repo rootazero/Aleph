@@ -728,11 +728,6 @@ impl SessionManager {
         self.set_state(key, SessionState::Idle).await
     }
 
-    /// Test-only seed path: writes a `RunBill` directly to the session row,
-    /// bypassing `stamp_and_bill_in_range`. Used by tests that need a
-    /// non-zero `get_total_tokens` / `estimated_cost_usd` without standing up
-    /// a full message run. Production callers go through the stamp path; this
-    /// helper is `#[cfg(test)]` and therefore invisible to release builds.
     #[cfg(test)]
     pub(crate) async fn seed_bill_for_test(
         &self,
@@ -743,7 +738,6 @@ impl SessionManager {
         model: Option<&str>,
         model_provider: Option<&str>,
     ) -> Result<(), SessionManagerError> {
-        let key_str = key.to_key_string();
         let bill = crate::gateway::session_store::RunBill {
             input_tokens,
             output_tokens,
@@ -753,17 +747,27 @@ impl SessionManager {
             model_provider: model_provider.map(str::to_string),
         };
 
-        let key_for_db = key_str.clone();
-        self.query_blocking(move |conn| {
-            add_usage(conn, &key_for_db, &bill).map_err(|e| {
-                SessionManagerError::DatabaseError(format!("Usage update failed: {e}"))
-            })?;
+        self.bill_unprojected(key, bill).await
+    }
 
+    /// Coordination requests have no chat rows. Charge the same session counters without a stamp.
+    pub(crate) async fn bill_unprojected(
+        &self,
+        key: &SessionKey,
+        bill: crate::gateway::session_store::RunBill,
+    ) -> Result<(), SessionManagerError> {
+        let key_str = key.to_key_string();
+        let id = key_str.clone();
+        self.query_blocking(move |conn| {
+            let rows = add_usage(conn, &id, &bill)
+                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+            if rows != 1 {
+                return Err(SessionManagerError::NotFound(id));
+            }
             Ok(())
         })
         .await?;
-
-        self.emit_session_updated(&key_str);
+        self.notify_usage_updated(&key_str);
         Ok(())
     }
 }
