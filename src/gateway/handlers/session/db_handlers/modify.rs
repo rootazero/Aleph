@@ -225,7 +225,17 @@ async fn handle_delete_db_inner(
 
             let meta = match manager.get_metadata(&session_key).await {
                 Ok(Some(m)) => m,
-                Ok(None) => return visibility::not_found_response(request.id),
+                Ok(None) => {
+                    let deletion =
+                        crate::gateway::handlers::workbench::SessionDeletion::enter(&session_key)
+                            .await;
+                    if matches!(manager.get_metadata(&session_key).await, Ok(None)) {
+                        if let Err(error) = deletion.retry_missing().await {
+                            tracing::warn!(%error,"failed to retry workbench cleanup");
+                        }
+                    }
+                    return visibility::not_found_response(request.id);
+                }
                 Err(_) => return visibility::not_found_response(request.id), // fail closed (GC 3)
             };
             if !visibility::session_visible(&meta) {
@@ -314,6 +324,22 @@ async fn handle_delete_db_inner(
                 }
             }
 
+            let deletion =
+                crate::gateway::handlers::workbench::SessionDeletion::enter(&session_key).await;
+            if !matches!(manager.get_metadata(&session_key).await,Ok(Some(current))
+                if current.created_at==meta.created_at && current.owner_user_id==meta.owner_user_id
+                    && current.scope_id==meta.scope_id && visibility::session_visible(&current))
+            {
+                return visibility::not_found_response(request.id);
+            }
+            let Ok(deletion) = deletion.prepare().await else {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Failed to prepare workbench deletion",
+                );
+            };
+
             // Retire the SSOT event log before the projection — same ordering
             // as `chat.clear`. Deleting the `messages` rows alone would leave
             // the conversation alive in `session_events`: still replayed by the
@@ -332,6 +358,9 @@ async fn handle_delete_db_inner(
             let retired = match crate::session::store::retire_live_events(&session_key, 1).await {
                 Ok(n) => n,
                 Err(e) => {
+                    if let Err(error) = deletion.finish(false).await {
+                        tracing::warn!(%error,"failed to cancel workbench deletion");
+                    }
                     return JsonRpcResponse::error(
                         request.id,
                         INTERNAL_ERROR,
@@ -340,11 +369,12 @@ async fn handle_delete_db_inner(
                 }
             };
 
-            match manager.delete_session(&session_key).await {
+            let result = manager.delete_session(&session_key).await;
+            let workbench_cleanup = deletion
+                .finish(result.as_ref().is_ok_and(|r| r.deleted))
+                .await;
+            match result {
                 Ok(result) => {
-                    let workbench_cleanup =
-                        crate::gateway::handlers::workbench::purge(session_key.to_key_string())
-                            .await;
                     let research_cleanup = crate::research::purge(&session_key.to_key_string());
                     // The transcript is gone; the bytes it produced must go
                     // with it. Without this the store keeps up to
@@ -1347,6 +1377,69 @@ mod tests {
                 .is_empty(),
             "a deleted conversation must yield nothing to FTS"
         );
+    }
+
+    #[tokio::test]
+    async fn workbench_delete_without_host_retries_cleanup_without_creating_an_empty_database() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        assert!(crate::capability::projection_host::projection_host().is_none());
+        let _events = crate::session::store::install_test_event_store();
+        let temp = tempdir().unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(
+            SessionManager::new(SessionManagerConfig {
+                db_path: temp.path().join("sessions.db"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let key = SessionKey::main("delete-workbench");
+        let session = key.to_key_string();
+        let request = || {
+            JsonRpcRequest::with_id(
+                "sessions.delete",
+                Some(json!({"session_key":session})),
+                json!(1),
+            )
+        };
+        let path = crate::utils::paths::get_data_dir()
+            .unwrap()
+            .join("workbench.db");
+        store.get_or_create(&key).await.unwrap();
+        assert!(handle_delete_db(request(), store.clone())
+            .await
+            .result
+            .is_some());
+        assert!(!path.exists());
+        store.get_or_create(&key).await.unwrap();
+        let mut db = crate::workbench::Store::open(&path).unwrap();
+        let access = crate::workbench::Access {
+            session: session.clone(),
+            subject: "alice".into(),
+            project: None,
+            actions: [
+                crate::workbench::Action::Create,
+                crate::workbench::Action::Read,
+            ]
+            .into(),
+        };
+        let document:aleph_protocol::workbench::Document=serde_json::from_value(json!({"key":{"session":session,"kind":"sheet","id":"s"},"revision":"0","body":{"kind":"sheet","rows":["r"],"columns":["c"],"cells":{}}})).unwrap();
+        let receipt = db.create(&access, document, "request").unwrap();
+        let fault = rusqlite::Connection::open(&path).unwrap();
+        fault.execute_batch("CREATE TRIGGER fail_cleanup BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT,'injected'); END").unwrap();
+        let response = handle_delete_db(request(), store.clone()).await;
+        assert_eq!(response.error.unwrap().code, INTERNAL_ERROR);
+        assert!(store.get_metadata(&key).await.unwrap().is_none());
+        fault.execute_batch("DROP TRIGGER fail_cleanup").unwrap();
+        assert!(handle_delete_db(request(), store.clone())
+            .await
+            .error
+            .is_some());
+        store.get_or_create(&key).await.unwrap();
+        assert!(db.list(&access).unwrap().is_empty());
+        assert_eq!(db.receipt(&access, &receipt.key, "request").unwrap(), None);
     }
 
     #[tokio::test]

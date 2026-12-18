@@ -120,6 +120,7 @@ pub(crate) struct DocumentCall<'a, F> {
 impl<G, F: FnOnce() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
     pub(crate) fn execute(self, access: Access, command: Command) -> Result<Reply, WorkbenchError> {
         let Self { store, current } = self;
+        store.retry_deletion(&access.session)?;
         let commit = match command {
             Command::List { session } if session == access.session => {
                 let _authority = current()?;

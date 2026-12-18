@@ -148,23 +148,79 @@ async fn execute(
     .map_err(unavailable)?
 }
 
-pub(crate) async fn purge(session: String) -> Result<(), Error> {
-    let Some(host) = crate::capability::projection_host::projection_host() else {
-        return Ok(());
-    };
-    let guard = host.workbench.clone().lock_owned().await;
-    tokio::task::spawn_blocking(move || {
-        let _guard = guard;
+// Keep the same host permit from metadata validation through durable cleanup.
+// A missing projection host prevents document calls, but must not skip deletion.
+pub(crate) struct SessionDeletion {
+    _permit: Option<tokio::sync::OwnedMutexGuard<()>>,
+    session: String,
+    store: Option<Store>,
+    prepared: bool,
+}
+
+impl SessionDeletion {
+    pub(crate) async fn enter(key: &SessionKey) -> Self {
+        let permit = match crate::capability::projection_host::projection_host() {
+            Some(host) => Some(host.workbench.clone().lock_owned().await),
+            None => None,
+        };
+        Self {
+            _permit: permit,
+            session: key.to_key_string(),
+            store: None,
+            prepared: false,
+        }
+    }
+
+    fn open_existing(&mut self) -> Result<(), Error> {
         let path = aleph_protocol::paths::data_dir()
             .ok_or_else(|| unavailable("missing data directory"))?
             .join("workbench.db");
         if path.try_exists().map_err(unavailable)? {
-            Store::open(path)?.purge(&session)?;
+            self.store = Some(Store::open(path)?);
         }
         Ok(())
-    })
-    .await
-    .map_err(unavailable)?
+    }
+
+    pub(crate) async fn prepare(mut self) -> Result<Self, Error> {
+        tokio::task::spawn_blocking(move || {
+            self.open_existing()?;
+            if let Some(store) = &self.store {
+                self.prepared = store.prepare_deletion(&self.session)?;
+            }
+            Ok(self)
+        })
+        .await
+        .map_err(unavailable)?
+    }
+
+    pub(crate) async fn finish(mut self, deleted: bool) -> Result<(), Error> {
+        tokio::task::spawn_blocking(move || {
+            if let Some(store) = &mut self.store {
+                if deleted {
+                    store.finish_deletion(&self.session)?;
+                } else if self.prepared {
+                    store.cancel_deletion(&self.session)?;
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(unavailable)?
+    }
+
+    // The caller confirmed metadata absence under this permit. Only recorded
+    // intents can be completed. A missing key alone never authorizes a purge.
+    pub(crate) async fn retry_missing(mut self) -> Result<(), Error> {
+        tokio::task::spawn_blocking(move || {
+            self.open_existing()?;
+            if let Some(store) = &mut self.store {
+                store.finish_deletion(&self.session)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(unavailable)?
+    }
 }
 
 fn authorize(
@@ -196,6 +252,108 @@ fn authorize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn workbench_sqlite_wait_orders_write_and_replay_before_session_delete() {
+        use crate::capability::{
+            ownership::OwnershipTree,
+            projection_host::{set_projection_host, ProjectionHost},
+        };
+        use crate::gateway::{
+            event_bus::GatewayEventBus,
+            session_store::file_backend::{FileSessionStore, FileSessionStoreConfig},
+        };
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let _events = crate::session::store::install_test_event_store();
+        let host = ProjectionHost::mount(
+            crate::tools::registry::ToolHandlerRegistry::new(),
+            Arc::new(OwnershipTree::new()),
+        );
+        host.mount_gateway_resources().unwrap();
+        set_projection_host(host.clone());
+        let bus = Arc::new(GatewayEventBus::new());
+        crate::gateway::event_emitter::team_fanout::set_team_event_bus(bus.clone());
+        let temp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .with_event_bus(bus.clone()),
+        );
+        let key = SessionKey::main("workbench-delete");
+        let session = key.to_key_string();
+        let create=parse("workbench.create",json!({"document":{"key":{"session":session,"kind":"sheet","id":"s"},"revision":"0","body":{"kind":"sheet","rows":["r"],"columns":["c"],"cells":{}}},"request_id":"first"})).unwrap();
+        let write = || {
+            execute(
+                store.clone(),
+                create.clone(),
+                "alice".into(),
+                None,
+                Some("run".into()),
+            )
+        };
+        let db = crate::utils::paths::get_data_dir()
+            .unwrap()
+            .join("workbench.db");
+        Store::open(&db).unwrap();
+        let lock = rusqlite::Connection::open(&db).unwrap();
+        for replay in [false, true] {
+            crate::scope::with_scope(
+                Some(crate::scope::ScopeAttribution::personal("alice")),
+                store.get_or_create(&key),
+            )
+            .await
+            .unwrap();
+            if replay {
+                write().await.unwrap();
+            }
+            let mut events = bus.subscribe();
+            lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let mut pending = Box::pin(write());
+            let wait = std::time::Duration::from_millis(100);
+            assert!(tokio::time::timeout(wait, &mut pending).await.is_err());
+            assert!(host.workbench.try_lock().is_err());
+            let req = JsonRpcRequest::with_id(
+                "sessions.delete",
+                Some(json!({"session_key":session})),
+                json!(1),
+            );
+            let mut deleting = Box::pin(crate::gateway::handlers::session::handle_delete_db(
+                req,
+                store.clone(),
+            ));
+            assert!(tokio::time::timeout(wait, &mut deleting).await.is_err());
+            assert!(store.get_metadata(&key).await.unwrap().is_some());
+            lock.execute_batch("ROLLBACK").unwrap();
+            let (reply, deleted) = tokio::join!(pending, deleting);
+            assert_eq!(reply.unwrap()["revision"], "1");
+            assert_eq!(deleted.result.unwrap()["deleted"], true);
+            let mut sequence = Vec::new();
+            while let Ok(raw) = events.try_recv() {
+                let event: Value = serde_json::from_str(&raw).unwrap();
+                if event["topic"] == "workbench.changed" {
+                    sequence.push("written");
+                }
+                if event["topic"] == "sessions.changed" && event["data"]["reason"] == "delete" {
+                    sequence.push("deleted");
+                }
+            }
+            assert_eq!(
+                sequence,
+                if replay {
+                    vec!["deleted"]
+                } else {
+                    vec!["written", "deleted"]
+                }
+            );
+            assert!(write().await.is_err());
+        }
+        host.close_and_await().await;
+    }
     #[test]
     fn workbench_requires_current_project_membership_and_owner() {
         let mut meta = crate::gateway::session_store::types::SessionMetadata {

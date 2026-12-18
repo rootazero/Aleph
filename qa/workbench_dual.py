@@ -283,6 +283,11 @@ def denied(call, method, params):
     raise AssertionError(f'{method} unexpectedly succeeded')
 
 
+def race_evidence(priority, winner):
+    roles = {'panel': 'desktop_ipc', 'agent': 'gateway:network'}
+    return dict(roles=roles, expected_first=priority, winner=winner, winner_channel=roles[winner])
+
+
 def resources(binary, output, receipt):
     features = ['live_events', 'chat_transcript', 'workspace_v1']
     race = None
@@ -334,7 +339,7 @@ def resources(binary, output, receipt):
                 for side in order:
                     def observe(frame, side=side):
                         params = frame.get('params', {})
-                        if frame['method'] == 'stream.chat_tool' and side == order[1]:
+                        if frame['method'] == 'stream.chat_tool' and side == 'gateway:network':
                             change = params['change']
                             run['tool_events'].append({'run_id': params['run_id'], 'kind': change['kind'],
                                                        'success': change.get('success')})
@@ -346,7 +351,7 @@ def resources(binary, output, receipt):
                                      subject=call.hello['subject']) for side, call in calls.items()]
                 require_live_peers(run['peers'], lambda side: calls[side]('workspace.list', {}))
                 ipc, web = calls['desktop_ipc'], calls['gateway:network']
-                panel, agent = (calls[side] for side in order)
+                panel, agent = ipc, web
                 prompt = str(uuid4())
                 session = panel('chat.send', {'message': prompt, 'mode': 'work'})['session_key']
                 history(agent, session, [prompt])
@@ -372,13 +377,22 @@ def resources(binary, output, receipt):
                 race = ToolRace(sheet_edit(key, 1, 'agent'))
                 with closing(sqlite3.connect(db)) as barrier, ThreadPoolExecutor(max_workers=1) as pool:
                     barrier.execute('BEGIN IMMEDIATE')
+                    run['initiated'] = []
+
+                    def submit_panel():
+                        run['initiated'].append('desktop_ipc')
+                        return pool.submit(panel, 'workbench.apply', {'edit': ui_edit})
+
+                    if order[0] == 'desktop_ipc':
+                        pending = submit_panel()
+                        time.sleep(.1)
+                        assert not pending.done()
+                    run['initiated'].append('gateway:network')
                     sent = agent('chat.send', {'session_key': session, 'message': race.marker, 'mode': 'work'})
                     assert race.ready.wait(15), 'Provider did not dispatch the requested turn'
                     run['tool_advertised'] = 'workspace_document' in race.tools
                     # Hold both writes at the real storage boundary. Reverse who enters first.
                     try:
-                        if not i:
-                            pending = pool.submit(panel, 'workbench.apply', {'edit': ui_edit})
                         deadline = time.monotonic() + 3
 
                         def started():
@@ -386,8 +400,9 @@ def resources(binary, output, receipt):
                                        and e['params']['change']['kind'] == 'started' for e in observed)
                         while not started() and time.monotonic() < deadline:
                             control.read_frame('workbench tool start')
-                        if i:
-                            pending = pool.submit(panel, 'workbench.apply', {'edit': ui_edit})
+                        if order[0] == 'gateway:network':
+                            pending = submit_panel()
+                        assert tuple(run['initiated']) == order
                         time.sleep(.15)
                         run['barrier'] = {'base': '1', 'tool_requested': True, 'panel_pending': not pending.done(),
                                           'tool_started': started()}
@@ -413,7 +428,8 @@ def resources(binary, output, receipt):
                     assert latest['revision'] == '2' and latest['body']['cells']['r']['c'] == winner['ops'][0]['text']
                     assert call('workbench.receipt', dict(query, request_id=loser['request_id'])) is None
                     assert call('workbench.receipt', dict(query, request_id=winner['request_id'])) == expected
-                run.update(winner=winner['ops'][0]['text'], receipt=expected, run_id=sent['run_id'])
+                run.update(race_evidence(order[0], winner['ops'][0]['text']), receipt=expected, run_id=sent['run_id'])
+                assert run['winner_channel'] == run['expected_first'], run
                 race = None
                 panel('workbench.apply', {'edit': sheet_edit(key, 2, 'later')})
                 assert agent('workbench.apply', {'edit': winner}) == expected
@@ -463,14 +479,53 @@ def resources(binary, output, receipt):
             with start_desktop(binary, home, output, name=f'restart-{i}', tmpdir=runtime) as (control, process):
                 endpoint = native_endpoint(binary, home, process)
                 run['restart_pid'] = toggle(binary, home, process.pid, port, control, True)
-                with connect(order[1]) as fresh:
-                    assert fresh('workbench.apply', {'edit': winner}) == expected
-                    assert fresh('workbench.get', query)['revision'] == '3'
-                    fresh('sessions.delete', {'session_key': session})
-                    denied(fresh, 'workbench.get', query)
+                with ExitStack() as stack:
+                    fresh = {side: stack.enter_context(connect(side)) for side in order}
+                    run['restart_peers'] = [dict(channel=side, server_id=process.pid, connection_id=rpc.hello['connection_id'],
+                                                 subject=rpc.hello['subject']) for side, rpc in fresh.items()]
+                    require_live_peers(run['restart_peers'], lambda side: fresh[side]('workbench.get', query))
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        reads = {side: pool.submit(rpc, 'workbench.get', query) for side, rpc in fresh.items()}
+                        docs = {side: read.result(timeout=10) for side, read in reads.items()}
+                    assert docs[order[0]] == docs[order[1]] and docs[order[0]]['revision'] == '3'
+                    run['restart_revisions'] = {side: doc['revision'] for side, doc in docs.items()}
+                    for rpc in fresh.values():
+                        assert rpc('workbench.apply', {'edit': winner}) == expected
+                    # The delete must not remove metadata ahead of a blocked edit or replay.
+                    with connect('desktop_ipc') as witness, closing(sqlite3.connect(db)) as lock, ThreadPoolExecutor(max_workers=2) as pool:
+                        competing = winner if i else sheet_edit(key, 3, 'before deletion')
+                        lock.execute('BEGIN IMMEDIATE')
+                        try:
+                            pending = pool.submit(fresh[order[0]], 'workbench.apply', {'edit': competing})
+                            time.sleep(.25)
+                            assert not pending.done()
+                            deleting = pool.submit(fresh[order[1]], 'sessions.delete', {'session_key': session})
+                            time.sleep(.35)
+                            assert not deleting.done()
+                            assert witness('research.list', {'session_key': session})['items'] == []
+                        finally:
+                            lock.rollback()
+                        result = pending.result(timeout=10)
+                        assert result['revision'] == ('2' if i else '4')
+                        assert deleting.result(timeout=10)['deleted']
+                        run['deletion_barrier'] = dict(replay=bool(i), revision=result['revision'], metadata_preserved=True)
+                    denied(fresh[order[1]], 'workbench.get', query)
+                    # Fail the purge after metadata deletion, then retry from the other transport.
+                    cleanup = {'session_key': other_key['session']}
+                    fresh[order[0]]('workbench.create', dict(create, document=dict(document, key=other_key)))
+                    with closing(sqlite3.connect(db)) as conn:
+                        conn.execute("CREATE TRIGGER block_delete BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT,'busy'); END")
+                        error = denied(fresh[order[0]], 'sessions.delete', cleanup)
+                        assert 'Failed to purge workbench documents' in error, error
+                        assert conn.execute('SELECT deleted FROM pending_deletions WHERE session=?',
+                                            (other_key['session'],)).fetchone() == (1,)
+                        conn.execute('DROP TRIGGER block_delete')
+                    denied(fresh[order[1]], 'sessions.delete', cleanup)
                 with closing(sqlite3.connect(db)) as conn:
-                    for table in ('documents', 'receipts'):
-                        assert not conn.execute(f'SELECT 1 FROM {table} WHERE session=?', (session,)).fetchone()
+                    for table in ('documents', 'receipts', 'pending_deletions'):
+                        assert not conn.execute(f'SELECT 1 FROM {table} WHERE session IN (?,?)',
+                                                (session, other_key['session'])).fetchone()
+                run['cleanup_retried'] = True
                 toggle(binary, home, process.pid, port, control, False)
                 run['deleted'] = True
 

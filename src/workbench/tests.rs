@@ -488,3 +488,66 @@ fn workbench_checks_authority_inside_the_write_transaction_before_replay() {
     assert_eq!(store.get(&access(), &key()).unwrap().revision, Revision(1));
     assert!(store.receipt(&access(), &key(), "later").unwrap().is_none());
 }
+
+#[test]
+fn workbench_failed_cleanup_survives_reopen_and_blocks_same_key_reuse() {
+    let (dir, mut store) = setup();
+    store.prepare_deletion("session").unwrap();
+    store.db.execute_batch("CREATE TRIGGER fail_cleanup BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT,'busy'); END").unwrap();
+    assert!(store.finish_deletion("session").is_err());
+    drop(store);
+    let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
+    for command in [
+        Command::Get { key: key() },
+        Command::Receipt {
+            key: key(),
+            request_id: "new".into(),
+        },
+        Command::Create {
+            document: document(),
+            request_id: "new".into(),
+        },
+    ] {
+        assert!(DocumentCall {
+            store: &mut store,
+            current: || Ok(())
+        }
+        .execute(access(), command)
+        .is_err());
+    }
+    store.db.execute_batch("DROP TRIGGER fail_cleanup").unwrap();
+    let list = DocumentCall {
+        store: &mut store,
+        current: || Ok(()),
+    }
+    .execute(
+        access(),
+        Command::List {
+            session: "session".into(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(list, Reply::Keys(keys) if keys.is_empty()));
+    assert!(store.receipt(&access(), &key(), "new").unwrap().is_none());
+    assert!(matches!(
+        store.create_commit(&access(), document(), "new"),
+        Ok(Commit::Written(_))
+    ));
+}
+
+#[test]
+fn workbench_failed_session_deletion_preserves_document_and_receipt() {
+    let (_dir, mut store) = setup();
+    let before = store.get(&access(), &key()).unwrap();
+    store.prepare_deletion("session").unwrap();
+    assert!(DocumentCall {
+        store: &mut store,
+        current: || Ok(())
+    }
+    .execute(access(), Command::Get { key: key() })
+    .is_err());
+    store.cancel_deletion("session").unwrap();
+    store.retry_deletion("session").unwrap();
+    assert_eq!(store.get(&access(), &key()).unwrap(), before);
+    assert!(store.receipt(&access(), &key(), "new").unwrap().is_some());
+}

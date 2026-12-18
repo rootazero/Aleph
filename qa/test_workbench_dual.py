@@ -43,3 +43,17 @@ class WorkbenchDualTest(unittest.TestCase):
         for change in (dict(run_id='second'), dict(aborted=False), dict(dropped=0), dict(dropped=2)):
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 require_abort(receipt | change, 'held')
+
+
+class WorkbenchResourcesTest(unittest.TestCase):
+    def test_priority_changes_without_swapping_roles(self):
+        from workbench_dual import race_evidence
+        ipc, web = 'desktop_ipc', 'gateway:network'
+        first = race_evidence(ipc, 'panel')
+        second = race_evidence(web, 'agent')
+        self.assertEqual(first['roles'], second['roles'])
+        self.assertEqual(first['winner_channel'], ipc)
+        self.assertEqual(second['winner_channel'], web)
+        unexpected = race_evidence(web, 'panel')
+        self.assertEqual(unexpected['expected_first'], web)
+        self.assertEqual(unexpected['winner_channel'], ipc)

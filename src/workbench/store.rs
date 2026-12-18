@@ -48,7 +48,9 @@ impl Access {
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = open_sqlite_safe(path.as_ref())?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS documents(
+        db.execute_batch("CREATE TABLE IF NOT EXISTS pending_deletions(
+            session TEXT PRIMARY KEY, deleted INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
             CREATE TABLE IF NOT EXISTS receipts(
@@ -244,6 +246,66 @@ impl Store {
             |row| row.get(0),
         ).optional()?;
         raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+    }
+
+    // Session metadata and documents live in different stores. Persist the intent
+    // before removing metadata so a crash cannot attach old rows to a new session.
+    pub(crate) fn prepare_deletion(&self, session: &str) -> Result<bool> {
+        let inserted = self.db.execute(
+            "INSERT OR IGNORE INTO pending_deletions(session,deleted)
+             SELECT ?1,0 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1)",
+            [session],
+        )?;
+        Ok(inserted == 1)
+    }
+
+    pub(crate) fn cancel_deletion(&self, session: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM pending_deletions WHERE session=? AND deleted=0",
+            [session],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_deletion(&mut self, session: &str) -> Result<()> {
+        // Commit confirmation independently. A failed purge is safe to retry on reopen.
+        self.db.execute(
+            "UPDATE pending_deletions SET deleted=1 WHERE session=?",
+            [session],
+        )?;
+        self.retry_deletion(session)
+    }
+
+    pub(crate) fn retry_deletion(&mut self, session: &str) -> Result<()> {
+        let deleted: Option<bool> = self
+            .db
+            .query_row(
+                "SELECT deleted FROM pending_deletions WHERE session=?",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match deleted {
+            None => return Ok(()),
+            Some(false) => {
+                return Err(WorkbenchError::Unavailable(
+                    "session deletion pending".into(),
+                ))
+            }
+            Some(true) => {}
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "DELETE FROM pending_deletions WHERE session=? AND deleted=1",
+            [session],
+        )? == 1
+        {
+            tx.execute("DELETE FROM documents WHERE session=?", [session])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn purge(&mut self, session: &str) -> Result<()> {

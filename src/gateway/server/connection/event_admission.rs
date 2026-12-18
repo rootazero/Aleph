@@ -52,7 +52,16 @@ pub(super) async fn admit_event(
     session_device_id: Option<&str>,
     event_json: String,
 ) -> EventVerdict {
-    admit_with_presentation(ctx, conn_id, session_device_id, event_json, false, false).await
+    admit_with_presentation(
+        ctx,
+        conn_id,
+        session_device_id,
+        event_json,
+        false,
+        false,
+        false,
+    )
+    .await
 }
 
 async fn admit_with_presentation(
@@ -62,6 +71,7 @@ async fn admit_with_presentation(
     event_json: String,
     chat_transcript: bool,
     desktop_ipc: bool,
+    workspace_v1: bool,
 ) -> EventVerdict {
     // Shared-token rotation closes remote network sessions. Desktop IPC
     // continues to derive its identity from the OS and the local owner.
@@ -123,6 +133,9 @@ async fn admit_with_presentation(
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
+        if topic == crate::gateway::event_emitter::workbench::TOPIC && !workspace_v1 {
+            return EventVerdict::Skip;
+        }
         let receipt = topic == "stream.session_receipt_changed";
         if receipt != receipt_user.is_some() || (receipt && ctx.session_store.is_none()) {
             return EventVerdict::Skip;
@@ -488,6 +501,7 @@ impl V1EventFeed {
             event_json,
             self.chat_transcript,
             self.desktop_ipc,
+            self.workspace,
         )
         .await;
         let (wire, tool_presentation) = match verdict {
@@ -507,9 +521,6 @@ impl V1EventFeed {
             return Some(V1Event::Send(overflow_warning_frame(1, self.overflow)));
         };
         let (topic, _) = extract_topic_and_data(&frame);
-        if topic == crate::gateway::event_emitter::workbench::TOPIC && !self.workspace {
-            return None;
-        }
         Some(if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
             V1Event::Plan(wire)
         } else if tool_presentation {
@@ -856,8 +867,16 @@ mod tests {
         let loopback = fixture(true);
         assert_eq!(admit(&loopback, "alice", &frame).await, EventVerdict::Skip);
         assert_eq!(
-            admit_with_presentation(&remote.ctx, "alice", None, frame.to_string(), false, true)
-                .await,
+            admit_with_presentation(
+                &remote.ctx,
+                "alice",
+                None,
+                frame.to_string(),
+                false,
+                true,
+                false
+            )
+            .await,
             EventVerdict::Skip
         );
     }
@@ -964,6 +983,42 @@ mod tests {
         for payload in [json!({}), json!({"run_id": ""}), json!({"run_id": 4})] {
             let frame = stream("stream.agent_trace", payload);
             assert!(!v1_event_admitted(&frame.to_string(), true));
+        }
+    }
+
+    #[tokio::test]
+    async fn workbench_events_require_negotiation_even_for_the_same_owner() {
+        use super::{V1Event, V1EventFeed};
+        use aleph_protocol::system_hello::Feature;
+        let fixture = fixture(false);
+        let key = SessionKey::main("workbench-admission");
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            fixture.store.get_or_create(&key),
+        )
+        .await
+        .unwrap();
+        let frame = json!({"topic":"workbench.changed","data":{"session_key":key.to_key_string(),"kind":"sheet","id":"s","revision":"1"}});
+        assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
+        for negotiated in [false, true] {
+            let mut features = vec![Feature::LiveEvents];
+            if negotiated {
+                features.push(Feature::WorkspaceV1);
+            }
+            let mut feed = V1EventFeed::subscribe(
+                &fixture.ctx,
+                "alice".into(),
+                Some("device-alice".into()),
+                64 * 1024,
+                &features,
+            );
+            assert_eq!(
+                matches!(
+                    feed.admit(&fixture.ctx, Ok(frame.to_string())).await,
+                    Some(V1Event::Send(_))
+                ),
+                negotiated
+            );
         }
     }
 
