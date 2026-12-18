@@ -426,6 +426,30 @@ pub async fn build_handoff_context(
     inbox_provider: Option<&dyn InboxContextProvider>,
     task: &CoordTask,
 ) -> String {
+    render_handoff(
+        coord_store,
+        Some(team_store),
+        artifact_store,
+        inbox_provider,
+        task,
+    )
+    .await
+}
+
+pub(crate) async fn personal_handoff(
+    coord_store: &Arc<dyn CoordTaskStore>,
+    task: &CoordTask,
+) -> String {
+    render_handoff(coord_store, None, None, None, task).await
+}
+
+async fn render_handoff(
+    coord_store: &Arc<dyn CoordTaskStore>,
+    team_store: Option<&Arc<dyn TeamStore>>,
+    artifact_store: Option<&Arc<dyn ArtifactStore>>,
+    inbox_provider: Option<&dyn InboxContextProvider>,
+    task: &CoordTask,
+) -> String {
     let mut out = String::new();
 
     // --- Task instruction ---
@@ -495,9 +519,14 @@ pub async fn build_handoff_context(
     // done: self-reports are judged, so claims need verifiable evidence.
     // Empty for non-gated tasks (envelope byte-identical to before).
     if lead_review_required(&task.metadata) {
+        out.push_str("\n## Review Gate\n");
+        out.push_str(if team_store.is_some() {
+            "Your result will be reviewed by the team lead "
+        } else {
+            "Your result will be reviewed "
+        });
         out.push_str(
-            "\n## Review Gate\n\
-             Your result will be reviewed by the team lead before this step \
+            "before this step \
              counts as complete. Make the reviewer's job easy: state exactly \
              what you did, and back every externally-visible claim (files \
              written, requests sent, things published) with a verifiable \
@@ -510,7 +539,7 @@ pub async fn build_handoff_context(
     // Placed right after the task so the member reads the team's rules before
     // diving into dependency outputs. Fetched only when the task belongs to a
     // team; a missing/blank protocol contributes nothing (no empty heading).
-    if let Some(team_id) = &task.team_id {
+    if let (Some(team_id), Some(team_store)) = (&task.team_id, team_store) {
         if let Ok(Some(team)) = team_store.get_team(team_id).await {
             if let Some(proto) = team.protocol.as_deref() {
                 let proto = proto.trim();
@@ -567,7 +596,7 @@ pub async fn build_handoff_context(
     }
 
     // --- Team roster ---
-    if let Some(team_id) = &task.team_id {
+    if let (Some(team_id), Some(team_store)) = (&task.team_id, team_store) {
         if let Ok(members) = team_store.get_members(team_id).await {
             if !members.is_empty() {
                 out.push_str("\n## Team\n");

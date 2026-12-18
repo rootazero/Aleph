@@ -18,6 +18,17 @@ fn unavailable() -> AlephError {
     AlephError::invalid_input("Personal workflow parent or authorization unavailable")
 }
 
+enum LaunchError {
+    BeforeDispatch(AlephError),
+    Unconfirmed,
+}
+
+impl From<AlephError> for LaunchError {
+    fn from(error: AlephError) -> Self {
+        Self::BeforeDispatch(error)
+    }
+}
+
 impl TaskScheduler {
     pub(super) async fn personal_authority(&self, spec: &RunSpec) -> Result<Granted> {
         let RunTarget::Personal { parent_agent } = &spec.target else {
@@ -71,7 +82,7 @@ impl TaskScheduler {
         spec: &RunSpec,
         dispatch_id: &str,
         cancel: &CancellationToken,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), LaunchError> {
         let key = SessionKey::from_key_string(&spec.origin.session).ok_or_else(unavailable)?;
         let agent = self
             .context
@@ -125,19 +136,17 @@ impl TaskScheduler {
             .as_str()
             .ok_or_else(unavailable)?;
         let pin = &spec.snapshot["roles"][step];
+        let handoff =
+            crate::teams::dispatcher::handoff::personal_handoff(&self.coord_store, claim).await;
         let mut input = json!({
-            "agent_type":pin["id"], "task":claim.description, "context":"isolated",
+            "agent_type":pin["id"], "task":handoff, "context":"isolated",
             "timeout_secs":super::timeout::effective_timeout_secs(&claim.metadata,self.config.task_timeout_secs)
         });
         if let Some(model) = claim.metadata[crate::workflow::WORKFLOW_MODEL_KEY].as_str() {
             input["model"] = json!(model);
         }
         let mut request = crate::gateway::execution_engine::continuation_request(
-            &key,
-            claim.description.clone(),
-            policy,
-            workspace,
-            None,
+            &key, handoff, policy, workspace, None,
         );
         request
             .metadata
@@ -152,13 +161,19 @@ impl TaskScheduler {
                         && t.status == super::CoordTaskStatus::InProgress
                 })
         {
-            return Err(unavailable());
+            return Err(unavailable().into());
         }
         self.context
             .execution_adapter()
             .launch_loop_batch_item(request, agent, dispatch_id, input, cancel.clone())
             .await
-            .map_err(|e| AlephError::other(e.to_string()))
+            .map_err(|error| match error {
+                crate::gateway::execution_engine::ExecutionError::DeliveryUnconfirmed
+                | crate::gateway::execution_engine::ExecutionError::Timeout => {
+                    LaunchError::Unconfirmed
+                }
+                other => LaunchError::BeforeDispatch(AlephError::other(other.to_string())),
+            })
     }
 
     pub(super) async fn execute_personal(
@@ -167,38 +182,46 @@ impl TaskScheduler {
         spec: &RunSpec,
         timeout: u64,
         cancel: &CancellationToken,
-    ) -> MemberRunOutcome {
+    ) -> std::result::Result<MemberRunOutcome, &'static str> {
         use crate::agents::background_tracker::{CompletedOutcome, WaitOutcome};
         let id = claim.claim_id().as_str();
         let scope = Some(spec.origin.session.as_str());
         let tracker = self.context.subagents().tracker();
-        let fail = |status, reason: String| MemberRunOutcome {
-            status,
-            reply: None,
-            error: Some(reason),
+        let fail = |status, reason: String| {
+            Ok(MemberRunOutcome {
+                status,
+                reply: None,
+                error: Some(reason),
+            })
         };
-        if let Err(error) = self.launch_personal(claim, spec, id, cancel).await {
-            return fail(
-                if cancel.is_cancelled() {
-                    MemberRunStatus::Cancelled
-                } else {
-                    MemberRunStatus::Failed
-                },
-                error.to_string(),
-            );
+        match self.launch_personal(claim, spec, id, cancel).await {
+            Err(LaunchError::BeforeDispatch(error)) => {
+                return fail(
+                    if cancel.is_cancelled() {
+                        MemberRunStatus::Cancelled
+                    } else {
+                        MemberRunStatus::Failed
+                    },
+                    error.to_string(),
+                )
+            }
+            Err(LaunchError::Unconfirmed) => return Err("launch delivery unconfirmed"),
+            Ok(()) => {}
         }
-        let wait = tracker.wait(id, scope, Duration::from_secs(timeout));
-        let result = tokio::select! {
-            result=wait=>result,
-            _=cancel.cancelled()=>{tracker.cancel_in_scope(id,scope);tracker.wait(id,scope,Duration::from_secs(30)).await}
+        let wait = tokio::select! {
+            result = tracker.wait(id, scope, Duration::from_secs(timeout)) => Some(result),
+            _ = cancel.cancelled() => None,
         };
-        if cancel.is_cancelled() {
-            return fail(MemberRunStatus::Cancelled, "Workflow cancelled".into());
-        }
-        if matches!(result, WaitOutcome::TimedOut { .. }) {
+        let stop = match wait {
+            None => Some("cancellation unconfirmed"),
+            Some(WaitOutcome::TimedOut { .. }) => Some("timeout, cancellation unconfirmed"),
+            _ => None,
+        };
+        if stop.is_some() {
             cancel.cancel();
             tracker.cancel_in_scope(id, scope);
-            return fail(MemberRunStatus::Timeout, "Workflow step timed out".into());
+            // A cancellation request alone does not prove the child stopped.
+            tracker.wait(id, scope, Duration::from_secs(30)).await;
         }
         let terminal = tracker
             .store()
@@ -209,16 +232,18 @@ impl TaskScheduler {
             tracker.result_snapshot(id, scope).map(|r| r.outcome),
         ) {
             (Some("completed"), Some(CompletedOutcome::Ok { final_text, .. })) => {
-                MemberRunOutcome {
+                Ok(MemberRunOutcome {
                     status: MemberRunStatus::Completed,
                     reply: Some(final_text),
                     error: None,
-                }
+                })
             }
             (Some("cancelled"), _) => fail(MemberRunStatus::Cancelled, "Child cancelled".into()),
             (Some("timed_out"), _) => fail(MemberRunStatus::Timeout, "Child timed out".into()),
-            (_, Some(CompletedOutcome::Err(error))) => fail(MemberRunStatus::Failed, error),
-            _ => fail(MemberRunStatus::Failed, "Unconfirmed child outcome".into()),
+            (Some("failed"), Some(CompletedOutcome::Err(error))) => {
+                fail(MemberRunStatus::Failed, error)
+            }
+            _ => Err(stop.unwrap_or("child outcome unconfirmed")),
         }
     }
 }
@@ -287,7 +312,45 @@ mod tests {
             "blue"
         }
     }
-    struct Local(SubagentTool);
+    use crate::tasks::coordination::{CoordTaskUpdate, TaskMetadataUpdate};
+    use crate::teams::artifacts::{ArtifactStore, NewArtifact, SqliteArtifactStore, TaskArtifact};
+    struct CountedArtifacts {
+        calls: AtomicUsize,
+        store: SqliteArtifactStore,
+    }
+    #[async_trait::async_trait]
+    impl ArtifactStore for CountedArtifacts {
+        async fn create_artifact(&self, input: NewArtifact) -> Result<TaskArtifact> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.store.create_artifact(input).await
+        }
+        async fn get_artifact(&self, id: &str) -> Result<Option<TaskArtifact>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.store.get_artifact(id).await
+        }
+        async fn get_artifacts_for_task(&self, id: &str) -> Result<Vec<TaskArtifact>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.store.get_artifacts_for_task(id).await
+        }
+        async fn delete_artifacts_for_tasks(&self, ids: &[String]) -> Result<usize> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.store.delete_artifacts_for_tasks(ids).await
+        }
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Case {
+        Diamond,
+        Handoff,
+        Unconfirmed,
+        Timeout,
+        Cancel,
+    }
+    struct Local {
+        tool: SubagentTool,
+        case: Case,
+        tracker: Arc<BackgroundAgentTracker>,
+        calls: std::sync::Mutex<Vec<(String, String, CancellationToken)>>,
+    }
     #[async_trait::async_trait]
     impl ExecutionAdapter for Local {
         async fn execute(
@@ -322,7 +385,35 @@ mod tests {
                 ))
             ));
             let pin = serde_json::from_str(&request.metadata["workflow_role_pin"]).unwrap();
-            self.0
+            if self.case != Case::Diamond {
+                let task = input["task"].as_str().unwrap().to_owned();
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((id.into(), task.clone(), cancel.clone()));
+                let root_session = request.session_key.to_key_string();
+                self.tracker
+                    .store()
+                    .record_intent(id, &root_session, &task, "coder", None, true)
+                    .unwrap();
+                if matches!(self.case, Case::Unconfirmed | Case::Handoff) {
+                    return Err(ExecutionError::DeliveryUnconfirmed);
+                }
+                self.tracker.register_with_meta(
+                    id.into(),
+                    cancel.child_token(),
+                    task,
+                    crate::agents::background_tracker::SpawnMeta {
+                        root_session,
+                        ..Default::default()
+                    },
+                );
+                if self.case == Case::Cancel {
+                    cancel.cancel();
+                }
+                return Ok(());
+            }
+            self.tool
                 .launch_local_test_child(id, &input, &pin, &cancel)
                 .await
                 .map_err(|e| ExecutionError::Failed(e.to_string()))
@@ -330,11 +421,27 @@ mod tests {
     }
     #[tokio::test]
     async fn personal_diamond_uses_real_children() {
-        tokio::time::timeout(Duration::from_secs(20), run_diamond())
+        tokio::time::timeout(Duration::from_secs(20), run_workflow(Case::Diamond))
             .await
             .expect("personal workflow did not settle");
     }
-    async fn run_diamond() {
+    #[tokio::test]
+    async fn personal_serial_handoff_includes_result_schema_and_acceptance() {
+        run_workflow(Case::Handoff).await;
+    }
+    #[tokio::test]
+    async fn personal_unconfirmed_delivery_cannot_retry() {
+        run_workflow(Case::Unconfirmed).await;
+    }
+    #[tokio::test]
+    async fn personal_timeout_without_terminal_cannot_retry() {
+        run_workflow(Case::Timeout).await;
+    }
+    #[tokio::test]
+    async fn personal_cancel_without_terminal_cannot_retry() {
+        run_workflow(Case::Cancel).await;
+    }
+    async fn run_workflow(case: Case) {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let db = Arc::new(SqliteCoordTaskStore::new(
@@ -378,17 +485,27 @@ mod tests {
         )
         .with_parent_session_id(key.to_key_string())
         .with_parent_agent_id("main");
+        let adapter = Arc::new(Local {
+            tool,
+            case,
+            tracker: tracker.clone(),
+            calls: Default::default(),
+        });
+        let artifacts = Arc::new(CountedArtifacts {
+            calls: AtomicUsize::new(0),
+            store: SqliteArtifactStore::new_in_memory().await,
+        });
         let context = GatewayContext::new(
             sessions.clone(),
             agents.clone(),
-            Arc::new(Local(tool)),
+            adapter.clone(),
             Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
         )
         .with_subagents(capability.clone());
         let scheduler = Arc::new(TaskScheduler::new(
             db.clone(),
             None,
-            None,
+            Some(artifacts.clone()),
             None,
             context,
             Arc::new(crate::projects::ProjectStore::new(
@@ -405,6 +522,12 @@ mod tests {
                 {"id":"all","agent":"","prompt":"","kind":"collect","collect_from":["a","b","c"]}
             ]}))
             .unwrap();
+        let mut def = def;
+        if case != Case::Diamond {
+            def.steps.truncate(2);
+            def.steps[1].depends_on = vec!["a".into()];
+            def.steps[1].timeout_seconds = Some(1);
+        }
         let manifest = WorkflowManifest::from_def(&def);
         let service = LaunchService::new(db.as_ref(), None, &manifest, &def).unregistered();
         let command = parse_run_command(text).unwrap().unwrap();
@@ -415,7 +538,7 @@ mod tests {
         let LaunchDecision::Started(receipt) = result else {
             panic!("expected immediate launch")
         };
-        assert_eq!(receipt.task_ids.len(), 4);
+        assert_eq!(receipt.task_ids.len(), def.steps.len());
         let spec = db.task_run(&receipt.task_ids[0]).await.unwrap().unwrap();
         scheduler.personal_authority(&spec).await.unwrap();
         use crate::tools::AlephTool;
@@ -461,6 +584,79 @@ mod tests {
                 .unwrap(),
             )
             .await;
+        if case != Case::Diamond {
+            let id = &receipt.task_ids[1];
+            let contract = json!({
+                crate::workflow::WORKFLOW_SCHEMA_KEY:{"type":"object","required":["source_ids"]},
+                "acceptance_criteria":["quote the evidence"]
+            });
+            db.update_task(
+                id,
+                CoordTaskUpdate {
+                    metadata: Some(TaskMetadataUpdate(contract)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            db.update_task(
+                &receipt.task_ids[0],
+                CoordTaskUpdate {
+                    status: Some(CoordTaskStatus::Completed),
+                    result: Some("upstream finding".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            scheduler.dispatch_once().await;
+            tokio::time::timeout(Duration::from_secs(40), async {
+                while !scheduler.running.lock().await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let (dispatch, input, token) = adapter.calls.lock().unwrap()[0].clone();
+            if case == Case::Handoff {
+                for expected in [
+                    "second",
+                    "upstream finding",
+                    "source_ids",
+                    "quote the evidence",
+                ] {
+                    assert!(input.contains(expected), "{input}");
+                }
+            } else {
+                let row = db.get_task(id).await.unwrap().unwrap();
+                assert_eq!(row.status, CoordTaskStatus::Paused, "{:?}", row.result);
+                assert!(row.result.unwrap().contains(&dispatch));
+                if case != Case::Unconfirmed {
+                    assert!(token.is_cancelled());
+                    assert!(tracker
+                        .running_runs_of_session(&spec.origin.session)
+                        .contains(&dispatch));
+                    // Only the child can confirm termination, even after the scheduler has paused.
+                    tracker
+                        .store()
+                        .record_terminal(&dispatch, None, "cancelled", "cancelled", true)
+                        .unwrap();
+                    tracker.mark_completed(
+                        &dispatch,
+                        crate::agents::background_tracker::CompletedOutcome::Err(
+                            "cancelled".into(),
+                        ),
+                    );
+                }
+                scheduler.dispatch_once().await;
+                assert_eq!(adapter.calls.lock().unwrap().len(), 1);
+                let runs = db.list_task_runs(id).await.unwrap();
+                assert_eq!(runs.len(), 1);
+                assert!(runs[0].error.as_deref().unwrap().contains(&dispatch));
+            }
+            assert_eq!(artifacts.calls.load(Ordering::SeqCst), 0);
+            return;
+        }
         scheduler.dispatch_once().await;
         if tokio::time::timeout(Duration::from_secs(5), model.entered.wait())
             .await
@@ -517,6 +713,7 @@ mod tests {
             }
             tokio::task::yield_now().await;
         }
+        assert_eq!(artifacts.calls.load(Ordering::SeqCst), 0);
         let events = history.get_events(&key, None, None).await.unwrap();
         let mut children = std::collections::HashSet::new();
         let mut returned = 0;

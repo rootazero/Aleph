@@ -664,21 +664,23 @@ impl TaskScheduler {
                     let _permit = permit;
                     let timeout =
                         effective_timeout_secs(&task.metadata, dispatcher.config.task_timeout_secs);
-                    let outcome = match (prepared, spec, token) {
+                    match (prepared, spec, token) {
                         (Some(member), None, None) => {
-                            dispatcher
+                            if let Some(outcome) = dispatcher
                                 .execute_prepared_member(&task, &owner, member, timeout, &execution)
                                 .await
+                            {
+                                dispatcher.settle_attempt(task, Some(owner), outcome).await;
+                            }
                         }
-                        (None, Some(spec), Some(cancel)) => Some(
-                            dispatcher
-                                .execute_personal(&task, &spec, timeout, &cancel)
-                                .await,
-                        ),
+                        (None, Some(spec), Some(cancel)) => match dispatcher
+                            .execute_personal(&task, &spec, timeout, &cancel)
+                            .await
+                        {
+                            Ok(outcome) => dispatcher.settle_attempt(task, None, outcome).await,
+                            Err(reason) => dispatcher.pause_unconfirmed(&task, reason).await,
+                        },
                         _ => unreachable!("claim must have exactly one executor"),
-                    };
-                    if let Some(outcome) = outcome {
-                        dispatcher.settle_attempt(task, owner, outcome).await;
                     }
                 })
                 .catch_unwind()
@@ -786,7 +788,32 @@ impl TaskScheduler {
         chrono::Utc::now().timestamp().max(0) as u64
     }
 
-    async fn settle_attempt(&self, task: ClaimedTask, owner: String, outcome: MemberRunOutcome) {
+    async fn pause_unconfirmed(&self, task: &ClaimedTask, reason: &str) {
+        let message = format!(
+            "Personal dispatch {}: {reason}. Verify the child before resuming.",
+            task.claim_id().as_str()
+        );
+        let outcome = ScheduledRunOutcome {
+            status: super::TaskRunStatus::Abandoned,
+            summary: None,
+            error: Some(message.clone()),
+            update: CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Paused),
+                result: Some(message),
+                ..Default::default()
+            },
+        };
+        if let Err(error) = self.coord_store.settle_scheduled_run(task, outcome).await {
+            tracing::error!(task_id=%task.id,dispatch_id=%task.claim_id().as_str(),%error,"could not pause unconfirmed personal dispatch");
+        }
+    }
+
+    async fn settle_attempt(
+        &self,
+        task: ClaimedTask,
+        team_owner: Option<String>,
+        outcome: MemberRunOutcome,
+    ) {
         let task_id = task.id.clone();
         let status = outcome.status.run_status();
         let summary = outcome.reply.clone();
@@ -860,7 +887,7 @@ impl TaskScheduler {
             }
             Err(error) => tracing::warn!(%task_id, %error, "dispatcher: failed to settle attempt"),
             Ok(SettlementDisposition::Applied) => {
-                if let Some(result) = artifact {
+                if let (Some(owner), Some(result)) = (team_owner, artifact) {
                     self.persist_artifact(&task_id, &owner, &task.subject, &result)
                         .await;
                 }
@@ -881,4 +908,51 @@ impl TaskScheduler {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn team_member_settlement_writes_the_team_artifact() {
+    use super::{store::SqliteCoordTaskStore, NewCoordTask, Priority};
+    use crate::teams::artifacts::SqliteArtifactStore;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(SqliteCoordTaskStore::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    db.migrate().await.unwrap();
+    let (mut scheduler, _) =
+        crate::teams::dispatcher::lifecycle_tests::dispatcher(dir.path(), db.clone()).await;
+    let artifacts = Arc::new(SqliteArtifactStore::new_in_memory().await);
+    Arc::get_mut(&mut scheduler).unwrap().artifact_store = Some(artifacts.clone());
+    let task = db
+        .create_task(NewCoordTask {
+            team_id: Some("team".into()),
+            owner: Some("member".into()),
+            subject: "summary".into(),
+            description: String::new(),
+            priority: Priority::Normal,
+            blocked_by: vec![],
+            metadata: serde_json::json!({}),
+        })
+        .await
+        .unwrap();
+    let claim = db
+        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    scheduler
+        .settle_attempt(
+            claim,
+            Some("member".into()),
+            MemberRunOutcome {
+                status: MemberRunStatus::Completed,
+                reply: Some("team report".into()),
+                error: None,
+            },
+        )
+        .await;
+    let saved = artifacts.get_artifacts_for_task(&task.id).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].content, "team report");
 }
