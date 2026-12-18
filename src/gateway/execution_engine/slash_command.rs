@@ -1432,6 +1432,7 @@ mod compact_owner_tests {
             saved_tokens: None,
             reason: None,
             continued: false,
+            omitted: vec![],
         }
     }
 

@@ -14,6 +14,7 @@ struct Run {
     id: String,
     send: Box<dyn Fn(ContextProgress) + Send + Sync>,
     pending: Mutex<Option<ContextProgress>>,
+    had_omissions: std::sync::atomic::AtomicBool,
 }
 
 tokio::task_local! { static RUN: Arc<Run>; }
@@ -30,6 +31,7 @@ pub(crate) async fn scope<F: Future>(
             id,
             send: Box::new(send),
             pending: Mutex::default(),
+            had_omissions: Default::default(),
         }),
         future,
     )
@@ -47,8 +49,32 @@ pub(crate) fn carry<F: Future>(future: F) -> impl Future<Output = F::Output> {
     }
 }
 
-pub(crate) fn continued() {
+/// Publish only the request whose response survived all retry loops. A later
+/// full request clears the previous window without fabricating a fold receipt.
+pub(crate) fn responded(session: &str, omitted: Vec<(u64, u64)>) {
     let _ = RUN.try_with(|run| {
+        if run.session != session {
+            return;
+        }
+        let clear = run
+            .had_omissions
+            .swap(!omitted.is_empty(), std::sync::atomic::Ordering::Relaxed);
+        if clear || !omitted.is_empty() {
+            (run.send)(ContextProgress {
+                session_key: run.session.clone(),
+                run_id: Some(run.id.clone()),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                version: None,
+                phase: Phase::Window,
+                before_tokens: None,
+                after_tokens: None,
+                estimated: false,
+                saved_tokens: None,
+                reason: None,
+                continued: false,
+                omitted,
+            });
+        }
         let pending = run.pending.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(mut progress) = pending {
             progress.continued = true;
@@ -70,6 +96,7 @@ fn committed(session_key: String, receipt: &FoldReceipt) -> ContextProgress {
         saved_tokens: Some(receipt.saved),
         reason: None,
         continued: false,
+        omitted: vec![],
     }
 }
 
@@ -153,6 +180,7 @@ impl Progress {
                 saved_tokens: None,
                 reason,
                 continued: false,
+                omitted: vec![],
             });
         }
     }
@@ -213,6 +241,38 @@ mod tests {
     use std::sync::Mutex;
 
     #[tokio::test]
+    async fn view_progress_window_clears_without_creating_a_receipt() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        scope(
+            "session".into(),
+            "run".into(),
+            move |p| tx.send(p).unwrap(),
+            async {
+                responded("foreign", vec![(1, 2)]);
+                responded("session", vec![]);
+                responded("session", vec![(2, 4), (9, 9)]);
+                responded("session", vec![]);
+                responded("session", vec![]);
+            },
+        )
+        .await;
+        let event = rx.try_recv().unwrap();
+        assert_eq!(event.phase, Phase::Window);
+        assert_eq!(event.omitted, [(2, 4), (9, 9)]);
+        assert_eq!(event.run_id.as_deref(), Some("run"));
+        let cleared = rx.try_recv().unwrap();
+        assert_eq!(cleared.phase, Phase::Window);
+        assert!(cleared.omitted.is_empty());
+        assert!(rx.try_recv().is_err());
+        let wire = serde_json::to_value(&cleared).unwrap();
+        assert!(wire.get("omitted").is_none());
+        assert_eq!(
+            serde_json::from_value::<ContextProgress>(wire).unwrap(),
+            cleared
+        );
+    }
+
+    #[tokio::test]
     async fn view_progress_redaction() {
         let secret = "plugin error with private summary and credentials";
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -248,8 +308,8 @@ mod tests {
                     },
                     140,
                 );
-                continued();
-                continued();
+                responded("session", vec![]);
+                responded("session", vec![]);
             },
         )
         .await;

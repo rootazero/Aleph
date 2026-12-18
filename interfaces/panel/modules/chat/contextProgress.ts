@@ -164,3 +164,35 @@ export function contextDetail(p: ContextProgress | null | undefined, chinese: bo
   }
   return parts.join(" · ");
 }
+
+// A window is a live fact about one accepted request. It has no fold version
+// and history recovery must never restore it or consume a receipt's cursor.
+export type RequestWindow = { session: string; run: string; seq: number; omitted: [number, number][] };
+export function acceptRequestWindow(previous: RequestWindow | null, frame: Frame, session: string | null, run: string | null): RequestWindow | null {
+  const seq = count(frame.seq);
+  if (!run || frame.run_id !== run || frame.event?.kind !== "context_progress" || seq === null ||
+      (previous?.run === run && seq <= previous.seq)) return previous;
+  const p = frame.event.progress as { phase?: unknown; run_id?: unknown; session_key?: unknown; omitted?: unknown } | null;
+  if (p?.phase !== "window" || p.run_id !== run || typeof p.session_key !== "string" || !p.session_key ||
+      (session !== null && p.session_key !== session) || (frame.session_key != null && frame.session_key !== p.session_key) ||
+      (previous?.run === run && previous.session !== p.session_key)) return previous;
+  const spans = p.omitted === undefined ? [] : p.omitted;
+  if (!Array.isArray(spans)) return previous;
+  const omitted: [number, number][] = [];
+  let last = -1;
+  for (const span of spans) {
+    if (!Array.isArray(span) || span.length !== 2) return previous;
+    const start = count(span[0]), end = count(span[1]);
+    if (start === null || end === null || start <= last || end < start) return previous;
+    omitted.push([start, end]);
+    last = end;
+  }
+  return { session: p.session_key, run, seq, omitted };
+}
+
+export function windowDetail(window: RequestWindow | null, chinese: boolean): string {
+  if (!window?.omitted.length) return "";
+  const spans = window.omitted.map(([start, end]) => start === end ? `${start}` : `${start}–${end}`).join(chinese ? "、" : ", ");
+  return chinese ? `本次请求省略了历史记录 ${spans}，可用 session_decompress 恢复` :
+    `This request omitted history rows ${spans}. Recover with session_decompress.`;
+}

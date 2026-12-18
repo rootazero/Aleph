@@ -134,6 +134,26 @@ class ContextLayersDual(unittest.TestCase):
         with self.assertRaises(AssertionError):
             observation.observe({'method': 'stream.agent_trace', 'params': dict(data, run_id='other')})
 
+    def test_window_envelopes_and_final_provider_projection(self):
+        script = Script(False)
+        script.phase = 'window'
+        script.local.main = True
+        self.assertEqual(script.response_mode({'messages': []}), 'overflow')
+        self.assertIsNone(script.response_mode({'messages': ['History omitted: original rows 3–9. Request authorized pages with session_decompress.']}))
+        self.assertEqual(script.windows, [[], [[3, 9]]])
+        row = dict(sample()['ipc'][0], phase='window', omitted=script.windows[1], estimated=False)
+        observation = Observation()
+        data = {'run_id': 'r', 'event': {'kind': 'context_progress', 'progress': row}}
+        observation.observe({'method': 'stream.agent_trace', 'params': data})
+        observation.observe({'method': 'event', 'params': {'topic': 'stream.agent_trace', 'data': data}})
+        self.assertEqual(observation.progress, [row, row])
+        for fields in [{'body': 'private'}, {'omitted': [[3, 'private']]}, {'omitted': [[8, 7]]}, {'phase': 'committed'}]:
+            data['event']['progress'] = dict(row, **fields)
+            with self.assertRaises(AssertionError):
+                observation.observe({'method': 'stream.agent_trace', 'params': data})
+        script.phase, script.step = 'compact', 3
+        self.assertEqual(script.response_mode({'stream': True}), 'no_usage')
+
     def test_replay_after_restart(self):
         calls = [
             ('r', 'qa_write', 'file_write'),

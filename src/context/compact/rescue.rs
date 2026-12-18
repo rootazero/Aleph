@@ -3,7 +3,7 @@
 
 use super::{
     compactor::ContextCompactor,
-    request::{Preflight, RequestHistory},
+    request::{FittedRequest, Preflight, RequestHistory},
 };
 use crate::context::budget::ContextBudget;
 use crate::context::fabric::{ContextFabric, ContextFabricError};
@@ -121,7 +121,7 @@ impl RescueCx<'_> {
         previous: &[UnifiedMessage],
         overflow: bool,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<Vec<UnifiedMessage>> {
+    ) -> anyhow::Result<FittedRequest> {
         let mut compacted = false;
         loop {
             anyhow::ensure!(!cancel.is_cancelled(), "context retry cancelled");
@@ -223,20 +223,20 @@ impl RescueCx<'_> {
                     ceiling,
                 )
             } else {
-                Ok(messages)
+                Ok(messages.into())
             };
             // A stale capacity failure is also retriable. Publish neither a
             // stale failure nor a watermark for a request that was not sent.
             if !history.current(self.service, self.session_id).await? {
                 continue;
             }
-            let messages = candidate?;
+            let request = candidate?;
             if let Some(budget) = self.budget {
                 let Ok(mut guard) = budget.try_lock() else {
                     continue;
                 };
                 guard.note_compaction_effect(
-                    &messages,
+                    &request.messages,
                     self.system_prompt,
                     self.budget_tool_tokens,
                 );
@@ -255,7 +255,7 @@ impl RescueCx<'_> {
                 history.events.last().map_or(0, |r| r.seq),
                 Ordering::Relaxed,
             );
-            return Ok(messages);
+            return Ok(request);
         }
     }
 }
@@ -265,31 +265,31 @@ impl RescueCx<'_> {
 pub(crate) async fn retry_after_output<H: RescueHost>(
     host: &H,
     cx: &mut RescueCx<'_>,
-    messages: &mut Vec<UnifiedMessage>,
+    request: &mut FittedRequest,
     cancel: &CancellationToken,
 ) -> Result<ProviderResponse, H::Fatal> {
-    let call = retry(host, cx, messages, cancel, false).await?;
-    drain_context_overflow(host, call, &mut false, cx, messages, cancel).await
+    let call = retry(host, cx, request, cancel, false).await?;
+    drain_context_overflow(host, call, &mut false, cx, request, cancel).await
 }
 
 async fn retry<H: RescueHost>(
     host: &H,
     cx: &mut RescueCx<'_>,
-    messages: &mut Vec<UnifiedMessage>,
+    request: &mut FittedRequest,
     cancel: &CancellationToken,
     overflow: bool,
 ) -> Result<Result<ProviderResponse, AlephError>, H::Fatal> {
-    *messages = tokio::select! {
+    *request = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(host.cancelled()),
-        result = cx.project_retry(messages, overflow, cancel) => {
+        result = cx.project_retry(&request.messages, overflow, cancel) => {
             if cancel.is_cancelled() || matches!(result.as_ref().err().and_then(|e| e.downcast_ref()), Some(ContextFabricError::Cancelled)) {
                 return Err(host.cancelled());
             }
             result.map_err(|error| AlephError::other(format!("context retry failed: {error}")))?
         },
     };
-    host.call_llm(cx, messages, cancel).await
+    host.call_llm(cx, &request.messages, cancel).await
 }
 
 /// Drain each provider result before the empty-reply or continuation loop
@@ -299,7 +299,7 @@ pub(crate) async fn drain_context_overflow<H: RescueHost>(
     mut call: Result<ProviderResponse, AlephError>,
     streamed: &mut bool,
     cx: &mut RescueCx<'_>,
-    messages: &mut Vec<UnifiedMessage>,
+    request: &mut FittedRequest,
     cancel: &CancellationToken,
 ) -> Result<ProviderResponse, H::Fatal> {
     let mut attempted = None;
@@ -359,7 +359,7 @@ pub(crate) async fn drain_context_overflow<H: RescueHost>(
         }
         *streamed = false;
         attempted = Some(gap);
-        call = match retry(host, cx, messages, cancel, true).await {
+        call = match retry(host, cx, request, cancel, true).await {
             Ok(call) => call,
             Err(error) => {
                 host.note_rescue_attempt(gap, false);
