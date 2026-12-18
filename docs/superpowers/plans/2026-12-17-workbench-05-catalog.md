@@ -46,7 +46,7 @@
 
 **文件**　新增 `interfaces/panel/modules/chat/{CatalogView,CatalogView.test}.tsx`。修改 `interfaces/panel/modules/{Chat.tsx,chat/Workbench.tsx,chat/workbenchDraft.ts}`、`src/gateway/handlers/{workbench,panel_capabilities}.rs`、`shared/protocol/src/workbench.rs`、`src/workbench/catalog.rs`、`qa/workbench_dual.py`。
 
-**接口**　`CatalogView` 接收 `surface, draft, readOnly, onReview`。`review_action(key: &ResourceKey, revision: Revision, button_id: &str, access: &Access) -> Result<ActionPreview, WorkbenchError>` 返回接收方、可发送字段和值。新增只读 `workspace.review` 按任务 7 接线。确认动作只走现有草稿写入或原会话发送接口，沿用发送租约和稳定请求标识。
+**接口**　`CatalogView` 接收 `surface, draft, readOnly, onReview`。`review_action(key: &ResourceKey, revision: Revision, button_id: &str, access: &Access) -> Result<ActionPreview, WorkbenchError>` 返回接收方、可发送字段和值。新增只读 `workbench.review` 按任务 7 接线。确认动作只走现有草稿写入或原会话发送接口，沿用发送租约和稳定请求标识。
 
 - [ ] 写 `restore never dispatches`、`editing invalidates review`、`revoked chart drops values`。断言 `expect(sendCountAfterReplay).toBe(0)`、`expect(canConfirmAfterEdit).toBe(false)`、`expect(visibleSourceValues).toEqual([])`。
 - [ ] 运行 `nsh test interfaces/panel/modules/chat/CatalogView.test.tsx` 确认原先没有对应行为。

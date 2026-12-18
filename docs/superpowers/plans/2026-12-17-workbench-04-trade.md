@@ -44,9 +44,9 @@
 
 ### 任务 15　接通用户命令、单一时钟和重放保护
 
-**文件**　新增 `src/workbench/playback.rs`。修改 `src/workbench/{mod,store,trade/tests}.rs`、`src/capability/workbench.rs`、`src/gateway/{handlers/workbench,server/connection/cleanup}.rs`、`src/builtin_tools/workbench.rs`、`qa/workbench_dual.py`。按任务 7 的注册和方法分类清单加入 `workspace.trade`。
+**文件**　新增 `src/workbench/playback.rs`。修改 `src/workbench/{mod,store,trade/tests}.rs`、`src/capability/workbench.rs`、`src/gateway/{handlers/workbench,server/connection/cleanup}.rs`、`src/builtin_tools/workbench.rs`、`qa/workbench_dual.py`。按任务 7 的注册和方法分类清单加入 `workbench.trade`。
 
-**接口**　`TradeRequest { key, request_id, base_revision, dataset_id, cursor, command }` 用同一 `Receipt` 与错误约定，`command` 为已验证的用户命令。`Playback::attach(&self, key: ResourceKey, connection: String) -> ViewerLease`，按连接和视图实例释放。`tick(key: &ResourceKey, generation: u64, cursor: u64) -> Result<Receipt, WorkbenchError>` 仅由 Core 当前播放任务调用。`workspace.trade` 的 `attach` 与 `detach` 只增减可见观察者，断线由 Core 回收。用户动作与内部 tick 分开解码。模拟的创建只接受数据集与初始余额，拒绝直接传入成交、进度和持仓。`workspace.apply` 拒绝更改模拟账本。
+**接口**　`TradeRequest { key, request_id, base_revision, dataset_id, cursor, command }` 用同一 `Receipt` 与错误约定，`command` 为已验证的用户命令。`Playback::attach(&self, key: ResourceKey, connection: String) -> ViewerLease`，按连接和视图实例释放。`tick(key: &ResourceKey, generation: u64, cursor: u64) -> Result<Receipt, WorkbenchError>` 仅由 Core 当前播放任务调用。`workbench.trade` 的 `attach` 与 `detach` 只增减可见观察者，断线由 Core 回收。用户动作与内部 tick 分开解码。模拟的创建只接受数据集与初始余额，拒绝直接传入成交、进度和持仓。`workbench.apply` 拒绝更改模拟账本。
 
 - [ ] 写 `cancel_races_advance`、`pause_invalidates_queued_tick`、`last_viewer_pauses`、`replay_after_restart`、`agent_cannot_place`。断言 `assert_ne!(filled, cancelled)`、`assert_eq!(cursor_after_late_tick, paused_cursor)`、`assert_eq!(active_clocks, 1)`、`assert_eq!(after_restart.fills, before_restart.fills)`、`assert!(!after_restart.playing)`。
 - [ ] 先跑 `cargo test --locked -p alephcore --lib workbench::playback` 和 `cargo test --locked -p alephcore --lib workbench::trade`，确认未接入时钟和用户校验。

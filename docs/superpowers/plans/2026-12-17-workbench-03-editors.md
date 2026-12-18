@@ -70,7 +70,7 @@ Canvas 原有 Rust 模型和编辑器处理对象。`src/workbench/office.rs` �
 
 **文件**　新增 `src/workbench/formats.rs`。修改 `src/workbench/{mod,tests}.rs`、`src/{export/document,builtin_tools/artifact_publish,gateway/handlers/workbench}.rs`、`src/gateway/server/connection/rpc.rs`、`interfaces/panel/modules/chat/{ConversationFiles,OfficeEditor,SheetEditor}.tsx`、`qa/workbench_dual.py`。
 
-**接口**　`import_office(format: OfficeFormat, bytes: &[u8]) -> Result<Body, WorkbenchError>`、`export_office(doc: &Document, format: OfficeFormat) -> Result<Vec<u8>, WorkbenchError>`。`OfficeFormat::{Markdown,Csv,Html}`，HTML 只导出。按任务 7 的方法注册清单接通 `workspace.import` 和 `workspace.export`。`Command::Import` 以已获授权的会话文件为来源，复用 `create` 和新建回执。`Command::Export` 使用 `key, revision, request_id, format`，复用已授权的交付物发布路径，回执绑定产物 ID、源键和导出版本。
+**接口**　`import_office(format: OfficeFormat, bytes: &[u8]) -> Result<Body, WorkbenchError>`、`export_office(doc: &Document, format: OfficeFormat) -> Result<Vec<u8>, WorkbenchError>`。`OfficeFormat::{Markdown,Csv,Html}`，HTML 只导出。按任务 7 的方法注册清单接通 `workbench.import` 和 `workbench.export`。`Command::Import` 以已获授权的会话文件为来源，复用 `create` 和新建回执。`Command::Export` 使用 `key, revision, request_id, format`，复用已授权的交付物发布路径，回执绑定产物 ID、源键和导出版本。
 
 - [ ] 写 `csv_quotes_and_formula_text`、`export_pins_single_revision`、`markdown_supported_blocks`。断言 `assert_eq!(csv_number, "-2")`、`assert!(escaped_text.starts_with('\''))`、`assert_eq!(exported_revision, requested_revision)`。加入带空白的 `=,+,-,@` 文本、双引号、嵌入换行、中文和 HTML 特殊字符。
 - [ ] 运行 `cargo test --locked -p alephcore --lib workbench::formats` 验证失败。

@@ -44,9 +44,11 @@
 
 ### 任务 7　接通能力、RPC、工具和失效通知
 
+现有管理页面 `GatewayWorkspaces.tsx` 使用 `workspace.*`，其中 `workspace.changed` 仅管理员可见。工作台使用独立的 `workbench.*`，同一连接按各自权限调用和订阅。协商 `workspace_v1` 不改变管理员权限。
+
 **文件**　新增 `src/{capability/workbench,gateway/handlers/workbench,gateway/event_emitter/workbench,builtin_tools/workbench}.rs`。修改 `src/capability/{mod,projection_host}.rs`、`src/gateway/{handlers/mod,handlers/panel_capabilities,handlers/session/db_handlers/modify,event_emitter/mod,event_visibility,events/frame,lane,method_admin,method_authz,method_census,method_visibility,source_census}.rs`、`src/gateway/server/connection/{mod,dispatch,rpc,event_admission}.rs`、`src/bin/aleph-server/commands/start/builder/handlers/session.rs`、`src/builtin_tools/mod.rs`、`src/executor/builtin_registry/{builder/core_tools,definitions,groups,registry/tool_registry_impl}.rs`、`qa/workbench_dual.py`。
 
-**接口**　`workspace.list`、`workspace.get`、`workspace.create`、`workspace.apply`、`workspace.receipt` 分别返回可见摘要列表、`Document`、新建回执、编辑回执、已授权的原回执或空。`workspace.changed` 将资源键里的 `session` 映射为已有事件的 `session_key`，通知只含 `session_key, kind, id, revision, run_id?`。`workspace_document` 工具的封闭操作集与 UI 共用 `execute(access: Access, command: Command) -> Result<Reply, WorkbenchError>`，仅可操作已开放的内容，预留业务动作由后续任务按类型加入。
+**接口**　`workbench.list`、`workbench.get`、`workbench.create`、`workbench.apply`、`workbench.receipt` 分别返回可见摘要列表、`Document`、新建回执、编辑回执、已授权的原回执或空。`workbench.changed` 将资源键里的 `session` 映射为已有事件的 `session_key`，通知只含 `session_key, kind, id, revision, run_id?`。`workspace_document` 工具的封闭操作集与 UI 共用 `execute(access: Access, command: Command) -> Result<Reply, WorkbenchError>`，仅可操作已开放的内容，预留业务动作由后续任务按类型加入。
 
 - [ ] 写 `revoked_receipt_denied`、`agent_cannot_assert_owner`、`disabled_never_opens_db`。断言 `assert!(after_revoke.is_err())`、`assert!(!db.exists())`、`assert_eq!(published_for_retry, 0)`。覆盖未协商、他人会话、不属于该项目、重启旧句柄、伪造 actor 和仅有模式偏好。
 - [ ] 先跑 `cargo test --locked -p alephcore --lib workbench` 看到入口缺失。
