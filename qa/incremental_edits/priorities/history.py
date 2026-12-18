@@ -98,6 +98,8 @@ def category(path, package):
         return "docs-or-ci"
     if (
         path.startswith("qa/")
+        or p.name == "test_support.rs"
+        or any(part.endswith("_tests") for part in p.parts[:-1])
         or set(p.parts) & {"tests", "test", "benches", "fixtures", "__tests__"}
         or re.search(r"(^tests?\.rs$|_tests?\.rs$|\.(test|spec)\.)", p.name)
     ):

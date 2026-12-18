@@ -527,3 +527,48 @@ macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、des
 [复现与复算](qa/incremental_edits/crossover/README.md) · [编辑清单](qa/incremental_edits/crossover/manifest.json) · [独立摘要](qa/incremental_edits/crossover/summary.json)。原始证据位于 `/Volumes/TBU/Workspace/aleph-nsh-rpc-f2fc007b-c034-4507-bd64-0e6e562d812c`。140 次正式、140 次预热，无失败尝试。两次独立复算结果逐字节一致。已核对产品与旧摘要无差异。Python 主目录 22 项（含新增 16 项）、分析目录 2 项及 NSH 快路径脚本通过。四包 Cargo test 638 通过、2 忽略，三端带 tsx-panel 的 Cargo check 通过，保留 NSH 既有未使用导入警告。仅验证 macOS 原生构建，未运行编辑变体。
 
 采样工具版本为 7970370c38。审阅后增加槽位目录描述符保护、已封存阶段只读校验和十进制阈值判断。原始批次的输入指纹保持不变，修订工具可离线复算该批次，重新采样应新建批次。修订后复算清单、摘要与第 13 节自动生成部分均与原输出逐字节一致。
+
+## 14. 增量编辑优先级
+
+**停止本轮计时选题。** 最近 200 个非合并提交只有 8 次全仓单文件生产编辑，分属 8 个文件。最多一次，连重复修改同一文件都没有，无法证明存在稳定的独立开发动作。没有启动新构建或计时。保留 09ad673019，暂缓装配上移和 PanelRefusal::stage 试拆，后者等到独立修改拒绝原因的实际需求出现再评估。
+
+[固定口径与复算命令](qa/incremental_edits/priorities/README.md) · [完整排名和旧样本](qa/incremental_edits/priorities/summary.json) · [逐提交证据](qa/incremental_edits/priorities/commits.jsonl)
+
+### 14.1 窗口与反例
+
+以本地 main 56b2dd275dccc54cd690c48533ed55608ec6bbb3 为起点，非浅仓库，可达 22178 次提交。按拓扑序取所有可达非合并提交，不预筛路径。macOS 27.2.1 arm64，Git 2.54.0、Python 3.14.2、Cargo 和 rustc 1.99.1，可用空间约 165 GiB。plugins、skills 未初始化。锁定元数据含 45 个成员，比第 1 节多 aleph-framing。
+
+|实际窗口|末项|跳过合并|候选文件|全仓单改|至少 20 文件的提交|调度 / 授权 / autostart 原始命中|
+|---:|---|---:|---:|---:|---:|---|
+|50|86a2f1a6e2|10|129|1|1|0 / 0 / 0|
+|200|701bb54738|14|285|8|4|4 / 0 / 0|
+|500|55e5ca635f|33|495|29|9|12 / 11 / 0|
+
+按单文件、仅同包、总命中依次降序，平局按路径字节排序。下表计数依次为单文件、仅同包（含单文件）、跨包、伴随仓库杂项、总命中。名次横跨 50 / 200 / 500 次窗口，末列分别去掉主窗口所有批量提交和仅去掉最大提交。横线表示无生产命中。
+
+|文件与唯一单改|计数|名次|去批量 / 去最大|
+|---|---|---|---|
+|src/tasks/coordination/store/launch.rs · 40816285e2|1 / 9 / 0 / 0 / 9|15 / 1 / 4|1 / 1|
+|src/workflow/launch.rs · fe8d9ac147|1 / 7 / 0 / 1 / 8|7 / 2 / 6|2 / 2|
+|src/gateway/handlers/chat.rs · cb3d4e9e49|1 / 5 / 0 / 0 / 5|— / 3 / 8|3 / 3|
+|src/bin/aleph-server/commands/start/mod.rs · 0de1cf73ed|1 / 4 / 0 / 0 / 4|9 / 4 / 10|6 / 4|
+|interfaces/panel/modules/Chat.tsx · d5331f6a68|1 / 3 / 1 / 0 / 4|1 / 5 / 11|4 / 5|
+
+最大提交 c96420d0eb 一次调整 124 个文件，涉及 NSH 版本和平台补丁。剔除后前五不变。再剔除 ed8019e5de、f3647b7292 和 573da64212 后启动模块跌到第六，单改证据没有增强。500 次窗口中，Telegram 的 bot_instance.rs、NSH 的 local_service.rs、审批的 channel_bridge.rs 各有 3 次单改，最近一次分别在第 316、396、306 项。审批的 cc9a8f898d 与 351c18b5b5 经 git patch-id --stable 得到相同补丁 75db2c708b716c79c4c1b7fb68ad7fdc0952bafc。不同提交不能直接当作独立需求。压缩提交可能掩盖细粒度编辑，合并解决冲突也可能漏计。未检出路径改名，未分类项详见复算说明。
+
+### 14.2 核查生产路径和等待证据
+
+五个单改均核对实际差异。**五项的同场景热编辑秒数、四分位距和实际重编集合均未知**。以下列出命令与推断边界，不把其他文件的测量移植过来。
+
+- 前三项由 src/lib.rs 的 tasks、workflow、gateway 模块引入。40816285e2 调整 commit 内写入与重放条件，风险在事务一致性。fe8d9ac147 除测试外还在规划后复查会话访问与实例，涉及授权。cb3d4e9e49 调整 history_outcome_without_reply 的历史回复匹配，可能关联错误消息。对应默认特性为空的 cargo build --locked -p alephcore --bin aleph-server，预计涉及 alephcore 与 aleph-server。第 9 节同命令的调度、授权确实重编这两个目标，中位数与四分位距分别为 67.6196 / 9.2096 秒、65.4050 / 14.4127 秒，仅作旧场景参照。
+- 0de1cf73ed 在 commands::start 的 start_server_body 从应用快照取调度设置，风险是启动默认值变化。同一服务命令下预计仅需重编二进制，库可保持 fresh。不能套用库编辑时长。
+- d5331f6a68 在 Shell.tsx 引用的 Chat 中传递强制插入参数，影响命令提交行为。just panel-tsx-web 经 scripts/nsh_web_package.sh 调用 nsh package --target web。若走 just panel-tsx-stage 和启用 bundled-web-panel 的服务构建，build.rs 追踪 target/nsh-web-panel。第 6 节曾观察到重新暂存后重编库和服务，未隔离单次 TSX 修改。just nsh-dev-fast 跳过服务准备，不能代替前端打包计时。
+- 其他入口按第 9 节的 cargo build --locked 加 -p aleph-cli、-p aleph-tui 或 -p aleph-nsh-shell --features tsx-panel 区分。43e1a05247 修改 TUI 重试与测试，旧 TUI 调用端测的是另一文件，重编 aleph_tui 和 aleph-tui。旧共享客户端编辑还重编 aleph_client，CLI 组包括 al、aleph、aleph_cli 和 aleph_tui，NSH 组包括桌面宿主与壳库及二进制。local_service.rs 的重启及 PID 变更不能用 autostart.rs 诊断编辑代表。各入口实际使用频率未知。
+
+### 14.3 旧分母和重开条件
+
+首轮产品基线 be07c3a554，09ad673019 只是五路径筛选后的首条命中。旧摘要 200 个 ID 顺序及所有前缀计数一致，src、客户端、CLI、TUI、壳分别 166、5、0、17、21。src/tools/scoped/dispatch.rs 为 12 次，src/gateway/execution_engine/shell_authority.rs 为 11 次，共同 5 次，仅在 src 内单改为 0 和 1（157c50cff7）。新窗口包含文档和 QA 等提交，单改检查全仓。交叉基线 c3f9d9beb6 按当前路径查全部非合并历史，desktop/nsh-shell/src/autostart.rs 共 4 次，各涉及 8–24 个文件，诊断字面量仅 b4d7bd0f03 命中。当前基线加 --follow 仍是这四次。
+
+重新考虑计时需要主窗口前五中出现至少两次可复现的同类独立单改，最近 50 次仍有一次，500 次排名前十，两个去批量检查仍在主窗口前五。届时先排除重复补丁，明确命令、特性、重编边界和等待证据，最多提请一个场景。提交记录无法推算保存、编译次数或每天损失。
+
+RPC 还须有可感知等待新证据。若另获批准，完整沿用[交叉设计](docs/superpowers/specs/2026-12-18-nsh-rpc-cache-crossover-design.md)与[执行和验收命令](docs/superpowers/plans/2026-12-18-nsh-rpc-cache-crossover.md)，含原生 macOS arm64、隔离离线、锁与资产校验、固定路径、新缓存双阶段交换、同向编辑正反配对、独立预热和热对照、逐样本证据、保留异常、事务恢复和复算。仅原 RPC 比较要求四组各至少 6/7 变慢且各组配对差中位数均超过对应两版热对照四分位距较大值，再结合频率与绝对成本考虑提请回退。第 13 节的 10/28 不支持回退，也不足以断言提速或归因缓存。
