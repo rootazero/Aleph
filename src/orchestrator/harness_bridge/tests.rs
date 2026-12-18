@@ -1294,10 +1294,18 @@ fn settles_both_harness_results(source: &str) -> bool {
     let mut runner = Runner::default();
     runner.visit_file(&file);
     let Some(body) = runner.0 else { return false };
+    fn runs_harness(expr: &Expr) -> bool {
+        let Expr::Call(scope) = expr else {
+            return false;
+        };
+        matches!(&*scope.func, Expr::Path(path) if path.path.segments.iter().map(|s| s.ident.to_string()).eq(["crate", "context", "compact", "progress", "scope"]))
+            && scope.args.len() == 4
+            && matches!(scope.args.last(), Some(Expr::MethodCall(method)) if is_method(method, "harness", "run"))
+    }
     let Some(run) = body.stmts.iter().position(|stmt| {
         matches!(stmt, Stmt::Local(local) if matches!(&local.pat, Pat::Ident(id) if id.ident == "run_result")
             && local.init.as_ref().is_some_and(|init| matches!(&*init.expr, Expr::Await(call)
-                if matches!(&*call.base, Expr::MethodCall(method) if is_method(method, "harness", "run")))))
+                if runs_harness(&call.base))))
     }) else {
         return false;
     };
@@ -1343,6 +1351,7 @@ fn the_settle_guard_rejects_early_error_propagation_and_ungated_receipts() {
             "run_result?; let mut run_result = run_result.map_err",
         ),
         ("if run_result.is_ok() {", "if run_result.is_err() {"),
+        ("harness.run(&session_id", "other.run(&session_id"),
         (
             "cb.on_complete_with_outcome(&outcome);",
             "if run_result.is_ok() { cb.on_complete_with_outcome(&outcome); }",

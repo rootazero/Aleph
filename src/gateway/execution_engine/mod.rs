@@ -40,6 +40,8 @@ pub(crate) mod shell_native;
 pub(crate) use shell_effect::tests::assert_paired_shell_effect_order;
 mod simple;
 mod slash_command;
+#[cfg(test)]
+pub(crate) use slash_command::build_tool_arguments;
 mod slash_command_body;
 mod slash_skill_pregrant;
 pub(crate) mod slash_skill_scope;
@@ -62,7 +64,7 @@ mod btw_wire_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::assert_exact_chat_worker_origin;
+pub(crate) use tests::{assert_exact_chat_worker_origin, run_compact_alias};
 
 pub(crate) use agent_trace_emit_sink::AgentTraceEmitSink;
 pub use concurrency::{AgentSlotUsage, ConcurrencySnapshot};

@@ -23,357 +23,109 @@ use crate::verification::{StopHookVerifier, VerifierChain};
 
 use super::{
     run_started_event, sample_session_id, tiny_budget_config, turn_started_event,
-    user_message_event, CountingProvider, FailingProvider, MockSession, NoopTools,
+    user_message_event, CountingProvider, MockSession, NoopTools,
 };
 
-// =============================================================================
-// Fake SessionEpochRegistrar helpers for split tests
-// =============================================================================
-
-/// Registrar that always succeeds, recording whether it was called.
-struct OkRegistrar {
-    called: Arc<AtomicBool>,
-}
-
-impl OkRegistrar {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            called: Arc::new(AtomicBool::new(false)),
-        })
-    }
+// A budget breaker cannot create a child, close the original run, or
+// consult routing. Exercise both registrar outcomes and a refusing store.
+struct Registrar {
+    called: AtomicBool,
+    fail: bool,
 }
 
 #[async_trait]
-impl crate::session::epoch_registrar::SessionEpochRegistrar for OkRegistrar {
-    async fn register_epoch(
-        &self,
-        _key: &crate::session::service::SessionId,
-    ) -> anyhow::Result<()> {
+impl crate::session::epoch_registrar::SessionEpochRegistrar for Registrar {
+    async fn register_epoch(&self, _: &crate::session::service::SessionId) -> anyhow::Result<()> {
         self.called.store(true, Ordering::SeqCst);
+        anyhow::ensure!(!self.fail, "registrar deliberately fails");
         Ok(())
     }
 }
 
-/// Registrar that always fails.
-struct FailRegistrar;
-
-#[async_trait]
-impl crate::session::epoch_registrar::SessionEpochRegistrar for FailRegistrar {
-    async fn register_epoch(
-        &self,
-        _key: &crate::session::service::SessionId,
-    ) -> anyhow::Result<()> {
-        Err(anyhow::anyhow!("registrar deliberately fails"))
-    }
+#[tokio::test]
+async fn split_session_directive_preserves_the_open_run() {
+    check_breaker(false, false).await;
 }
 
-// =============================================================================
-// Test — SplitSession: circuit-breaker trip → split → run continues in child.
-// =============================================================================
 #[tokio::test]
-async fn split_session_directive_continues_run_in_child_session() {
-    // 80-char user message with budget=100 tokens → ratio=0.80, in warning zone
-    // (warn=0.50, critical=0.90). circuit_breaker_max=1 → first record_compaction
-    // trips it. max_splits=1 → SplitSession (not FinalReply).
+async fn split_session_directive_does_not_depend_on_epoch_registration() {
+    check_breaker(true, false).await;
+}
+
+#[tokio::test]
+async fn split_session_directive_avoids_even_a_refused_batch() {
+    check_breaker(false, true).await;
+}
+
+async fn check_breaker(fail: bool, refuse_batches: bool) {
     let user_text = "y".repeat(80);
-    let session = MockSession::new(vec![
+    let seed = vec![
         turn_started_event(),
         user_message_event(&user_text),
         run_started_event(),
-    ]);
-    // Provider returns a short text answer → loop ends cleanly after one turn in child.
-    let provider = CountingProvider::new("all done");
-
+    ];
+    let session = if refuse_batches {
+        MockSession::with_refused_batches(seed)
+    } else {
+        MockSession::new(seed)
+    };
+    let provider = CountingProvider::new("continued in place");
     let mut cfg = tiny_budget_config(100, 0.50, 0.90);
     cfg.circuit_breaker_max = 1;
     cfg.max_splits = 1;
-    let budget = ContextBudget::new(&cfg);
-
-    // FailingProvider drives the compactor's deterministic-truncation fallback path.
-    let compactor = Arc::new(crate::context::compact::compactor::ContextCompactor::new(
-        Arc::new(FailingProvider) as Arc<dyn AiProvider>,
-        crate::context::compact::compactor::CompactorConfig {
-            fresh_tail: 1,
-            ..Default::default()
-        },
-    ));
-
-    let registrar = OkRegistrar::new();
-
-    let deps = HarnessDeps {
-        tool_descriptor_lookup: None,
-        session: session.clone(),
-        tools: Arc::new(NoopTools),
-        llm: provider.clone(),
-        robustness_profile: crate::verification::ModelRobustnessProfile::conservative(),
-        verifier_chain: None,
-        context_budget: Some(Arc::new(AsyncMutex::new(budget))),
-        context_fabric: Some(Arc::new(
-            crate::context::fabric::ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
-                crate::extension::registry::PluginRegistry::new(),
-            )))
-            .compactor(compactor.clone())
-            .build(),
-        )),
-        context_compactor: Some(compactor),
-        trace_sink: None,
-        system_prompt: None,
-        system_prompt_parts: None,
-        recall_context: None,
-        guardrails: None,
-        max_iterations: None,
-        power: None,
-        stall_config: None,
-        consecutive_failure_cap: None,
-        turn_timeout: None,
-        turn_budget: None,
-        result_store: None,
-        session_epoch_registrar: Some(
-            registrar.clone() as Arc<dyn crate::session::epoch_registrar::SessionEpochRegistrar>
-        ),
-        tool_signal_sink: Arc::new(crate::memory::tool_signal_sink::NoopToolSignalSink),
-        in_flight_tool_calls: None,
-        parallel_tool_concurrency: None,
-    };
-    let harness = AgentHarness::new(deps);
-    let cancel = CancellationToken::new();
-    let mut cb = NoopHarnessCallback;
-
-    harness
-        .run(&sample_session_id(), &mut cb, &cancel)
-        .await
-        .expect("run should complete Ok after split");
-
-    // The registrar was called, confirming the split path was taken.
-    assert!(
-        registrar.called.load(Ordering::SeqCst),
-        "epoch registrar must have been called during split",
-    );
-    // After the split, run() must record the child session as the final id.
-    let final_id = harness
-        .final_session_id()
-        .expect("final_session_id must be Some after a split");
-    let parent = sample_session_id();
-    let expected_child = parent.with_next_epoch();
+    let messages = crate::harness::agent::prompt::build_prompt(&session.snapshot().await, 0);
     assert_eq!(
-        final_id, expected_child,
-        "final session must be parent.epoch+1",
+        ContextBudget::new(&cfg).before_turn(&messages, "", 0),
+        crate::context::budget::LoopDirective::SplitSession
     );
-}
-
-// =============================================================================
-// Test — SplitSession survives a failed epoch registration. Since 2026-09-13
-// the split commits its two log batches (parent closer, child seed) BEFORE the
-// routing write; once those are in, the split has happened and a refused
-// `register_epoch` is logged, not returned — the boot heal
-// (`ProjectionReconciler::heal_split_epochs`) is what repairs routing. Returning
-// `Err` here would send the loop back to a parent whose run is already closed
-// while a child with an open `RunStarted` waits to be resumed as well.
-// =============================================================================
-#[tokio::test]
-async fn split_session_survives_a_failed_epoch_registration() {
-    // Same budget config as above — trips SplitSession on first warning turn.
-    let user_text = "y".repeat(80);
-    let session = MockSession::new(vec![
-        turn_started_event(),
-        user_message_event(&user_text),
-        run_started_event(),
-    ]);
-    let provider = CountingProvider::new("continued in the child");
-
-    let mut cfg = tiny_budget_config(100, 0.50, 0.90);
-    cfg.circuit_breaker_max = 1;
-    cfg.max_splits = 1;
-    let budget = ContextBudget::new(&cfg);
-
-    let compactor = Arc::new(crate::context::compact::compactor::ContextCompactor::new(
-        Arc::new(FailingProvider) as Arc<dyn AiProvider>,
-        crate::context::compact::compactor::CompactorConfig {
-            fresh_tail: 1,
-            ..Default::default()
-        },
-    ));
-
-    let deps = HarnessDeps {
-        tool_descriptor_lookup: None,
-        session: session.clone(),
-        tools: Arc::new(NoopTools),
-        llm: provider.clone(),
-        robustness_profile: crate::verification::ModelRobustnessProfile::conservative(),
-        verifier_chain: None,
-        context_budget: Some(Arc::new(AsyncMutex::new(budget))),
-        context_fabric: Some(Arc::new(
-            crate::context::fabric::ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
-                crate::extension::registry::PluginRegistry::new(),
-            )))
-            .compactor(compactor.clone())
-            .build(),
-        )),
-        context_compactor: Some(compactor),
-        trace_sink: None,
-        system_prompt: None,
-        system_prompt_parts: None,
-        recall_context: None,
-        guardrails: None,
-        max_iterations: None,
-        power: None,
-        stall_config: None,
-        consecutive_failure_cap: None,
-        turn_timeout: None,
-        turn_budget: None,
-        result_store: None,
-        // FailRegistrar always returns Err. The batches still land, so the
-        // split still happened; only the routing write is missing.
-        session_epoch_registrar: Some(Arc::new(FailRegistrar)
-            as Arc<dyn crate::session::epoch_registrar::SessionEpochRegistrar>),
-        tool_signal_sink: Arc::new(crate::memory::tool_signal_sink::NoopToolSignalSink),
-        in_flight_tool_calls: None,
-        parallel_tool_concurrency: None,
-    };
+    let budget = Arc::new(AsyncMutex::new(ContextBudget::new(&cfg)));
+    let registrar = Arc::new(Registrar {
+        called: AtomicBool::new(false),
+        fail,
+    });
+    let mut deps = super::super::stability::minimal_deps(
+        session.clone(),
+        Arc::new(NoopTools),
+        provider.clone(),
+    );
+    deps.context_budget = Some(budget.clone());
+    deps.session_epoch_registrar = Some(registrar.clone());
     let harness = AgentHarness::new(deps);
-    let cancel = CancellationToken::new();
-    let mut cb = NoopHarnessCallback;
-
+    let parent = sample_session_id();
     harness
-        .run(&sample_session_id(), &mut cb, &cancel)
+        .run(&parent, &mut NoopHarnessCallback, &CancellationToken::new())
         .await
-        .expect("run must complete Ok when only the epoch registration fails");
-
-    assert!(
-        !harness.hit_limit(),
-        "a failed registration must never set hit_limit",
-    );
+        .unwrap();
+    let ratio = budget.lock().await.last_pressure().unwrap().ratio;
+    assert!((cfg.warning_threshold..cfg.critical_threshold).contains(&ratio));
+    assert_eq!(harness.final_session_id(), Some(parent));
+    assert!(!registrar.called.load(Ordering::SeqCst));
+    assert_eq!(session.batch_attempts.load(Ordering::SeqCst), 0);
+    assert!(!harness.hit_limit());
     assert_ne!(
         harness.terminate_reason(),
-        crate::orchestrator::dispatch::TerminateReason::ContextBudgetExhausted,
-        "a failed registration must never terminate the run on context budget",
+        crate::orchestrator::dispatch::TerminateReason::ContextBudgetExhausted
     );
-    assert_eq!(
-        provider.call_count(),
-        1,
-        "the run continues into exactly one normal LLM call, in the child",
-    );
-    // The split happened: both batches are in the log, so the run continued
-    // in the child — the log leads, routing follows at the next boot.
-    let parent = sample_session_id();
-    assert_eq!(
-        harness.final_session_id(),
-        Some(parent.with_next_epoch()),
-        "final session must be the child even though routing was never told",
-    );
+    assert_eq!(provider.call_count(), 1);
     let log = session.snapshot().await;
-    assert!(
-        log.iter()
-            .any(|r| matches!(r.event, SessionEvent::SessionForked { .. })),
-        "the child seed landed: a SessionForked is in the log",
-    );
-}
-
-// =============================================================================
-// Test — SplitSession fail-soft on a FAILED BATCH: the contract that survives.
-// A store that cannot commit the split's batch returns `Err`; the directive
-// falls back to compact-to-fit on the parent and the run CONTINUES (never-break)
-// with a real answer, never a hard stop.
-// =============================================================================
-#[tokio::test]
-async fn split_session_failsoft_on_a_refused_batch_compacts_and_continues() {
-    // Same budget config as above — trips SplitSession on first warning turn.
-    let user_text = "y".repeat(80);
-    // The opener is seeded so the split is refused by the STORE, not by the
-    // "no open run to inherit" precheck — the contract under test is the
-    // refused batch.
-    let session = MockSession::with_refused_batches(vec![
-        turn_started_event(),
-        user_message_event(&user_text),
-        run_started_event(),
-    ]);
-    let provider = CountingProvider::new("continued after compaction");
-
-    let mut cfg = tiny_budget_config(100, 0.50, 0.90);
-    cfg.circuit_breaker_max = 1;
-    cfg.max_splits = 1;
-    let budget = ContextBudget::new(&cfg);
-
-    let compactor = Arc::new(crate::context::compact::compactor::ContextCompactor::new(
-        Arc::new(FailingProvider) as Arc<dyn AiProvider>,
-        crate::context::compact::compactor::CompactorConfig {
-            fresh_tail: 1,
-            ..Default::default()
-        },
-    ));
-
-    let registrar = OkRegistrar::new();
-    let deps = HarnessDeps {
-        tool_descriptor_lookup: None,
-        session: session.clone(),
-        tools: Arc::new(NoopTools),
-        llm: provider.clone(),
-        robustness_profile: crate::verification::ModelRobustnessProfile::conservative(),
-        verifier_chain: None,
-        context_budget: Some(Arc::new(AsyncMutex::new(budget))),
-        context_fabric: Some(Arc::new(
-            crate::context::fabric::ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
-                crate::extension::registry::PluginRegistry::new(),
-            )))
-            .compactor(compactor.clone())
-            .build(),
-        )),
-        context_compactor: Some(compactor),
-        trace_sink: None,
-        system_prompt: None,
-        system_prompt_parts: None,
-        recall_context: None,
-        guardrails: None,
-        max_iterations: None,
-        power: None,
-        stall_config: None,
-        consecutive_failure_cap: None,
-        turn_timeout: None,
-        turn_budget: None,
-        result_store: None,
-        session_epoch_registrar: Some(
-            registrar.clone() as Arc<dyn crate::session::epoch_registrar::SessionEpochRegistrar>
-        ),
-        tool_signal_sink: Arc::new(crate::memory::tool_signal_sink::NoopToolSignalSink),
-        in_flight_tool_calls: None,
-        parallel_tool_concurrency: None,
-    };
-    let harness = AgentHarness::new(deps);
-    let cancel = CancellationToken::new();
-    let mut cb = NoopHarnessCallback;
-
-    harness
-        .run(&sample_session_id(), &mut cb, &cancel)
-        .await
-        .expect("run must complete Ok even when the split's batch is refused");
-
-    // Never-break: a failed split must NOT hard-stop. The fail-soft path compacts
-    // to fit and falls through to the normal LLM call, which produces the answer.
-    assert!(
-        !harness.hit_limit(),
-        "split fail-soft must compact and continue, never set hit_limit",
-    );
-    assert_ne!(
-        harness.terminate_reason(),
-        crate::orchestrator::dispatch::TerminateReason::ContextBudgetExhausted,
-        "a failed split must never terminate the run on context budget",
-    );
+    assert!(!log.iter().any(|r| matches!(
+        r.event,
+        SessionEvent::SessionForked { .. } | SessionEvent::RunFinished { .. }
+    )));
+    let runs = log
+        .iter()
+        .filter_map(|r| match &r.event {
+            SessionEvent::RunStarted { run_id, .. } => Some(run_id.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(runs, ["run-task10"]);
+    assert_eq!(log.iter().filter(|r| matches!(&r.event, SessionEvent::AssistantMessage { content, .. } if content.text == "continued in place")).count(), 1);
     assert_eq!(
-        provider.call_count(),
-        1,
-        "the run must continue into exactly one normal LLM call after the failed split",
-    );
-    // No split happened → final session is same as parent (epoch unchanged),
-    // and routing was never told about a child the log does not hold.
-    let final_id = harness.final_session_id();
-    let parent = sample_session_id();
-    assert!(
-        final_id.is_none() || final_id.as_ref() == Some(&parent),
-        "final session must equal parent when the batch is refused; got {final_id:?}",
-    );
-    assert!(
-        !registrar.called.load(Ordering::SeqCst),
-        "a refused batch must never reach the registrar",
+        provider.payloads.lock().unwrap()[0]
+            .matches(&user_text)
+            .count(),
+        1
     );
 }
 
@@ -1025,8 +777,7 @@ async fn boundary_grace_turn_times_out_instead_of_hanging() {
 // =============================================================================
 #[tokio::test]
 async fn compact_to_fit_turn_keeps_token_breakdown_in_lockstep() {
-    let user_text = "x".repeat(100);
-    let session = MockSession::new(vec![turn_started_event(), user_message_event(&user_text)]);
+    let (session, id) = super::pressure_session(false).await;
     let provider = Arc::new(super::super::stability::UsageTextProvider {
         usage: crate::providers::adapter::TokenUsage {
             input_tokens: 30,
@@ -1037,7 +788,7 @@ async fn compact_to_fit_turn_keeps_token_breakdown_in_lockstep() {
             cost: None,
         },
     });
-    let budget = ContextBudget::new(&tiny_budget_config(10, 0.40, 0.50));
+    let budget = ContextBudget::new(&tiny_budget_config(500, 0.40, 0.50));
     let deps = HarnessDeps {
         tool_descriptor_lookup: None,
         session: session.clone(),
@@ -1069,7 +820,7 @@ async fn compact_to_fit_turn_keeps_token_breakdown_in_lockstep() {
     // TurnState is must_use; this test inspects accumulated token usage
     // after the compact-to-fit turn's LLM call, not the loop-control signal.
     let _ = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .run_turn(&id, &mut NoopHarnessCallback)
         .await
         .expect("run_turn should succeed");
     let total = harness.total_tokens();

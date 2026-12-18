@@ -69,6 +69,21 @@ pub fn init_session_tables(conn: &Connection) -> Result<(), AlephError> {
             created_at INTEGER NOT NULL
         );
 
+        -- Independent of the queue lifetime. Deleting a raw document must not
+        -- allow replay to recreate it. Only an opaque, partitioned digest remains.
+        CREATE TABLE IF NOT EXISTS raw_source_claims (
+            digest TEXT PRIMARY KEY NOT NULL
+        ) WITHOUT ROWID;
+
+        -- Notes cite raw IDs. Keep their event identities independently of
+        -- queue retention, without storing a second copy of the raw body.
+        CREATE TABLE IF NOT EXISTS raw_source_evidence (
+            agent_id TEXT NOT NULL,
+            raw_id TEXT NOT NULL,
+            source_keys TEXT NOT NULL,
+            PRIMARY KEY (agent_id, raw_id)
+        ) WITHOUT ROWID;
+
         CREATE INDEX IF NOT EXISTS idx_raw_memory_pending
             ON raw_memory_index(agent_id, created_at) WHERE is_processed = 0;
         CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_memory_agent_path_unique
@@ -186,6 +201,8 @@ mod tests {
         assert!(tables.contains(&"sessions".to_string()));
         assert!(tables.contains(&"attachments".to_string()));
         assert!(tables.contains(&"raw_memory_index".to_string()));
+        assert!(tables.contains(&"raw_source_claims".to_string()));
+        assert!(tables.contains(&"raw_source_evidence".to_string()));
         assert!(!tables.contains(&"raw_memories".to_string()));
     }
 }

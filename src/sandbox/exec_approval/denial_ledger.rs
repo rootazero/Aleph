@@ -327,6 +327,16 @@ impl DenialLedger {
         }
     }
 
+    /// Reading an existing source must not consume a half-open approval probe.
+    pub(crate) fn is_paused(&self, session: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_session
+            .get(session)
+            .is_some_and(SessionDenials::paused_without_probing)
+    }
+
     /// Single pre-prompt check: if this action should be auto-denied *without*
     /// re-prompting the user, return why. `None` means "go ahead and prompt".
     ///
@@ -690,6 +700,8 @@ mod tests {
             let fp = action_fingerprint("code_exec", &format!("intent-{i}"));
             led.record_denial("s1", &fp, DenialReason::UserRejected);
         }
+        assert!(led.is_paused("s1"));
+        assert!(!led.is_paused("s2"));
         let fresh = action_fingerprint("code_exec", "fresh");
         assert_eq!(
             led.is_blocked("s1", &fresh),
@@ -698,6 +710,13 @@ mod tests {
         );
 
         led.expire_cooldown("s1");
+        for _ in 0..2 {
+            assert!(!led.is_paused("s1"));
+            assert!(matches!(
+                led.inner.lock().unwrap().by_session["s1"].state,
+                PauseState::Open { .. }
+            ));
+        }
         assert_eq!(
             led.is_blocked("s1", &fresh),
             None,

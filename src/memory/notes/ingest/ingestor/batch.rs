@@ -4,7 +4,7 @@
 
 use crate::error::AlephError;
 use crate::memory::notes::governance::gate::{CandidateNote, GateOutcome, NoteWriteAction};
-use crate::memory::notes::ingest::apply::{ApplyError, CompoundApplyTx};
+use crate::memory::notes::ingest::apply::{ApplyError, BatchEvidence, CompoundApplyTx};
 use crate::memory::notes::ingest::plan::{ApplyReport, IngestPlan, PageOp};
 use crate::memory::notes::ingest::prompts::PROMPT_LINK_REPAIR;
 use crate::memory::notes::ingest::ref_table::{RefTable, ResolveStats};
@@ -37,6 +37,9 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
         if raws.is_empty() {
             return Ok(ApplyReport::default());
         }
+        if raws.iter().any(|raw| raw.agent_id != agent_id) {
+            return Err(AlephError::other("ingest batch crosses memory partitions"));
+        }
         // G2 fix: ensure the agent's orientation files (SCHEMA.md, index.md,
         // log.md) exist before we touch any notes. Dynamically-created agents
         // never get the startup-time bootstrap that the default agent gets.
@@ -52,8 +55,6 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
         };
         // rust-doctor-disable-next-line excessive-clone
         let source = first_raw.source.clone();
-        // rust-doctor-disable-next-line excessive-clone
-        let batch_ids: Vec<String> = raws.iter().map(|r| r.id.clone()).collect();
         // Related-page gathering is best-effort context enrichment for the
         // planning LLM: it needs an embedding round-trip to hybrid-search for
         // related notes. When the embedding endpoint is unavailable
@@ -117,14 +118,11 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
             .enforce_link_contract(agent_id, plan.ops, &related)
             .await;
 
-        // Governance gate: scoped to PageOp::Create in this commit. Other
-        // PageOp variants (Append/Update/Contradict/Link/Supersede) pass
-        // through unchanged and will be gated in a follow-up commit. When
-        // `self.gate` is `None` the entire pre-filter is skipped, preserving
-        // backward compatibility for tests and any production wiring that
-        // has not yet installed a gate.
+        // Deferred operations must carry the same verified evidence as immediate writes.
         if self.gate.is_some() {
-            plan.ops = self.filter_ops_through_gate(agent_id, plan.ops).await?;
+            plan.ops = self
+                .filter_ops_through_gate(agent_id, plan.ops, &raws)
+                .await?;
             if plan.ops.is_empty() {
                 // NOT a planner failure: the gate deferred every op and already
                 // enqueued the candidates into `notes_review_queue`, so the
@@ -133,7 +131,7 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
             }
         }
 
-        let report = match self.try_apply(agent_id, &plan, &batch_ids).await {
+        let report = match self.try_apply(agent_id, &plan, &raws).await {
             Ok(r) => r,
             Err(ApplyError::HashConflict { path, actual, .. }) => {
                 warn!("compound ingest: hash conflict on {path}; re-planning");
@@ -160,13 +158,15 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
                     .enforce_link_contract(agent_id, plan2.ops, &related)
                     .await;
                 if self.gate.is_some() {
-                    plan2.ops = self.filter_ops_through_gate(agent_id, plan2.ops).await?;
+                    plan2.ops = self
+                        .filter_ops_through_gate(agent_id, plan2.ops, &raws)
+                        .await?;
                     if plan2.ops.is_empty() {
                         // Gate-deferred, not planner-degraded — see above.
                         return Ok(ApplyReport::default());
                     }
                 }
-                self.try_apply(agent_id, &plan2, &batch_ids)
+                self.try_apply(agent_id, &plan2, &raws)
                     .await
                     .map_err(|e| match e {
                         ApplyError::Other(inner) => inner,
@@ -270,7 +270,7 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
         &self,
         agent_id: &str,
         plan: &IngestPlan,
-        batch_ids: &[String],
+        raws: &[crate::memory::store::raw_memory::RawMemory],
     ) -> Result<ApplyReport, ApplyError> {
         // Clear abandoned sibling staging trees before adding one of our own.
         //
@@ -304,7 +304,7 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
             self.memory_dir.clone(),
             agent_id,
         )
-        .with_batch_sources(batch_ids.to_vec());
+        .with_authorized_batch(raws);
         for op in &plan.ops {
             tx.stage(op).await?;
         }
@@ -751,21 +751,18 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
         ops
     }
 
-    /// Run each `PageOp::Create` through `self.gate` and drop ops whose outcome
-    /// is `Defer` (already enqueued by the gate into `notes_review_queue`).
-    /// Other op kinds pass through unchanged in this scoped commit; their gating
-    /// ships in a follow-up. Returns the filtered op vector.
-    ///
-    /// Caller must ensure `self.gate.is_some()` before invoking; if it is
-    /// `None` the input vector is returned unchanged.
+    /// Gate Create, Contradict and Supersede before applying any operations.
+    /// The gate persists deferred candidates with their verified sources.
     async fn filter_ops_through_gate(
         &self,
         agent_id: &str,
         ops: Vec<PageOp>,
+        raws: &[crate::memory::store::raw_memory::RawMemory],
     ) -> Result<Vec<PageOp>, AlephError> {
         let Some(gate) = self.gate.as_ref() else {
             return Ok(ops);
         };
+        let evidence = BatchEvidence::new(raws);
         let mut out: Vec<PageOp> = Vec::with_capacity(ops.len());
         for op in ops {
             // `Supersede` is gated on the *superseded* note's existing severity,
@@ -775,7 +772,7 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
             let candidate = if let PageOp::Supersede { old_path, .. } = &op {
                 self.supersede_candidate(agent_id, &op, old_path).await
             } else {
-                candidate_from_pageop(agent_id, &op)
+                candidate_from_pageop(agent_id, &op, &evidence)
             };
             match candidate {
                 Some(candidate) => match gate.evaluate(&candidate).await? {
@@ -833,6 +830,7 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
             bypass_review: false,
             contradicts_existing: false,
             replay_op: Some(replay),
+            verified_source_ids: None,
         })
     }
 }

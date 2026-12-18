@@ -446,6 +446,15 @@ impl PluginLoader {
         binding: &crate::extension::runtime::wasm::WasmBinding,
         args: serde_json::Value,
     ) -> ExtensionResult<serde_json::Value> {
+        self.call_bound_checked(binding, args, || Ok(()))
+    }
+
+    pub(crate) fn call_bound_checked(
+        &self,
+        binding: &crate::extension::runtime::wasm::WasmBinding,
+        args: serde_json::Value,
+        before_guest: impl FnOnce() -> ExtensionResult<()>,
+    ) -> ExtensionResult<serde_json::Value> {
         let plugin_id = binding.plugin_id();
         let kind = self
             .loaded_plugins
@@ -460,7 +469,7 @@ impl PluginLoader {
                     name: binding.export().to_string(),
                     arguments: args,
                 };
-                let output = runtime.call_bound(binding, input)?;
+                let output = runtime.call_bound_checked(binding, input, before_guest)?;
                 Self::map_wasm_output(output)
             }
             PluginKind::Mcp | PluginKind::Static => Err(ExtensionError::Runtime(format!(

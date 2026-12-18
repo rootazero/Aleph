@@ -61,7 +61,7 @@ pub enum CompactStrategy {
 /// the per-run cache. `summarize_slice` collapses both into the text it
 /// returns to its caller (session-split child seed, manual `/compact`),
 /// because that path never touches the carryover slot.
-enum SummarizerOutcome {
+pub(crate) enum SummarizerOutcome {
     Summary(String),
     Failed,
     Cancelled,
@@ -422,8 +422,17 @@ impl ContextCompactor {
         fresh_tail: usize,
         transient_tail: usize,
     ) -> Option<std::ops::Range<usize>> {
+        Self::window_for_config(&self.config, messages, fresh_tail, transient_tail)
+    }
+
+    pub(crate) fn window_for_config(
+        config: &CompactorConfig,
+        messages: &[UnifiedMessage],
+        fresh_tail: usize,
+        transient_tail: usize,
+    ) -> Option<std::ops::Range<usize>> {
         let effective_tail = fresh_tail
-            .max(self.config.fresh_tail)
+            .max(config.fresh_tail)
             .saturating_add(transient_tail);
         if messages.len() <= effective_tail {
             return None;
@@ -437,10 +446,45 @@ impl ContextCompactor {
             messages,
             start,
             cut_end,
-            self.config.max_window,
-            self.config.summarizer_input_budget,
+            config.max_window,
+            config.summarizer_input_budget,
         );
         (start < end).then_some(start..end)
+    }
+
+    /// Fabric owns cache identity and validates policy before publishing the
+    /// candidate. Never consult or seed the legacy per-session summary cache.
+    pub(crate) async fn compact_uncached(
+        &self,
+        messages: &mut Vec<UnifiedMessage>,
+        fresh_tail: usize,
+        transient_tail: usize,
+    ) -> SummarizerOutcome {
+        let Some(window) = self.compression_window(messages, fresh_tail, transient_tail) else {
+            return SummarizerOutcome::Failed;
+        };
+        let tail = fresh_tail
+            .max(self.config.fresh_tail)
+            .saturating_add(transient_tail);
+        let cut_end = snap_boundary_forward(messages, messages.len() - tail);
+        if cut_end <= 1 {
+            return SummarizerOutcome::Failed;
+        }
+        let focus = latest_user_task(&messages[cut_end..]);
+        let outcome = self
+            .summarize_slice_strict(&messages[window.clone()], focus.as_deref(), None)
+            .await;
+        if let SummarizerOutcome::Summary(summary) = &outcome {
+            let preserved =
+                preserved_user_messages(&messages[window.clone()], PRESERVED_USER_TOKEN_BUDGET);
+            splice_preserved(
+                messages,
+                window,
+                preserved,
+                UnifiedMessage::user(format!("{SUMMARY_MARKER}\n{summary}")),
+            );
+        }
+        outcome
     }
 
     /// Body of [`compact`](Self::compact) — all strategy selection and early
@@ -1154,6 +1198,29 @@ impl ContextCompactor {
             return Ok(String::new());
         }
 
+        Ok(
+            match self
+                .summarize_slice_strict(messages, focus, instructions)
+                .await
+            {
+                SummarizerOutcome::Summary(s) => s,
+                SummarizerOutcome::Failed | SummarizerOutcome::Cancelled => {
+                    deterministic_truncation(messages)
+                }
+            },
+        )
+    }
+
+    /// A failed or cancelled Fabric request must never produce a fold body.
+    pub(crate) async fn summarize_slice_strict(
+        &self,
+        messages: &[UnifiedMessage],
+        focus: Option<&str>,
+        instructions: Option<&str>,
+    ) -> SummarizerOutcome {
+        if messages.is_empty() {
+            return SummarizerOutcome::Failed;
+        }
         let transcript = serialize_transcript(messages);
         let tokens_before = estimate_tokens(&transcript);
         let token_budget = (tokens_before as f32 * self.config.target_ratio) as usize;
@@ -1163,22 +1230,7 @@ impl ContextCompactor {
             instructions,
         );
 
-        // Strip before the emptiness check: an analysis-only response (no
-        // <summary> block) strips to an empty string, which must fall back to
-        // deterministic truncation rather than seed a child session with "".
-        //
-        // A cancelled slice falls back to truncation rather than erroring: this
-        // function's two callers (the session-split child seed and manual
-        // `/compact`) must return *something* — an `Err` here would leave the
-        // split child with no seed at all. Truncation is deterministic and
-        // commits nothing to the cache, so the stopped turn still leaves no
-        // trace beyond the drain its caller was already performing.
-        Ok(match self.summarize_bounded("slice", &prompt).await {
-            SummarizerOutcome::Summary(s) => s,
-            SummarizerOutcome::Failed | SummarizerOutcome::Cancelled => {
-                deterministic_truncation(messages)
-            }
-        })
+        self.summarize_bounded("slice", &prompt).await
     }
 
     /// Side-channel LLM call for summarization. Routes to the cheap-tier
@@ -1365,8 +1417,7 @@ fn accept_summary(
                 tracing::warn!(
                     target: "context_budget",
                     stage,
-                    "context summarizer returned no <summary> block; \
-                     falling back to deterministic truncation"
+                    "context summarizer returned no usable summary"
                 );
                 return None;
             }
@@ -1377,7 +1428,7 @@ fn accept_summary(
                 target: "context_budget",
                 stage,
                 error = %e,
-                "context summarizer call failed; falling back to deterministic truncation"
+                "context summarizer call failed"
             );
             None
         }
@@ -1386,7 +1437,7 @@ fn accept_summary(
                 target: "context_budget",
                 stage,
                 timeout_secs = timeout.as_secs(),
-                "context summarizer timed out; falling back to deterministic truncation"
+                "context summarizer timed out"
             );
             None
         }

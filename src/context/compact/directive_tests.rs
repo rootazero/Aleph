@@ -1,6 +1,7 @@
 use super::*;
-use crate::context::budget::preflight::PreflightStage;
-use crate::context::budget::{ContextBudgetConfig, ContextPressure};
+use crate::context::budget::{ContextBudget, ContextBudgetConfig};
+use crate::context::compact::compactor::ContextCompactor;
+use crate::context::compact::fit::compact_to_fit;
 use crate::context::fabric::{
     ContextBudget as WireBudget, ContextCapabilityDescriptor, ContextCapabilityMode,
     ContextCapabilityRequest, ContextHandler, ContextNamespace, ContextPersistencePolicy,
@@ -10,7 +11,9 @@ use crate::context::fabric::{
 use crate::extension::capability::{ContextGrant, ContextGrantApproval};
 use crate::extension::registry::{ContextRegistration, PluginRegistry};
 use crate::extension::{PluginKind, PluginOrigin, PluginRecord};
+use crate::sync_primitives::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Mutex;
 use tokio::sync::RwLock;
 
 fn config() -> ContextBudgetConfig {
@@ -27,172 +30,28 @@ fn config() -> ContextBudgetConfig {
     }
 }
 
-struct PressureProbe {
-    budget: Arc<Mutex<ContextBudget>>,
-    expected_ratio: f64,
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait::async_trait]
-impl PreflightStage for PressureProbe {
-    fn name(&self) -> &'static str {
-        "task5b-pressure-probe"
-    }
-
-    async fn prepare(
-        &self,
-        _messages: &mut Vec<UnifiedMessage>,
-        pressure: &ContextPressure,
-        fresh_tail: usize,
-    ) -> usize {
-        assert!(
-            self.budget.try_lock().is_ok(),
-            "budget guard crossed an await"
-        );
-        assert_eq!(pressure.ratio, self.expected_ratio);
-        assert_eq!(
-            fresh_tail, 3,
-            "persisted fresh tail plus two transient messages"
-        );
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        0
-    }
-}
-
 #[tokio::test]
-async fn preflight_forwards_real_pressure_and_transient_tail_without_budget_lock() {
-    let budget = Arc::new(Mutex::new(ContextBudget::new(&config())));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let mut messages = vec![UnifiedMessage::user("history"); 10];
-    let expected_ratio = budget
-        .lock()
-        .await
-        .peek_pressure(&messages, "system", 17)
-        .ratio;
-    let pipeline =
-        crate::context::budget::preflight::PreflightPipeline::new(vec![Box::new(PressureProbe {
-            budget: budget.clone(),
-            expected_ratio,
-            calls: calls.clone(),
-        })])
-        .with_cache_stability(1, 0.0, 1.0);
-    let fabric = ContextFabric::builder(Arc::new(RwLock::new(PluginRegistry::new())))
-        .native_pipeline(pipeline)
-        .build();
-    prepare_turn(
-        Some(&fabric),
-        Some(&budget),
-        &mut messages,
-        "system",
-        17,
-        2,
-        &SessionId::main("pressure"),
-        &CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn cancelled_request_never_becomes_preflight_or_fit_success() {
+async fn cancelled_request_never_becomes_fit_success() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let session = SessionId::main("cancel");
     let mut messages = vec![UnifiedMessage::user("keep")];
     let before = serde_json::to_value(&messages).unwrap();
     assert!(matches!(
-        prepare_turn(None, None, &mut messages, "", 0, 0, &session, &cancel).await,
-        Err(ContextFabricError::Cancelled)
-    ));
-    assert!(matches!(
-        compact_to_fit_and_note(
+        compact_to_fit(
             None,
-            None,
-            &session,
+            &Arc::new(Mutex::new(ContextBudget::new(&config()))),
             &mut messages,
             "",
             0,
             0,
-            false,
+            &session,
             &cancel
         )
         .await,
         Err(ContextFabricError::Cancelled)
     ));
     assert_eq!(serde_json::to_value(&messages).unwrap(), before);
-}
-
-struct RewriteFirstMessage;
-
-#[async_trait::async_trait]
-impl PreflightStage for RewriteFirstMessage {
-    fn name(&self) -> &'static str {
-        "rewrite-first-message"
-    }
-
-    async fn prepare(
-        &self,
-        messages: &mut Vec<UnifiedMessage>,
-        _: &ContextPressure,
-        _: usize,
-    ) -> usize {
-        messages[0] = UnifiedMessage::user("rewritten history".repeat(20));
-        0
-    }
-}
-
-#[tokio::test]
-async fn failed_preflight_plugin_remeasures_equal_length_native_rewrite() {
-    use crate::context::fabric::runtime_task3_tests::{descriptor, handler, registry_for};
-
-    let session = SessionId::main("rewrite");
-    let caller = AuthenticatedCaller::from_host_boundary(session.to_key_string()).unwrap();
-    let registration = descriptor(
-        "rewrite",
-        ContextPhase::Preflight,
-        ContextCapabilityMode::Replace,
-    );
-    let registry = registry_for(&caller, vec![("probe", registration)]);
-    let plugin_calls = Arc::new(AtomicUsize::new(0));
-    let calls = plugin_calls.clone();
-    let budget = Arc::new(Mutex::new(ContextBudget::new(&config())));
-    let pipeline = crate::context::budget::preflight::PreflightPipeline::new(vec![Box::new(
-        RewriteFirstMessage,
-    )])
-    .with_cache_stability(1, 0.0, 1.0);
-    let fabric = ContextFabric::builder(registry)
-        .native_pipeline(pipeline)
-        .handler(
-            "probe:rewrite",
-            handler(move |_| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Err("preflight unavailable".into())
-            }),
-        )
-        .build();
-    let mut messages = vec![UnifiedMessage::user("history"); 10];
-    let before = budget.lock().await.peek_pressure(&messages, "", 0);
-    let (_, measurement) = prepare_turn(
-        Some(&fabric),
-        Some(&budget),
-        &mut messages,
-        "",
-        0,
-        0,
-        &session,
-        &CancellationToken::new(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let guard = budget.lock().await;
-    assert_eq!(plugin_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(messages.len(), 10);
-    assert_ne!(guard.pressure_from(&measurement), before);
-    let expected = guard.peek_pressure(&messages, "", 0);
-    assert_eq!(guard.pressure_from(&measurement), expected);
-    assert_eq!(guard.last_pressure(), Some(&expected));
 }
 
 struct SessionProbe {
@@ -309,15 +168,14 @@ async fn compact_to_fit_reaches_plugin_with_host_identity_and_keeps_transient_ta
     messages.push(UnifiedMessage::user("transient"));
     // Production takes its initial gauge before deciding to compact.
     let _ = budget.lock().await.before_turn(&messages, "", 0);
-    compact_to_fit_and_note(
-        Some(&budget),
+    compact_to_fit(
         Some(&fabric),
-        &session,
+        &budget,
         &mut messages,
         "",
         0,
         1,
-        true,
+        &session,
         &CancellationToken::new(),
     )
     .await
@@ -334,16 +192,15 @@ async fn compact_to_fit_reaches_plugin_with_host_identity_and_keeps_transient_ta
     );
     assert!(budget.lock().await.last_pressure().is_some());
 
-    // A reactive-cap fallback must apply only the floor, never a second plugin call.
-    compact_to_fit_and_note(
-        Some(&budget),
-        Some(&fabric),
-        &session,
+    // A fit without a fabric must not invoke a plugin.
+    compact_to_fit(
+        None,
+        &budget,
         &mut messages,
         "",
         0,
         1,
-        false,
+        &session,
         &CancellationToken::new(),
     )
     .await

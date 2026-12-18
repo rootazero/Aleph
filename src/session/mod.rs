@@ -18,6 +18,8 @@ pub mod markdown_projector;
 pub mod marker_balance;
 pub mod observer;
 pub mod projection;
+pub(crate) mod raw_view;
+pub use raw_view::{RawRevision, RawSnapshot};
 pub mod reduction;
 pub mod replay;
 #[cfg(feature = "test-helpers")]

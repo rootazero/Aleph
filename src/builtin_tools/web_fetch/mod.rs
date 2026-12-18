@@ -371,6 +371,7 @@ impl WebFetchTool {
                         return apply_focus_prompt(result, Some(focus));
                     }
                 }
+                crate::tools::result_processing::missing_offload();
             }
         }
 

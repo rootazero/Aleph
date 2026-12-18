@@ -281,7 +281,29 @@ pub fn repairs_for_with_policy(
         .collect()
 }
 
-/// The synthetic answer for one dangling call.
+/// Reconstruct the public counters without reopening private summary text.
+pub(crate) fn compact_result(
+    key: &crate::session::tool_execution::ToolExecutionKey,
+    metrics: crate::context::compact::commit::ToolFoldMetrics,
+    at: i64,
+) -> Result<SessionEvent, SessionError> {
+    let result = crate::builtin_tools::sessions::compact_tool::compacted_output(
+        metrics.compacted,
+        metrics.kept,
+        usize::try_from(metrics.saved).map_err(|_| crate::context::compact::commit::rejected())?,
+    );
+    Ok(SessionEvent::ToolResult {
+        turn_id: key.turn_id,
+        call_id: key.call_id.clone(),
+        output: crate::session::events::ToolOutput {
+            value: serde_json::to_value(result)?,
+            metadata: Default::default(),
+        },
+        at,
+    })
+}
+
+/// Fallback when the store has no committed control receipt.
 pub(crate) fn repair_event(
     call: &DanglingCall,
     degrade: Option<&DegradeNote>,
@@ -349,7 +371,7 @@ pub(crate) fn settlement_without_output(
     Some(format!("SETTLEMENT RECORDED — {status} for this `{tool}` call. The deliverable output is unavailable. {VERIFY_CLOSE}"))
 }
 
-/// Append a synthetic `ToolError` for every dangling call `reduction` names.
+/// Answer each dangling call. The conditional store can recover a committed fold.
 ///
 /// # Errors
 ///
@@ -396,7 +418,7 @@ pub async fn repair_boundary_with_policy(
             )
             .await?
         {
-            RepairWrite::Appended(_) => report.appended += 1,
+            RepairWrite::Appended(_) | RepairWrite::RecoveredFold(_) => report.appended += 1,
             RepairWrite::AlreadyAnswered => {}
             RepairWrite::Deferred => report.deferred += 1,
         }

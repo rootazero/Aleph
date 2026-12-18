@@ -247,10 +247,17 @@ impl BuiltinToolRegistry {
         );
         reg(
             tools,
+            "context_status",
+            <crate::builtin_tools::ContextStatusTool as AlephTool>::DESCRIPTION,
+            <crate::builtin_tools::ContextStatusTool as AlephTool>::MAX_RESULT_TOKENS,
+            compact_tool_schema::<crate::builtin_tools::ContextStatusArgs>(),
+        );
+        reg(
+            tools,
             "ctx_search",
             CtxSearchTool::DESCRIPTION,
             <CtxSearchTool as AlephTool>::MAX_RESULT_TOKENS,
-            tool_schema::<crate::builtin_tools::ctx_search::CtxSearchArgs>("ctx_search"),
+            compact_tool_schema::<crate::builtin_tools::ctx_search::CtxSearchArgs>(),
         );
         reg(
             tools,
@@ -264,7 +271,7 @@ impl BuiltinToolRegistry {
             "session_decompress",
             SessionDecompressTool::DESCRIPTION,
             <SessionDecompressTool as AlephTool>::MAX_RESULT_TOKENS,
-            tool_schema::<crate::builtin_tools::SessionDecompressArgs>("session_decompress"),
+            compact_tool_schema::<crate::builtin_tools::SessionDecompressArgs>(),
         );
         reg(
             tools,

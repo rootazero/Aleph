@@ -163,7 +163,11 @@ fn build_synthesis_note(
         title: format!("{category} Synthesis"),
         category: "synthesis".to_string(),
         tags: vec![category.to_string(), "synthesis".to_string()],
-        facts: vec![synthesis_text.to_string()],
+        // Only consulted members may establish evidence edges. The generated
+        // prose is not trusted to declare additional raw or prior-note sources.
+        facts: vec![crate::memory::notes::note::strip_provenance_marker(
+            synthesis_text,
+        )],
         links: source_links.clone(),
         source_notes: source_links,
         created_at: chrono::Utc::now().timestamp(),

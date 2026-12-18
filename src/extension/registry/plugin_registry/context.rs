@@ -78,7 +78,7 @@ impl PluginRegistry {
     /// Register a single context registration.
     ///
     /// Test-only: production registers through
-    /// [`Self::register_context_bundle`] (one bundle = one grant decision).
+    /// [`Self::register_current_context_bundle`] (one bundle = one grant decision).
     #[cfg(test)]
     pub fn register_context(
         &mut self,
@@ -88,12 +88,46 @@ impl PluginRegistry {
         self.register_context_bundle(vec![registration], now)
     }
 
+    #[cfg(test)]
     pub fn register_context_bundle(
         &mut self,
         registrations: Vec<ContextRegistration>,
         now: u64,
     ) -> Result<(), ContextRegistryError> {
-        let result = self.check_context_bundle(&registrations, now);
+        let epoch = registrations
+            .first()
+            .and_then(ContextRegistration::supplied_grant)
+            .map_or(0, |grant| grant.session_epoch);
+        self.register_current_context_bundle(
+            registrations,
+            now,
+            epoch,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+    }
+
+    /// Check the persistent epoch even on a cold registry. The lease closes
+    /// the wait between the store read and this registry write boundary.
+    pub(crate) fn register_current_context_bundle(
+        &mut self,
+        registrations: Vec<ContextRegistration>,
+        now: u64,
+        epoch: u64,
+        lease: &tokio_util::sync::CancellationToken,
+    ) -> Result<(), ContextRegistryError> {
+        let result = self
+            .check_context_bundle(&registrations, now)
+            .and_then(|()| {
+                if lease.is_cancelled()
+                    || registrations[0]
+                        .supplied_grant()
+                        .is_none_or(|grant| grant.session_epoch != epoch)
+                {
+                    return Err(ContextRegistryError::InvalidOwnership);
+                }
+                Ok(())
+            });
+
         for registration in &registrations {
             let grant = registration.supplied_grant();
             record_context_audit(
@@ -114,6 +148,23 @@ impl PluginRegistry {
             );
         }
         result?;
+        let grant = registrations[0]
+            .supplied_grant()
+            .ok_or(ContextRegistryError::InvalidOwnership)?;
+        if grant.session_epoch
+            > self
+                .context_session_epochs
+                .get(&grant.session_id)
+                .copied()
+                .unwrap_or(0)
+        {
+            self.context_session_epochs
+                .insert(grant.session_id.clone(), grant.session_epoch);
+            self.contexts.retain(|_, row| {
+                row.remove_session(&grant.session_id);
+                !row.grants.is_empty()
+            });
+        }
         for incoming in registrations {
             let key = incoming.key();
             if let Some(existing) = self.contexts.get_mut(&key) {
@@ -139,6 +190,13 @@ impl PluginRegistry {
         let first_grant = first
             .supplied_grant()
             .ok_or(ContextRegistryError::InvalidOwnership)?;
+        if self
+            .context_session_epochs
+            .get(&first_grant.session_id)
+            .is_some_and(|epoch| *epoch > first_grant.session_epoch)
+        {
+            return Err(ContextRegistryError::InvalidOwnership);
+        }
         let owner = &first.plugin_id;
         let bundle = first.bundle_id.as_deref();
         if registrations.len() > 1 && bundle.is_none() {
@@ -148,8 +206,10 @@ impl PluginRegistry {
             || registrations.iter().any(|r| {
                 r.plugin_id != *owner
                     || r.bundle_id.as_deref() != bundle
-                    || r.supplied_grant()
-                        .is_none_or(|g| g.session_id != first_grant.session_id)
+                    || r.supplied_grant().is_none_or(|g| {
+                        g.session_id != first_grant.session_id
+                            || g.session_epoch != first_grant.session_epoch
+                    })
             })
         {
             return Err(ContextRegistryError::InvalidBundle);
@@ -174,7 +234,9 @@ impl PluginRegistry {
                 }
                 if existing
                     .grant_for_session(&grant.session_id)
-                    .is_some_and(|old| old.expires_at > now)
+                    .is_some_and(|old| {
+                        old.session_epoch == grant.session_epoch && old.expires_at > now
+                    })
                 {
                     return Err(ContextRegistryError::DuplicateKey(key));
                 }
@@ -182,9 +244,13 @@ impl PluginRegistry {
             for other in self.contexts.values().chain(registrations[..index].iter()) {
                 // Ownership is routed by the invoking session. Independent
                 // sessions may install the same phase without blocking each other.
-                let same_session = other
-                    .grant_for_session(&grant.session_id)
-                    .is_some_and(|existing_grant| existing_grant.expires_at > now);
+                let same_session =
+                    other
+                        .grant_for_session(&grant.session_id)
+                        .is_some_and(|existing_grant| {
+                            existing_grant.session_epoch == grant.session_epoch
+                                && existing_grant.expires_at > now
+                        });
                 let conflict = same_session
                     && ((final_owner(registration.owner_mode) && final_owner(other.owner_mode))
                         || (registration.owner_mode == ContextCapabilityMode::Builtin

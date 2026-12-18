@@ -68,13 +68,12 @@ impl SessionManager {
 
     /// Read the most recent `limit` messages for a session from the DB connection.
     ///
-    /// Returns a newline-separated string in chronological order (oldest first).
-    /// Returns an empty string when the session has no messages yet.
+    /// Preserve projection ids in chronological order for capture verification.
     pub(super) fn read_recent_messages(
         conn: &rusqlite::Connection,
         key_str: &str,
         limit: usize,
-    ) -> Result<String, rusqlite::Error> {
+    ) -> Result<Vec<(String, String, String)>, rusqlite::Error> {
         // The seq anchor — the transcript's order everywhere
         // (`SessionStore::history_page`), with `id` as the tie-break so the
         // ranking stays total: two rows can share an anchor exactly as two
@@ -85,8 +84,8 @@ impl SessionManager {
         // the conversation, not the newest rows on disk — after a heal those
         // differ, and the healed row is old content wearing a new rowid.
         let sql = format!(
-            "SELECT role, content FROM ( \
-                SELECT role, content, id, {anchor} AS anchor FROM messages \
+            "SELECT source_seq, role, content FROM ( \
+                SELECT role, content, id, source_seq, {anchor} AS anchor FROM messages \
                 WHERE session_key = ? \
              ) ORDER BY anchor DESC, id DESC LIMIT ?",
             anchor = crate::session::projection::TRANSCRIPT_ANCHOR_SQL,
@@ -94,16 +93,16 @@ impl SessionManager {
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(params![key_str, limit as i64], |row| {
-                Ok(format!(
-                    "{role}: {content}",
-                    role = row.get::<_, String>(0)?,
-                    content = row.get::<_, String>(1)?,
-                ))
+                let id = match row.get::<_, Option<i64>>(0)? {
+                    Some(seq) => format!("{key_str}:{seq}"),
+                    None => String::new(),
+                };
+                Ok((id, row.get(1)?, row.get(2)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let mut v = rows;
         v.reverse();
-        Ok(v.join("\n"))
+        Ok(v)
     }
 
     /// Get current epoch for a base key pattern (e.g. "agent:main:main")
@@ -281,5 +280,21 @@ impl SessionManager {
         Ok(deleted)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::SessionManager;
+
+    #[test]
+    fn view_memory_sources_sqlite_tail_uses_source_seq_not_row_id() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE messages(id INTEGER PRIMARY KEY, session_key TEXT, role TEXT, content TEXT, source_seq INTEGER);
+        INSERT INTO messages VALUES (1, 'k', 'user', 'a', 15), (2, 'k', 'assistant', 'b', NULL), (3, 'k', 'user', 'healed', 4), (4, 'other', 'user', 'foreign', 90);").unwrap();
+        let rows = SessionManager::read_recent_messages(&db, "k", 2).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], ("k:15".into(), "user".into(), "a".into()));
+        assert_eq!(rows[1], (String::new(), "assistant".into(), "b".into()));
     }
 }

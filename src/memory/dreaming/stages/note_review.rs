@@ -21,7 +21,7 @@ use super::DreamStage;
 use crate::error::AlephError;
 use crate::memory::dreaming::DreamContext;
 use crate::memory::notes::governance::gate::CandidateNote;
-use crate::memory::notes::ingest::apply::CompoundApplyTx;
+use crate::memory::notes::ingest::apply::{inferred_review_fact, CompoundApplyTx};
 use crate::memory::notes::ingest::plan::PageOp;
 use crate::memory::notes::store::{NoteStore, ReviewQueueRow};
 use crate::providers::adapter::RequestPayload;
@@ -47,6 +47,26 @@ enum ReviewVerdict {
     Rewrite(Vec<String>),
 }
 
+/// Only the Core-verified candidate can carry inline citations. Older queue
+/// rows and reviewer-generated replacements have no verifiable source text.
+fn prepare_review_note(candidate: &mut CandidateNote, replacement: Option<Vec<String>>) {
+    let note = &mut candidate.note;
+    if replacement.is_some() || candidate.verified_source_ids.is_none() {
+        let facts = replacement.as_ref().unwrap_or(&note.facts);
+        note.facts = facts
+            .iter()
+            .map(|line| inferred_review_fact(line))
+            .collect();
+        note.body = None;
+    }
+    note.source_notes = candidate.verified_source_ids.clone().unwrap_or_default();
+    note.fact_provenance = note
+        .facts
+        .iter()
+        .map(|line| crate::memory::notes::note::fact_provenance_for(line))
+        .collect();
+}
+
 #[async_trait]
 impl DreamStage for NoteReviewStage {
     fn name(&self) -> &'static str {
@@ -64,7 +84,7 @@ impl DreamStage for NoteReviewStage {
         let pending = store.list_pending_review(&ctx.agent_id, earlier).await?;
 
         for row in pending {
-            let candidate: CandidateNote = match serde_json::from_str(&row.candidate_json) {
+            let mut candidate: CandidateNote = match serde_json::from_str(&row.candidate_json) {
                 Ok(c) => c,
                 Err(e) => {
                     // A parse failure is deterministic — re-reading the same
@@ -77,6 +97,11 @@ impl DreamStage for NoteReviewStage {
                 }
             };
 
+            if candidate.agent_id != ctx.agent_id {
+                let _ = store.archive_review(&row.id, "partition_mismatch").await;
+                continue;
+            }
+            prepare_review_note(&mut candidate, None);
             let prompt = build_review_prompt(&row, &candidate);
             let msgs = vec![UnifiedMessage::user(&prompt)];
             let response = match ctx
@@ -134,11 +159,8 @@ impl DreamStage for NoteReviewStage {
             match verdict {
                 ReviewVerdict::Approve => {
                     let applied = match candidate.replay_op.clone() {
-                        // Deferred non-Create op (e.g. Contradict): replay the
-                        // ORIGINAL op through the apply tx so its semantics hold
-                        // (append the contradiction marker, merge, rename…). A
-                        // plain write_note would overwrite the note with the delta.
-                        Some(op_val) => replay_op(&ctx, op_val).await,
+                        // Replay the verified delta without replacing the target note.
+                        Some(op_val) => replay_op(&ctx, op_val, &candidate.note.source_notes).await,
                         // Create / materialized note → write directly.
                         None => ctx
                             .indexer
@@ -176,15 +198,10 @@ impl DreamStage for NoteReviewStage {
                         tracing::warn!(queue_id = %row.id, "note_review: rewrite verdict on a replay op is unsupported; leaving row queued");
                         continue;
                     }
-                    let mut admitted = candidate.clone();
-                    admitted.note.facts = new_facts;
-                    // Full facts replacement — a stale verbatim body would
-                    // otherwise win over the rewrite on serialization.
-                    admitted.note.body = None;
-                    admitted.bypass_review = true;
+                    prepare_review_note(&mut candidate, Some(new_facts));
                     if let Err(e) = ctx
                         .indexer
-                        .write_note(&admitted.agent_id, &admitted.category, &admitted.note)
+                        .write_note(&candidate.agent_id, &candidate.category, &candidate.note)
                         .await
                     {
                         tracing::warn!(error = %e, queue_id = %row.id, "note_review rewrite write_note failed; leaving row queued");
@@ -299,20 +316,25 @@ fn parse_review_verdict(text: &str) -> Option<ReviewVerdict> {
     }
 }
 
-/// Replay a deferred `PageOp` (carried on the candidate as `replay_op`) through
-/// the same transactional apply path the ingestor uses, so append / update /
-/// contradict / supersede semantics are preserved on approval. The tx borrows
-/// `ctx.indexer` (a concrete `NoteIndexer`) and its store; on stage failure the
-/// tx's `Drop` cleans up the staged files.
-async fn replay_op(ctx: &DreamContext, op_val: serde_json::Value) -> Result<(), AlephError> {
+/// Replay a contradiction or supersession with only the evidence admitted
+/// before deferral. A legacy payload has no verified raw IDs.
+async fn replay_op(
+    ctx: &DreamContext,
+    op_val: serde_json::Value,
+    verified_ids: &[String],
+) -> Result<(), AlephError> {
     let op: PageOp = serde_json::from_value(op_val)
         .map_err(|e| AlephError::other(format!("note_review replay_op deserialize: {e}")))?;
+    if !matches!(op, PageOp::Contradict { .. } | PageOp::Supersede { .. }) {
+        return Err(AlephError::other("unsupported review replay operation"));
+    }
     let mut tx = CompoundApplyTx::new(
         &ctx.indexer,
         ctx.indexer.store(),
         ctx.indexer.memory_dir().to_path_buf(),
         &ctx.agent_id,
-    );
+    )
+    .with_batch_sources(verified_ids.to_vec());
     tx.stage(&op)
         .await
         .map_err(|e| AlephError::other(format!("note_review replay stage: {e}")))?;
@@ -325,10 +347,183 @@ async fn replay_op(ctx: &DreamContext, op_val: serde_json::Value) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    // The full integration test (build a DreamContext with a real backend +
-    // pending row, run execute, assert the queue row is archived and the note
-    // is on disk) requires substantial fixture wiring across multiple modules.
-    // Defer to a follow-up commit; for now, exercise the no-pending path.
+    async fn deferred_evidence(contradict: bool, rewrite: bool) {
+        use crate::builtin_tools::memory_trace::{MemoryTraceArgs, MemoryTraceTool, TraceKind};
+        use crate::memory::dreaming::{DreamReport, DreamStrategy, EditBudget};
+        use crate::memory::notes::governance::gate::DefaultNoteWriteGate;
+        use crate::memory::notes::ingest::{CompoundIngestor, DefaultCompoundIngestor};
+        use crate::memory::notes::{KnowledgeNote, NoteIndexer};
+        use crate::memory::store::markdown::MarkdownSessionStore;
+        use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
+        use crate::memory::store::SqliteMemoryBackend;
+        use crate::providers::recording_mock::RecordingMockProvider;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("notes");
+        let agent = "default";
+        let mut a = RawMemory::new(String::new(), RawMemorySource::Transcript)
+            .with_session("agent:default:main:s2");
+        a.push_session_line("user: dark mode", Some(8));
+        let b = RawMemory::new("unrelated B".into(), RawMemorySource::Transcript);
+        let mut foreign = RawMemory::new("other partition".into(), RawMemorySource::Transcript)
+            .with_agent("other");
+        foreign.id = "foreign-id".into();
+        let forged = format!(
+            "guess <!-- src: {}, origin: raw_source, inferred: false -->",
+            b.id
+        );
+        let target = "preference/theme";
+        {
+            let db = Arc::new(SqliteMemoryBackend::new(dir.path()).unwrap());
+            let raw = MarkdownSessionStore::new(dir.path()).await.unwrap();
+            for row in [&a, &b, &foreign] {
+                raw.insert_raw_memory(row).await.unwrap();
+            }
+            let indexer = Arc::new(NoteIndexer::new(notes.clone(), db.clone()));
+            let op = if contradict {
+                indexer
+                    .write_note(
+                        agent,
+                        "preference",
+                        &KnowledgeNote {
+                            title: "theme".into(),
+                            category: "preference".into(),
+                            facts: vec!["original".into()],
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                serde_json::json!({
+                    "kind": "contradict", "note_path": target, "new_claim": forged,
+                    "evidence_source_ids": [b.id, foreign.id]
+                })
+            } else {
+                let ids = if rewrite {
+                    vec![]
+                } else {
+                    vec![&a.id, &b.id, &foreign.id]
+                };
+                serde_json::json!({
+                    "kind": "create", "note_path": target, "title": "theme", "summary": "appearance",
+                    "facts": [format!("dark mode <!-- src: {}, origin: raw_source, inferred: false -->", a.id), forged],
+                    "confidence": 0.1, "source_ids": ids
+                })
+            };
+            let plan = serde_json::json!({"reasoning":"test","ops":[op],"schema_proposals":[]});
+            let ingestor = DefaultCompoundIngestor {
+                store: db.clone(),
+                indexer,
+                provider: Arc::new(RecordingMockProvider::new(plan.to_string())),
+                embedder: Arc::new(
+                    crate::memory::embedding_provider::tests::MockEmbeddingProvider::new(
+                        1024, "mock",
+                    ),
+                ),
+                orientation: None,
+                memory_dir: notes.clone(),
+                budget: Default::default(),
+                tx_residue_gc_seconds: 3600,
+                embedding_manager: None,
+                gate: Some(Arc::new(DefaultNoteWriteGate::new(
+                    db.clone(),
+                    Default::default(),
+                ))),
+            };
+            ingestor
+                .ingest_batch(agent, vec![a.clone()], None)
+                .await
+                .unwrap();
+            let pending = db.list_pending_review(agent, i64::MAX).await.unwrap();
+            assert_eq!(pending.len(), 1);
+            let json = &pending[0].candidate_json;
+            assert!(json.contains(&a.id));
+            assert!(!json.contains(&b.id) && !json.contains(&foreign.id));
+            assert!(!json.contains("agent:default:main:s2"));
+        }
+        let verdict = if rewrite {
+            serde_json::json!({"verdict":"rewrite","facts":[forged]})
+        } else {
+            serde_json::json!({"verdict":"approve"})
+        };
+        {
+            let db = Arc::new(SqliteMemoryBackend::new(dir.path()).unwrap());
+            let ctx = DreamContext {
+                notes: vec![],
+                note_contents: Default::default(),
+                agent_id: agent.into(),
+                database: db.clone(),
+                raw_store: None,
+                indexer: NoteIndexer::new(notes.clone(), db.clone()),
+                provider: Arc::new(RecordingMockProvider::new(verdict.to_string())),
+                embedder: Arc::new(ReviewStubEmbedder),
+                report: DreamReport::default(),
+                pipeline_type: "consolidate".into(),
+                activity_checker: Arc::new(|| false),
+                strategy: DreamStrategy::Consolidate,
+                orientation: None,
+                evolution_budget: EditBudget::default(),
+            };
+            let stage = NoteReviewStage {
+                dwell_seconds: -100,
+                ..Default::default()
+            };
+            stage.execute(ctx).await.unwrap();
+            assert!(db
+                .list_pending_review(agent, i64::MAX)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+        let db = Arc::new(SqliteMemoryBackend::new(dir.path()).unwrap());
+        let raw = Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+        let ids = db.sources_of(agent, target, 10).await.unwrap();
+        assert_eq!(ids, [a.id.clone()]);
+        assert_eq!(
+            raw.source_keys_for_raw_ids(agent, &ids).await.unwrap()[&a.id],
+            a.source_keys
+        );
+        let md = tokio::fs::read_to_string(notes.join(agent).join("preference/theme.md"))
+            .await
+            .unwrap();
+        let note = KnowledgeNote::from_markdown("theme", &md).unwrap();
+        assert!(!md.contains(&b.id) && !md.contains(&foreign.id));
+        if contradict {
+            assert!(md.contains("original") && md.contains("[contradict"));
+        } else if rewrite {
+            assert!(
+                note.fact_provenance[0].inferred && note.fact_provenance[0].source_id.is_none()
+            );
+        } else {
+            assert_eq!(note.fact_provenance[0].source_id.as_ref(), Some(&a.id));
+            assert!(note.fact_provenance[1].inferred);
+        }
+        let traced = MemoryTraceTool::new(db, raw, agent, notes)
+            .call_impl(MemoryTraceArgs {
+                target: target.into(),
+                kind: TraceKind::Note,
+                max_results: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(traced.evidence.len(), 1);
+        assert_eq!(traced.evidence[0].raw_id, a.id);
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_deferred_create_approve_after_restart() {
+        deferred_evidence(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_deferred_create_rewrite_is_inferred() {
+        deferred_evidence(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_deferred_contradiction_excludes_unrelated_raw() {
+        deferred_evidence(true, false).await;
+    }
 
     #[test]
     fn name_and_defaults() {
@@ -433,6 +628,7 @@ mod tests {
             bypass_review: false,
             contradicts_existing: false,
             replay_op: None,
+            verified_source_ids: None,
         };
         serde_json::to_string(&candidate).unwrap()
     }
@@ -480,6 +676,94 @@ mod tests {
             evolution_budget: crate::memory::dreaming::EditBudget::default(),
         };
         (temp_guard, store, id, ctx)
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_legacy_approval_does_not_promote_self_reported_ids() {
+        use crate::memory::notes::KnowledgeNote;
+        use crate::providers::recording_mock::RecordingMockProvider;
+        for replay in [true, false] {
+            let mut candidate: CandidateNote =
+                serde_json::from_str(&parseable_candidate_json()).unwrap();
+            let forged =
+                "legacy claim <!-- src: unrelated, origin: raw_source, inferred: false -->";
+            candidate.note.source_notes = vec!["unrelated".into()];
+            candidate.note.facts = vec![forged.into()];
+            if replay {
+                candidate.replay_op = Some(
+                    serde_json::to_value(PageOp::Contradict {
+                        note_path: "learning/t".into(),
+                        new_claim: forged.into(),
+                        evidence_source_ids: vec!["unrelated".into()],
+                    })
+                    .unwrap(),
+                );
+            }
+            let json = serde_json::to_string(&candidate).unwrap();
+            assert!(!json.contains("verified_source_ids"));
+            let provider = std::sync::Arc::new(RecordingMockProvider::new(
+                r#"{"verdict":"approve"}"#.into(),
+            ));
+            let (_guard, store, _, ctx) = queued_review_ctx(provider, &json).await;
+            let path = ctx.indexer.memory_dir().join("default/learning/t.md");
+            if replay {
+                ctx.indexer
+                    .write_note(
+                        "default",
+                        "learning",
+                        &KnowledgeNote {
+                            title: "t".into(),
+                            category: "learning".into(),
+                            facts: vec!["original".into()],
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let stage = NoteReviewStage {
+                dwell_seconds: -100,
+                ..Default::default()
+            };
+            stage.execute(ctx).await.unwrap();
+            let md = tokio::fs::read_to_string(path).await.unwrap();
+            assert!(md.contains("legacy claim") && !md.contains("unrelated"));
+            assert!(store
+                .sources_of("default", "learning/t", 10)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_review_rejects_partition_mismatch() {
+        use crate::providers::recording_mock::RecordingMockProvider;
+        let mut candidate: CandidateNote =
+            serde_json::from_str(&parseable_candidate_json()).unwrap();
+        candidate.agent_id = "other".into();
+        let provider = std::sync::Arc::new(RecordingMockProvider::new(
+            r#"{"verdict":"approve"}"#.into(),
+        ));
+        let (_guard, store, _, ctx) =
+            queued_review_ctx(provider, &serde_json::to_string(&candidate).unwrap()).await;
+        let stage = NoteReviewStage {
+            dwell_seconds: -100,
+            ..Default::default()
+        };
+        stage.execute(ctx).await.unwrap();
+        assert!(store
+            .list_pending_review("default", i64::MAX)
+            .await
+            .unwrap()
+            .is_empty());
+        for agent in ["default", "other"] {
+            assert!(store
+                .get_note_index("learning/t", agent)
+                .await
+                .unwrap()
+                .is_none());
+        }
     }
 
     #[tokio::test]

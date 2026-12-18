@@ -67,6 +67,10 @@ type GuestBarrier = (
 #[derive(Debug)]
 struct LoadedWasmPlugin {
     plugin: Mutex<Option<extism::Plugin>>,
+    #[cfg(test)]
+    guest_calls: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     kernel: Arc<WasmCapabilityKernel>,
     #[cfg(test)]
     guest_barrier: Arc<Mutex<Option<GuestBarrier>>>,
@@ -89,6 +93,25 @@ pub(crate) struct WasmBinding {
 }
 
 impl WasmBinding {
+    #[cfg(test)]
+    pub(crate) fn hold_instance_for_test(
+        &self,
+        ready: tokio::sync::oneshot::Sender<()>,
+        waiting: tokio::sync::oneshot::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) {
+        let _guard = self.instance.plugin.lock().unwrap();
+        *self.instance.waiting.lock().unwrap() = Some(waiting);
+        ready.send(()).unwrap();
+        let _ = release.recv();
+    }
+    #[cfg(test)]
+    pub(crate) fn guest_calls_for_test(&self) -> usize {
+        self.instance
+            .guest_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Test-only host import blocks INSIDE the real guest invocation. Its state
     /// belongs to this exact loaded instance, not a global name-based map.
     #[cfg(test)]
@@ -499,6 +522,10 @@ impl WasmRuntime {
             .map(|ext| ext.contexts.clone())
             .unwrap_or_default();
         let loaded = Arc::new(LoadedWasmPlugin {
+            #[cfg(test)]
+            guest_calls: Default::default(),
+            #[cfg(test)]
+            waiting: Default::default(),
             plugin: Mutex::new(Some(plugin)),
             kernel: kernel.clone(),
             #[cfg(test)]
@@ -632,10 +659,20 @@ impl WasmRuntime {
             .is_some_and(|current| Arc::ptr_eq(current, &binding.instance))
     }
 
+    #[cfg(test)]
     pub(crate) fn call_bound(
         &self,
         binding: &WasmBinding,
         input: WasmToolInput,
+    ) -> Result<WasmToolOutput, ExtensionError> {
+        self.call_bound_checked(binding, input, || Ok(()))
+    }
+
+    pub(crate) fn call_bound_checked(
+        &self,
+        binding: &WasmBinding,
+        input: WasmToolInput,
+        before_guest: impl FnOnce() -> Result<(), ExtensionError>,
     ) -> Result<WasmToolOutput, ExtensionError> {
         let mounted = self
             .plugins
@@ -648,7 +685,13 @@ impl WasmRuntime {
             )));
         }
 
-        Self::call_loaded(mounted, &binding.plugin_id, &binding.export, input)
+        Self::call_loaded(
+            mounted,
+            &binding.plugin_id,
+            &binding.export,
+            input,
+            before_guest,
+        )
     }
 
     /// Call a tool handler in a WASM plugin
@@ -663,7 +706,7 @@ impl WasmRuntime {
             .get(plugin_id)
             .ok_or_else(|| ExtensionError::PluginNotFound(plugin_id.to_string()))?;
 
-        Self::call_loaded(loaded, plugin_id, handler, input)
+        Self::call_loaded(loaded, plugin_id, handler, input, || Ok(()))
     }
 
     fn call_loaded(
@@ -671,21 +714,34 @@ impl WasmRuntime {
         plugin_id: &str,
         handler: &str,
         input: WasmToolInput,
+        before_guest: impl FnOnce() -> Result<(), ExtensionError>,
     ) -> Result<WasmToolOutput, ExtensionError> {
         let input_json = serde_json::to_string(&input)
             .map_err(|e| ExtensionError::Runtime(format!("Failed to serialize input: {e}")))?;
 
         debug!(plugin = plugin_id, handler, "Calling WASM handler");
+        #[cfg(test)]
+        if let Some(waiting) = loaded.waiting.lock().unwrap().take() {
+            let _ = waiting.send(());
+        }
         let mut plugin = loaded
             .plugin
             .lock()
             .map_err(|error| ExtensionError::Runtime(format!("Failed to lock plugin: {error}")))?;
 
+        let plugin = plugin
+            .as_mut()
+            .ok_or_else(|| ExtensionError::Runtime("WASM plugin instance unavailable".into()))?;
+        // The instance mutex is the last queue before the guest sees input.
+        // The check must never wait for a registry lock or perform I/O.
+        before_guest()?;
+        #[cfg(test)]
+        loaded
+            .guest_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         loaded.kernel.reset_per_execution_counters();
 
         let result = plugin
-            .as_mut()
-            .ok_or_else(|| ExtensionError::Runtime("WASM plugin instance unavailable".into()))?
             .call::<&str, &str>(handler, &input_json)
             .map_err(|e| ExtensionError::Runtime(format!("WASM call failed: {e}")))?;
 

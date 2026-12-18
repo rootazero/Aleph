@@ -1,12 +1,5 @@
-//! Task-10 (Phase 6b) wiring tests — the Task-6 triad on `HarnessDeps`.
-//!
-//! Covers three behaviours inherited from the retiring `AgentLoop`:
-//!   1. **Budget — `FinalReply`** trips `hit_limit` and short-circuits to
-//!      `TurnState::Done` without invoking the LLM.
-//!   2. **Budget — `CompactAndContinue`** invokes the attached
-//!      `ContextCompactor` before the LLM call.
-//!   3. **Stop-hook veto** forces one additional `TurnState::Continue`
-//!      even when the LLM produced no tool calls.
+//! Budget pressure must preserve the session and keep recoverable history
+//! available. Stop-hook vetoes still steer the next turn.
 
 use crate::sync_primitives::{Arc, AtomicUsize, Ordering};
 use std::future::Future;
@@ -44,12 +37,9 @@ struct MockSessionInner {
 
 struct MockSession {
     inner: AsyncMutex<MockSessionInner>,
-    /// When set, `emit_batch` refuses (`SessionError::Storage`) while
-    /// `emit_event` keeps working — the shape of a store that cannot commit
-    /// atomically, which is what the session-split's batch failure fallback
-    /// is tested against. `emit_event` stays independent so the harness's own
-    /// per-turn writes are unaffected.
+    /// A refusing store still accepts ordinary per-turn writes.
     refuse_batches: bool,
+    batch_attempts: AtomicUsize,
 }
 
 impl MockSession {
@@ -80,6 +70,7 @@ impl MockSession {
         Arc::new(Self {
             inner: AsyncMutex::new(inner),
             refuse_batches,
+            batch_attempts: AtomicUsize::new(0),
         })
     }
 
@@ -148,6 +139,7 @@ impl SessionService for MockSession {
         // The split never retires; a retire reaching this mock would be a
         // producer this test file does not know about.
         assert!(retire.is_none(), "no harness path retires through the mock");
+        self.batch_attempts.fetch_add(1, Ordering::SeqCst);
         if self.refuse_batches {
             return Err(SessionError::Storage(
                 "mock refuses to commit atomically".into(),
@@ -209,6 +201,7 @@ impl ToolService for NoopTools {
 /// Text-only provider that counts calls so tests can assert whether the
 /// Think phase actually invoked the LLM.
 struct CountingProvider {
+    payloads: std::sync::Mutex<Vec<String>>,
     calls: AtomicUsize,
     text: String,
 }
@@ -217,6 +210,7 @@ impl CountingProvider {
     fn new(text: &str) -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
+            payloads: Default::default(),
             text: text.to_string(),
         })
     }
@@ -228,8 +222,16 @@ impl CountingProvider {
 impl AiProvider for CountingProvider {
     fn process<'a>(
         &'a self,
-        _payload: RequestPayload<'a>,
+        payload: RequestPayload<'a>,
     ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+        self.payloads.lock().unwrap().push(
+            payload
+                .messages
+                .iter()
+                .map(|m| m.transcript_text())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         let text = self.text.clone();
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -238,26 +240,6 @@ impl AiProvider for CountingProvider {
     }
     fn name(&self) -> &str {
         "counting"
-    }
-    fn color(&self) -> &str {
-        "#000000"
-    }
-}
-
-/// Provider that always fails. `ContextCompactor` falls back to deterministic
-/// truncation on provider error, which is exactly what we want the wiring
-/// test to observe without standing up a happy-path summarization mock.
-struct FailingProvider;
-
-impl AiProvider for FailingProvider {
-    fn process<'a>(
-        &'a self,
-        _payload: RequestPayload<'a>,
-    ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
-        Box::pin(async move { Err(crate::error::AlephError::provider("stub fail")) })
-    }
-    fn name(&self) -> &str {
-        "failing"
     }
     fn color(&self) -> &str {
         "#000000"
@@ -345,235 +327,140 @@ fn tiny_budget_config(budget: u64, warn: f64, critical: f64) -> ContextBudgetCon
     }
 }
 
-// =============================================================================
-// Test 1 — Critical context pressure with a prior assistant text: the harness
-// compacts to fit and continues into the normal LLM call. It never hard-stops.
-// =============================================================================
+// A recoverable window requires a real store. The opening goal and latest
+// request stay pinned while the intervening history can be paged or folded.
+async fn pressure_session(prior_text: bool) -> (Arc<dyn SessionService>, SessionId) {
+    let (session, id) = super::stability::fresh_session("task10-pressure").await;
+    for text in ["old-only-detail ".repeat(2000), "latest-request".into()] {
+        session
+            .emit_event(&id, user_message_event(&text))
+            .await
+            .unwrap();
+    }
+    if prior_text {
+        session
+            .emit_event(
+                &id,
+                assistant_message_event_with_text("here is your answer"),
+            )
+            .await
+            .unwrap();
+    }
+    (session, id)
+}
+
 #[tokio::test]
 async fn budget_critical_compacts_and_continues_with_prior_text() {
-    // 100-char user message, budget=10, critical=0.50 → ratio ~= 10 → Critical.
-    // Includes a prior assistant text — compact-then-continue fires, LLM IS called.
-    let user_text = "x".repeat(100);
-    let session = MockSession::new(vec![
-        turn_started_event(),
-        user_message_event(&user_text),
-        assistant_message_event_with_text("here is your answer"),
-    ]);
-    let provider = CountingProvider::new("continued after compaction");
-
-    let budget = ContextBudget::new(&tiny_budget_config(10, 0.40, 0.50));
-    let deps = HarnessDeps {
-        tool_descriptor_lookup: None,
-        session: session.clone(),
-        tools: Arc::new(NoopTools),
-        llm: provider.clone(),
-        robustness_profile: crate::verification::ModelRobustnessProfile::conservative(),
-        verifier_chain: None,
-        context_budget: Some(Arc::new(AsyncMutex::new(budget))),
-        context_compactor: None,
-        context_fabric: None,
-        trace_sink: None,
-        system_prompt: None,
-        system_prompt_parts: None,
-        recall_context: None,
-        guardrails: None,
-        max_iterations: None,
-        power: None,
-        stall_config: None,
-        consecutive_failure_cap: None,
-        turn_timeout: None,
-        turn_budget: None,
-        result_store: None,
-        session_epoch_registrar: None,
-        tool_signal_sink: Arc::new(crate::memory::tool_signal_sink::NoopToolSignalSink),
-        in_flight_tool_calls: None,
-        parallel_tool_concurrency: None,
-    };
-    let harness = AgentHarness::new(deps);
-
-    let state = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await
-        .expect("run_turn must succeed: critical pressure compacts and continues");
-
-    // Never-break: critical context pressure compacts in place, then the normal
-    // LLM call fires. The run must NOT hard-stop (no hit_limit, no
-    // ContextBudgetExhausted) even though a prior assistant text exists on the log.
-    assert_eq!(
-        state,
-        TurnState::Done,
-        "compact-then-continue ends the turn via a normal LLM completion"
-    );
-    assert!(
-        !harness.hit_limit(),
-        "critical pressure must compact and continue, never set hit_limit",
-    );
-    assert_ne!(
-        harness.terminate_reason(),
-        crate::orchestrator::dispatch::TerminateReason::ContextBudgetExhausted,
-        "context fill must never terminate the run",
-    );
-    assert_eq!(
-        provider.call_count(),
-        1,
-        "the LLM must be called exactly once after compaction (not skipped as in the old FinalReply path)",
-    );
+    check_critical(true).await;
 }
 
-// =============================================================================
-// Test 1b — Critical context pressure with no prior assistant text: compact to
-// fit, then the normal LLM call produces the terminal text. Never a hard-stop.
-// =============================================================================
 #[tokio::test]
 async fn budget_critical_compacts_and_continues_no_prior_text() {
-    let user_text = "x".repeat(100);
-    let session = MockSession::new(vec![turn_started_event(), user_message_event(&user_text)]);
-    let provider = CountingProvider::new("continued after compaction");
-
-    let budget = ContextBudget::new(&tiny_budget_config(10, 0.40, 0.50));
-    let deps = HarnessDeps {
-        tool_descriptor_lookup: None,
-        session: session.clone(),
-        tools: Arc::new(NoopTools),
-        llm: provider.clone(),
-        robustness_profile: crate::verification::ModelRobustnessProfile::conservative(),
-        verifier_chain: None,
-        context_budget: Some(Arc::new(AsyncMutex::new(budget))),
-        context_compactor: None,
-        context_fabric: None,
-        trace_sink: None,
-        system_prompt: None,
-        system_prompt_parts: None,
-        recall_context: None,
-        guardrails: None,
-        max_iterations: None,
-        power: None,
-        stall_config: None,
-        consecutive_failure_cap: None,
-        turn_timeout: None,
-        turn_budget: None,
-        result_store: None,
-        session_epoch_registrar: None,
-        tool_signal_sink: Arc::new(crate::memory::tool_signal_sink::NoopToolSignalSink),
-        in_flight_tool_calls: None,
-        parallel_tool_concurrency: None,
-    };
-    let harness = AgentHarness::new(deps);
-
-    let state = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await
-        .expect("run_turn must succeed: critical pressure compacts and continues");
-
-    assert_eq!(state, TurnState::Done);
-    assert!(
-        !harness.hit_limit(),
-        "critical pressure must compact and continue, never set hit_limit",
-    );
-    assert_eq!(
-        provider.call_count(),
-        1,
-        "the LLM must be called exactly once after compaction",
-    );
-
-    // The LLM's response after compaction must reach the session log (the user
-    // gets a real answer, not a hard-stop).
-    let events = session.snapshot().await;
-    let text_present = events.iter().any(|r| match &r.event {
-        SessionEvent::AssistantMessage { content, .. } => {
-            content.text == "continued after compaction"
-        }
-        _ => false,
-    });
-    assert!(
-        text_present,
-        "the post-compaction LLM response must be persisted as an AssistantMessage; got: {:#?}",
-        events
-    );
+    check_critical(false).await;
 }
 
-// Test 1c (tool_use-only prior assistant message) covered as a focused unit
-// test on `last_assistant_has_text` in `src/harness/agent/think.rs` — driving
-// it as an integration test depends on the prompt-builder's handling of an
-// unmatched `tool_use`, which is not the behavior under test here.
+async fn check_critical(prior_text: bool) {
+    let (session, id) = pressure_session(prior_text).await;
+    let provider = CountingProvider::new("continued after compaction");
+    let mut deps =
+        super::stability::minimal_deps(session.clone(), Arc::new(NoopTools), provider.clone());
+    deps.context_budget = Some(Arc::new(AsyncMutex::new(ContextBudget::new(
+        &tiny_budget_config(500, 0.40, 0.50),
+    ))));
+    let harness = AgentHarness::new(deps);
+    let state = harness
+        .run_turn(&id, &mut NoopHarnessCallback)
+        .await
+        .unwrap();
+    assert_eq!(state, TurnState::Done);
+    assert!(!harness.hit_limit());
+    assert_ne!(
+        harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::ContextBudgetExhausted
+    );
+    assert_eq!(provider.call_count(), 1);
+    let events = session.get_events(&id, None, None).await.unwrap();
+    assert!(events.iter().any(|r| matches!(&r.event, SessionEvent::AssistantMessage { content, .. } if content.text == "continued after compaction")));
+    assert!(events.iter().any(|r| matches!(&r.event, SessionEvent::UserMessage { content, .. } if content.text.contains("old-only-detail"))));
+    let sent = provider.payloads.lock().unwrap();
+    assert!(sent[0].contains("session_decompress"));
+    assert!(!sent[0].contains("old-only-detail"));
+    assert_eq!(sent[0].matches("latest-request").count(), 1);
+    assert_eq!(sent[0].contains("here is your answer"), prior_text);
+}
 
-// =============================================================================
-// Test 2 — CompactAndContinue invokes the attached compactor before the LLM
-// =============================================================================
+#[tokio::test]
+async fn budget_critical_cannot_drop_an_oversized_pinned_request() {
+    let (session, id) = super::stability::fresh_session("pinned-pressure").await;
+    session
+        .emit_event(&id, user_message_event(&"x".repeat(100)))
+        .await
+        .unwrap();
+    let provider = CountingProvider::new("unreachable");
+    let mut deps = super::stability::minimal_deps(session, Arc::new(NoopTools), provider.clone());
+    deps.context_budget = Some(Arc::new(AsyncMutex::new(ContextBudget::new(
+        &tiny_budget_config(10, 0.40, 0.50),
+    ))));
+    let harness = AgentHarness::new(deps);
+    let error = harness
+        .run_turn(&id, &mut NoopHarnessCallback)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("session_decompress"), "{error}");
+    assert_eq!(provider.call_count(), 0);
+}
+
 #[tokio::test]
 async fn budget_warning_invokes_compactor_before_llm() {
-    // 80-char user message, budget=100, warn=0.50, critical=0.90 → warning zone.
-    let user_text = "y".repeat(80);
-    let session = MockSession::new(vec![turn_started_event(), user_message_event(&user_text)]);
+    let (session, id) = pressure_session(false).await;
+    let store = session
+        .raw_store(crate::session::service::RawStoreAccess(()))
+        .unwrap();
     let provider = CountingProvider::new("assistant reply");
-
-    let budget = ContextBudget::new(&tiny_budget_config(100, 0.50, 0.90));
-    // FailingProvider drives the compactor down its deterministic-truncation
-    // fallback path. Reaching that branch at all proves `compact()` was invoked.
-    let compactor = Arc::new(ContextCompactor::new(
-        Arc::new(FailingProvider) as Arc<dyn AiProvider>,
-        CompactorConfig {
-            fresh_tail: 1,
-            ..Default::default()
-        },
+    let summary = CountingProvider::new("<summary>warning-fold</summary>");
+    let mut deps =
+        super::stability::minimal_deps(session.clone(), Arc::new(NoopTools), provider.clone());
+    deps.context_budget = Some(Arc::new(AsyncMutex::new(ContextBudget::new(
+        &tiny_budget_config(40000, 0.50, 0.90),
+    ))));
+    deps.context_compactor = Some(Arc::new(ContextCompactor::new(
+        summary.clone(),
+        CompactorConfig::default(),
+    )));
+    deps.context_fabric = Some(Arc::new(
+        crate::context::fabric::ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
+            crate::extension::registry::PluginRegistry::new(),
+        )))
+        .policy_store(store)
+        .build(),
     ));
-
-    let deps = HarnessDeps {
-        tool_descriptor_lookup: None,
-        session: session.clone(),
-        tools: Arc::new(NoopTools),
-        llm: provider.clone(),
-        robustness_profile: crate::verification::ModelRobustnessProfile::conservative(),
-        verifier_chain: None,
-        context_budget: Some(Arc::new(AsyncMutex::new(budget))),
-        context_compactor: Some(compactor.clone()),
-        context_fabric: Some(Arc::new(
-            crate::context::fabric::ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
-                crate::extension::registry::PluginRegistry::new(),
-            )))
-            .compactor(compactor.clone())
-            .build(),
-        )),
-        trace_sink: None,
-        system_prompt: None,
-        system_prompt_parts: None,
-        recall_context: None,
-        guardrails: None,
-        max_iterations: None,
-        power: None,
-        stall_config: None,
-        consecutive_failure_cap: None,
-        turn_timeout: None,
-        turn_budget: None,
-        result_store: None,
-        session_epoch_registrar: None,
-        tool_signal_sink: Arc::new(crate::memory::tool_signal_sink::NoopToolSignalSink),
-        in_flight_tool_calls: None,
-        parallel_tool_concurrency: None,
-    };
     let harness = AgentHarness::new(deps);
-
     let state = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .run_turn(&id, &mut NoopHarnessCallback)
         .await
-        .expect("run_turn should succeed on CompactAndContinue");
-
-    // A text-only LLM reply closes out as Done.
+        .unwrap();
     assert_eq!(state, TurnState::Done);
-    assert!(!harness.hit_limit(), "warning zone must not set hit_limit");
+    assert!(!harness.hit_limit());
+    assert_eq!(summary.call_count(), 1);
+    assert_eq!(provider.call_count(), 1);
+    let events = session.get_events(&id, None, None).await.unwrap();
     assert_eq!(
-        provider.call_count(),
-        1,
-        "LLM must be invoked exactly once after compaction"
+        events
+            .iter()
+            .filter(|r| matches!(r.event, SessionEvent::AssistantMessage { .. }))
+            .count(),
+        1
     );
-
-    // AssistantMessage was emitted, proving we walked the full turn.
-    let events = session.snapshot().await;
-    let assistant_count = events
-        .iter()
-        .filter(|r| matches!(r.event, SessionEvent::AssistantMessage { .. }))
-        .count();
-    assert_eq!(assistant_count, 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| matches!(r.event, SessionEvent::ViewFoldsCommitted { .. }))
+            .count(),
+        1
+    );
+    let sent = provider.payloads.lock().unwrap();
+    assert_eq!(sent[0].matches("warning-fold").count(), 1);
+    assert!(!sent[0].contains("old-only-detail"));
 }
 
 // =============================================================================

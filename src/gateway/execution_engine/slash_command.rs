@@ -19,6 +19,90 @@ use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 
 use super::engine::ExecutionEngine;
 
+/// The tool owner runs on its own task. Stopping the run must not drop an
+/// in-flight delivery or infer rollback from cancellation of the join handle.
+async fn await_compact_owner<T>(
+    execution: impl std::future::Future<Output = Result<T, ExecutionError>>,
+    interrupt: impl std::future::Future<Output = ExecutionError>,
+    cancel: tokio_util::sync::CancellationToken,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<aleph_protocol::events::ContextProgress>,
+    emitter: &impl EventEmitter,
+    run_id: &str,
+    grace: std::time::Duration,
+) -> Result<T, ExecutionError> {
+    use aleph_protocol::events::{ContextProgressPhase as Phase, ContextProgressReason as Reason};
+    let send = |progress| {
+        emitter.emit(StreamEvent::AgentTrace {
+            run_id: run_id.to_owned(),
+            seq: emitter.next_seq(),
+            event: aleph_protocol::AgentTraceEvent::ContextProgress { progress },
+        })
+    };
+    let terminal = |phase| !matches!(phase, Phase::Queued | Phase::Running);
+    let mut active = None;
+    let result = {
+        let drain = async {
+            while let Some(progress) = rx.recv().await {
+                let finished = terminal(progress.phase);
+                // Once terminal delivery starts, retrying could duplicate a frame
+                // already accepted by the transport. Keep polling this same send.
+                active = (!finished).then(|| progress.clone());
+                let _ = send(progress).await;
+                if finished {
+                    break;
+                }
+            }
+        };
+        tokio::pin!(drain, interrupt);
+        let mut drained = false;
+        let mut result = {
+            tokio::pin!(execution);
+            loop {
+                tokio::select! {
+                    biased;
+                    error = &mut interrupt => {
+                        cancel.cancel();
+                        break Err(error);
+                    }
+                    result = &mut execution => break result,
+                    _ = &mut drain, if !drained => drained = true,
+                }
+            }
+        };
+        // A completed owner can leave a send in flight. Only interruption or
+        // owner failure bounds the remaining delivery time.
+        if !drained && result.is_ok() {
+            tokio::select! {
+                biased;
+                error = &mut interrupt => {
+                    cancel.cancel();
+                    result = Err(error);
+                }
+                _ = &mut drain => drained = true,
+            }
+        }
+        if !drained {
+            let _ = tokio::time::timeout(grace, &mut drain).await;
+        }
+        result
+    };
+    if let Some(mut progress) = active {
+        // A slow intermediate delivery may have consumed the grace period
+        // while the real receipt was already waiting behind it.
+        rx.close();
+        progress.phase = Phase::Failed;
+        progress.reason = Some(Reason::Unavailable);
+        while let Ok(buffered) = rx.try_recv() {
+            if terminal(buffered.phase) {
+                progress = buffered;
+                break;
+            }
+        }
+        let _ = tokio::time::timeout(grace, send(progress)).await;
+    }
+    result
+}
+
 fn session_write_failed(error: crate::session::SessionError) -> ExecutionError {
     ExecutionError::Failed(format!("session log write failed: {error}"))
 }
@@ -506,7 +590,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         if chat_cancellation.is_some() || tool_id == "workflow" {
             journal.run_id = run_id.to_owned();
         }
-        journal
+        let (_, execution_journal) = journal
             .open(
                 request.input.clone(),
                 crate::scope::room_author_from_metadata(&request.metadata),
@@ -520,7 +604,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let _ = emitter
             .emit(StreamEvent::Reasoning {
                 run_id: run_id.to_string(),
-                seq: 0,
+                seq: emitter.next_seq(),
                 content: format!("Executing /{tool_id} ..."),
                 is_complete: true,
             })
@@ -531,15 +615,37 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             &super::run_loop::run_workspace(request, agent),
             selected,
         );
-        let execution_journal = journal.execution();
         let registry = self.tool_registry.clone();
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();
-        let scoped_request = (selected || matches!(tool_id, "cron_manage" | "loop" | "workflow"))
-            .then(|| request.clone());
+        let scoped_request = (selected
+            || matches!(
+                tool_id,
+                "cron_manage"
+                    | "loop"
+                    | "workflow"
+                    | "session_compact"
+                    | "session_decompress"
+                    | "context_status"
+                    | "ctx_search"
+            ))
+        .then(|| request.clone());
         let owner_cancel = tokio_util::sync::CancellationToken::new();
         let grant = super::LiveUserTurn::grant(request);
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
+        let context_scope = matches!(
+            tool_id,
+            "session_compact" | "session_decompress" | "context_status" | "ctx_search"
+        )
+        .then(|| {
+            (
+                request.session_key.to_key_string(),
+                owner_cancel.child_token(),
+            )
+        });
+        let (progress_tx, progress_rx) = tokio::sync::mpsc::unbounded_channel();
+        let progress_run = run_id.to_owned();
+        let compact_cancel = owner_cancel.clone();
         let execution = async move {
             let owner = crate::tools::fs_scope::with_fs_scope(Some(fs_scope), async move {
                 execution_journal
@@ -559,6 +665,32 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     .await
             });
             let owner = crate::tools::turn_context::USER_GRANT.scope(grant, owner);
+            let owner = async move {
+                if let Some((key, cancel)) = context_scope {
+                    let fabric = crate::extension::try_extension_manager().map(|manager| {
+                        std::sync::Arc::new(
+                            crate::context::fabric::ContextFabric::builder(
+                                manager.plugin_registry_handle(),
+                            )
+                            .handler_resolver(manager.context_handler_resolver())
+                            .build(),
+                        )
+                    });
+                    crate::context::compact::progress::scope(
+                        key.clone(),
+                        progress_run,
+                        move |progress| {
+                            let _ = progress_tx.send(progress);
+                        },
+                        crate::context::fabric::tool_admission::with_tool_admission(
+                            fabric, key, cancel, owner,
+                        ),
+                    )
+                    .await
+                } else {
+                    owner.await
+                }
+            };
             let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
@@ -606,29 +738,48 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .or_else(|| chat_cancellation.map(ChatRunCancellation::token))
         };
 
-        let result = tokio::select! {
-            biased;
-            _ = async {
-                match run_cancel_token.as_ref() {
-                    Some(token) => token.cancelled().await,
-                    None => std::future::pending::<()>().await,
-                }
-            } => {
-                Err(ExecutionError::Cancelled)
-            }
-            _ = async {
-                if let Some(dl) = deadline {
-                    let now = std::time::Instant::now();
-                    if dl > now {
-                        tokio::time::sleep(dl - now).await;
+        let interrupt = async {
+            tokio::select! {
+                biased;
+                _ = async {
+                    match run_cancel_token.as_ref() {
+                        Some(token) => token.cancelled().await,
+                        None => std::future::pending::<()>().await,
                     }
-                } else {
-                    std::future::pending::<()>().await;
+                } => {
+                    ExecutionError::Cancelled
                 }
-            } => {
-                Err(ExecutionError::Timeout)
+                _ = async {
+                    if let Some(dl) = deadline {
+                        let now = std::time::Instant::now();
+                        if dl > now {
+                            tokio::time::sleep(dl - now).await;
+                        }
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    ExecutionError::Timeout
+                }
             }
-            exec_result = execution => exec_result,
+        };
+        let result = if tool_id == "session_compact" {
+            await_compact_owner(
+                execution,
+                interrupt,
+                compact_cancel,
+                progress_rx,
+                emitter.as_ref(),
+                run_id,
+                super::helpers::TERMINAL_DRAIN_GRACE,
+            )
+            .await
+        } else {
+            tokio::select! {
+                biased;
+                error = interrupt => Err(error),
+                result = execution => result,
+            }
         };
 
         let result = match result {
@@ -715,7 +866,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 let _ = emitter
                     .emit(StreamEvent::ResponseChunk {
                         run_id: run_id.to_string(),
-                        seq: 1,
+                        seq: emitter.next_seq(),
                         delta: response.clone(),
                         full_text: String::new(),
                         chunk_index: 0,
@@ -942,7 +1093,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
 /// Build tool arguments from slash command args, mapping to the correct field
 /// names for each tool's expected schema.
-fn build_tool_arguments(
+pub(crate) fn build_tool_arguments(
     tool_id: &str,
     args_str: &str,
     raw_input: &str,
@@ -1284,6 +1435,193 @@ fn extract_tool_response(result: &serde_json::Value) -> String {
 }
 
 #[cfg(test)]
+mod compact_owner_tests {
+    use super::await_compact_owner;
+    use crate::gateway::event_emitter::{EventEmitError, EventEmitter, StreamEvent};
+    use crate::gateway::execution_engine::{tests::TestEmitter, ExecutionError};
+    use aleph_protocol::events::{
+        ContextProgress, ContextProgressPhase as Phase, ContextProgressReason as Reason,
+    };
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    use tokio::sync::Notify;
+
+    fn running() -> ContextProgress {
+        ContextProgress {
+            session_key: "s".into(),
+            run_id: Some("r".into()),
+            request_id: "request".into(),
+            version: None,
+            phase: Phase::Running,
+            before_tokens: None,
+            after_tokens: None,
+            estimated: true,
+            saved_tokens: None,
+            reason: None,
+            continued: false,
+            omitted: vec![],
+        }
+    }
+
+    struct SlowCommit {
+        inner: TestEmitter,
+        sending: Notify,
+        resume: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl EventEmitter for SlowCommit {
+        async fn emit(&self, event: StreamEvent) -> Result<(), EventEmitError> {
+            if matches!(&event, StreamEvent::AgentTrace {
+                event: aleph_protocol::AgentTraceEvent::ContextProgress { progress }, ..
+            } if progress.phase == Phase::Committed)
+            {
+                self.sending.notify_one();
+                self.resume.notified().await;
+            }
+            self.inner.emit(event).await
+        }
+
+        fn next_seq(&self) -> u64 {
+            self.inner.next_seq()
+        }
+    }
+
+    #[tokio::test]
+    async fn view_progress_completed_owner_keeps_one_slow_commit_across_stop() {
+        for stop in [false, true] {
+            let emitter = SlowCommit {
+                inner: TestEmitter::new(),
+                sending: Notify::new(),
+                resume: Notify::new(),
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            tx.send(running()).unwrap();
+            let receipt = ContextProgress {
+                phase: Phase::Committed,
+                version: Some(7),
+                saved_tokens: Some(9),
+                ..running()
+            };
+            tx.send(receipt.clone()).unwrap();
+            drop(tx);
+            let cancel = CancellationToken::new();
+            let interrupt = CancellationToken::new();
+            let grace = Duration::from_millis(40);
+            let dispatch = await_compact_owner(
+                async { Ok(()) },
+                async {
+                    interrupt.cancelled().await;
+                    ExecutionError::Cancelled
+                },
+                cancel.clone(),
+                rx,
+                &emitter,
+                "r",
+                grace,
+            );
+            let release = async {
+                emitter.sending.notified().await;
+                tokio::time::sleep(grace * 2).await;
+                if stop {
+                    interrupt.cancel();
+                    cancel.cancelled().await;
+                }
+                emitter.resume.notify_one();
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::join!(dispatch, release)
+            })
+            .await
+            .expect("the same pending send must resume after owner completion");
+            if stop {
+                assert!(matches!(result, Err(ExecutionError::Cancelled)));
+            } else {
+                result.unwrap();
+                assert!(!cancel.is_cancelled());
+            }
+            let events = emitter.inner.get_events().await;
+            assert_eq!(events.len(), 2);
+            assert!(matches!(&events[1], StreamEvent::AgentTrace {
+                seq: 1, event: aleph_protocol::AgentTraceEvent::ContextProgress { progress }, ..
+            } if progress == &receipt));
+        }
+    }
+
+    #[tokio::test]
+    async fn view_progress_timeout_signals_owner_and_bounds_unknown_outcomes() {
+        for responsive in [true, false] {
+            let emitter = TestEmitter::new();
+            let cancel = CancellationToken::new();
+            let child = cancel.child_token();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let owner = tokio::spawn(async move {
+                let mut progress = running();
+                tx.send(progress.clone()).unwrap();
+                started.send(()).unwrap();
+                child.cancelled().await;
+                if responsive {
+                    tokio::task::yield_now().await;
+                    progress.phase = Phase::Cancelled;
+                    progress.reason = Some(Reason::Cancelled);
+                    tx.send(progress).unwrap();
+                } else {
+                    tx.closed().await;
+                }
+            });
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                await_compact_owner(
+                    std::future::pending::<Result<(), ExecutionError>>(),
+                    async {
+                        ready.await.unwrap();
+                        ExecutionError::Timeout
+                    },
+                    cancel.clone(),
+                    rx,
+                    &emitter,
+                    "r",
+                    Duration::from_millis(100),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(result, Err(ExecutionError::Timeout)));
+            assert!(cancel.is_cancelled());
+            owner.await.unwrap();
+            let events = emitter.get_events().await;
+            assert_eq!(events.len(), 2);
+            let StreamEvent::AgentTrace {
+                event: aleph_protocol::AgentTraceEvent::ContextProgress { progress },
+                ..
+            } = &events[1]
+            else {
+                panic!("missing terminal")
+            };
+            assert_eq!(progress.request_id, "request");
+            assert_eq!(
+                progress.phase,
+                if responsive {
+                    Phase::Cancelled
+                } else {
+                    Phase::Failed
+                }
+            );
+            assert_eq!(
+                progress.reason,
+                Some(if responsive {
+                    Reason::Cancelled
+                } else {
+                    Reason::Unavailable
+                })
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod arg_mapping_tests {
     use super::build_tool_arguments;
 
@@ -1304,6 +1642,25 @@ mod arg_mapping_tests {
     }
     use crate::executor::create_tool_boxed;
     use crate::tool_metadata::aliases::SHORTHAND_ALIASES;
+
+    #[test]
+    fn view_tool_contract_compaction_aliases_keep_free_text() {
+        for alias in ["compact", "compress"] {
+            let target = crate::tool_metadata::aliases::resolve_shorthand(alias).unwrap();
+            assert_eq!(target, "session_compact");
+            for input in ["", "keep the active request"] {
+                let args =
+                    build_tool_arguments(target, input, &format!("/{alias} {input}")).unwrap();
+                let args: crate::builtin_tools::sessions::SessionCompactArgs =
+                    serde_json::from_value(args).unwrap();
+                assert_eq!(
+                    args.instructions.as_deref(),
+                    (!input.is_empty()).then_some(input)
+                );
+                assert!(args.ranges.is_none() && args.revision.is_none());
+            }
+        }
+    }
 
     #[test]
     fn cron_manage_positional_and_flag_forms_bind_typed_action() {
