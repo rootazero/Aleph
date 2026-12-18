@@ -4,7 +4,11 @@
 
 ## 1. Purpose
 
-Aleph's memory system gives the LLM durable knowledge across sessions. Conversations and attachments land in an ephemeral raw-memory buffer (L0); a realtime compressor distills them into human-readable markdown notes (L1). Notes are linked via Obsidian-compatible `[[wikilinks]]` forming a traversable knowledge graph. An offline daemon periodically consolidates, synthesizes, and prunes those notes so retrieval stays sharp as the corpus grows.
+上下文的 L0 是有权限边界的会话原文，L1 是每次请求重建的模型视图，L2 负责独立整理笔记。本文其余章节沿用记忆子系统内部的旧称，记忆 L0 指短期 RawMemory，记忆 L1 指持久笔记。短期记录可以清理，不能单独承担会话原文恢复。
+
+[会话结束投影](../../src/memory/project_scope/history.rs) 在获准的范围内核对会话代次、角色与内容。工具归档不会自动获得记忆摄取授权。RawMemory 的 source_keys 和 source_spans 标记已核实的来源，旧记录缺少来源时不补造。
+
+[Markdown 存储](../../src/memory/store/markdown/raw_memory.rs) 在写入时对来源去重。[压缩服务](../../src/memory/compression/service.rs) 和[做梦复核](../../src/memory/dreaming/stages/note_review.rs) 保留可用的笔记来源。来源标识不保证原文仍可读，显式删除后不能借助去重记录还原正文。
 
 ## 2. Design Principles
 

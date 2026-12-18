@@ -128,7 +128,15 @@ impl WebFetchTool {
         use super::{notify_tool_result, notify_tool_start};
 
         // Notify tool start
-        let url_display = crate::utils::text_format::truncate_text(&args.url, 50);
+        let private = crate::research::egress::is_restricted();
+        if private {
+            crate::research::egress::authorize_fetch(&args.url)
+                .map_err(|message| ToolError::Execution(message.into()))?;
+        }
+        let url_display = crate::utils::text_format::truncate_text(
+            if private { "[research]" } else { &args.url },
+            50,
+        );
         notify_tool_start(Self::NAME, &format!("获取网页: {url_display}"));
 
         // Cache lookup BEFORE notify_tool_start would otherwise be cleaner
@@ -145,7 +153,7 @@ impl WebFetchTool {
         let key = cache_key(&args.url, &args.extract_mode);
         // A call with a `prompt` needs the whole page (fetch by intent), and the
         // cache holds the capped one — so it fetches.
-        let cached = if focus_of(args.prompt.as_deref()).is_some() {
+        let cached = if private || focus_of(args.prompt.as_deref()).is_some() {
             None
         } else {
             cache_lookup(&key)
@@ -166,7 +174,7 @@ impl WebFetchTool {
         // caller-controlled host reaches the network. Soft failures (yt-dlp
         // not installed, video has no subtitles) fall through to the generic
         // HTTP path; hard failures are honest errors.
-        if self.youtube_transcript {
+        if self.youtube_transcript && !private {
             if let Some(target) = youtube::detect_youtube(&args.url) {
                 match youtube::fetch_transcript(&target).await {
                     Ok(transcript) => {
@@ -208,10 +216,15 @@ impl WebFetchTool {
         // (provider-side rebinding + redirect following inside the LAN) wide
         // open. The constructor logs a one-time startup warning when `[fetch]`
         // is configured so the config surface is not silently inert.
-        info!("Fetching URL: {}", args.url);
+        info!("Fetching URL: {}", url_display);
 
         // SSRF-protected fetch with DNS pinning
-        let ssrf_policy = &self.ssrf_policy;
+        let mut policy = self.ssrf_policy.clone();
+        if private {
+            policy.enabled = true;
+            policy.max_redirects = 0;
+        }
+        let ssrf_policy = &policy;
         let mut headers = reqwest::header::HeaderMap::new();
         if let Ok(ua) = reqwest::header::HeaderValue::from_str(&self.user_agent) {
             headers.insert(reqwest::header::USER_AGENT, ua);
@@ -260,7 +273,7 @@ impl WebFetchTool {
 
         let html_content = String::from_utf8_lossy(bytes).to_string();
 
-        debug!("Fetched {} bytes from {}", html_content.len(), args.url);
+        debug!("Fetched {} bytes from {}", html_content.len(), url_display);
 
         // Safety gate: reject oversized HTML
         Self::validate_html_safety(&html_content).inspect_err(|e| {
@@ -270,7 +283,9 @@ impl WebFetchTool {
         // Extract title from raw HTML (before pre-cleaning)
         let document = Html::parse_document(&html_content);
         let title = self.extract_title(&document);
-        debug!("Extracted title: {:?}", title);
+        if !private {
+            debug!("Extracted title: {:?}", title);
+        }
 
         // Enhanced extraction: Readability + Markdown with selector fallback
         let cap = if focus_of(args.prompt.as_deref()).is_some() {
@@ -300,15 +315,11 @@ impl WebFetchTool {
     ) -> std::result::Result<WebFetchResult, ToolError> {
         use super::notify_tool_result;
 
-        debug!("PDF response detected for {}", args.url);
+        debug!("PDF response detected");
         let (title, text) = pdf::extract_pdf(bytes).inspect_err(|e| {
             notify_tool_result(Self::NAME, &e.to_string(), false);
         })?;
-        debug!(
-            "Extracted {} chars of PDF text from {}",
-            text.len(),
-            args.url
-        );
+        debug!("Extracted {} chars of PDF text", text.len());
         Ok(self.finalize_success(args, key, title, &text, Extractor::Pdf))
     }
 
@@ -360,6 +371,7 @@ impl WebFetchTool {
                         return apply_focus_prompt(result, Some(focus));
                     }
                 }
+                crate::tools::result_processing::missing_offload();
             }
         }
 
@@ -380,7 +392,9 @@ impl WebFetchTool {
             ),
             extractor: extractor.clone(),
         });
-        cache_store(key, bare_result.clone());
+        if !crate::research::egress::is_restricted() {
+            cache_store(key, bare_result.clone());
+        }
         apply_focus_prompt(bare_result, prompt.as_deref())
     }
 

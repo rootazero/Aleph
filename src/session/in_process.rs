@@ -43,6 +43,7 @@ pub struct InProcessActorSessionService {
     /// emit (it sees the freshly-spawned sender via the fast path).
     wake_locks: Arc<Mutex<HashMap<SessionId, Arc<Mutex<()>>>>>,
     idle_timeout: Duration,
+    archive: Arc<std::sync::OnceLock<Arc<crate::workflow::archive::WorkflowArchive>>>,
     observer: Option<Arc<dyn crate::session::observer::SessionEventObserver>>,
     raw_memory_writer: Option<Arc<dyn crate::memory::store::raw_memory::RawMemoryStore>>,
 }
@@ -80,6 +81,7 @@ impl InProcessActorSessionService {
             broadcasters: Arc::new(RwLock::new(HashMap::new())),
             wake_locks: Arc::new(Mutex::new(HashMap::new())),
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            archive: Arc::default(),
             observer: None,
             raw_memory_writer: None,
         }
@@ -243,6 +245,14 @@ impl InProcessActorSessionService {
             }
         }
 
+        let mut observer = self.observer.clone();
+        if let Some(archive) = self.archive.get().filter(|a| a.contains(id)) {
+            let mut observers = observer.into_iter().collect::<Vec<_>>();
+            observers.push(archive.clone());
+            observer = Some(Arc::new(
+                crate::session::composite_observer::CompositeObserver::new(observers),
+            ));
+        }
         let actor = SessionActor::new(
             // SessionKey is an enum (not Copy), so a clone is the same refcount
             // bump as before — kept the comment because rust-doctor was flagging
@@ -252,8 +262,7 @@ impl InProcessActorSessionService {
             rx,
             // broadcast::Sender is Arc-backed; clone is a refcount bump.
             bcast_tx.clone(),
-            // Option<Arc<_>>'s `clone` is a refcount bump too.
-            self.observer.clone(),
+            observer,
             self.idle_timeout,
         );
 
@@ -313,6 +322,11 @@ impl InProcessActorSessionService {
 
 #[async_trait]
 impl SessionService for InProcessActorSessionService {
+    fn workflow_archive_slot(
+        &self,
+    ) -> Option<&std::sync::OnceLock<Arc<crate::workflow::archive::WorkflowArchive>>> {
+        Some(&self.archive)
+    }
     fn raw_memory_writer(
         &self,
     ) -> Option<Arc<dyn crate::memory::store::raw_memory::RawMemoryStore>> {
@@ -325,6 +339,46 @@ impl SessionService for InProcessActorSessionService {
         }
         let head = self.store.load_head_seq(&id).await?;
         Ok(SessionHandle { id, head_seq: head })
+    }
+
+    async fn commit_folds(
+        &self,
+        proposal: crate::context::compact::commit::FoldProposal,
+    ) -> Result<crate::context::compact::commit::FoldReceipt, SessionError> {
+        let mut proposal = proposal;
+        proposal.cancel = proposal.cancel.child_token();
+        let write = proposal.prepare()?;
+        let cancel = write.proposal.cancel.clone().drop_guard();
+        let marker = SessionEvent::ViewFoldsCommitted {
+            reference: write.reference.clone(),
+        };
+        self.emit_batch_with_effect(
+            &write.proposal.access.id,
+            vec![marker],
+            Some(BatchEffect::CommitFolds(write.clone())),
+        )
+        .await?;
+        cancel.disarm();
+        write
+            .outcome
+            .get()
+            .map(|outcome| outcome.receipt.clone())
+            .ok_or_else(|| SessionError::AppendOutcomeUnknown("missing fold receipt".into()))
+    }
+    fn raw_store(&self, _: super::service::RawStoreAccess) -> Option<Arc<dyn SessionEventStore>> {
+        Some(self.store.clone())
+    }
+
+    async fn raw_snapshot(&self, id: &SessionId) -> Result<super::RawSnapshot, SessionError> {
+        let Some(sender) = self.sender_for(id).await else {
+            return super::raw_view::load(self.store.as_ref(), id).await;
+        };
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ActorCommand::RawSnapshot { reply })
+            .await
+            .map_err(|_| SessionError::ActorShutdown)?;
+        rx.await.map_err(|_| SessionError::ActorShutdown)?
     }
 
     async fn get_events(

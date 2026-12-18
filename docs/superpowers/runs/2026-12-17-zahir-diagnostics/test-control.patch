@@ -1,0 +1,749 @@
+diff --git a/src/capability/ownership.rs b/src/capability/ownership.rs
+--- a/src/capability/ownership.rs
++++ b/src/capability/ownership.rs
+@@ -713,6 +713,8 @@
+         >,
+         commit: impl FnOnce(&[RegistrationToken]),
+     ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
++        use crate::trace::{phase, Guard};
++        let preparation = phase("tree_prepare");
+         let pending: Vec<_> = registrations
+             .into_iter()
+             .map(|(capability, owner, lifetime, visibility)| {
+@@ -743,7 +745,11 @@
+         if let Some(before_lock) = BEFORE_SOURCE_LOCK.take() {
+             before_lock();
+         }
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        drop(preparation);
++        let wait = phase("tree_wait");
++        let mut inner = Guard::new(self.inner.lock().unwrap_or_else(PoisonError::into_inner), None);
++        drop(wait);
++        let tree_pre = phase("tree_check");
+         for token in required {
+             if Self::source_binding(&inner, token).is_none() {
+                 return Err(SourceBindingError::Conflict(token.capability.clone()));
+@@ -773,6 +779,7 @@
+         if expiries.iter().any(OwnedResourceExpiry::is_expired) {
+             return Err(SourceBindingError::Expired);
+         }
++        let _tree_commit;
+         if !pending.is_empty() {
+             let generation = inner
+                 .generation_nonce
+@@ -782,7 +789,12 @@
+                 .binding_nonce
+                 .checked_add(pending.len() as u64)
+                 .ok_or(SourceBindingError::Exhausted)?;
++            drop(tree_pre);
++            _tree_commit = phase("tree_commit");
+             inner.generation_nonce = generation;
++        } else {
++            drop(tree_pre);
++            _tree_commit = phase("tree_commit");
+         }
+         for key in retiring {
+             inner.bindings.remove(&key);
+@@ -812,6 +824,7 @@
+                 },
+             );
+         }
++        drop(_tree_commit);
+         commit(&tokens);
+         Ok((tokens, withdrew))
+     }
+diff --git a/src/capability/provider_registry.rs b/src/capability/provider_registry.rs
+--- a/src/capability/provider_registry.rs
++++ b/src/capability/provider_registry.rs
+@@ -249,6 +249,8 @@
+         delta: OwnedDelta<'_>,
+         publish: impl FnOnce(&[RegistrationToken]),
+     ) -> Result<Vec<RegistrationToken>, String> {
++        use crate::trace::{phase, Guard};
++        let prep = phase("prepare");
+         let OwnedDelta {
+             retained,
+             retiring,
+@@ -282,7 +284,14 @@
+         // Late cleanup is idempotent. A mixed publication must prove ownership
+         // of every input, including entries it intends to replace or remove.
+         let cleanup = retained.is_empty() && pending.is_empty();
+-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        drop(prep);
++        let mut event = crate::contention::begin("write", || {
++            matches!(self.state.try_write(), Err(std::sync::TryLockError::WouldBlock))
++        });
++        let state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        event.acquired(state.revision, retained.len() + retiring.len() + pending.len());
++        let mut state = Guard::new(state, Some(event));
++        let matching = phase("matching");
+         let current = |token: &RegistrationToken| {
+             state
+                 .entries
+@@ -309,6 +318,8 @@
+                 return Err("Stale retiring Resource binding".into());
+             }
+         }
++        drop(matching);
++        let check = phase("descriptors");
+         // Preserve input order when a duplicate precedes an invalid descriptor.
+         for (entry, _, _) in &pending {
+             let descriptor = &entry.descriptor;
+@@ -334,11 +345,14 @@
+             }
+             expiries.extend(entry.owned_resource_expiry.iter().cloned());
+         }
++        drop(check);
++        let revision_check = phase("revision");
+         let changed = !previous.is_empty() || !pending.is_empty();
+         let next = state.revision.checked_add(1);
+         if next.is_none() && !pending.is_empty() {
+             return Err("Resource revision exhausted".into());
+         }
++        drop(revision_check);
+         let (bindings, withdrew) = tree
+             .replace_source_bindings_checked(
+                 previous.values().copied(),
+@@ -349,11 +363,14 @@
+                         // At the revision ceiling only the authority withdrawal can commit.
+                         let Some(revision) = next else { return };
+                         state.revision = revision;
++                        let remove = phase("remove");
+                         for id in previous.keys() {
+                             if !ids.contains(*id) {
+                                 state.entries.remove(&ProviderKey::global(id));
+                             }
+                         }
++                        drop(remove);
++                        let _overwrite = phase("overwrite");
+                         for ((mut entry, contract, source), token) in
+                             pending.into_iter().zip(bindings)
+                         {
+@@ -370,12 +387,17 @@
+                     } else if !retiring.is_empty() {
+                         return;
+                     }
++                    let callback = phase("publish");
+                     publish(bindings);
++                    drop(callback);
++                    let revision = state.revision;
++                    state.writer.as_mut().unwrap().commit(revision);
+                 },
+             )
+             .map_err(|error| error.to_string())?;
+         drop(state);
+         if changed && (next.is_some() || withdrew) {
++            let _notify = phase("notify");
+             tree.notify_source_bindings_changed();
+         }
+         Ok(bindings)
+@@ -390,8 +412,20 @@
+         id: &CapabilityId,
+         read: impl FnOnce(Option<&ProviderEntry>) -> T,
+     ) -> T {
++        let site = match (id.namespace.as_str(), id.name.as_str()) {
++            ("aleph/resources", "browser.runtime") => "browser",
++            ("aleph/resources", "sandbox") => "sandbox",
++            ("voice", "conversation") => "voice",
++            _ => "other",
++        };
++        let mut event = crate::contention::begin(site, || {
++            matches!(self.state.try_read(), Err(std::sync::TryLockError::WouldBlock))
++        });
+         let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+-        read(state.entries.get(&ProviderKey::global(id)))
++        event.acquired(state.revision, 1);
++        let result = read(state.entries.get(&ProviderKey::global(id)));
++        event.release(state);
++        result
+     }
+
+     pub(crate) fn skill_entry(
+@@ -420,14 +454,19 @@
+
+     /// Observe one provider catalogue cut while checking its owned bindings.
+     pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
+-        self.state
+-            .read()
+-            .unwrap_or_else(PoisonError::into_inner)
++        let mut event = crate::contention::begin("scan", || {
++            matches!(self.state.try_read(), Err(std::sync::TryLockError::WouldBlock))
++        });
++        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
++        event.acquired(state.revision, state.entries.len());
++        let result = state
+             .entries
+             .values()
+             .filter(|entry| entry.skill_binding.is_none())
+             .filter_map(map)
+-            .collect()
++            .collect();
++        event.release(state);
++        result
+     }
+
+     pub(crate) fn map_skill_entries<T>(
+diff --git a/src/gateway/handlers/capabilities/resource_probe/discovery.rs b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
+--- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
++++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
+@@ -185,13 +185,23 @@
+         ..Default::default()
+     };
+     let start = Instant::now();
++    crate::contention::start(None);
++    crate::trace::reset();
++    let total = crate::trace::phase("describe");
+     let response = describe_mounted(None, scope, host).await;
++    drop(total);
+     let finished = Instant::now();
+     let window = (start, finished);
+     let describe = (finished - start).as_nanos();
+     let start = Instant::now();
++    let encoding = crate::trace::phase("encode");
+     let bytes = serde_json::to_vec(&response).unwrap();
++    drop(encoding);
+     let encode = start.elapsed().as_nanos();
++    if sample >= WARMUP {
++        crate::contention::finish(case, sample);
++        crate::trace::finish(case, sample);
++    }
+     let result = response.result.unwrap();
+     let data = result["capabilities"].as_array().unwrap();
+     assert_eq!(data.len(), rows, "{case}");
+@@ -258,7 +268,10 @@
+         .unwrap();
+     for replace in [false, true] {
+         for sample in 0..WARMUP + SAMPLES {
++            crate::trace::reset();
++            let build = crate::trace::phase("build");
+             let batch = replace.then(catalog);
++            drop(build);
+             let barrier = std::sync::Barrier::new(2);
+             let runtime = tokio::runtime::Handle::current();
+             let (next, observed, window) = std::thread::scope(|threads| {
+@@ -272,9 +285,11 @@
+                         sample,
+                     ))
+                 });
+-                let (next, first, last) = if let Some(batch) = batch {
++                let (next, old, first, last) = if let Some(batch) = batch {
+                     barrier.wait();
+                     let start = Instant::now();
++                    crate::contention::start(None);
++                    let call = crate::trace::phase("call");
+                     let next = facade
+                         .replace_owned_resources(
+                             OwnedDelta {
+@@ -285,12 +300,14 @@
+                             |_, _| {},
+                         )
+                         .unwrap();
++                    drop(call);
+                     let end = Instant::now();
+                     let elapsed = (end - start).as_nanos();
+                     if sample >= WARMUP {
++                        crate::contention::finish("writer", sample);
+                         println!("WRITE,{sample},{elapsed}");
+                     }
+-                    (next, start, end)
++                    (next, Some(tokens), start, end)
+                 } else {
+                     let other = threads
+                         .spawn(|| {
+@@ -306,13 +323,20 @@
+                         .join()
+                         .unwrap();
+                     assert_eq!(other.0, Some(revision));
+-                    (tokens, other.1, other.2)
++                    (tokens, None, other.1, other.2)
+                 };
+                 let (read, start, end) = peer.join().unwrap();
+                 let window = (end.max(last) - start.min(first)).as_nanos();
++                if let Some(old) = old {
++                    let _cleanup = crate::trace::phase("tokens");
++                    drop(old);
++                }
+                 (next, read.unwrap(), window)
+             });
+             tokens = next;
++            if replace && sample >= WARMUP {
++                crate::trace::finish("writer", sample);
++            }
+             let previous = revision;
+             if replace {
+                 revision += 1;
+@@ -360,3 +384,249 @@
+     }
+     host.close_and_await().await;
+ }
++
++use crate::contention::{self, Gate, Order};
++
++fn tagged(revision: u64) -> Vec<OwnedResource> {
++    let mut batch = catalog();
++    for resource in &mut batch {
++        resource.source = ResourceSource::Status(Arc::new(json!({"batch": revision})));
++    }
++    batch
++}
++
++fn check_batch(result: &Value, mounted: bool, expected: u64, cursor: u64) {
++    assert_eq!(result["cursor"], cursor);
++    let rows = result["capabilities"].as_array().unwrap();
++    let owned = if mounted {
++        mounted::owned_rows(rows)
++    } else {
++        rows
++    };
++    assert_eq!(owned.len(), SIZE);
++    let schema = crate::search::search_provider_schema();
++    let fingerprint =
++        hex::encode(crate::capability::owned_resource::canonical_schema_fingerprint(schema));
++    for (i, row) in owned.iter().enumerate() {
++        let d = &row["descriptor"];
++        let namespace = if i < 10 {
++            SPARSE
++        } else {
++            crate::search::SEARCH_PROVIDER_NAMESPACE
++        };
++        assert_eq!(d["id"], format!("{namespace}/test-{i:04}"));
++        assert_eq!(d["schema"]["fingerprint"], fingerprint);
++        assert_eq!(&row["schema"], schema);
++        assert!(contention::matches_batch(
++            d["revision"].as_u64().unwrap(),
++            d["provider_status"]["batch"].as_u64().unwrap(),
++            expected
++        ));
++    }
++}
++
++pub(crate) async fn controlled_discovery() {
++    use crate::gateway::network_access::registration;
++    use crate::trace::check_exit;
++    let registry = crate::capability::provider_registry::ProviderRegistry::new();
++    let tree = OwnershipTree::new();
++    let pre = "prepare matching descriptors";
++    let revision = format!("{pre} revision");
++    let tree_pre = format!("{revision} tree_prepare tree_wait tree_check");
++    let commit = format!("{tree_pre} tree_commit tree_release");
++    check_exit("duplicate", pre, || {
++        assert!(registry
++            .replace_owned_resources(
++                &tree,
++                OwnedDelta {
++                    retained: &[],
++                    retiring: &[],
++                    installing: vec![registration(), registration()]
++                },
++                |_| panic!()
++            )
++            .is_err());
++    });
++    check_exit(
++        "empty",
++        &format!("{tree_pre} tree_commit publish tree_release"),
++        || {
++            registry
++                .replace_owned_resources(
++                    &tree,
++                    OwnedDelta {
++                        retained: &[],
++                        retiring: &[],
++                        installing: vec![],
++                    },
++                    |_| {},
++                )
++                .unwrap();
++        },
++    );
++    let installed = registry
++        .replace_owned_resources(
++            &tree,
++            OwnedDelta {
++                retained: &[],
++                retiring: &[],
++                installing: vec![registration()],
++            },
++            |_| {},
++        )
++        .unwrap();
++    let replacement = || OwnedDelta {
++        retained: &[],
++        retiring: &installed,
++        installing: vec![registration()],
++    };
++    tree.exhaust_generation_for_test();
++    check_exit("tree_error", &format!("{tree_pre} tree_release"), || {
++        assert!(registry
++            .replace_owned_resources(&tree, replacement(), |_| panic!())
++            .is_err());
++    });
++    registry.exhaust_revision_for_test();
++    check_exit("exhausted", &revision, || {
++        assert!(registry
++            .replace_owned_resources(&tree, replacement(), |_| panic!())
++            .is_err());
++    });
++    for (case, suffix) in [("withdraw", " notify"), ("repeat", "")] {
++        check_exit(case, &format!("{commit}{suffix}"), || {
++            registry
++                .replace_owned_resources(
++                    &tree,
++                    OwnedDelta {
++                        retained: &[],
++                        retiring: &installed,
++                        installing: vec![],
++                    },
++                    |_| panic!(),
++                )
++                .unwrap();
++        });
++    }
++    for sources in [false, true] {
++        let mounted = if sources {
++            Some(mounted::fixture().await)
++        } else {
++            None
++        };
++        let host = mounted.as_ref().map(|m| m.0.clone()).unwrap_or_else(|| {
++            ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()))
++        });
++        let facade = host.facade();
++        let cursor = facade.describe_special(&Scope::default()).0 .0;
++        let mut old = facade.provider_revision_for_test() + 1;
++        let mut tokens = facade
++            .replace_owned_resources(
++                OwnedDelta {
++                    retained: &[],
++                    retiring: &[],
++                    installing: tagged(old),
++                },
++                |_, _| {},
++            )
++            .unwrap();
++        for order in [Order::WriterFirst, Order::ReaderFirst, Order::Between] {
++            let gate = Gate::new(order);
++            let handle = tokio::runtime::Handle::current();
++            let batch = tagged(old + 1);
++            let (next, observed, mut reads, writes) = std::thread::scope(|threads| {
++                let peer = threads.spawn(|| {
++                    let _cancel = contention::CancelOnPanic(gate.clone());
++                    contention::start(Some(gate.clone()));
++                    let result = handle
++                        .block_on(describe_mounted(None, Scope::default(), &host))
++                        .result
++                        .unwrap();
++                    (result, contention::finish("forced_read", old as usize))
++                });
++                let _cancel = contention::CancelOnPanic(gate.clone());
++                contention::start(Some(gate.clone()));
++                let next = facade
++                    .replace_owned_resources(
++                        OwnedDelta {
++                            retained: &[],
++                            retiring: &tokens,
++                            installing: batch,
++                        },
++                        |_, _| {},
++                    )
++                    .unwrap();
++                let writes = contention::finish("forced_write", old as usize);
++                let (result, reads) = peer.join().unwrap();
++                (next, result, reads, writes)
++            });
++            assert_eq!(writes.len(), 1);
++            let sites: Vec<_> = reads.iter().map(|l| l.site).collect();
++            if sources {
++                assert_eq!(sites, ["voice", "browser", "sandbox", "scan"]);
++            } else {
++                assert!(sites == ["browser", "scan"] || sites == ["scan"]);
++            }
++            let boundary = order == Order::Between && sites.len() == 1;
++            println!("CONTROL,{sources},{order:?},{sites:?},pre_scan_only={boundary}");
++            reads.extend(writes);
++            assert!(contention::ordered(&reads, order), "{reads:?}");
++            let expected = if order == Order::ReaderFirst {
++                old
++            } else {
++                old + 1
++            };
++            assert_eq!(reads[sites.len() - 1].revision, expected);
++            check_batch(&observed, sources, expected, cursor);
++            old += 1;
++            let after = describe_mounted(None, Scope::default(), &host)
++                .await
++                .result
++                .unwrap();
++            check_batch(&after, sources, old, cursor);
++            tokens = next;
++        }
++        facade
++            .replace_owned_resources(
++                OwnedDelta {
++                    retained: &[],
++                    retiring: &tokens,
++                    installing: Vec::new(),
++                },
++                |_, _| {},
++            )
++            .unwrap();
++        if let Some((_, voice, memory, _root)) = mounted {
++            use crate::gateway::caller_identity::CALLER_ROLE;
++            for member in [true, false] {
++                contention::start(None);
++                let scope = Scope {
++                    namespace: Some("unrelated".into()),
++                    ..Default::default()
++                };
++                let role = member.then(|| "member".to_owned());
++                let result = CALLER_ROLE
++                    .scope(role, describe_mounted(None, scope, &host))
++                    .await;
++                assert_eq!(result.result.unwrap()["capabilities"], json!([]));
++                let locks = contention::finish(if member { "member" } else { "out_of_scope" }, 0);
++                let sites: Vec<_> = locks.iter().map(|l| l.site).collect();
++                if member {
++                    assert_eq!(sites, ["voice", "scan"]);
++                } else {
++                    assert_eq!(sites, ["voice", "browser", "sandbox", "scan"]);
++                }
++            }
++            drop(voice);
++            contention::start(None);
++            describe_mounted(None, Scope::default(), &host)
++                .await
++                .result
++                .unwrap();
++            let locks = contention::finish("expired_voice", 0);
++            let sites: Vec<_> = locks.iter().map(|l| l.site).collect();
++            assert_eq!(sites, ["browser", "sandbox", "scan"]);
++            memory.stop().await.unwrap();
++        }
++        host.close_and_await().await;
++    }
++}
+diff --git a/src/gateway/handlers/capabilities/resource_probe.rs b/src/gateway/handlers/capabilities/resource_probe.rs
+--- a/src/gateway/handlers/capabilities/resource_probe.rs
++++ b/src/gateway/handlers/capabilities/resource_probe.rs
+@@ -11,7 +11,7 @@
+ use crate::capability::owned_resource::{
+     OwnedDelta, OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
+ };
+-mod discovery;
++pub(crate) mod discovery;
+ mod provider_delta;
+
+ fn static_resource(id: CapabilityId) -> OwnedResource {
+diff --git a/src/gateway/handlers/capabilities.rs b/src/gateway/handlers/capabilities.rs
+--- a/src/gateway/handlers/capabilities.rs
++++ b/src/gateway/handlers/capabilities.rs
+@@ -193,7 +193,7 @@
+ }
+
+ #[cfg(test)]
+-mod resource_probe;
++pub(crate) mod resource_probe;
+
+ #[cfg(test)]
+ mod discovery_tests {
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -278,3 +278,13 @@
+
+ // Event handler types (for backward compatibility)
+ pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
++
++#[cfg(test)]
++mod trace;
++#[cfg(test)]
++#[path = "../scripts/resource_discovery_contention.rs"]
++mod contention;
++
++fn main() {
++    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(gateway::handlers::capabilities::resource_probe::discovery::controlled_discovery());
++}
+diff --git a/src/trace.rs b/src/trace.rs
+new file mode 100644
+--- /dev/null
++++ b/src/trace.rs
+@@ -0,0 +1,179 @@
++//! Diagnostic build only. Keep nested spans and release boundaries on one clock.
++use crate::contention::{now, Lock};
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::cell::{Cell, RefCell};
++use std::ops::{Deref, DerefMut};
++
++#[derive(Clone, Copy, Default)]
++struct Counts {
++    calls: u64,
++    bytes: u64,
++    frees: u64,
++    released: u64,
++}
++thread_local! {
++    static COUNTS: Cell<Counts> = const { Cell::new(Counts { calls:0, bytes:0, frees:0, released:0 }) };
++    static SPANS: RefCell<Vec<Span>> = const { RefCell::new(Vec::new()) };
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
++}
++#[global_allocator]
++static ALLOCATOR: Counter = Counter;
++struct Counter;
++fn count(alloc: Option<usize>, free: Option<usize>) {
++    let _ = COUNTS.try_with(|c| {
++        let mut v = c.get();
++        if let Some(bytes) = alloc {
++            v.calls += 1;
++            v.bytes += bytes as u64;
++        }
++        if let Some(bytes) = free {
++            v.frees += 1;
++            v.released += bytes as u64;
++        }
++        c.set(v);
++    });
++}
++// SAFETY: Forward layouts and pointers unchanged, counting successful operations only.
++unsafe impl GlobalAlloc for Counter {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        let p = unsafe { System.alloc(layout) };
++        if !p.is_null() {
++            count(Some(layout.size()), None);
++        }
++        p
++    }
++    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
++        let p = unsafe { System.alloc_zeroed(layout) };
++        if !p.is_null() {
++            count(Some(layout.size()), None);
++        }
++        p
++    }
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
++        let p = unsafe { System.realloc(ptr, layout, size) };
++        if !p.is_null() {
++            count(Some(size), Some(layout.size()));
++        }
++        p
++    }
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        count(None, Some(layout.size()));
++        unsafe { System.dealloc(ptr, layout) }
++    }
++}
++struct Span {
++    name: &'static str,
++    start: u64,
++    end: u64,
++    counts: Counts,
++}
++pub fn reset() {
++    SPANS.with_borrow_mut(|v| {
++        v.clear();
++        v.reserve(32);
++    });
++    ACTIVE.set(true);
++}
++pub struct Mark(&'static str, u64, Counts);
++pub fn phase(name: &'static str) -> Mark {
++    Mark(name, now(), COUNTS.get())
++}
++impl Drop for Mark {
++    fn drop(&mut self) {
++        let end = now();
++        if !ACTIVE.get() {
++            return;
++        }
++        let v = COUNTS.get();
++        let counts = Counts {
++            calls: v.calls - self.2.calls,
++            bytes: v.bytes - self.2.bytes,
++            frees: v.frees - self.2.frees,
++            released: v.released - self.2.released,
++        };
++        SPANS.with_borrow_mut(|s| {
++            s.push(Span {
++                name: self.0,
++                start: self.1,
++                end,
++                counts,
++            })
++        });
++    }
++}
++// The wrapper occupies the original guard's drop slot, including on early exits.
++pub struct Guard<T> {
++    inner: Option<T>,
++    pub writer: Option<Lock>,
++}
++impl<T> Guard<T> {
++    pub fn new(inner: T, writer: Option<Lock>) -> Self {
++        Self {
++            inner: Some(inner),
++            writer,
++        }
++    }
++}
++impl<T> Deref for Guard<T> {
++    type Target = T;
++    fn deref(&self) -> &T {
++        self.inner.as_ref().unwrap()
++    }
++}
++impl<T> DerefMut for Guard<T> {
++    fn deref_mut(&mut self) -> &mut T {
++        self.inner.as_mut().unwrap()
++    }
++}
++impl<T> Drop for Guard<T> {
++    fn drop(&mut self) {
++        if let Some(event) = self.writer.take() {
++            event.release(self.inner.take());
++        } else {
++            let _release = phase("tree_release");
++            drop(self.inner.take());
++        }
++    }
++}
++pub fn check_exit(case: &str, expected: &str, call: impl FnOnce()) {
++    reset();
++    crate::contention::start(None);
++    let timer = phase("call");
++    call();
++    drop(timer);
++    let events = crate::contention::finish(case, 0);
++    assert_eq!(events.len(), 1);
++    let w = events[0];
++    assert_eq!(w.site, "write");
++    assert!(w.request <= w.acquired && w.acquired <= w.before && w.before <= w.after);
++    SPANS.with_borrow(|v| {
++        let (call, steps) = v.split_last().unwrap();
++        assert_eq!(call.name, "call");
++        assert!(call.start <= w.request && w.after <= call.end);
++        assert!(
++            steps.iter().map(|s| s.name).eq(expected.split_whitespace()),
++            "{case}"
++        );
++        assert!(steps.windows(2).all(|p| p[0].end <= p[1].start));
++        for s in steps {
++            assert!(match s.name {
++                "prepare" => call.start <= s.start && s.end <= w.request,
++                "notify" => w.after <= s.start && s.end <= call.end,
++                _ => w.acquired <= s.start && s.end <= w.before,
++            });
++        }
++    });
++    finish(case, 0);
++}
++pub fn finish(case: &str, sample: usize) {
++    ACTIVE.set(false);
++    SPANS.with_borrow(|spans| {
++        for (i, s) in spans.iter().enumerate() {
++            let v = s.counts;
++            println!(
++                "SPAN,{case},{sample},{i},{},{},{},{},{},{},{}",
++                s.name, s.start, s.end, v.calls, v.bytes, v.frees, v.released
++            );
++        }
++    });
++}

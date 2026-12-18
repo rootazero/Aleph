@@ -65,6 +65,28 @@ pub struct ModelRecord {
     pub source: ModelSource,
 }
 
+/// Prefer an exact target id. A unique canonical match also covers wire aliases.
+pub(super) fn thinking_model_def<'a>(
+    config: &'a crate::config::ProviderConfig,
+    model: &str,
+    normalize: impl Fn(&str) -> String,
+) -> Option<&'a ModelDef> {
+    let defs = &config.model_defs;
+    if let Some(exact) = defs.iter().find(|def| def.id == model) {
+        return Some(exact);
+    }
+    if defs.is_empty() {
+        return None;
+    }
+    let id = super::canonicalize_model_id(model);
+    let mut matches = defs.iter().filter(|def| {
+        let candidate = normalize(&def.id);
+        candidate.len() == id.len() && super::prefix_matches(&candidate, &id)
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 impl ModelRecord {
     /// Join the reference tables for one `(provider, model)` pair, then
     /// layer `model_def` (operator-declared, from `ProviderConfig::model_defs`)

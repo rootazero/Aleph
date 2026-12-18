@@ -62,7 +62,8 @@ MOTION_BURSTS = tuple(
 
 
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
-            settled_thoughts=False, cache_read_tokens=0, observe_messages=None, reply_for=None, trace=None):
+            settled_thoughts=False, cache_read_tokens=0, observe_messages=None, reply_for=None,
+            trace=None, response_mode=None):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -135,12 +136,23 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             if settled_thoughts and 'Translate the user' in json.dumps(body.get('system', '')):
                 text = '已验证的夹具译文'
                 thinking = False
+            mode = None
             if reply_for is not None:
                 text = reply_for(body)
                 if text is None:  # The client cancelled or timed out while the reply was held.
                     self.wrote = False
                     self.close_connection = True
                     return False
+                mode = response_mode(body) if response_mode else None
+                if mode == 'overflow':
+                    payload = json.dumps({'type': 'error', 'error': {'type': 'invalid_request_error',
+                        'message': 'prompt is too long: 20001 tokens > 20000 maximum'}}).encode()
+                    self.send_response(400)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
                 if not body.get('stream'):
                     payload = json.dumps({
                         'id': f'msg_{request}', 'type': 'message', 'role': 'assistant',
@@ -174,6 +186,9 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             self.end_headers()
 
             def event(kind, **fields):
+                if mode == 'no_usage':
+                    fields.get('message', {}).pop('usage', None)
+                    fields.pop('usage', None)
                 payload = json.dumps({'type': kind, **fields})
                 data = f'event: {kind}\ndata: {payload}\n\n'.encode()
                 self.wfile.write(f'{len(data):X}\r\n'.encode() + data + b'\r\n')

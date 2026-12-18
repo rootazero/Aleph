@@ -519,14 +519,42 @@ fn reasoning_default_uses_explicit_model_then_hint_then_empty_model() {
 }
 
 #[test]
+fn thinking_ids_round_trip() {
+    assert_eq!(
+        ThinkLevel::ALL.map(|x| x.id()),
+        ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    );
+    for level in ThinkLevel::ALL {
+        assert_eq!(level.id().parse::<ThinkLevel>(), Ok(level));
+        assert_eq!(
+            serde_json::from_value::<ThinkLevel>(json!(level.id())).unwrap(),
+            level
+        );
+    }
+}
+
+#[test]
 fn all_thinking_aliases_round_trip_and_unknown_values_are_rejected_externally() {
     let aliases = [
         (ThinkLevel::Off, "off none disable disabled 0 false no"),
-        (ThinkLevel::Minimal, "minimal min think on enable enabled 1 true yes"),
+        (
+            ThinkLevel::Minimal,
+            "minimal min think on enable enabled 1 true yes",
+        ),
         (ThinkLevel::Low, "low thinkhard think-hard think_hard 2"),
-        (ThinkLevel::Medium, "medium med mid thinkharder think-harder think_harder harder 3"),
-        (ThinkLevel::High, "high ultra ultrathink ultra-think ultra_think thinkhardest think-hardest highest max 4"),
-        (ThinkLevel::XHigh, "xhigh x-high x_high extended ext 5 extreme"),
+        (
+            ThinkLevel::Medium,
+            "medium med mid thinkharder think-harder think_harder harder 3",
+        ),
+        (
+            ThinkLevel::High,
+            "high ultra ultrathink ultra-think ultra_think thinkhardest think-hardest highest 4",
+        ),
+        (
+            ThinkLevel::XHigh,
+            "xhigh x-high x_high extended ext 5 extreme",
+        ),
+        (ThinkLevel::Max, "max"),
     ];
     assert_eq!(ThinkLevel::default(), ThinkLevel::Minimal);
     assert_eq!(aliases.map(|(level, _)| level), ThinkLevel::ALL);
@@ -715,15 +743,17 @@ fn think_dispatch_all_arms_are_lazy_mutate_context_and_return_nonstatic_borrows(
             Some(10000),
             Some(20000),
             Some(50000),
+            Some(60000),
         )
     }
-    const BUDGETS: [Option<u32>; 6] = [
+    const BUDGETS: [Option<u32>; 7] = [
         budget(&ThinkLevel::Off),
         budget(&ThinkLevel::Minimal),
         budget(&ThinkLevel::Low),
         budget(&ThinkLevel::Medium),
         budget(&ThinkLevel::High),
         budget(&ThinkLevel::XHigh),
+        budget(&ThinkLevel::Max),
     ];
     assert_eq!(
         BUDGETS,
@@ -733,14 +763,15 @@ fn think_dispatch_all_arms_are_lazy_mutate_context_and_return_nonstatic_borrows(
             Some(4096),
             Some(10000),
             Some(20000),
-            Some(50000)
+            Some(50000),
+            Some(60000)
         ]
     );
     let labels: Vec<String> = ThinkLevel::ALL
         .iter()
         .map(|level| format!("local-{}", level.id()))
         .collect();
-    fn arm<'a>(index: usize, labels: &'a [String]) -> impl FnOnce(&mut [usize; 6]) -> &'a str {
+    fn arm<'a>(index: usize, labels: &'a [String]) -> impl FnOnce(&mut [usize; 7]) -> &'a str {
         let ticket = format!("owned callback {index}");
         move |hits| {
             drop(ticket);
@@ -750,7 +781,7 @@ fn think_dispatch_all_arms_are_lazy_mutate_context_and_return_nonstatic_borrows(
     }
     for (index, level) in ThinkLevel::ALL.iter().enumerate() {
         let borrowed = {
-            let mut hits = [0; 6];
+            let mut hits = [0; 7];
             let value = dispatch_think_level(
                 level,
                 &mut hits,
@@ -760,8 +791,9 @@ fn think_dispatch_all_arms_are_lazy_mutate_context_and_return_nonstatic_borrows(
                 arm(3, &labels),
                 arm(4, &labels),
                 arm(5, &labels),
+                arm(6, &labels),
             );
-            let mut expected = [0; 6];
+            let mut expected = [0; 7];
             expected[index] = 1;
             assert_eq!(hits, expected);
             value

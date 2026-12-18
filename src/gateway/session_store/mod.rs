@@ -8,6 +8,7 @@ pub mod file_backend;
 pub mod hook_transcripts;
 pub mod migration;
 pub mod sqlite_backend;
+pub mod thinking;
 pub mod types;
 
 use crate::gateway::router::SessionKey;
@@ -75,6 +76,26 @@ fn late_run_cost(existing: &serde_json::Value, bill: Option<&RunBill>) -> Option
 
 #[async_trait]
 pub trait SessionStore: Send + Sync {
+    fn thinking_default(&self, _subject: &str) -> Option<crate::agents::thinking::ThinkLevel> {
+        None
+    }
+
+    async fn thinking_snapshot(
+        &self,
+        _subject: &str,
+        _key: &SessionKey,
+        _model: &str,
+    ) -> Result<thinking::ThinkingSnapshot, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
+    }
+
+    async fn save_thinking(
+        &self,
+        _change: thinking::ThinkingChange,
+    ) -> Result<thinking::ThinkingSnapshot, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
+    }
+
     #[doc(hidden)]
     fn supports_shell_session_guard(&self) -> bool {
         false

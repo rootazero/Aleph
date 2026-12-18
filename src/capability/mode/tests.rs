@@ -1,6 +1,22 @@
 use super::*;
 use SessionMode::{Chat, Code, Design, Work};
 
+#[test]
+fn research_catalog_round_trip() {
+    assert_eq!(
+        SessionMode::from_id("research").map(|m| m.id()),
+        Some("research")
+    );
+    let host = ModeHost::new();
+    let modes = host.installed_modes();
+    assert_eq!(modes, SessionMode::ALL);
+    assert_eq!(modes.len(), 5);
+    assert_eq!(
+        host.require_mode(SessionMode::Research),
+        Ok(SessionMode::Research)
+    );
+}
+
 #[tokio::test]
 async fn replacement_changes_the_execution_instruction_without_leaking_it_to_the_router() {
     let host = ModeHost::new();
@@ -38,7 +54,7 @@ where
 #[tokio::test]
 async fn removed_mode_is_not_a_candidate() {
     let host = ModeHost::new();
-    assert_eq!(host.installed_modes(), [Chat, Work, Code, Design]);
+    assert_eq!(host.installed_modes(), SessionMode::ALL);
     host.remove_mode(Design).unwrap();
     assert!(!host.installed_modes().contains(&Design));
     let model = Model(|prompt: &str| {
@@ -56,11 +72,11 @@ async fn removed_mode_is_not_a_candidate() {
 #[test]
 fn every_mode_can_be_removed_and_reinstalled_independently() {
     let host = ModeHost::new();
-    for mode in [Chat, Work, Code, Design] {
+    for mode in SessionMode::ALL {
         assert!(host.remove_mode(mode).unwrap());
         assert!(!host.remove_mode(mode).unwrap());
         assert!(host.require_mode(mode).unwrap_err().contains(mode.id()));
-        assert_eq!(host.installed_modes().len(), 3);
+        assert_eq!(host.installed_modes().len(), SessionMode::ALL.len() - 1);
         host.install_mode(mode, "Replacement").unwrap();
         assert_eq!(host.require_mode(mode), Ok(mode));
     }
@@ -171,7 +187,11 @@ fn unscoped_callers_cannot_see_or_resolve_modes_or_router() {
         })
         .capabilities
         .is_empty());
-    for name in ["chat", "work", "code", "design", "mode.route"] {
+    for name in SessionMode::ALL
+        .into_iter()
+        .map(SessionMode::id)
+        .chain([ROUTER])
+    {
         assert!(host
             .facade
             .resolve(Reference {
@@ -185,7 +205,7 @@ fn unscoped_callers_cannot_see_or_resolve_modes_or_router() {
 #[tokio::test]
 async fn routing_with_only_code_never_suggests_a_removed_fallback() {
     let host = ModeHost::new();
-    for mode in [Chat, Work, Design] {
+    for mode in SessionMode::ALL.into_iter().filter(|mode| *mode != Code) {
         host.remove_mode(mode).unwrap();
     }
     let model = Model(|prompt: &str| {

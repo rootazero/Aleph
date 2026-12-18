@@ -211,11 +211,15 @@ fn wrap_value_with_hook_contexts(value: Value, contexts: &[String]) -> Value {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let original_bytes = value.as_str().map(str::len);
     let text = match value {
         Value::String(s) => format!("{reminders}\n\n{s}"),
         Value::Null => reminders,
         other => format!("{reminders}\n\n{other}"),
     };
+    if let Some(bytes) = original_bytes {
+        crate::tools::result_processing::delivery::wrapped(&text, bytes);
+    }
     Value::String(text)
 }
 
@@ -1368,6 +1372,18 @@ impl ScopedToolService {
                 return Err(ToolError::ClaimChanged { name: name.into() });
             }
         }
+        if self.session_mode == Some(crate::config::types::policies::SessionMode::Research)
+            && !(matches!(&routing, RoutingTarget::Inner)
+                && matches!(name, "tool_search" | "get_tool_schema")
+                && self.inner.is_request_local(name))
+            && !matches!(&routing, RoutingTarget::Canonical(entry, ..)
+                if entry.descriptor.source == crate::tools::service::ToolSource::Builtin)
+        {
+            return Err(ToolError::PermissionDenied {
+                name: name.into(),
+                reason: "research requires an admitted built-in tool".into(),
+            });
+        }
         *capture = Some(effective_input.clone());
         let admission = Arc::new(GateAdmissionToken::new(approved_by_operator_gate));
 
@@ -1890,7 +1906,7 @@ impl ScopedToolService {
                         outer.intersect(self.recovery_tools())
                     });
                 let (sender, receiver) = tokio::sync::oneshot::channel();
-                let owned = crate::memory::runtime::carry(async move {
+                let owned = crate::tools::turn_context::carry_tool_invocation(async move {
                     // The caller's oneshot may disappear while this owned task
                     // keeps running. Only actual owned completion frees the slot.
                     let _running_call = running_call;
@@ -1956,7 +1972,7 @@ impl ScopedToolService {
                     let _ = sender.send(result);
                 });
                 operation
-                    .spawn(owned)
+                    .spawn(crate::tools::result_processing::carry_result_capture(owned))
                     .map_err(|error| ToolError::Execution {
                         name: name.clone(),
                         cause: error.to_string(),
@@ -2143,13 +2159,24 @@ impl ScopedToolService {
                         self.resource_visibility.clone(),
                     )
                 });
+            let research = (self.session_mode
+                == Some(crate::config::types::policies::SessionMode::Research))
+            .then(|| {
+                crate::research::runtime::Attempt::bind(
+                    self.turn_context.as_ref(),
+                    &entry.descriptor.name,
+                    &call_id,
+                    &input,
+                )
+            })
+            .transpose()?;
             // The canonical owner carries the admitted invocation's turn and
             // its optional desktop or A2A authority through settlement. Pin the
             // owner before adding the carried task-local scopes to keep the
             // handler future out of their stack frames.
-            let owned = crate::memory::runtime::carry(Box::pin(async move {
+            let owned = crate::tools::turn_context::carry_tool_invocation(Box::pin(async move {
                 let _running_call = running_call;
-                let result = crate::tools::dispatch_verdict::with_gate_admission(
+                let handler = crate::tools::dispatch_verdict::with_gate_admission(
                     &admission,
                     call_id,
                     proof_name,
@@ -2157,8 +2184,14 @@ impl ScopedToolService {
                     proof_input,
                     actor,
                     Box::pin(async move {
-                        let (target, generation) = (backend_lease.descriptor.id.clone(), backend_lease.owner_generation.0);
-                        let evidence = if desktop_invocation.as_ref().is_some_and(|call| call.is_mutation()) {
+                        let (target, generation) = (
+                            backend_lease.descriptor.id.clone(),
+                            backend_lease.owner_generation.0,
+                        );
+                        let evidence = if desktop_invocation
+                            .as_ref()
+                            .is_some_and(|call| call.is_mutation())
+                        {
                             ToolExecutionInputEvidence::Withheld
                         } else {
                             ToolExecutionInputEvidence::PublicJson(input.clone())
@@ -2175,7 +2208,15 @@ impl ScopedToolService {
                                 provider.clone(),
                                 entry_cancel.clone(),
                                 tokio::time::Instant::from_std(deadline),
-                                move || Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &cancel),
+                                move || {
+                                    Self::validate_entry_after_journal(
+                                        registry.as_deref(),
+                                        &lease,
+                                        &facade,
+                                        &backend_lease,
+                                        &cancel,
+                                    )
+                                },
                             ))
                         });
                         let invocation = crate::gateway::desktop_capability::scope_desktop_invocation(
@@ -2198,7 +2239,15 @@ impl ScopedToolService {
                         );
                         let invocation = async move {
                             match search_call {
-                                Some((call, visibility)) => crate::search::SEARCH_CALL.scope(call, crate::search::SEARCH_VISIBILITY.scope(visibility, invocation)).await,
+                                Some((call, visibility)) => {
+                                    crate::search::SEARCH_CALL
+                                        .scope(
+                                            call,
+                                            crate::search::SEARCH_VISIBILITY
+                                                .scope(visibility, invocation),
+                                        )
+                                        .await
+                                }
                                 None => invocation.await,
                             }
                         };
@@ -2207,35 +2256,48 @@ impl ScopedToolService {
                                 shell_ingress.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>)
                                     .or_else(|| panel_submission.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>)),
                                 invocation,
-                            ),
-                        );
-                        let invocation = Box::pin(crate::capability::codemode::with_invocation(mode, invocation));
+                            ));
+                        let invocation = Box::pin(crate::capability::codemode::with_invocation(
+                            mode, invocation,
+                        ));
                         let invocation = async move {
                             match acp_worker {
-                                Some(cancel) => super::PINNED_ACP_WORKER_CANCEL.scope(cancel, invocation).await,
+                                Some(cancel) => {
+                                    super::PINNED_ACP_WORKER_CANCEL
+                                        .scope(cancel, invocation)
+                                        .await
+                                }
                                 None => invocation.await,
                             }
                         };
                         let invocation = async move {
                             match remote_clarification {
-                                Some(run) => crate::builtin_tools::ask_user::REMOTE_CLARIFICATION
-                                    .scope(run, invocation)
-                                    .await,
+                                Some(run) => {
+                                    crate::builtin_tools::ask_user::REMOTE_CLARIFICATION
+                                        .scope(run, invocation)
+                                        .await
+                                }
                                 None => invocation.await,
                             }
                         };
                         let invocation = async move {
                             match domain_call {
-                                Some(call) => crate::capability::special_dispatch::DOMAIN_TOOL_CALL.scope(call, invocation).await,
+                                Some(call) => {
+                                    crate::capability::special_dispatch::DOMAIN_TOOL_CALL
+                                        .scope(call, invocation)
+                                        .await
+                                }
                                 None => invocation.await,
                             }
                         };
-                        let defer_provider_to_action = matches!(entry.descriptor.name.as_str(), "desktop" | "system");
+                        let defer_provider_to_action =
+                            matches!(entry.descriptor.name.as_str(), "desktop" | "system");
                         let invocation = crate::capability::computer_use::scope_invocation(
                             computer_use,
                             async {
                                 if !defer_provider_to_action {
-                                    crate::capability::computer_use::ensure_current_call(false).await?;
+                                    crate::capability::computer_use::ensure_current_call(false)
+                                        .await?;
                                 }
                                 invocation.await
                             },
@@ -2247,33 +2309,67 @@ impl ScopedToolService {
                             Some(generation),
                             || {
                                 Self::validate_entry_after_journal(
-                                    registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel,
+                                    registry.as_deref(),
+                                    &lease,
+                                    &facade,
+                                    &backend_lease,
+                                    &entry_cancel,
                                 )?;
-                                Self::admit_shell(&entry.descriptor.name, shell_ingress.as_deref(), panel_submission.as_deref(), ())?;
+                                Self::admit_shell(
+                                    &entry.descriptor.name,
+                                    shell_ingress.as_deref(),
+                                    panel_submission.as_deref(),
+                                    (),
+                                )?;
                                 if let Some(source) = shell_ingress.as_ref() {
-                                    source.bind_replies().ok_or_else(|| ToolError::PermissionDenied {
-                                        name: entry.descriptor.name.clone(),
-                                        reason: "The reply already belongs to another Shell scope.".into(),
+                                    source.bind_replies().ok_or_else(|| {
+                                        ToolError::PermissionDenied {
+                                            name: entry.descriptor.name.clone(),
+                                            reason:
+                                                "The reply already belongs to another Shell scope."
+                                                    .into(),
+                                        }
                                     })?;
                                 }
                                 Ok(())
                             },
                             Box::pin(invocation),
-                        ).await?;
+                        )
+                        .await?;
                         let release = Self::validate_output_authority(
-                            registry.as_deref(), &lease, &facade, &backend_lease, false,
+                            registry.as_deref(),
+                            &lease,
+                            &facade,
+                            &backend_lease,
+                            false,
                         );
-                        let output = Self::release_tool_output(result, release, &entry.descriptor.name, journaled)?;
-                        Self::admit_shell(&entry.descriptor.name, shell_ingress.as_deref(), panel_submission.as_deref(), output).map_err(|e| {
+                        let output = Self::release_tool_output(
+                            result,
+                            release,
+                            &entry.descriptor.name,
+                            journaled,
+                        )?;
+                        Self::admit_shell(
+                            &entry.descriptor.name,
+                            shell_ingress.as_deref(),
+                            panel_submission.as_deref(),
+                            output,
+                        )
+                        .map_err(|e| {
                             if journaled {
-                                ToolError::OutputWithheld { name: entry.descriptor.name.clone() }
+                                ToolError::OutputWithheld {
+                                    name: entry.descriptor.name.clone(),
+                                }
                             } else {
                                 e
                             }
                         })
                     }),
-                )
-                .await;
+                );
+                let result = match research {
+                    Some(attempt) => attempt.invoke(Box::pin(handler)).await,
+                    None => handler.await,
+                };
                 // The task owns the actual handler future and its captured
                 // proof/context through settlement. Observe before releasing
                 // the reservation even if the response waiter has disappeared.
@@ -2282,7 +2378,7 @@ impl ScopedToolService {
             }));
             // Dropping the waiter's JoinHandle never aborts this effect owner.
             // Policy's retained reservation is the shutdown drain authority.
-            let _owner = tokio::spawn(owned);
+            let _owner = tokio::spawn(crate::tools::result_processing::carry_result_capture(owned));
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(if journaled { ToolError::OutcomeUnknown { name } } else { ToolError::Cancelled { name } }),
@@ -2382,7 +2478,9 @@ impl ScopedToolService {
                 .await
             };
             if journaled {
-                let owner = tokio::spawn(crate::memory::runtime::carry(invoke));
+                let owner = tokio::spawn(crate::tools::result_processing::carry_result_capture(
+                    crate::tools::turn_context::carry_tool_invocation(invoke),
+                ));
                 owner
                     .await
                     .map_err(|_| ToolError::OutcomeUnknown { name })?
@@ -3291,6 +3389,9 @@ impl ScopedToolService {
                 if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AfterToolCall, ctx).await
                 {
                     if let Some(text) = hr.updated_output {
+                        crate::tools::result_processing::delivery::replacement(&text);
+                        output.metadata.images.clear();
+                        output.metadata.presentation = None;
                         output.value = Value::String(text);
                     }
                     all_contexts.extend(hr.additional_contexts);
@@ -3383,6 +3484,7 @@ impl ScopedToolService {
         deadline: std::time::Instant,
         explicit: Option<usize>,
     ) -> ToolOutput {
+        out.metadata.clear_sources();
         // Rescue any inline image payload (e.g. a `desktop` screenshot) into the
         // out-of-band metadata channel BEFORE the structured value is flattened
         // to text and truncated below. Otherwise the base64 is destroyed by the
@@ -3471,6 +3573,8 @@ impl ScopedToolService {
             .map_or(self.recovery_tools(), |outer| {
                 outer.intersect(self.recovery_tools())
             });
+        crate::tools::result_processing::capture_scoped_source(&call_id, name, &out.value);
+        let mut policy = None;
         let admitted = crate::context::fabric::tool_admission::admit_scoped_tool_output(
             name,
             &call_id,
@@ -3478,6 +3582,7 @@ impl ScopedToolService {
             budget,
             self.result_store.as_deref(),
             recovery,
+            &mut policy,
         )
         .await;
         let (outcome, processed) = if let Ok(Some((admitted, original))) = admitted {
@@ -3489,12 +3594,28 @@ impl ScopedToolService {
                 reductions: Vec::new(),
                 compressed: false,
             };
+            crate::tools::result_processing::delivery::admitted(
+                policy.as_ref(),
+                &admitted.owner,
+                &admitted.result.text,
+            );
             (outcome, admitted.result)
+        } else if let Err(error) = admitted {
+            // The effect already completed. Preserve its captured source without
+            // starting another L1 stage on cancellation or policy failure.
+            tracing::warn!(tool = name, %error, "context admission skipped");
+            let processed = crate::context::fabric::ContextFabric::raw_tool_output(&out.value);
+            (
+                crate::tool_output::ingress::IngressOutcome {
+                    model_facing: processed.text.clone(),
+                    reduced_from: None,
+                    reductions: Vec::new(),
+                    compressed: false,
+                },
+                processed,
+            )
         } else {
-            // A completed tool effect still needs its result persisted when
-            // context admission is cancelled. Its original stays untouched;
-            // the ordinary bounded ingress path supplies the durable result.
-            let outcome = self
+            let (outcome, allowed) = self
                 .run_ingress(name, &mut out.value, budget, &call_id)
                 .await;
             let processed = crate::tools::result_processing::apply_result_budget(
@@ -3502,10 +3623,17 @@ impl ScopedToolService {
                 name,
                 &outcome.model_facing,
                 self.result_store.as_deref(),
-                budget,
+                budget.filter(|_| allowed),
                 outcome.reduced_from.as_deref(),
                 recovery,
             );
+            if allowed {
+                crate::tools::result_processing::delivery::admitted(
+                    policy.as_ref(),
+                    &crate::context::fabric::ContextOwner::Builtin,
+                    &processed.text,
+                );
+            }
             (outcome, processed)
         };
 
@@ -3572,6 +3700,18 @@ impl ScopedToolService {
             }
         }
 
+        // Only the host's current journal can issue an archive reference. Never
+        // accept one from a tool or infer one from a model-facing footer.
+        out.metadata.workflow_result = None;
+        let original = outcome
+            .reduced_from
+            .as_deref()
+            .unwrap_or(&outcome.model_facing);
+        if original != processed.text {
+            if let Some(journal) = ExecutionJournal::current() {
+                out.metadata.workflow_result = journal.retain_original(original).await;
+            }
+        }
         out.value = Value::String(processed.text);
         crate::context::fabric::tool_admission::notify_current_lifecycle(
             crate::context::fabric::ContextLifecycleEvent::ToolResultAdmitted,
@@ -3622,17 +3762,49 @@ impl ScopedToolService {
         value: &mut Value,
         budget: Option<usize>,
         call_id: &str,
-    ) -> crate::tool_output::ingress::IngressOutcome {
-        use crate::tool_output::ingress::clean_for_ingress_of;
+    ) -> (crate::tool_output::ingress::IngressOutcome, bool) {
+        let allowed = crate::context::fabric::tool_admission::native_ingress_allowed().await;
+        let clean = move |name: &str, value: &mut Value, call_id: &str| {
+            if !allowed() {
+                return (
+                    crate::tool_output::ingress::IngressOutcome {
+                        model_facing: crate::providers::message::value_as_model_text(value)
+                            .into_owned(),
+                        reduced_from: None,
+                        reductions: Vec::new(),
+                        compressed: false,
+                    },
+                    false,
+                );
+            }
+            (
+                crate::tool_output::ingress::clean_for_ingress_of(
+                    name,
+                    value,
+                    budget,
+                    Some(call_id),
+                ),
+                true,
+            )
+        };
         if crate::tool_output::ingress::size_hint(value) < INGRESS_BLOCKING_THRESHOLD {
-            return clean_for_ingress_of(name, value, budget, Some(call_id));
+            return clean(name, value, call_id);
         }
         let tool_name = name.to_owned();
         let call_id = call_id.to_owned();
         let mut owned = std::mem::take(value);
+        #[cfg(test)]
+        let calls = crate::tool_output::ingress::NATIVE_INGRESS_CALLS
+            .try_with(Arc::clone)
+            .ok();
         let joined = tokio::task::spawn_blocking(move || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                clean_for_ingress_of(&tool_name, &mut owned, budget, Some(&call_id))
+                #[cfg(test)]
+                if let Some(calls) = calls {
+                    return crate::tool_output::ingress::NATIVE_INGRESS_CALLS
+                        .sync_scope(calls, || clean(&tool_name, &mut owned, &call_id));
+                }
+                clean(&tool_name, &mut owned, &call_id)
             }))
         })
         .await;
@@ -3649,7 +3821,7 @@ impl ScopedToolService {
                     panic = detail,
                     "ingress worker panicked; tool output omitted"
                 );
-                ingress_failed_outcome()
+                (ingress_failed_outcome(), false)
             }
             Err(join_error) => {
                 tracing::error!(
@@ -3657,7 +3829,7 @@ impl ScopedToolService {
                     error = %join_error,
                     "ingress worker failed to join; tool output omitted"
                 );
-                ingress_failed_outcome()
+                (ingress_failed_outcome(), false)
             }
         }
     }
@@ -4121,6 +4293,248 @@ mod tests {
 
     fn soon() -> std::time::Instant {
         std::time::Instant::now() + std::time::Duration::from_secs(5)
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_journaled_inner_carries_the_blob_witness() {
+        use crate::routing::session_key::SessionKey;
+        use crate::session::events::{now_ms, SessionEvent, ToolResultSource};
+        use crate::session::in_process::InProcessActorSessionService;
+        use crate::session::service::SessionService;
+        use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+        use crate::session::tool_execution::{ToolExecutionKey, ToolExecutionSettlement};
+        use crate::tools::result_store::ToolResultStore;
+        use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult};
+        struct Offload(Arc<ToolResultStore>);
+        #[async_trait::async_trait]
+        impl LoopTool for Offload {
+            fn name(&self) -> &str {
+                "inner_page"
+            }
+            fn description(&self) -> &str {
+                "Offload a test page"
+            }
+            fn schema(&self) -> Value {
+                serde_json::json!({"type":"object"})
+            }
+            async fn execute(&self, _: Value, _: CancellationToken) -> ToolResult {
+                let id = crate::approval::current_tool_call_id().unwrap();
+                let marker = self.0.persist(&id, self.name(), "inner full text").unwrap();
+                ToolResult::Success {
+                    output: serde_json::json!({"content":marker, "title":"inner"}),
+                }
+            }
+        }
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&connection).unwrap();
+        let sessions: Arc<dyn SessionService> = Arc::new(InProcessActorSessionService::new(
+            Arc::new(SqliteEventStore::new(connection)),
+        ));
+        let session = SessionKey::main("inner-capture");
+        sessions.attach(session.clone()).await.unwrap();
+        let key = ToolExecutionKey {
+            turn_id: uuid::Uuid::new_v4(),
+            call_id: "call".into(),
+        };
+        let journal = ExecutionJournal::new(sessions.clone(), session.clone(), key.clone());
+        journal
+            .open(SessionEvent::ToolCallRequested {
+                turn_id: key.turn_id,
+                call_id: key.call_id.clone(),
+                name: "inner_page".into(),
+                input: serde_json::json!({}),
+                identity: None,
+                at: now_ms(),
+            })
+            .await
+            .unwrap();
+        let (_guard, base) = crate::utils::scratch::scratch_root();
+        let store = ToolResultStore::for_session(
+            &Arc::new(ToolResultStore::with_dir_for_tests(base)),
+            session.to_key_string(),
+        );
+        let mut registry = LoopToolRegistry::new();
+        registry.register(Box::new(Offload(store.clone())));
+        let svc = ScopedToolService::new(Arc::new(registry), Default::default())
+            .with_result_store(store.clone());
+        let (result, _) = ExecutionJournal::scope(
+            Some(journal),
+            crate::tools::result_processing::with_result_source(
+                Some(store.clone()),
+                &session.to_key_string(),
+                &key.call_id,
+                "inner_page",
+                async {
+                    let result = svc
+                        .route_and_execute(
+                            RoutingTarget::Inner,
+                            "inner_page",
+                            &serde_json::json!({}),
+                            CancellationToken::new(),
+                            soon(),
+                            None,
+                            Arc::new(GateAdmissionToken::new(false)),
+                        )
+                        .await;
+                    (result, None)
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        let metadata = result.unwrap().metadata;
+        assert!(matches!(
+            metadata.source,
+            Some(ToolResultSource::Archived(_))
+        ));
+        assert_eq!(metadata.linked_sources.len(), 1);
+        store.purge_all().await;
+        assert_eq!(
+            store.read_raw(&metadata.linked_sources[0]).unwrap(),
+            "inner full text"
+        );
+        let events = sessions.get_events(&session, None, None).await.unwrap();
+        assert!(events.iter().any(|row| matches!(
+            &row.event,
+            SessionEvent::ToolExecutionSettled {
+                key: settled,
+                settlement: ToolExecutionSettlement::Succeeded,
+                ..
+            } if *settled == key
+        )));
+    }
+
+    #[tokio::test]
+    async fn view_policy_matrix_real_dispatch_checks_policy_with_and_without_fabric() {
+        use crate::context::fabric::{
+            tool_admission, AuthenticatedCaller, ContextFabric, ContextMode,
+        };
+        use crate::session::SessionEventStore;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let svc = bare_service();
+        let who = AuthenticatedCaller::from_host_boundary("dispatch-session").unwrap();
+        for with_fabric in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("store.sqlite");
+            let store = crate::context::fabric::runtime_task3_tests::policy_store(
+                rusqlite::Connection::open(&path).unwrap(),
+            );
+            let fabric = with_fabric.then(|| {
+                Arc::new(
+                    ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
+                        crate::extension::registry::PluginRegistry::new(),
+                    )))
+                    .policy_store(store.clone())
+                    .build(),
+                )
+            });
+            for (mode, cancelled, broken, expected) in [
+                (ContextMode::BuiltinAllowed, false, false, 1),
+                (ContextMode::Off, false, false, 0),
+                (ContextMode::PluginOnly, false, false, 0),
+                (ContextMode::BuiltinAllowed, true, false, 0),
+                (ContextMode::BuiltinAllowed, false, true, 0),
+            ] {
+                store.set_context_mode(&who, mode).await.unwrap();
+                if broken {
+                    rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute("DROP TABLE session_context_policy", [])
+                        .unwrap();
+                }
+                for large in [false, true] {
+                    let token = tokio_util::sync::CancellationToken::new();
+                    if cancelled {
+                        token.cancel();
+                    }
+                    let calls = Arc::new(AtomicUsize::new(0));
+                    let original = ToolOutput {
+                        value: Value::String("x".repeat(if large {
+                            super::INGRESS_BLOCKING_THRESHOLD + 1
+                        } else {
+                            2048
+                        })),
+                        metadata: Default::default(),
+                    };
+                    let outcome = crate::tool_output::ingress::NATIVE_INGRESS_CALLS
+                        .scope(
+                            calls.clone(),
+                            tool_admission::TEST_SESSION_STORE.scope(
+                                store.clone(),
+                                tool_admission::with_tool_admission(
+                                    fabric.clone(),
+                                    who.session_id().into(),
+                                    token,
+                                    svc.apply_layer_two_with_budget(
+                                        "bash",
+                                        original.clone(),
+                                        soon(),
+                                        Some(256),
+                                    ),
+                                ),
+                            ),
+                        )
+                        .await;
+                    assert_eq!(
+                        calls.load(SeqCst),
+                        expected,
+                        "fabric={with_fabric}, large={large}, {mode:?}"
+                    );
+                    if expected == 0 {
+                        assert_eq!(outcome.value, original.value);
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_captures_real_scoped_output_before_admission() {
+        use crate::session::events::ToolResultSource;
+        use crate::tools::result_store::ToolResultStore;
+        let (_guard, base) = crate::utils::scratch::scratch_root();
+        let root = Arc::new(ToolResultStore::with_dir_for_tests(base));
+        let store = ToolResultStore::for_session(&root, "test-session");
+        let svc = bare_service().with_result_store(store.clone());
+        let identity = crate::approval::CallIdentity {
+            turn_id: uuid::Uuid::new_v4(),
+            call_id: "actual-call".into(),
+        };
+        let mut original = long_listing();
+        original
+            .metadata
+            .linked_sources
+            .push(store.archive_raw("forged", "bash", "linked").unwrap());
+        original.metadata.source = Some(ToolResultSource::Archived(
+            store.archive_raw("forged", "bash", "short").unwrap(),
+        ));
+        let (result, _) = crate::tools::result_processing::with_result_source(
+            Some(store.clone()),
+            "test-session",
+            "actual-call",
+            "bash",
+            async {
+                let admitted = crate::approval::with_call_identity(
+                    Some(identity),
+                    svc.apply_layer_two_with_budget("bash", original.clone(), soon(), Some(256)),
+                )
+                .await;
+                assert!(admitted.metadata.source.is_none());
+                assert!(admitted.metadata.linked_sources.is_empty());
+                (Ok(admitted), None)
+            },
+        )
+        .await;
+        let output = result.unwrap();
+        assert_ne!(output.value, original.value);
+        let Some(ToolResultSource::Archived(source)) = output.metadata.source else {
+            panic!("missing source")
+        };
+        assert_eq!(source.call_id, "actual-call");
+        assert_eq!(
+            store.read_raw(&source).unwrap(),
+            original.value.as_str().unwrap()
+        );
     }
 
     /// `ProcessedResult::tokens_in_context` reaches the session's tally: one

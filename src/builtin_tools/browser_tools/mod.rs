@@ -630,16 +630,24 @@ pub(crate) fn offload_full_content(
     tool_name: &str,
     full: &str,
 ) -> Option<String> {
-    let call_id = crate::approval::current_tool_call_id()?;
-    let store = crate::tools::result_store::global_tool_result_store()?;
-    // Narrow to the session running this tool, because that is the scope
-    // `ctx_search` resolves its own reads under; searching the unscoped handle
-    // finds nothing. Same reasoning as `builtin_tools::ctx_search`.
-    let store = match crate::tools::turn_context::current_session_key() {
-        Some(session) => crate::tools::result_store::ToolResultStore::for_session(&store, session),
-        None => store,
-    };
-    offload_content_to(&store, &call_id, manager, tool_name, full)
+    let footer = (|| {
+        let call_id = crate::approval::current_tool_call_id()?;
+        let store = crate::tools::result_store::global_tool_result_store()?;
+        // Narrow to the session running this tool, because that is the scope
+        // `ctx_search` resolves its own reads under; searching the unscoped handle
+        // finds nothing. Same reasoning as `builtin_tools::ctx_search`.
+        let store = match crate::tools::turn_context::current_session_key() {
+            Some(session) => {
+                crate::tools::result_store::ToolResultStore::for_session(&store, session)
+            }
+            None => store,
+        };
+        offload_content_to(&store, &call_id, manager, tool_name, full)
+    })();
+    if footer.is_none() {
+        crate::tools::result_processing::missing_offload();
+    }
+    footer
 }
 
 /// The store-facing half of [`offload_full_content`], split out so it can be

@@ -10,6 +10,9 @@ use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::session::events::{EventSeq, Retire, SessionEvent, SessionEventRecord, TurnId};
 use crate::session::tool_execution::ToolExecutionCommit;
 
+/// Only Core may obtain the store backing an authenticated request.
+pub struct RawStoreAccess(pub(crate) ());
+
 pub type SessionId = crate::routing::session_key::SessionKey;
 
 #[derive(Debug, thiserror::Error)]
@@ -21,6 +24,8 @@ pub enum SessionError {
     #[allow(dead_code)]
     #[error("session not found: {0:?}")]
     NotFound(SessionId),
+    #[error("fold revision or policy changed")]
+    FoldChanged,
     #[error("actor shutdown")]
     ActorShutdown,
     #[error(
@@ -59,6 +64,14 @@ pub struct SessionHandle {
 
 #[async_trait]
 pub trait SessionService: Send + Sync + 'static {
+    /// Per-service hook. Alternate implementations can explicitly decline archival.
+    fn workflow_archive_slot(
+        &self,
+    ) -> Option<&std::sync::OnceLock<std::sync::Arc<crate::workflow::archive::WorkflowArchive>>>
+    {
+        None
+    }
+
     /// Optional raw-memory writer shared by session-scoped runtime producers.
     fn raw_memory_writer(
         &self,
@@ -68,6 +81,25 @@ pub trait SessionService: Send + Sync + 'static {
     }
 
     async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError>;
+
+    /// Commit a prepared Core proposal without retiring source events.
+    async fn commit_folds(
+        &self,
+        _proposal: crate::context::compact::commit::FoldProposal,
+    ) -> Result<crate::context::compact::commit::FoldReceipt, SessionError> {
+        Err(SessionError::Storage(
+            "atomic fold commit unavailable".into(),
+        ))
+    }
+
+    fn raw_store(&self, _: RawStoreAccess) -> Option<Arc<dyn super::store::SessionEventStore>> {
+        None
+    }
+
+    /// Trusted Core primitive. Adapters must use the authenticated raw view.
+    async fn raw_snapshot(&self, _id: &SessionId) -> Result<super::RawSnapshot, SessionError> {
+        Err(SessionError::Storage("raw replay unavailable".into()))
+    }
 
     async fn get_events(
         &self,

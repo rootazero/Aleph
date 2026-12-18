@@ -1961,6 +1961,176 @@ impl crate::executor::ToolRegistry for CountingToolRegistry {
     }
 }
 
+pub(crate) async fn run_compact_alias(
+    alias: &str,
+    session: &SessionKey,
+    stop: Option<aleph_protocol::events::ContextProgressPhase>,
+) -> u64 {
+    use crate::builtin_tools::sessions::compact_tool::{SessionCompactTool, FIXTURE};
+    use crate::gateway::execution_adapter::ChatRunCancellation;
+    use aleph_protocol::events::ContextProgressPhase as Phase;
+    struct Registry {
+        stop_after_commit: Option<ChatRunCancellation>,
+        service: Arc<dyn crate::session::SessionService>,
+        fabric: Arc<crate::context::fabric::ContextFabric>,
+        make: fn() -> crate::context::compact::compactor::ContextCompactor,
+        saved: std::sync::OnceLock<u64>,
+    }
+    impl crate::executor::ToolRegistry for Registry {
+        fn get_tool(&self, _: &str) -> Option<&crate::tool_metadata::UnifiedTool> {
+            None
+        }
+        fn execute_tool(
+            &self,
+            name: &str,
+            arguments: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = crate::error::Result<serde_json::Value>>
+                    + Send
+                    + '_,
+            >,
+        > {
+            use crate::AlephTool;
+            assert_eq!(name, SessionCompactTool::NAME);
+            Box::pin(async move {
+                // Only test dependencies cross the owner task boundary. The host supplies authorization.
+                let tool = SessionCompactTool::new();
+                let args = serde_json::from_value(arguments).unwrap();
+                let output = FIXTURE
+                    .scope(
+                        (self.service.clone(), self.fabric.clone(), self.make),
+                        tool.call(args),
+                    )
+                    .await?;
+                self.saved.set(output.tokens_saved as u64).unwrap();
+                if let Some(stop) = &self.stop_after_commit {
+                    assert!(stop.request().await.unwrap());
+                }
+                Ok(serde_json::to_value(output).unwrap())
+            })
+        }
+    }
+    let (service, fabric, make) = FIXTURE.with(Clone::clone);
+    let cancellation = ChatRunCancellation::default();
+    let registry = Arc::new(Registry {
+        stop_after_commit: (stop == Some(Phase::Committed)).then(|| cancellation.clone()),
+        service,
+        fabric,
+        make,
+        saved: Default::default(),
+    });
+    let catalog = Arc::new(crate::tool_metadata::ToolCatalog::new());
+    use crate::tool_metadata::{shorthand_aliases_for, ToolSource, UnifiedTool};
+    use crate::AlephTool;
+    catalog.register_builtin_tools().await;
+    // Boot registers definition-backed aliases after the curated catalog.
+    let name = SessionCompactTool::NAME;
+    let compact = UnifiedTool::new(
+        format!("builtin:{name}"),
+        name,
+        SessionCompactTool::DESCRIPTION,
+        ToolSource::Builtin,
+    )
+    .with_aliases(shorthand_aliases_for(name));
+    catalog.register_with_conflict_resolution(compact).await;
+    let engine = slash_engine(registry.clone());
+    *engine.command_parser.write().await =
+        Some(Arc::new(crate::command::CommandParser::new(catalog)));
+    let temp = tempfile::tempdir().unwrap();
+    let agent = gate_test_agent(&temp, "manual-compact").await;
+    let mut request = slash_request(session, None);
+    request.input = format!("/{alias}");
+    let mode = engine
+        .try_resolve_slash_command(&request.input, None, None)
+        .await
+        .unwrap();
+    let run = format!("alias-{}", uuid::Uuid::new_v4());
+    let emitter = Arc::new(TestEmitter::new());
+    // The journal and the handler must share the same admitted service instance.
+    let parsed = serde_json::from_str(&mode).unwrap();
+    let dispatch = engine.execute_direct_tool(
+        &run,
+        &parsed,
+        &request,
+        &agent,
+        emitter.clone(),
+        Some(registry.service.clone()),
+        stop.map(|_| &cancellation),
+    );
+    tokio::pin!(dispatch);
+    if stop == Some(Phase::Running) {
+        tokio::select! {
+            result = &mut dispatch => panic!("owner stopped before cancellation: {result:?}"),
+            _ = async {
+                while !emitter.get_events().await.iter().any(|event| matches!(event,
+                    StreamEvent::AgentTrace {event: aleph_protocol::AgentTraceEvent::ContextProgress {progress}, ..}
+                    if progress.phase == Phase::Running)) {
+                    tokio::task::yield_now().await;
+                }
+            } => assert!(cancellation.request().await.unwrap()),
+        }
+    }
+    if stop.is_some() {
+        assert!(matches!(dispatch.await, Err(ExecutionError::Cancelled)));
+    } else {
+        dispatch.await.unwrap();
+    }
+    let frames: Vec<_> = emitter
+        .get_events()
+        .await
+        .into_iter()
+        .map(crate::gateway::events::GatewayEventFrame::from)
+        .filter(|frame| frame.stream_method() == Some("stream.agent_trace"))
+        .map(|frame| serde_json::to_value(frame).unwrap())
+        .collect();
+    let saved = if stop == Some(Phase::Running) {
+        assert!(registry.saved.get().is_none());
+        0
+    } else {
+        *registry
+            .saved
+            .get()
+            .expect("handler returned a tool result")
+    };
+    let phases: &[&str] = if stop == Some(Phase::Running) {
+        &["queued", "running", "cancelled"]
+    } else if saved == 0 {
+        &["queued", "skipped"]
+    } else {
+        &["queued", "running", "committed"]
+    };
+    assert_eq!(frames.len(), phases.len());
+    for (frame, &phase) in frames.iter().zip(phases) {
+        assert_eq!(frame["type"], "agent_trace");
+        assert_eq!(frame["run_id"], run);
+        assert_eq!(frame["event"]["kind"], "context_progress");
+        let progress = &frame["event"]["progress"];
+        assert_eq!(progress["session_key"], session.to_key_string());
+        assert_eq!(progress["run_id"], run);
+        assert_eq!(progress["phase"], phase);
+        assert_eq!(progress["continued"], false);
+        assert_eq!(
+            progress["request_id"],
+            frames[0]["event"]["progress"]["request_id"]
+        );
+    }
+    let progress = &frames.last().unwrap()["event"]["progress"];
+    if saved == 0 {
+        let reason = if stop.is_some() {
+            "cancelled"
+        } else {
+            "disabled"
+        };
+        assert_eq!(progress["reason"], reason);
+        assert!(progress["version"].is_null());
+    } else {
+        assert_eq!(progress["saved_tokens"], saved);
+        assert!(progress["version"].is_u64());
+    }
+    saved
+}
+
 struct CronSlashRegistry(crate::builtin_tools::CronManageTool);
 
 impl crate::executor::ToolRegistry for CronSlashRegistry {
@@ -2581,6 +2751,126 @@ impl crate::session::SessionService for RefusingSessionService {
         _id: &crate::session::SessionId,
     ) -> Result<(), crate::session::SessionError> {
         Err(crate::session::SessionError::Storage("refused".into()))
+    }
+}
+
+#[tokio::test]
+async fn thinking_queued_slash_records_only_authenticated_default() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::gateway::session_store::{
+        thinking::{ThinkingAction, ThinkingChange},
+        SessionStore,
+    };
+    use crate::gateway::{
+        busy_queue, caller_identity::with_verified_caller_identity, i18n::Locale,
+        inbound_router::SLASH_COMMAND_MODE_KEY,
+    };
+    use crate::session::SessionEvent;
+    for authenticated in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let id = format!("queued-slash-{}", uuid::Uuid::new_v4());
+        let agent = gate_test_agent(&temp, &id).await;
+        let session = SessionKey::main(&id);
+        let key = session.to_key_string();
+        let registry = Arc::new(WitnessToolRegistry::new(session.clone()));
+        let mut engine = slash_engine(registry.clone());
+        let store = test_session_manager(&temp);
+        let mut row = store.get_or_create(&session).await.unwrap();
+        let snap = store
+            .thinking_snapshot("alice", &session, "model")
+            .await
+            .unwrap();
+        store
+            .save_thinking(ThinkingChange {
+                subject: "alice".into(),
+                session: session.clone(),
+                model: "model".into(),
+                expected_version: snap.version,
+                action: ThinkingAction::SaveDefault(ThinkLevel::High),
+            })
+            .await
+            .unwrap();
+        engine.session_manager = Some(store);
+        let engine = Arc::new(engine);
+        let emitter = Arc::new(TestEmitter::new());
+        let mut request = gate_test_request(&session, &id);
+        request.input = "/search hello".into();
+        super::turn_mode::mark_user_turn(&mut request.metadata);
+        request.metadata.insert("channel_id".into(), "panel".into());
+        request
+            .metadata
+            .insert("author_user_id".into(), "alice".into());
+        request
+            .metadata
+            .insert(SLASH_COMMAND_MODE_KEY.into(), slash_mode("search", "hello"));
+        if !authenticated {
+            use crate::gateway::security::store::{SecurityStore, UserRole};
+            let users = SecurityStore::in_memory().unwrap();
+            users
+                .create_user("alice", "Alice", UserRole::Member)
+                .unwrap();
+            row.owner_user_id = Some("alice".into());
+            row.scope_id = Some("personal:alice".into());
+            let payload = busy_queue::QueuedRunPayload::from_request(&request, Locale::En).unwrap();
+            request = busy_queue::durable::admit_reinjection(
+                |s| crate::scope::authority::resolve_with(Some(&users), &s),
+                || true,
+                Some(&row),
+                &payload,
+                &session,
+            )
+            .unwrap();
+        }
+        let head = busy_queue::register_run(&session, &request.metadata, 8, &format!("head-{id}"))
+            .unwrap();
+        let submit = async {
+            busy_queue::spawn_queued_run(
+                engine,
+                request,
+                agent,
+                emitter.clone(),
+                busy_queue::BusyQueueConfig::default(),
+                Locale::En,
+                "thinking-test",
+            );
+        };
+        if authenticated {
+            with_verified_caller_identity(
+                Some("operator".into()),
+                Some("alice".into()),
+                true,
+                None,
+                Some("alice".into()),
+                submit,
+            )
+            .await;
+        } else {
+            submit.await;
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(busy_queue::pending_for(&key).len(), 2);
+        assert_eq!(registry.calls(), 0);
+        drop(head);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while registry.seen().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(result.is_ok(), "{:?}", emitter.get_events().await);
+        let seen = registry.seen().unwrap();
+        assert_eq!(registry.calls(), 1);
+        let envelope = seen
+            .iter()
+            .find_map(|record| match &record.event {
+                SessionEvent::RunStarted { envelope, .. } => envelope.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            envelope.think_level.as_deref(),
+            authenticated.then_some("high")
+        );
     }
 }
 

@@ -1390,6 +1390,13 @@ impl AiProvider for FailoverProvider {
             .map(|c| Cow::Owned(c.into_owned()))
     }
 
+    fn thinking_target(
+        &self,
+        model: Option<&str>,
+    ) -> Option<crate::providers::model_catalog::ThinkingTarget> {
+        self.primary.current().thinking_target(model)
+    }
+
     fn serving_model_hint(&self) -> Option<Cow<'_, str>> {
         self.primary
             .current()

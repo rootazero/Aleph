@@ -459,3 +459,42 @@ async fn trace_bounds_note_and_profile_file_reads() {
         .await;
     assert!(profile.notes.is_empty() && profile.incomplete && !profile.truncated);
 }
+
+#[tokio::test]
+async fn view_memory_sources_trace_after_cleanup_keeps_scoped_session_without_body() {
+    let corpus = Corpus::new().await;
+    let mut row = RawMemory::new(String::new(), RawMemorySource::Transcript)
+        .with_agent("main")
+        .with_session("agent:main:main:s2");
+    row.push_session_line("user: theme", Some(7));
+    corpus.raw.insert_raw_memory(&row).await.unwrap();
+    for member in ["a", "b"] {
+        corpus
+            .write("main", "reference", &note(member, &[&row.id], &[]))
+            .await;
+    }
+    corpus
+        .write(
+            "main",
+            "synthesis",
+            &note("patterns", &["reference/a", "reference/b"], &[]),
+        )
+        .await;
+    let before = corpus
+        .trace("main", TraceKind::Note, "synthesis/patterns", None)
+        .await;
+    assert_eq!(before.evidence.len(), 1);
+    let db = rusqlite::Connection::open(corpus.dir.path().join("sessions/metadata.db")).unwrap();
+    db.execute("DELETE FROM raw_memory_index WHERE id = ?1", [&row.id])
+        .unwrap();
+    drop(db);
+    let after = corpus
+        .trace("main", TraceKind::Note, "synthesis/patterns", None)
+        .await;
+    assert!(after.incomplete);
+    assert_eq!(after.evidence.len(), 1);
+    assert_eq!(after.evidence[0].via_session, row.session_id);
+    assert!(after.evidence[0].pruned && after.evidence[0].content.is_none());
+    let foreign = corpus.trace("other", TraceKind::Raw, &row.id, None).await;
+    assert!(foreign.evidence.is_empty());
+}

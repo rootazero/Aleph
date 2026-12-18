@@ -77,6 +77,24 @@ def change(key, receipt):
     return dict(session_key=key, plan_stamp=receipt['plan_stamp'], plan=receipt.get('snapshot'))
 
 
+def observe_plan(current, update):
+    """Oracle for same-instance delivery, including missing terminal fields."""
+    if not {'plan', 'plan_stamp'}.intersection(update):
+        return current
+    if not {'plan', 'plan_stamp'}.issubset(update):
+        raise ValueError('Incomplete stamped change')
+    change = {k: update[k] for k in ('plan', 'plan_stamp')}
+    if current is not None:
+        old, new = current['plan_stamp'], change['plan_stamp']
+        if old['instance_id'] != new['instance_id']:
+            raise ValueError('Unexpected instance change')
+        if int(new['revision']) < int(old['revision']):
+            return current
+        if new == old and current != change:
+            raise ValueError('Conflicting plans at the same revision')
+    return change
+
+
 def check_history(history, expected):
     assert history['plan_stamp'] == expected['plan_stamp']
     assert history['plan'] == expected['plan']

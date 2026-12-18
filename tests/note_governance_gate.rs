@@ -35,6 +35,7 @@ async fn ingest_low_confidence_lands_in_queue_not_markdown() {
         bypass_review: false,
         contradicts_existing: false,
         replay_op: None,
+        verified_source_ids: None,
     };
 
     let out = gate.evaluate(&cand).await.unwrap();

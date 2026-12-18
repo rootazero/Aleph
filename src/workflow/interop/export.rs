@@ -361,6 +361,9 @@ fn render_agent_call(step: &WorkflowManifestStep) -> String {
         // `skip_serializing_if` parity keeps ungated steps byte-identical).
         opts.push("review: true".to_string());
     }
+    if step.human_approval_required {
+        opts.push("humanApprovalRequired: true".to_string());
+    }
     if step.require_grounding {
         // Same reasoning as `review`: the grounding demand is an oversight
         // attribute, so it must survive a header-stripped round trip.
@@ -502,6 +505,7 @@ mod tests {
             kind: WorkflowStepKind::Agent,
             choices: vec![],
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_secs: None,
@@ -534,6 +538,7 @@ mod tests {
             kind: WorkflowStepKind::Clarify,
             choices: choices.iter().map(|s| s.to_string()).collect(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_secs: None,

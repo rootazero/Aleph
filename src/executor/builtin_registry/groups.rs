@@ -21,7 +21,7 @@ pub static TOOL_CATEGORIES: &[ToolCategory] = &[
     ToolCategory {
         id: "search_web",
         name: "搜索与网络",
-        tools: &["search", "web_fetch"],
+        tools: &["search", "web_fetch", "research_contribute"],
     },
     ToolCategory {
         id: "file_code",
@@ -279,6 +279,7 @@ pub static TOOL_CATEGORIES: &[ToolCategory] = &[
             "session_new",
             "session_compact",
             "session_decompress",
+            "context_status",
             "session_rename",
             "session_set_mode",
         ],

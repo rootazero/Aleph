@@ -571,6 +571,8 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("chat.rewind", Treatment::KeyChecked),
     ("sessions.new", Treatment::KeyChecked),
     ("sessions.patch", Treatment::KeyChecked),
+    ("thinking.get", Treatment::KeyChecked),
+    ("thinking.set", Treatment::KeyChecked),
     ("sessions.directory", Treatment::KeyChecked),
     ("sessions.set_project_root", Treatment::KeyChecked),
     // Cross-user WRITE: the topic is the title the victim's own sidebar
@@ -590,6 +592,9 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("memory.listFacts", Treatment::PartitionChecked),
     ("memory.stats", Treatment::PartitionChecked),
     ("graph.query", Treatment::PartitionChecked),
+    ("research.list", Treatment::KeyChecked),
+    ("research.get", Treatment::KeyChecked),
+    ("research.update", Treatment::KeyChecked),
     ("artifacts.list", Treatment::KeyChecked),
     ("artifacts.read_text", Treatment::KeyChecked),
     ("artifacts.read_image", Treatment::KeyChecked),
@@ -988,6 +993,9 @@ mod tests {
     #[test]
     fn task_7_addressed_key_methods_are_key_checked() {
         for m in [
+            "research.list",
+            "research.get",
+            "research.update",
             "artifacts.list",
             "artifacts.read_text",
             "artifacts.read_image",

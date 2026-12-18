@@ -248,6 +248,25 @@ pub(crate) struct MetaGuard {
 }
 
 impl MetaGuard {
+    /// Only the thinking keys changed. Hold the same permit across the
+    /// synchronous rename in the transaction's blocking worker.
+    pub(in crate::gateway::session_store) fn commit_thinking(
+        &self,
+    ) -> Result<(), SessionStoreError> {
+        #[cfg(test)]
+        if failpoint::take(&self.path) {
+            return Err(SessionStoreError::DatabaseError(
+                "injected metadata write failure".into(),
+            ));
+        }
+        let meta = self
+            .existing()
+            .ok_or_else(|| SessionStoreError::NotFound(self.path.display().to_string()))?;
+        let data = serde_json::to_vec_pretty(meta).map_err(super::super::thinking::db)?;
+        crate::utils::atomic_io::write_atomic(&self.path, &data)?;
+        Ok(())
+    }
+
     async fn read_under(permit: Permit, path: PathBuf) -> Result<Self, SessionStoreError> {
         let meta = read(&path).await?;
         Ok(Self {
@@ -439,7 +458,7 @@ pub(crate) mod failpoint {
             .insert(path.to_path_buf());
     }
 
-    pub(super) fn take(path: &Path) -> bool {
+    pub(crate) fn take(path: &Path) -> bool {
         ARMED
             .lock()
             .unwrap_or_else(|e| e.into_inner())

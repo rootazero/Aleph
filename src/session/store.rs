@@ -45,8 +45,18 @@ use aleph_protocol::{OutcomeRef, SessionOutcome};
 use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
+use crate::context::compact::{
+    commit::{
+        rejected, tool_request_id, CommittedFolds, FoldAccess, FoldOutcome, FoldReceipt, FoldWrite,
+        ToolFoldMetrics,
+    },
+    view::{HydratedSnapshot, ViewFold},
+};
+use crate::context::fabric::{AuthenticatedCaller, ContextMode, SessionContextPolicy};
 use crate::error::AlephError;
+use crate::extension::registry::PluginRegistry;
 use crate::session::events::{
     durability_of, Durability, EventSeq, Retire, SessionEvent, SessionEventRecord, Timestamp,
     TurnId,
@@ -107,6 +117,34 @@ pub struct SubagentRelation {
 
 #[async_trait]
 pub trait SessionEventStore: Send + Sync + 'static {
+    async fn committed_folds(&self, _access: &FoldAccess) -> Result<CommittedFolds, SessionError> {
+        Err(rejected())
+    }
+    /// The store invalidates the token before committing a mode or epoch change.
+    async fn context_policy_lease(
+        &self,
+        _caller: &AuthenticatedCaller,
+    ) -> Result<(SessionContextPolicy, Arc<CancellationToken>), SessionError> {
+        Err(SessionError::Storage(
+            "context policy lease unavailable".into(),
+        ))
+    }
+
+    async fn context_policy(
+        &self,
+        _caller: &AuthenticatedCaller,
+    ) -> Result<SessionContextPolicy, SessionError> {
+        Err(SessionError::Storage("context policy unavailable".into()))
+    }
+
+    async fn set_context_mode(
+        &self,
+        _caller: &AuthenticatedCaller,
+        _mode: ContextMode,
+    ) -> Result<SessionContextPolicy, SessionError> {
+        Err(SessionError::Storage("context policy unavailable".into()))
+    }
+
     /// Append `events` at consecutive seqs starting from `first_seq`, in ONE
     /// transaction, optionally retiring a range in that same transaction.
     ///
@@ -151,6 +189,7 @@ pub trait SessionEventStore: Send + Sync + 'static {
         durability: Durability,
     ) -> Result<(), SessionError> {
         let retire = match effect {
+            Some(BatchEffect::CommitFolds(_)) => return Err(rejected()),
             Some(BatchEffect::SplitClose) => {
                 return Err(SessionError::Storage(
                     "atomic split close unavailable".into(),
@@ -490,9 +529,8 @@ pub trait SessionEventStore: Send + Sync + 'static {
     /// Retire exactly the row at `seq` — the doctor's `fix=true` exit for an
     /// undecodable record. Soft delete like [`retire_from`](Self::retire_from):
     /// the row survives, seq allocation is unaffected, every live-conversation
-    /// reader skips it from now on. The BM25 mirror row, if the writing build
-    /// indexed one, is left where it is — the record is one this build cannot
-    /// read, and its snippet is text that build rendered.
+    /// reader skips it from now on. Remove its BM25 witness as well so a
+    /// later fold cannot accidentally authorize this retirement.
     ///
     /// `Ok(true)` when this call retired it; `Ok(false)` when it was already
     /// retired or no such row exists — idempotent, and the two cases are
@@ -699,9 +737,11 @@ pub enum ReplayOutcomeResult {
     ClaimLost,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum RepairWrite {
     Appended(EventSeq),
+    /// Exact rows to publish, including the settlement if it was missing.
+    RecoveredFold(Vec<SessionEventRecord>),
     AlreadyAnswered,
     Deferred,
 }
@@ -740,6 +780,14 @@ pub type FoldRecoveryReader<'a> =
 /// The fold reader exposes metadata and already-authorized rows only.
 #[doc(hidden)]
 pub trait FoldRecoverySnapshot {
+    /// A candidate revision is not a receipt. Recovery must still verify the
+    /// source and authorization inside the committed-fold read transaction.
+    fn fold_revision(&self, _epoch: u64) -> Result<Option<super::RawRevision>, SessionError> {
+        Ok(Some(self.raw_snapshot()?.revision))
+    }
+    fn raw_snapshot(&self) -> Result<super::RawSnapshot, SessionError> {
+        Err(SessionError::Storage("raw replay unavailable".into()))
+    }
     fn fold_events(&self) -> Result<Vec<SessionEvent>, SessionError>;
 
     fn visit_verified_span(
@@ -747,6 +795,81 @@ pub trait FoldRecoverySnapshot {
         span: FoldRestoreSpan,
         visit: &mut dyn FnMut(SessionEventRecord) -> std::ops::ControlFlow<()>,
     ) -> Result<FoldSpanStatus, SessionError>;
+}
+
+/// Through-retirement removes tracking markers from normal replay. Recover
+/// only child identity evidence, never retired execution inputs or results.
+fn include_retired_children(
+    snapshot: &dyn FoldRecoverySnapshot,
+    raw: &super::RawSnapshot,
+    live: &mut Vec<SessionEventRecord>,
+) -> Result<(), SessionError> {
+    let folds =
+        crate::context::compact::folds::list_folds(&raw.revision.branch, &snapshot.fold_events()?);
+    let mut seen = live
+        .iter()
+        .map(|row| row.seq)
+        .collect::<std::collections::HashSet<_>>();
+    for fold in folds {
+        // A hard retirement can erase the tail or all of a legacy fold.
+        // Validate the whole surviving prefix, including its child markers.
+        let end = raw.events.partition_point(|row| row.seq <= fold.to_seq);
+        let Some(last) = raw.events[..end].last().filter(|r| r.seq >= fold.from_seq) else {
+            continue;
+        };
+        // The journal writes a tracking marker immediately after its request.
+        // It is absent from raw.events even when the request survives erasure.
+        let needs_successor =
+            matches!(last.event, SessionEvent::ToolCallRequested { .. }) && last.seq < fold.to_seq;
+        let through = last.seq + u64::from(needs_successor);
+        let span = FoldRestoreSpan::new(fold.from_seq, through).ok_or(SessionError::FoldChanged)?;
+        let status = snapshot.visit_verified_span(span, &mut |mut row| {
+            if let SessionEvent::ToolExecutionTracked {
+                parent: Some(_),
+                operation_owner_user_id,
+                ..
+            } = &mut row.event
+            {
+                if seen.insert(row.seq) {
+                    *operation_owner_user_id = None;
+                    live.push(row);
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        })?;
+        if !matches!(status, FoldSpanStatus::Readable) {
+            return Err(SessionError::FoldChanged);
+        }
+    }
+    Ok(())
+}
+
+/// Private projection facts only. Keep control-flow replay on the live journal.
+pub(crate) async fn projection_events(
+    store: &dyn SessionEventStore,
+    id: &SessionId,
+    revision: &super::RawRevision,
+) -> Result<Vec<SessionEventRecord>, SessionError> {
+    if revision.branch != id.to_key_string() {
+        return Err(SessionError::FoldChanged);
+    }
+    let mut live = store.load_events_range(id, None, None).await?;
+    let mut verified = false;
+    store
+        .with_fold_recovery(id, &mut |snapshot| {
+            let raw = snapshot.raw_snapshot()?;
+            if raw.revision != *revision {
+                return Err(SessionError::FoldChanged);
+            }
+            include_retired_children(snapshot, &raw, &mut live)?;
+            verified = true;
+            Ok(())
+        })
+        .await?;
+    if !verified {
+        return Err(SessionError::FoldChanged);
+    }
+    Ok(live)
 }
 
 /// One BM25 hit from [`SessionEventStore::search_events`].
@@ -776,6 +899,18 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
     let result = conn
         .execute_batch(
             r#"
+        CREATE TABLE IF NOT EXISTS session_view_folds (
+            session_id TEXT NOT NULL, epoch INTEGER NOT NULL, request_id TEXT NOT NULL,
+            input_digest TEXT NOT NULL, seq INTEGER NOT NULL, reference TEXT NOT NULL,
+            policy_key TEXT NOT NULL, payload TEXT,
+            PRIMARY KEY (session_id,epoch,request_id), UNIQUE(session_id,seq)
+        );
+        CREATE TABLE IF NOT EXISTS session_context_policy (
+            session_id TEXT PRIMARY KEY NOT NULL,
+            mode TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK (version > 0),
+            session_epoch INTEGER NOT NULL CHECK (session_epoch >= 0)
+        );
         CREATE TABLE IF NOT EXISTS session_events (
             session_id   TEXT    NOT NULL,
             seq          INTEGER NOT NULL,
@@ -809,6 +944,18 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
             PRIMARY KEY (session_id, call_id)
         );
 
+        CREATE TRIGGER IF NOT EXISTS session_view_folds_delete AFTER DELETE ON session_events
+        BEGIN
+            DELETE FROM session_view_folds WHERE session_id=OLD.session_id;
+        END;
+        CREATE TABLE IF NOT EXISTS session_raw_resets (
+            session_id TEXT PRIMARY KEY NOT NULL,
+            through_seq INTEGER NOT NULL CHECK (through_seq >= 0)
+        );
+        CREATE TRIGGER IF NOT EXISTS session_raw_reset_delete AFTER DELETE ON session_events
+        BEGIN
+            DELETE FROM session_raw_resets WHERE session_id=OLD.session_id AND through_seq=OLD.seq;
+        END;
         CREATE TABLE IF NOT EXISTS session_retire_generations (
             session_id TEXT    NOT NULL,
             generation INTEGER NOT NULL,
@@ -980,10 +1127,17 @@ pub fn migrate_add_session_events_fts(conn: &Connection) -> Result<(), AlephErro
 /// `gateway::session_manager`, `resilience::database::state_database`).
 pub struct SqliteEventStore {
     conn: Arc<Mutex<Connection>>,
+    // Access only while holding conn. Active readers share the revocation token.
+    policy_leases:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<CancellationToken>>>,
+    #[cfg(test)]
+    policy_read_pause:
+        std::sync::Mutex<Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub enum BatchEffect {
+    CommitFolds(Arc<FoldWrite>),
     Retire(Retire),
     SplitClose,
 }
@@ -999,7 +1153,35 @@ impl SqliteEventStore {
         let _ = migrate_add_session_events_fts(&conn);
         Self {
             conn: Arc::new(Mutex::new(conn)),
+            policy_leases: Default::default(),
+            #[cfg(test)]
+            policy_read_pause: Default::default(),
         }
+    }
+
+    fn invalidate_context_policy(&self, session: &str) {
+        if let Some(token) = self
+            .policy_leases
+            .lock()
+            .unwrap()
+            .remove(session)
+            .and_then(|weak| weak.upgrade())
+        {
+            token.cancel();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_context_read(
+        &self,
+        count: usize,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let pause = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *self.policy_read_pause.lock().unwrap() = Some((count, pause.0.clone(), pause.1.clone()));
+        pause
     }
 
     /// Insert one `session_events` row exactly as another build would have
@@ -1228,10 +1410,13 @@ fn retire_in_txn(
                  WHERE session_id = ?1 AND seq >= ?2 AND retired_at IS NULL",
                 params![session_key, from_val, at],
             )?;
-            tx.execute(
+            let erased = tx.execute(
                 "DELETE FROM session_events_fts WHERE session_id = ?1 AND seq >= ?2",
                 params![session_key, from_val],
             )?;
+            if n == 0 && erased > 0 {
+                bump_retire_generation(tx, session_key)?;
+            }
             Ok(n)
         }
         Retire::Through {
@@ -1245,6 +1430,189 @@ fn retire_in_txn(
                 params![session_key, through_val, at],
             )
         }
+    }
+}
+
+// A tail edit already covers every later summary. A single-row erasure
+// also has to follow the original -> summary -> enclosing summary chain.
+fn invalidate_summaries(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+    seq: u64,
+    at: i64,
+) -> Result<(), SessionError> {
+    let mut erased = HashSet::from([seq]);
+    let snapshot = SqliteFoldRecovery {
+        conn: tx,
+        session_key: key,
+    };
+    let mut corrupt = Vec::new();
+    let records = snapshot.fold_records(Some(&mut corrupt))?;
+    // An undecodable checkpoint never grants access. Only isolate its
+    // marked summary when the exact atomic batch layout proves provenance.
+    // A readable companion takes precedence and is handled by reference below.
+    for (checkpoint, created_at) in corrupt {
+        if checkpoint < seq || checkpoint < 2 {
+            continue;
+        }
+        let candidate = checkpoint - 1;
+        let payload: Option<String> = tx
+            .query_row(
+                "SELECT payload_json FROM session_events WHERE session_id=?1 AND seq=?2
+             AND event_type='system_message' AND created_at=?3",
+                params![key, candidate, created_at],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(recovery_sql_error)?;
+        let Some(payload) = payload else { continue };
+        if let DecodedRow::Event(SessionEventRecord {
+            event: SessionEvent::SystemMessage {
+                turn_id, content, ..
+            },
+            ..
+        }) = decode_row(candidate, created_at, &payload)
+        {
+            let reference = turn_id.to_string();
+            let companion = records.iter().any(|r| {
+                r.seq == checkpoint + 1 && r.created_at_ms == created_at
+                    && checkpoint_span(r).is_some()
+                    && matches!(&r.event, SessionEvent::FoldRecorded { summary_ref, .. } if summary_ref == &reference)
+            });
+            if !companion && crate::context::compact::is_summary_text(&content) {
+                erased.insert(candidate);
+            }
+        }
+    }
+    for record in records {
+        let (SessionEvent::CompactionPerformed {
+            from_seq,
+            to_seq,
+            summary_ref,
+            ..
+        }
+        | SessionEvent::FoldRecorded {
+            from_seq,
+            to_seq,
+            summary_ref,
+            ..
+        }) = record.event
+        else {
+            continue;
+        };
+        if !erased.iter().any(|s| from_seq <= *s && *s <= to_seq) {
+            continue;
+        }
+        let summary: Option<u64> = tx
+            .query_row(
+                "SELECT seq FROM session_events WHERE session_id=?1 AND turn_id=?2
+             AND event_type='system_message' AND seq>?3 AND seq<?4",
+                params![key, summary_ref, to_seq, record.seq],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(recovery_sql_error)?;
+        if let Some(summary) = summary {
+            erased.insert(summary);
+        }
+    }
+    for summary in erased.into_iter().filter(|s| *s != seq) {
+        tx.execute(
+            "UPDATE session_events SET retired_at=?3
+                 WHERE session_id=?1 AND seq=?2 AND retired_at IS NULL",
+            params![key, summary, at],
+        )
+        .map_err(recovery_sql_error)?;
+        tx.execute(
+            "DELETE FROM session_events_fts WHERE session_id=?1 AND seq=?2",
+            params![key, summary],
+        )
+        .map_err(recovery_sql_error)?;
+    }
+    Ok(())
+}
+
+// Only after commit, while still holding the event-store lock. A failed
+// filesystem cleanup cannot turn a committed edit into a retryable write.
+fn clean_retired_sources(conn: &Connection, id: &SessionId, key: &str, from: u64, to: u64) {
+    let Some(blobs) = super::raw_view::scoped_store(&id.to_key_string()) else {
+        return;
+    };
+    let result = (|| -> Result<(), SessionError> {
+        let snapshot = SqliteFoldRecovery {
+            conn,
+            session_key: key,
+        };
+        let spans: Vec<_> = snapshot
+            .fold_records(Some(&mut Vec::new()))?
+            .iter()
+            .filter_map(checkpoint_span)
+            .collect();
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq,created_at,payload_json,retired_at IS NOT NULL,
+                    seq IN (SELECT seq FROM session_events_fts WHERE session_id=?1)
+                 FROM session_events WHERE session_id=?1 AND event_type='tool_result'",
+            )
+            .map_err(recovery_sql_error)?;
+        let mut rows = stmt.query([key]).map_err(recovery_sql_error)?;
+        let mut removed = Vec::new();
+        let mut retained = HashSet::new();
+        let mut affected = false;
+        let mut clear = from <= 1 && to == u64::MAX;
+        while let Some(row) = rows.next().map_err(recovery_sql_error)? {
+            let seq: u64 = row.get(0).map_err(recovery_sql_error)?;
+            let retired: bool = row.get(3).map_err(recovery_sql_error)?;
+            let remove = (from..=to).contains(&seq) && retired;
+            affected |= remove;
+            clear &= remove;
+            // A previous genuine deletion can no longer pin a shared digest.
+            if retired
+                && !remove
+                && !(row.get::<_, bool>(4).map_err(recovery_sql_error)?
+                    && spans
+                        .iter()
+                        .any(|&(start, end)| (start..=end).contains(&seq)))
+            {
+                continue;
+            }
+            let Ok(Some(record)) = recovery_record(row) else {
+                continue;
+            };
+            let SessionEvent::ToolResult { output, .. } = record.event else {
+                continue;
+            };
+            let mut refs = output.metadata.linked_sources;
+            if let Some(super::events::ToolResultSource::Archived(primary)) = output.metadata.source
+            {
+                refs.push(primary);
+            }
+            if remove {
+                removed.extend(refs);
+            } else {
+                retained.extend(refs.into_iter().map(|r| r.digest));
+            }
+        }
+        if clear || affected {
+            blobs.invalidate_session_cache();
+        }
+        if clear {
+            blobs
+                .delete_session_raw()
+                .map_err(|e| SessionError::Storage(e.to_string()))?;
+        } else {
+            for source in removed {
+                if !retained.contains(&source.digest) {
+                    blobs
+                        .delete_raw(&source)
+                        .map_err(|e| SessionError::Storage(e.to_string()))?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        tracing::warn!(%err, "retired raw source cleanup incomplete");
     }
 }
 
@@ -1441,6 +1809,11 @@ fn bump_retire_generation(
         "INSERT INTO session_retire_generations (session_id, generation) VALUES (?1, 1)
          ON CONFLICT(session_id) DO UPDATE SET generation = generation + 1",
         params![session_key],
+    )?;
+    // Retain only a request tombstone, never a stale summary after an edit.
+    tx.execute(
+        "UPDATE session_view_folds SET payload=NULL WHERE session_id=?1 AND payload IS NOT NULL",
+        [session_key],
     )?;
     activity::retire(tx, session_key)
 }
@@ -1774,8 +2147,654 @@ fn index_event_rows(conn: &Connection, session_key: &str, rows: &[EncodedRow]) {
     }
 }
 
+/// Read through the committing transaction when validating a staged fold.
+/// Policy keys use the authenticated host key, including its routing epoch.
+pub(crate) fn context_policy_in_txn(
+    conn: &Connection,
+    session: &str,
+) -> Result<SessionContextPolicy, SessionError> {
+    let row: Option<(String, u64, u64)> = conn
+        .query_row(
+            "SELECT mode, version, session_epoch FROM session_context_policy WHERE session_id = ?1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| SessionError::Storage(e.to_string()))?;
+    let Some((mode, version, session_epoch)) = row else {
+        return Ok(SessionContextPolicy::default());
+    };
+    Ok(SessionContextPolicy {
+        mode: serde_json::from_str(&mode).map_err(|e| SessionError::Storage(e.to_string()))?,
+        version,
+        session_epoch,
+    })
+}
+
+fn write_context_policy(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    mode: ContextMode,
+    reset: bool,
+) -> Result<(), SessionError> {
+    let encoded = serde_json::to_string(&mode).map_err(|e| SessionError::Storage(e.to_string()))?;
+    tx.execute("INSERT INTO session_context_policy(session_id,mode,version,session_epoch) VALUES (?1,?2,1,?3)
+        ON CONFLICT(session_id) DO UPDATE SET mode=excluded.mode, version=version+1, session_epoch=session_epoch+excluded.session_epoch",
+        params![session,encoded,reset]).map_err(|e| SessionError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+fn producer(folds: &[ViewFold]) -> Result<(&str, &str), SessionError> {
+    let first = folds.first().ok_or_else(rejected)?;
+    let owner = first.record.owner.as_deref().ok_or_else(rejected)?;
+    if owner.trim().is_empty()
+        || first.producer_version.trim().is_empty()
+        || folds.iter().any(|f| {
+            f.record.owner.as_deref() != Some(owner) || f.producer_version != first.producer_version
+        })
+    {
+        return Err(rejected());
+    }
+    Ok((owner, &first.producer_version))
+}
+
+fn fold_receipt(
+    history: &[ViewFold],
+    folds: &[ViewFold],
+    request_id: String,
+    version: u64,
+) -> Result<FoldReceipt, SessionError> {
+    Ok(FoldReceipt {
+        request_id,
+        version,
+        ranges: folds.iter().map(|f| f.record.span()).collect(),
+        saved: crate::context::compact::fold_ledger::incremental_savings(history, folds)
+            .ok_or_else(rejected)?,
+    })
+}
+
+/// Old manual writes covered a contiguous prefix of the journal. Validate the
+/// whole dependency tree before retiring a projection, never individual nodes.
+fn finish_legacy_projection(
+    conn: &Connection,
+    key: &str,
+    result: &mut CommittedFolds,
+) -> Result<(), SessionError> {
+    if result.folds.is_empty() {
+        return Ok(());
+    }
+    let raw = SqliteFoldRecovery {
+        conn,
+        session_key: key,
+    }
+    .raw_snapshot()?;
+    let mut live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
+        .map_err(SessionError::UndecodableRecord)?;
+    include_retired_children(
+        &SqliteFoldRecovery {
+            conn,
+            session_key: key,
+        },
+        &raw,
+        &mut live,
+    )?;
+    if HydratedSnapshot::legacy_attachment_conflict(raw, &live, &result.folds)? {
+        *result = CommittedFolds::default();
+        return Ok(());
+    }
+    // Preserve the incremental accounting invariant for any retained tree.
+    let mut offset = 0;
+    for receipt in &result.receipts {
+        let end = offset + receipt.ranges.len();
+        if *receipt
+            != fold_receipt(
+                &result.folds[..offset],
+                &result.folds[offset..end],
+                receipt.request_id.clone(),
+                receipt.version,
+            )?
+        {
+            return Err(rejected());
+        }
+        offset = end;
+    }
+    Ok(())
+}
+
+/// The joined marker must still be live at the original physical position.
+/// Neither copying its reference nor replaying a marker grants access.
+fn load_view_folds(
+    conn: &Connection,
+    key: &str,
+    access: &FoldAccess,
+    registry: &PluginRegistry,
+    write: Option<&FoldWrite>,
+) -> Result<(CommittedFolds, Option<FoldReceipt>), SessionError> {
+    let policy_key = access.policy_key();
+    let mut result = CommittedFolds::default();
+    let mut replay = None;
+    let mut pending_legacy = false;
+    let mut seen_sealed = false;
+    let mut stmt = conn.prepare(
+        "SELECT f.request_id,f.input_digest,f.seq,f.payload,f.policy_key,e.seq,f.reference
+        FROM session_view_folds f LEFT JOIN session_events e ON e.session_id=f.session_id AND e.seq=f.seq
+        AND e.retired_at IS NULL AND e.event_type='view_folds_v1'
+        AND json_extract(e.payload_json,'$.type')='view_folds_committed'
+        AND json_extract(e.payload_json,'$.reference')=f.reference
+        WHERE f.session_id=?1 AND f.epoch=?2 ORDER BY f.seq",
+    ).map_err(recovery_sql_error)?;
+    let mut rows = stmt
+        .query(params![key, access.policy.session_epoch])
+        .map_err(recovery_sql_error)?;
+    while let Some(row) = rows.next().map_err(recovery_sql_error)? {
+        let request: String = row.get(0).map_err(recovery_sql_error)?;
+        let retry = write.filter(|w| w.proposal.request_id == request);
+        let policy: String = row.get(4).map_err(recovery_sql_error)?;
+        let payload: Option<String> = row.get(3).map_err(recovery_sql_error)?;
+        let (scope, seal) = policy
+            .split_once('|')
+            .map_or((policy.as_str(), None), |(scope, seal)| (scope, Some(seal)));
+        let valid_hash = |s: &str| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
+        if !scope
+            .strip_prefix(crate::context::fabric::CONTEXT_FINGERPRINT_PREFIX)
+            .is_some_and(valid_hash)
+            || seal.is_some_and(|s| !valid_hash(s))
+        {
+            return Err(rejected());
+        }
+        if scope != policy_key || payload.is_none() {
+            if retry.is_some() {
+                return Err(rejected());
+            }
+            continue;
+        }
+        let seq: u64 = row.get(2).map_err(recovery_sql_error)?;
+        if row.get::<_, Option<u64>>(5).map_err(recovery_sql_error)? != Some(seq) {
+            return Err(rejected());
+        }
+        let payload = payload.ok_or_else(rejected)?;
+        let (folds, receipt): (Vec<ViewFold>, FoldReceipt) =
+            serde_json::from_str(&payload).map_err(|_| rejected())?;
+        let (owner, version) = producer(&folds)?;
+        let digest: String = row.get(1).map_err(recovery_sql_error)?;
+        let reference: String = row.get(6).map_err(recovery_sql_error)?;
+        if receipt.version != seq || receipt.request_id != request {
+            return Err(rejected());
+        }
+        if seal.is_some() {
+            seen_sealed = true;
+            if access.storage_key(owner, version, &reference, &digest, &payload) != policy {
+                return Err(rejected());
+            }
+        } else {
+            if seen_sealed {
+                return Err(rejected());
+            }
+            // Before producer namespaces the sole writer was manual compaction
+            // with no explicit pins. Check that original fingerprint as well.
+            let head = seq.checked_sub(1).ok_or_else(rejected)?;
+            if access.input_digest(head, &request, &folds, &Default::default())? != digest {
+                return Err(rejected());
+            }
+        }
+        if seal.is_none() {
+            // The original unsealed format recorded full-span savings, even
+            // for parents. Verify that exact historical accounting convention.
+            let (before, after) = crate::context::compact::fold_ledger::proposal_totals(&folds)
+                .ok_or_else(rejected)?;
+            if receipt.ranges != folds.iter().map(|f| f.record.span()).collect::<Vec<_>>()
+                || receipt.saved != before - after
+            {
+                return Err(rejected());
+            }
+        }
+        // A producer transition is a journal boundary even when the incoming
+        // implementation has expired. Never join the two sides of A -> B -> A.
+        let switched = !result.folds.is_empty() && producer(&result.folds)? != (owner, version);
+        if pending_legacy && (switched || seal.is_some()) {
+            finish_legacy_projection(conn, key, &mut result)?;
+            pending_legacy = false;
+        }
+        if switched {
+            result = CommittedFolds::default();
+        }
+        if !access.current_owner(registry, &folds[0])? {
+            if retry.is_some() {
+                return Err(rejected());
+            }
+            continue;
+        }
+        if seal.is_none() {
+            pending_legacy = true;
+        } else if receipt != fold_receipt(&result.folds, &folds, request, seq)? {
+            return Err(rejected());
+        }
+        if let Some(w) = retry {
+            if w.input_digest != digest || w.version != seq {
+                return Err(rejected());
+            }
+            replay = Some(receipt.clone());
+        }
+        result.folds.extend(folds);
+        result.receipts.push(receipt);
+    }
+    if pending_legacy {
+        finish_legacy_projection(conn, key, &mut result)?;
+    }
+    if let Some(w) = write {
+        let proposed = producer(&w.proposal.folds)?;
+        if !access.current_owner(registry, &w.proposal.folds[0])? {
+            return Err(rejected());
+        }
+        if !result.folds.is_empty() && producer(&result.folds)? != proposed {
+            result = CommittedFolds::default();
+        }
+        if replay
+            .as_ref()
+            .is_some_and(|receipt| !result.receipts.contains(receipt))
+        {
+            return Err(rejected());
+        }
+    }
+    Ok((result, replay))
+}
+
+fn validate_view_sources(
+    conn: &Connection,
+    key: &str,
+    access: &FoldAccess,
+    committed: &mut CommittedFolds,
+    write: Option<&FoldWrite>,
+    replay: bool,
+) -> Result<(), SessionError> {
+    let raw = SqliteFoldRecovery {
+        conn,
+        session_key: key,
+    }
+    .raw_snapshot()?;
+    if raw.revision.generation != access.revision.generation
+        || raw.revision.branch != access.revision.branch
+        || (!replay && raw.revision != access.revision)
+    {
+        return Err(SessionError::FoldChanged);
+    }
+    let mut live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
+        .map_err(SessionError::UndecodableRecord)?;
+    include_retired_children(
+        &SqliteFoldRecovery {
+            conn,
+            session_key: key,
+        },
+        &raw,
+        &mut live,
+    )?;
+    let pinned = write.map(|w| w.proposal.pinned.clone()).unwrap_or_default();
+    HydratedSnapshot::validate_committed(raw, &live, &committed.folds, pinned)?;
+    if access.for_model && !committed.receipts.is_empty() {
+        collect_model_receipts(conn, key, access, &live, committed)?;
+    }
+    Ok(())
+}
+
+// Walk the already loaded live rows once. Only an authorized fold request
+// merits the indexed journal lookup and the private receipt join.
+fn collect_model_receipts(
+    conn: &Connection,
+    key: &str,
+    access: &FoldAccess,
+    live: &[SessionEventRecord],
+    committed: &mut CommittedFolds,
+) -> Result<(), SessionError> {
+    let visible = committed
+        .receipts
+        .iter()
+        .map(|receipt| (receipt.request_id.as_str(), receipt))
+        .collect::<HashMap<_, _>>();
+    for request in live {
+        let SessionEvent::ToolCallRequested {
+            turn_id,
+            call_id,
+            name,
+            ..
+        } = &request.event
+        else {
+            continue;
+        };
+        if name != "session_compact" {
+            continue;
+        }
+        let dispatch = ReplayDispatch {
+            request_seq: request.seq,
+            key: ToolExecutionKey {
+                turn_id: *turn_id,
+                call_id: call_id.clone(),
+            },
+        };
+        let id = tool_request_id(
+            access.caller.session_id(),
+            access.policy.session_epoch,
+            &dispatch,
+        );
+        let Some(receipt) = visible.get(id.as_str()) else {
+            continue;
+        };
+        let (rows, retired) = read_execution_rows(conn, key, &dispatch.key)?;
+        let evidence = ToolExecutionEvidence::from_rows(&rows);
+        if evidence.request() != Some(request.seq)
+            || evidence.recovery_state(retired)
+                != ToolExecutionState::Settled(tool_execution::ToolExecutionSettlement::Succeeded)
+        {
+            continue;
+        }
+        let Some(attempt) = compact_attempt(&rows, request.seq) else {
+            continue;
+        };
+        // A successful settlement alone does not prove which side of the
+        // marker it landed on, or that only one result was delivered.
+        let mut transitions = rows.iter().filter(|row| {
+            matches!(
+                row.event,
+                SessionEvent::ToolExecutionAdmitted { .. }
+                    | SessionEvent::ToolExecutionSettled { .. }
+                    | SessionEvent::ToolResult { .. }
+                    | SessionEvent::ToolError { .. }
+                    | SessionEvent::ToolCallDenied { .. }
+            )
+        });
+        let (Some(admission), Some(settlement), Some(delivery), None) = (
+            transitions.next(),
+            transitions.next(),
+            transitions.next(),
+            transitions.next(),
+        ) else {
+            continue;
+        };
+        if !matches!(admission.event, SessionEvent::ToolExecutionAdmitted { .. })
+            || !matches!(settlement.event, SessionEvent::ToolExecutionSettled { .. })
+            || !matches!(delivery.event, SessionEvent::ToolResult { .. })
+            || !(admission.seq < receipt.version && receipt.version < settlement.seq)
+        {
+            continue;
+        }
+        if let Some(metrics) = committed_tool_fold(conn, key, &access.id, &dispatch, attempt)? {
+            if metrics.saved == receipt.saved {
+                committed
+                    .model_receipts
+                    .insert(delivery.seq, (dispatch.key, metrics));
+            }
+        }
+    }
+    Ok(())
+}
+
+// Only a tracked, admitted session_compact call may own a fold. A tool
+// argument, an untracked request or a caller-selected request id is not proof.
+fn compact_attempt(rows: &[SessionEventRecord], request_seq: EventSeq) -> Option<uuid::Uuid> {
+    let request = rows.iter().find(|row| row.seq == request_seq)?;
+    if !matches!(&request.event, SessionEvent::ToolCallRequested { name, .. } if name == "session_compact")
+    {
+        return None;
+    }
+    rows.iter().find_map(|row| match &row.event {
+        SessionEvent::ToolExecutionAdmitted { attempt, .. }
+            if attempt.target.namespace == crate::capability::backend::TOOL_NAMESPACE
+                && attempt.target.name == "session_compact" =>
+        {
+            Some(attempt.attempt_id)
+        }
+        _ => None,
+    })
+}
+
+fn compact_settlement(
+    dispatch: &ReplayDispatch,
+    attempt_id: uuid::Uuid,
+    at: Timestamp,
+) -> SessionEvent {
+    SessionEvent::ToolExecutionSettled {
+        key: dispatch.key.clone(),
+        attempt_id,
+        settlement: tool_execution::ToolExecutionSettlement::Succeeded,
+        at,
+    }
+}
+
+fn validate_tool_fold(
+    conn: &Connection,
+    key: &str,
+    write: &FoldWrite,
+    receipt: &FoldReceipt,
+) -> Result<(), SessionError> {
+    let p = &write.proposal;
+    let Some(tool) = &p.tool else {
+        return Ok(());
+    };
+    let (rows, retired) = read_execution_rows(conn, key, &tool.dispatch.key)?;
+    let evidence = ToolExecutionEvidence::from_rows(&rows);
+    if retired
+        || evidence.delivered()
+        || evidence.request() != Some(tool.dispatch.request_seq)
+        || compact_attempt(&rows, tool.dispatch.request_seq) != Some(tool.attempt)
+        || evidence.check_transition(&compact_settlement(&tool.dispatch, tool.attempt, 0))
+            != Ok(false)
+        || tool_request_id(
+            p.access.caller.session_id(),
+            p.access.policy.session_epoch,
+            &tool.dispatch,
+        ) != receipt.request_id
+        || tool.metrics.saved != receipt.saved
+        || tool.metrics.compacted == 0
+        || tool.metrics.reference(
+            &receipt.request_id,
+            tool.attempt,
+            receipt.version,
+            &write.input_digest,
+        ) != write.reference
+    {
+        return Err(rejected());
+    }
+    Ok(())
+}
+
+// Recover counters only. A retired marker, a deleted payload, another session
+// epoch or an unrelated attempt cannot authorize delivery. The marker digest
+// binds the counters to the exact durable request and physical commit.
+fn committed_tool_fold(
+    conn: &Connection,
+    key: &str,
+    session: &SessionId,
+    dispatch: &ReplayDispatch,
+    attempt: uuid::Uuid,
+) -> Result<Option<ToolFoldMetrics>, SessionError> {
+    let session = session.to_key_string();
+    let epoch = context_policy_in_txn(conn, &session)?.session_epoch;
+    let request = tool_request_id(&session, epoch, dispatch);
+    let row = conn.query_row(
+        "SELECT f.seq, f.input_digest, f.reference, json_extract(f.payload,'$[1].tool'), json_extract(f.payload,'$[1].saved')
+         FROM session_view_folds f JOIN session_events e ON e.session_id=f.session_id AND e.seq=f.seq
+         WHERE f.session_id=?1 AND f.epoch=?2 AND f.request_id=?3 AND f.payload IS NOT NULL
+           AND f.seq>?4 AND e.retired_at IS NULL AND e.event_type='view_folds_v1'
+           AND json_extract(e.payload_json,'$.type')='view_folds_committed'
+           AND json_extract(e.payload_json,'$.reference')=f.reference
+           AND json_extract(f.payload,'$[1].version')=f.seq AND json_extract(f.payload,'$[1].request_id')=f.request_id",
+        params![key, epoch, request, dispatch.request_seq],
+        |r| {
+            Ok((
+                r.get::<_, u64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, u64>(4)?,
+            ))
+        },
+    ).optional().map_err(recovery_sql_error)?;
+    let Some((seq, digest, reference, metrics, saved)) = row else {
+        return Ok(None);
+    };
+    let metrics: ToolFoldMetrics = serde_json::from_str(&metrics).map_err(|_| rejected())?;
+    if metrics.saved != saved || metrics.reference(&request, attempt, seq, &digest) != reference {
+        return Err(rejected());
+    }
+    Ok(Some(metrics))
+}
+
+fn write_view_folds(
+    conn: &mut Connection,
+    key: &str,
+    write: &FoldWrite,
+    registry: &PluginRegistry,
+    row: &EncodedRow,
+) -> Result<FoldOutcome, SessionError> {
+    let p = &write.proposal;
+    let access = &p.access;
+    let tx = begin_event_write(conn)?;
+    let settings = context_policy_in_txn(&tx, access.caller.session_id())?;
+    let check = || {
+        if p.cancel.is_cancelled() {
+            return Err(rejected());
+        }
+        access.check(registry, settings)
+    };
+    check()?;
+    let (mut committed, replay) = load_view_folds(&tx, key, access, registry, Some(write))?;
+    let replayed = replay.is_some();
+    let receipt = if let Some(receipt) = replay {
+        receipt
+    } else {
+        let receipt = fold_receipt(
+            &committed.folds,
+            &p.folds,
+            p.request_id.clone(),
+            write.version,
+        )?;
+        committed.folds.extend_from_slice(&p.folds);
+        receipt
+    };
+    validate_view_sources(&tx, key, access, &mut committed, Some(write), replayed)?;
+    if !replayed {
+        let (owner, version) = producer(&p.folds)?;
+        validate_tool_fold(&tx, key, write, &receipt)?;
+        // Keep the existing pair and receipt fields readable by older clients.
+        // The private payload and its producer seal cover the optional counters.
+        #[derive(serde::Serialize)]
+        struct StoredReceipt<'a> {
+            #[serde(flatten)]
+            receipt: &'a FoldReceipt,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tool: Option<ToolFoldMetrics>,
+        }
+        let payload = serde_json::to_string(&(
+            &p.folds,
+            StoredReceipt {
+                receipt: &receipt,
+                tool: p.tool.as_ref().map(|t| t.metrics),
+            },
+        ))?;
+        let policy_key = access.storage_key(
+            owner,
+            version,
+            &write.reference,
+            &write.input_digest,
+            &payload,
+        );
+        insert_event_rows(&tx, key, std::slice::from_ref(row))?;
+        tx.execute(
+            "INSERT INTO session_view_folds(session_id,epoch,request_id,input_digest,seq,reference,policy_key,payload)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![key, settings.session_epoch, p.request_id, write.input_digest, row.seq, write.reference, policy_key,payload],
+        ).map_err(recovery_sql_error)?;
+    }
+    // A read guard freezes registration, not the grant's wall-clock expiry.
+    check()?;
+    commit_event_write(tx)?;
+    Ok(FoldOutcome { receipt, replayed })
+}
+
 #[async_trait]
 impl SessionEventStore for SqliteEventStore {
+    async fn committed_folds(&self, access: &FoldAccess) -> Result<CommittedFolds, SessionError> {
+        access.verify_sources(self).await?;
+        let key = session_id_to_string(&access.id)?;
+        let registry = access.registry.read().await;
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(recovery_sql_error)?;
+        let settings = context_policy_in_txn(&tx, access.caller.session_id())?;
+        access.check(&registry, settings)?;
+        let (mut committed, _) = load_view_folds(&tx, &key, access, &registry, None)?;
+        validate_view_sources(&tx, &key, access, &mut committed, None, false)?;
+        access.check(&registry, settings)?;
+        tx.commit().map_err(recovery_sql_error)?;
+        Ok(committed)
+    }
+
+    async fn context_policy_lease(
+        &self,
+        caller: &AuthenticatedCaller,
+    ) -> Result<(SessionContextPolicy, Arc<CancellationToken>), SessionError> {
+        let conn = self.conn.lock().await;
+        let settings = context_policy_in_txn(&conn, caller.session_id())?;
+        let mut leases = self.policy_leases.lock().unwrap();
+        let token = if let Some(token) = leases
+            .get(caller.session_id())
+            .and_then(std::sync::Weak::upgrade)
+        {
+            token
+        } else {
+            // Sweep idle sessions before growing the table, never evict live guards.
+            if leases.len() == leases.capacity() {
+                leases.retain(|_, weak| weak.strong_count() != 0);
+            }
+            let token = Arc::new(CancellationToken::new());
+            leases.insert(caller.session_id().to_owned(), Arc::downgrade(&token));
+            token
+        };
+        Ok((settings, token))
+    }
+
+    async fn context_policy(
+        &self,
+        caller: &AuthenticatedCaller,
+    ) -> Result<SessionContextPolicy, SessionError> {
+        #[cfg(test)]
+        {
+            let pause = {
+                let mut state = self.policy_read_pause.lock().unwrap();
+                if let Some((left, _, _)) = state.as_mut() {
+                    *left -= 1;
+                    if *left == 0 {
+                        state.take()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((_, entered, resume)) = pause {
+                entered.notify_one();
+                resume.notified().await;
+            }
+        }
+        context_policy_in_txn(&*self.conn.lock().await, caller.session_id())
+    }
+
+    async fn set_context_mode(
+        &self,
+        caller: &AuthenticatedCaller,
+        mode: ContextMode,
+    ) -> Result<SessionContextPolicy, SessionError> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        write_context_policy(&tx, caller.session_id(), mode, false)?;
+        let updated = context_policy_in_txn(&tx, caller.session_id())?;
+        self.invalidate_context_policy(caller.session_id());
+        tx.commit()
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        Ok(updated)
+    }
+
     async fn append_batch(
         &self,
         session_id: &SessionId,
@@ -1807,6 +2826,35 @@ impl SessionEventStore for SqliteEventStore {
                 "append_batch: empty batch with nothing to retire".into(),
             ));
         }
+        if let Some(BatchEffect::CommitFolds(write)) = &effect {
+            let [(SessionEvent::ViewFoldsCommitted { reference }, at)] = events else {
+                return Err(rejected());
+            };
+            let access = &write.proposal.access;
+            if reference != &write.reference
+                || session_id != &access.id
+                || first_seq != write.version
+                || write.outcome.get().is_some()
+            {
+                return Err(rejected());
+            }
+            access.verify_sources(self).await?;
+            let row = encode_event_row(first_seq, &events[0].0, *at)?;
+            let key = session_id_to_string(session_id)?;
+            let registry = access.registry.read().await;
+            let mut conn = self.conn.lock().await;
+            let outcome = with_synchronous_full(&mut conn, |c| {
+                write_view_folds(c, &key, write, &registry, &row)
+            })??;
+            write.outcome.set(outcome).map_err(|_| rejected())?;
+            return Ok(());
+        }
+        if events
+            .iter()
+            .any(|(e, _)| matches!(e, SessionEvent::ViewFoldsCommitted { .. }))
+        {
+            return Err(rejected());
+        }
         let tracked = tool_execution::validate_batch(events)?;
         let session_key = session_id_to_string(session_id)?;
         let mut rows = Vec::with_capacity(events.len());
@@ -1822,13 +2870,16 @@ impl SessionEventStore for SqliteEventStore {
         // Direct store callers must also persist the tracking fence at FULL.
         if durability == Durability::Barrier || !tracked.is_empty() {
             with_synchronous_full(&mut conn, |c| {
-                write_batch(c, &session_key, &rows, effect, at, &tracked)
+                write_batch(c, &session_key, &rows, effect.clone(), at, &tracked)
             })??;
         } else {
-            write_batch(&mut conn, &session_key, &rows, effect, at, &tracked)?;
+            write_batch(&mut conn, &session_key, &rows, effect.clone(), at, &tracked)?;
         }
 
         index_event_rows(&conn, &session_key, &rows);
+        if let Some(BatchEffect::Retire(Retire::From(from))) = effect {
+            clean_retired_sources(&conn, session_id, &session_key, from, u64::MAX);
+        }
         Ok(())
     }
 
@@ -1877,6 +2928,20 @@ impl SessionEventStore for SqliteEventStore {
                 return Ok(ReplayClaimResult::StaleCut);
             }
             if !matches_replay_dispatch(&tx, &session_key, candidate)? {
+                return Ok(ReplayClaimResult::Ineligible);
+            }
+            // Even a safe descriptor cannot relaunch an already committed fold
+            // during the gap between handler return and journal settlement.
+            if candidate.tool_name == "session_compact"
+                && committed_tool_fold(
+                    &tx,
+                    &session_key,
+                    session_id,
+                    &candidate.dispatch,
+                    candidate.attempt_id,
+                )?
+                .is_some()
+            {
                 return Ok(ReplayClaimResult::Ineligible);
             }
             let now = crate::session::events::now_ms();
@@ -2069,7 +3134,7 @@ impl SessionEventStore for SqliteEventStore {
         };
         let session_key = session_id_to_string(session_id)?;
         let mut conn = self.conn.lock().await;
-        let (result, row) = with_synchronous_full(&mut conn, |conn| {
+        let (result, written) = with_synchronous_full(&mut conn, |conn| {
             let tx = begin_event_write(conn)?;
             let current_generation = observation::retire_generation(&tx, &session_key)?;
             if generation.is_some_and(|generation| generation != current_generation) {
@@ -2079,7 +3144,7 @@ impl SessionEventStore for SqliteEventStore {
             let (rows, retired) = read_execution_rows(&tx, &session_key, &dispatch.key)?;
             let evidence = ToolExecutionEvidence::from_rows(&rows);
             if evidence.delivered() {
-                return Ok((RepairWrite::AlreadyAnswered, None));
+                return Ok((RepairWrite::AlreadyAnswered, vec![]));
             }
             if evidence.request() != Some(request_seq)
                 || evidence.recovery_state(retired) != expected
@@ -2091,11 +3156,11 @@ impl SessionEventStore for SqliteEventStore {
             if legacy_cursor(&tx, &session_key, &dispatch)?
                 .is_some_and(|(cursor, _)| cursor.is_live(now, current_generation))
             {
-                return Ok((RepairWrite::Deferred, None));
+                return Ok((RepairWrite::Deferred, vec![]));
             }
             if let Some(cursor) = dispatch_cursor(&tx, &session_key, &dispatch)? {
                 if cursor.is_live(now, current_generation) {
-                    return Ok((RepairWrite::Deferred, None));
+                    return Ok((RepairWrite::Deferred, vec![]));
                 }
                 if !finish_replay_cursor(
                     &tx,
@@ -2111,13 +3176,41 @@ impl SessionEventStore for SqliteEventStore {
                 }
             }
             let seq = next_event_seq(&tx, &session_key)?;
+            if !retired {
+                if let Some(attempt) = compact_attempt(&rows, request_seq) {
+                    if let Some(metrics) =
+                        committed_tool_fold(&tx, &session_key, session_id, &dispatch, attempt)?
+                    {
+                        let settlement = compact_settlement(&dispatch, attempt, at);
+                        let settled = evidence
+                            .check_transition(&settlement)
+                            .map_err(tool_execution::refused)?;
+                        let answer =
+                            super::boundary_repair::compact_result(&dispatch.key, metrics, at)?;
+                        let mut records = Vec::with_capacity(2);
+                        let mut encoded = Vec::with_capacity(2);
+                        for event in (!settled).then_some(settlement).into_iter().chain([answer]) {
+                            let seq = seq + records.len() as u64;
+                            encoded.push(encode_event_row(seq, &event, at)?);
+                            records.push(SessionEventRecord {
+                                seq,
+                                event,
+                                created_at_ms: at,
+                            });
+                        }
+                        insert_event_rows(&tx, &session_key, &encoded)?;
+                        commit_event_write(tx)?;
+                        return Ok((RepairWrite::RecoveredFold(records), encoded));
+                    }
+                }
+            }
             let row = encode_event_row(seq, event, at)?;
             insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
             commit_event_write(tx)?;
-            Ok((RepairWrite::Appended(seq), Some(row)))
+            Ok((RepairWrite::Appended(seq), vec![row]))
         })??;
-        if let Some(row) = row {
-            index_event_rows(&conn, &session_key, std::slice::from_ref(&row));
+        if !written.is_empty() {
+            index_event_rows(&conn, &session_key, &written);
         }
         Ok(result)
     }
@@ -2278,12 +3371,22 @@ impl SessionEventStore for SqliteEventStore {
                 params![at, session_key, seq_i64],
             )
             .map_err(|e| SessionError::Storage(format!("retire_record failed: {e}")))?;
-        if changed > 0 {
+        let erased = tx
+            .execute(
+                "DELETE FROM session_events_fts WHERE session_id=?1 AND seq=?2",
+                params![session_key, seq_i64],
+            )
+            .map_err(recovery_sql_error)?;
+        if changed > 0 || erased > 0 {
+            invalidate_summaries(&tx, &session_key, seq, at)?;
             bump_retire_generation(&tx, &session_key)
                 .map_err(|e| SessionError::Storage(e.to_string()))?;
         }
         tx.commit()
             .map_err(|e| SessionError::Storage(format!("retire_record COMMIT failed: {e}")))?;
+        if changed > 0 || erased > 0 {
+            clean_retired_sources(&conn, session_id, &session_key, seq, seq);
+        }
         Ok(changed == 1)
     }
 
@@ -2468,14 +3571,36 @@ impl SessionEventStore for SqliteEventStore {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| SessionError::Storage(format!("retire_from BEGIN failed: {e}")))?;
+        // Only a standalone full reset changes the session incarnation. A
+        // batch rewind, individual record retirement or fold retains the mode.
+        if from_seq == 1 {
+            // Keep the log append-only, but start raw recovery after this incarnation.
+            let head = observation::head_seq(&tx, &session_key)?;
+            tx.execute(
+                "INSERT INTO session_raw_resets(session_id, through_seq) VALUES (?1, ?2)
+                 ON CONFLICT(session_id) DO UPDATE SET through_seq=excluded.through_seq",
+                params![session_key, head],
+            )
+            .map_err(recovery_sql_error)?;
+            write_context_policy(
+                &tx,
+                &session_id.to_key_string(),
+                ContextMode::default(),
+                true,
+            )?;
+        }
         let n = retire_in_txn(&tx, &session_key, Retire::From(from_seq), at)
             .map_err(|e| SessionError::Storage(e.to_string()))?;
         if n > 0 {
             bump_retire_generation(&tx, &session_key)
                 .map_err(|e| SessionError::Storage(e.to_string()))?;
         }
+        if from_seq == 1 {
+            self.invalidate_context_policy(&session_id.to_key_string());
+        }
         tx.commit()
             .map_err(|e| SessionError::Storage(format!("retire_from COMMIT failed: {e}")))?;
+        clean_retired_sources(&conn, session_id, &session_key, from_seq, u64::MAX);
         Ok(n)
     }
 
@@ -2820,25 +3945,127 @@ struct SqliteFoldRecovery<'a> {
     session_key: &'a str,
 }
 
+fn checkpoint_span(record: &SessionEventRecord) -> Option<(u64, u64)> {
+    let (SessionEvent::CompactionPerformed {
+        from_seq, to_seq, ..
+    }
+    | SessionEvent::FoldRecorded {
+        from_seq, to_seq, ..
+    }) = &record.event
+    else {
+        return None;
+    };
+    (*from_seq <= *to_seq && *to_seq < record.seq).then_some((*from_seq, *to_seq))
+}
+
 impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
-    fn fold_events(&self) -> Result<Vec<SessionEvent>, SessionError> {
+    fn fold_revision(&self, epoch: u64) -> Result<Option<super::RawRevision>, SessionError> {
+        let exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_view_folds WHERE session_id=?1 AND epoch=?2)",
+                params![self.session_key, epoch],
+                |row| row.get(0),
+            )
+            .map_err(recovery_sql_error)?;
+        exists.then(|| self.revision()).transpose()
+    }
+
+    fn raw_snapshot(&self) -> Result<super::RawSnapshot, SessionError> {
+        let revision = self.revision()?;
+        let reset: u64 = self.conn.query_row(
+            "SELECT COALESCE((SELECT through_seq FROM session_raw_resets WHERE session_id=?1), 0)",
+            [self.session_key], |row| row.get(0),
+        ).map_err(recovery_sql_error)?;
+        // Like session_decompress, use Core evidence for both legacy and
+        // producer-owned folds. No producer receives a grant from this read.
+        let checkpoints: Vec<_> = self
+            .fold_records(None)?
+            .into_iter()
+            .filter(|row| row.seq > reset && checkpoint_span(row).is_some())
+            .map(|row| row.event)
+            .collect();
+        let folds = crate::context::compact::folds::list_folds(&revision.branch, &checkpoints);
+        let summaries = folds
+            .iter()
+            .filter_map(|f| uuid::Uuid::parse_str(&f.summary_ref).ok())
+            .collect();
+        let mut view = super::RawSnapshot {
+            revision,
+            events: Vec::new(),
+            gaps: Vec::new(),
+        };
+        // Same witness as verify_retired_rows. The uncorrelated IN builds
+        // one set, only if a retired row needs it. Never fetch erased bodies.
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT seq, created_at, payload_json FROM session_events
-             INDEXED BY idx_session_events_session_type
-             WHERE session_id = ?1 AND event_type IN ('fold_recorded', 'compaction_performed')
-             ORDER BY seq",
+                "SELECT e.seq, e.created_at,
+                    CASE WHEN e.retired_at IS NULL OR e.seq IN (
+                        SELECT seq FROM session_events_fts WHERE session_id=?1
+                    ) THEN e.payload_json END,
+                    e.retired_at IS NOT NULL, e.event_type
+             FROM session_events e WHERE e.session_id=?1 AND e.seq>?2 ORDER BY e.seq",
             )
             .map_err(recovery_sql_error)?;
-        let mut rows = stmt.query([self.session_key]).map_err(recovery_sql_error)?;
-        let mut events = Vec::new();
+        let mut rows = stmt
+            .query(params![self.session_key, reset])
+            .map_err(recovery_sql_error)?;
+        let mut next = reset + 1;
         while let Some(row) = rows.next().map_err(recovery_sql_error)? {
-            if let Some(record) = recovery_record(row)? {
-                events.push(record.event);
+            let seq: u64 = row.get(0).map_err(recovery_sql_error)?;
+            if seq > next {
+                view.gaps.push((next, seq - 1));
+            }
+            next = seq + 1;
+            let retired: bool = row.get(3).map_err(recovery_sql_error)?;
+            let witnessed = !matches!(
+                row.get_ref(2).map_err(recovery_sql_error)?,
+                rusqlite::types::ValueRef::Null
+            );
+            if retired {
+                let folded = folds.iter().any(|f| f.from_seq <= seq && seq <= f.to_seq);
+                if !witnessed || !folded {
+                    let kind: String = row.get(4).map_err(recovery_sql_error)?;
+                    if witnessed
+                        || (folded
+                            && matches!(
+                                kind.as_str(),
+                                "user_message"
+                                    | "assistant_message"
+                                    | "system_message"
+                                    | "tool_call_requested"
+                                    | "tool_result"
+                                    | "tool_error"
+                                    | "tool_call_denied"
+                            ))
+                    {
+                        view.gaps.push((seq, seq));
+                    }
+                    continue;
+                }
+            }
+            match recovery_record(row) {
+                Ok(Some(record))
+                    if super::projection::is_raw_original(&record.event, &summaries) =>
+                {
+                    view.events.push(record)
+                }
+                Ok(_) => {}
+                Err(SessionError::UndecodableRecord(_)) => view.gaps.push((seq, seq)),
+                Err(err) => return Err(err),
             }
         }
-        Ok(events)
+        view.check_sources();
+        Ok(view)
+    }
+
+    fn fold_events(&self) -> Result<Vec<SessionEvent>, SessionError> {
+        Ok(self
+            .fold_records(None)?
+            .into_iter()
+            .map(|row| row.event)
+            .collect())
     }
 
     fn visit_verified_span(
@@ -2852,27 +4079,99 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT seq, created_at, payload_json FROM session_events
+                "SELECT seq, created_at, payload_json, event_type FROM session_events
              WHERE session_id = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq",
             )
             .map_err(recovery_sql_error)?;
         let mut rows = stmt
             .query(params![self.session_key, span.start, span.end])
             .map_err(recovery_sql_error)?;
+        // Check physical continuity before decoding. An ignorable event occupies
+        // a sequence number but deliberately does not reach the visitor.
+        let mut previous = None;
         let mut status = FoldSpanStatus::Empty;
         while let Some(row) = rows.next().map_err(recovery_sql_error)? {
-            if let Some(record) = recovery_record(row)? {
+            let seq: i64 = row.get(0).map_err(recovery_sql_error)?;
+            if seq != previous.map_or(span.start, |last: i64| last + 1) {
+                return Ok(FoldSpanStatus::Denied);
+            }
+            previous = Some(seq);
+            let stored_type: String = row.get(3).map_err(recovery_sql_error)?;
+            let record = recovery_record(row)?;
+            // A skipped or substituted payload must never erase or invent a child marker.
+            let tracked = matches!(
+                record.as_ref().map(|r| &r.event),
+                Some(SessionEvent::ToolExecutionTracked { .. })
+            );
+            if tracked != (stored_type == "tool_execution_tracked") {
+                return Ok(FoldSpanStatus::Denied);
+            }
+            if let Some(record) = record {
                 status = FoldSpanStatus::Readable;
                 if visit(record).is_break() {
-                    break;
+                    return Ok(status);
                 }
             }
+        }
+        if previous.is_some_and(|seq| seq != span.end) {
+            return Ok(FoldSpanStatus::Denied);
         }
         Ok(status)
     }
 }
 
 impl SqliteFoldRecovery<'_> {
+    fn revision(&self) -> Result<super::RawRevision, SessionError> {
+        let id: SessionId = serde_json::from_str(self.session_key)
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        Ok(super::RawRevision {
+            head: observation::head_seq(self.conn, self.session_key)?,
+            generation: observation::retire_generation(self.conn, self.session_key)?,
+            branch: id.to_key_string(),
+        })
+    }
+
+    // Normal reads fail on live corruption. Diagnostic repair and cleanup
+    // can skip it, but cannot use a damaged row as a recovery witness.
+    fn fold_records(
+        &self,
+        mut repair: Option<&mut Vec<(u64, i64)>>,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT seq, created_at, payload_json, retired_at IS NOT NULL, event_type FROM session_events
+             INDEXED BY idx_session_events_session_type
+             WHERE session_id = ?1 AND event_type IN ('fold_recorded', 'compaction_performed')
+             ORDER BY seq",
+            )
+            .map_err(recovery_sql_error)?;
+        let mut rows = stmt.query([self.session_key]).map_err(recovery_sql_error)?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next().map_err(recovery_sql_error)? {
+            match recovery_record(row) {
+                Ok(Some(record)) => events.push(record),
+                Ok(None) => {}
+                Err(error @ SessionError::UndecodableRecord(_)) => {
+                    if let Some(corrupt) = repair.as_deref_mut() {
+                        if row.get::<_, String>(4).map_err(recovery_sql_error)?
+                            == "compaction_performed"
+                        {
+                            corrupt.push((
+                                row.get(0).map_err(recovery_sql_error)?,
+                                row.get(1).map_err(recovery_sql_error)?,
+                            ));
+                        }
+                    } else if !row.get::<_, bool>(3).map_err(recovery_sql_error)? {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(events)
+    }
+
     fn verify_retired_rows(&self, span: FoldRestoreSpan) -> Result<bool, SessionError> {
         let bounds = params![self.session_key, span.start, span.end];
         let mut retired_stmt = self
@@ -3000,6 +4299,7 @@ const fn extract_turn_id(event: &SessionEvent) -> Option<uuid::Uuid> {
         // treat it as one of the turn's events).
         | SessionEvent::SeedProvenance { .. }
         | SessionEvent::CompactionPerformed { .. }
+        | SessionEvent::ViewFoldsCommitted { .. }
         | SessionEvent::FoldRecorded { .. }
         | SessionEvent::EffectClaimPrepared { .. }
         | SessionEvent::EffectClaimClaimed { .. }
@@ -3055,6 +4355,7 @@ pub(crate) const fn event_type_tag(event: &SessionEvent) -> &'static str {
         SessionEvent::SubagentSpawned { .. } => "subagent_spawned",
         SessionEvent::SubagentReturned { .. } => "subagent_returned",
         SessionEvent::CompactionPerformed { .. } => "compaction_performed",
+        SessionEvent::ViewFoldsCommitted { .. } => "view_folds_v1",
         SessionEvent::FoldRecorded { .. } => "fold_recorded",
         SessionEvent::SessionForked { .. } => "session_forked",
         SessionEvent::Error { .. } => "error",
@@ -3191,9 +4492,16 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "`Ok(empty)` plus a note to the model (\"not available in this deployment\")",
     ),
     (
-        "src/builtin_tools/decompress.rs",
-        "`Err` (\"session event log not available\") — without the log there are no folds to \
-         restore, and an empty answer would read as \"nothing was ever compacted\"",
+        "src/builtin_tools/sessions/context_view.rs",
+        "`Err` when neither the host fabric nor a session store can serve authorized reads",
+    ),
+    (
+        "src/context/fabric/runtime.rs",
+        "session_store returns None without an injected policy store or a global store",
+    ),
+    (
+        "src/context/fabric/tool_admission.rs",
+        "current_session_store returns None without an authorized frame store or a global store",
     ),
     (
         "src/diagnostics/mod.rs",
@@ -3637,6 +4945,31 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         migrate_add_session_events(&conn).unwrap();
         SqliteEventStore::new(conn)
+    }
+
+    #[tokio::test]
+    async fn policy_leases_release_idle_sessions_and_revoke_live_readers() {
+        let store = make_store();
+        let caller =
+            AuthenticatedCaller::from_host_boundary(sample_session_id().to_key_string()).unwrap();
+        let (_, first) = store.context_policy_lease(&caller).await.unwrap();
+        let (_, second) = store.context_policy_lease(&caller).await.unwrap();
+        for i in 0..128 {
+            let other = AuthenticatedCaller::from_host_boundary(
+                SessionKey::ephemeral(format!("idle-{i}")).to_key_string(),
+            )
+            .unwrap();
+            drop(store.context_policy_lease(&other).await.unwrap());
+        }
+        assert!(store.policy_leases.lock().unwrap().len() < 128);
+        store.invalidate_context_policy(caller.session_id());
+        assert!(first.is_cancelled() && second.is_cancelled());
+        assert!(!store
+            .context_policy_lease(&caller)
+            .await
+            .unwrap()
+            .1
+            .is_cancelled());
     }
 
     fn sample_session_id() -> SessionId {
@@ -4282,6 +5615,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn view_progress_revision_uses_only_the_current_epoch_and_session() {
+        let store = make_store();
+        let sid = sample_session_id();
+        let at = now_ms();
+        store
+            .append(&sid, 7, &turn_started(uuid::Uuid::new_v4(), at), at)
+            .await
+            .unwrap();
+        let key = session_id_to_string(&sid).unwrap();
+        store.conn.lock().await.execute(
+            "INSERT INTO session_view_folds (session_id, epoch, request_id, input_digest, seq, reference, policy_key)
+             VALUES (?1, 3, 'request', 'digest', 7, 'reference', 'policy')",
+            [&key],
+        ).unwrap();
+        store
+            .with_fold_recovery(&sid, &mut |snapshot| {
+                assert!(snapshot.fold_revision(2)?.is_none());
+                let revision = snapshot.fold_revision(3)?.unwrap();
+                assert_eq!(revision.head, 7);
+                assert_eq!(revision.branch, sid.to_key_string());
+                assert_eq!(revision.generation, 0);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let other = SessionId::ephemeral("different");
+        store
+            .with_fold_recovery(&other, &mut |snapshot| {
+                assert!(snapshot.fold_revision(3)?.is_none());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn head_seq_empty_is_zero() {
         let store = make_store();
         let sid = sample_session_id();
@@ -4750,6 +6119,145 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(rows, 2, "soft delete must not drop rows");
+    }
+
+    #[tokio::test]
+    async fn raw_view_reset_excludes_old_fold_gaps_but_preserves_new_erasure() {
+        let store = make_store();
+        let id = sample_session_id();
+        for start in [1, 3] {
+            store
+                .append(
+                    &id,
+                    start,
+                    &user_message(uuid::Uuid::new_v4(), "original", 1),
+                    1,
+                )
+                .await
+                .unwrap();
+            let raw = crate::session::raw_view::load(&store, &id).await.unwrap();
+            assert!(raw.gaps.is_empty());
+            assert_eq!(raw.events.len(), 1);
+            assert_eq!(raw.events[0].seq, start);
+            let marker = SessionEvent::FoldRecorded {
+                fold_id: format!("legacy-{start}"),
+                from_seq: start,
+                to_seq: start,
+                summary_ref: uuid::Uuid::new_v4().to_string(),
+                strategy: "manual".into(),
+                trigger: "manual-command".into(),
+                folded_tokens: 8,
+                summary_tokens: 1,
+                owner: None,
+                at: 2,
+            };
+            store
+                .append_batch(
+                    &id,
+                    start + 1,
+                    &[(marker, 2)],
+                    Some(Retire::Through {
+                        through: start,
+                        live: 1,
+                    }),
+                    Durability::Normal,
+                )
+                .await
+                .unwrap();
+            store.retire_record(&id, start).await.unwrap();
+            assert_eq!(
+                crate::session::raw_view::load(&store, &id)
+                    .await
+                    .unwrap()
+                    .gaps,
+                vec![(start, start)]
+            );
+            store.retire_from(&id, 1).await.unwrap();
+            let cleared = crate::session::raw_view::load(&store, &id).await.unwrap();
+            assert!(cleared.events.is_empty() && cleared.gaps.is_empty());
+            assert_eq!(cleared.revision.head, start + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_view_corrupt_fold_recovery_allows_diagnostic_repair_and_rollback() {
+        for checkpoint_first in [true, false] {
+            let store = make_store();
+            let id = sample_session_id();
+            store
+                .insert_raw_row_for_test(&id, 1, "user_message", "{")
+                .await;
+            let system = |text: &str| SessionEvent::SystemMessage {
+                turn_id: uuid::Uuid::new_v4(),
+                content: text.into(),
+                at: 7,
+            };
+            store
+                .append_batch(
+                    &id,
+                    2,
+                    &[
+                        (system("unrelated"), 1),
+                        (system("[Context Summary]\nremoved"), 1),
+                    ],
+                    None,
+                    Durability::Normal,
+                )
+                .await
+                .unwrap();
+            store
+                .insert_raw_row_for_test(&id, 4, "compaction_performed", "{")
+                .await;
+            store
+                .insert_raw_row_for_test(&id, 5, "fold_recorded", "{")
+                .await;
+            store
+                .append_batch(&id, 6, &[(system("retained"), 1)], None, Durability::Normal)
+                .await
+                .unwrap();
+            store
+                .insert_raw_row_for_test(&id, 7, "compaction_performed", "{")
+                .await;
+            assert!(crate::session::raw_view::load(&store, &id).await.is_err());
+            store
+                .conn
+                .lock()
+                .await
+                .execute_batch(
+                    "CREATE TRIGGER reject_repair BEFORE INSERT ON session_retire_generations
+                 BEGIN SELECT RAISE(ABORT,'rollback'); END;",
+                )
+                .unwrap();
+            assert!(store.retire_record(&id, 1).await.is_err());
+            assert!(!store.is_retired(&id, 1).await.unwrap());
+            assert!(!store.is_retired(&id, 3).await.unwrap());
+            store
+                .conn
+                .lock()
+                .await
+                .execute_batch("DROP TRIGGER reject_repair")
+                .unwrap();
+            let order = if checkpoint_first {
+                [7, 5, 4, 1]
+            } else {
+                [1, 4, 5, 7]
+            };
+            for seq in order {
+                assert!(store.retire_record(&id, seq).await.unwrap());
+            }
+            assert!(store.is_retired(&id, 3).await.unwrap());
+            let view = crate::session::raw_view::load(&store, &id).await.unwrap();
+            assert_eq!(
+                view.events.iter().map(|r| r.seq).collect::<Vec<_>>(),
+                vec![2, 6]
+            );
+            assert!(store
+                .load_events_range(&id, None, None)
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.seq == 2 || r.seq == 6));
+        }
     }
 
     #[tokio::test]

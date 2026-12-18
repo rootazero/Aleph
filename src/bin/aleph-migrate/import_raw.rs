@@ -141,6 +141,8 @@ fn decode_raw(row: &Row<'_>, id: &str) -> Result<RawMemory> {
         session_id: row.get(4)?,
         path: row.get(5)?,
         attachment_text: row.get(6)?,
+        source_keys: Vec::new(),
+        source_spans: Vec::new(),
         is_processed: row.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
         created_at: row.get(8)?,
     })

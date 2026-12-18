@@ -364,6 +364,19 @@ impl AppState {
                 _ => None,
             };
             let changes = self.messages.apply_live(&event, self.now_ms());
+            if self.tool_progress_mode == crate::tui::slash::ToolProgressMode::Verbose {
+                let tool_id = match &event {
+                    StreamEvent::ToolStart { tool_id, .. } => Some(tool_id),
+                    StreamEvent::AgentTrace {
+                        event: aleph_protocol::AgentTraceEvent::ToolCallStarted { call, .. },
+                        ..
+                    } => Some(&call.tool_id),
+                    _ => None,
+                };
+                if let Some(row) = tool_id.and_then(|id| self.find_tool_mut(id)) {
+                    row.expanded = true;
+                }
+            }
             self.observe_transcript_changes(&changes);
             if matches!(
                 &event,

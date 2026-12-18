@@ -12,7 +12,8 @@ pub use crate::tasks::coordination::{MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 
 #[must_use]
 pub fn is_dispatcher_managed(task: &CoordTask) -> bool {
-    crate::tasks::coordination::managed_by_dispatcher(&task.metadata)
+    matches!(&task.scope, crate::tasks::coordination::TaskScope::Team { team } if Some(team) == task.team_id.as_ref())
+        && crate::tasks::coordination::managed_by_dispatcher(&task.metadata)
 }
 
 /// Terminal status for a successful member run: review-gated tasks
@@ -247,6 +248,9 @@ mod tests {
         created_at: u64,
     ) -> CoordTask {
         CoordTask {
+            scope: crate::tasks::coordination::TaskScope::Team {
+                team: "team-1".into(),
+            },
             id: id.to_string(),
             team_id: Some("team-1".to_string()),
             subject: id.to_string(),
@@ -267,6 +271,39 @@ mod tests {
             locked_by: None,
             locked_at: None,
             claim_id: None,
+        }
+    }
+
+    #[test]
+    fn scope_team_dispatcher_ignores_forged_markers() {
+        use crate::tasks::coordination::TaskScope;
+        let mut pending = task(
+            "step",
+            CoordTaskStatus::Pending,
+            Some("worker"),
+            true,
+            Priority::Normal,
+            1,
+        );
+        for scope in [
+            TaskScope::Unattributed,
+            TaskScope::Session {
+                root: "root".into(),
+            },
+            TaskScope::Workflow {
+                root: "root".into(),
+                run: "run".into(),
+                step: "step".into(),
+            },
+            TaskScope::Team {
+                team: "foreign".into(),
+            },
+        ] {
+            pending.scope = scope;
+            assert!(
+                select_schedulable(std::slice::from_ref(&pending), &HashMap::new(), 1, 1)
+                    .is_empty()
+            );
         }
     }
 

@@ -96,6 +96,9 @@ enum SourceKind {
 #[derive(Clone)]
 enum RawRead {
     Missing,
+    Pruned {
+        session: String,
+    },
     Unavailable,
     Available {
         content: String,
@@ -413,10 +416,39 @@ impl Walk<'_> {
                     }
                 }
             }
+            // A retained source key identifies the session but never authorizes
+            // opening an archive or filling in a pruned excerpt.
+            let missing: Vec<_> = batch
+                .iter()
+                .filter(|id| matches!(self.raw_cache[*id], RawRead::Missing))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                if let Ok(keys) = self
+                    .tool
+                    .raw_store
+                    .source_keys_for_raw_ids(&self.tool.agent_id, &missing)
+                    .await
+                {
+                    for (id, sources) in keys {
+                        if let Some(first) = sources.first() {
+                            self.raw_cache.insert(
+                                id,
+                                RawRead::Pruned {
+                                    session: first.session.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
     fn raw_evidence(&mut self, id: &str, via_note: Option<&str>) {
+        if self.result.evidence.iter().any(|row| row.raw_id == id) {
+            return;
+        }
         let raw = &self.raw_cache[id];
         let pruned = !matches!(raw, RawRead::Available { .. });
         self.result.incomplete |= pruned;
@@ -426,6 +458,7 @@ impl Walk<'_> {
         }
         let (content, via_session) = match raw {
             RawRead::Available { content, session } => (Some(content.clone()), session.clone()),
+            RawRead::Pruned { session } => (None, Some(session.clone())),
             _ => (None, None),
         };
         self.result.evidence.push(EvidenceItem {

@@ -122,6 +122,11 @@ pub struct ContentIndex {
     conn: Mutex<Connection>,
 }
 
+enum CacheBinding<'a> {
+    Generic,
+    Tool(Option<&'a str>),
+}
+
 impl ContentIndex {
     /// Open (creating if absent) an index at `db_path` and ensure the schema.
     pub fn open(db_path: &Path) -> Result<Self, IndexError> {
@@ -129,10 +134,7 @@ impl ContentIndex {
         Self::from_conn(conn)
     }
 
-    /// Open an ephemeral in-memory index.
-    ///
-    /// Test-only: production opens the on-disk index through [`Self::open`].
-    #[cfg(test)]
+    /// Index only the authorized corpus for the lifetime of a request.
     pub fn open_in_memory() -> Result<Self, IndexError> {
         let conn = Connection::open_in_memory()?;
         Self::from_conn(conn)
@@ -197,6 +199,52 @@ impl ContentIndex {
         source: &str,
         title_hint: &str,
         text: &str,
+    ) -> Result<IndexOutcome, IndexError> {
+        self.replace_text(session_id, source, title_hint, text, CacheBinding::Generic)
+    }
+
+    /// Exact-session metadata only. The caller supplies its own authorized bodies.
+    pub(crate) fn tool_bindings(
+        &self,
+        session: &str,
+    ) -> Result<std::collections::HashMap<(String, String), (u64, String)>, IndexError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT source,file_name,bytes,digest FROM tool_cache_sources_v1 WHERE session_id=?1",
+        )?;
+        let bindings = stmt
+            .query_map([session], |row| {
+                Ok(((row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(bindings)
+    }
+
+    /// Tool-result caches alone tie FTS rows to the exact original file.
+    pub(crate) fn index_tool_text(
+        &self,
+        session_id: &str,
+        source: &str,
+        title_hint: &str,
+        text: &str,
+        file_name: Option<&str>,
+    ) -> Result<IndexOutcome, IndexError> {
+        self.replace_text(
+            session_id,
+            source,
+            title_hint,
+            text,
+            CacheBinding::Tool(file_name),
+        )
+    }
+
+    fn replace_text(
+        &self,
+        session_id: &str,
+        source: &str,
+        title_hint: &str,
+        text: &str,
+        binding: CacheBinding<'_>,
     ) -> Result<IndexOutcome, IndexError> {
         if text.len() > MAX_INPUT_BYTES {
             return Err(IndexError::InputTooLarge {
@@ -264,6 +312,20 @@ impl ContentIndex {
                 "DELETE FROM chunks_tri WHERE source = ?1 AND session_id = ?2",
                 params![source, session_id],
             )?;
+            if let CacheBinding::Tool(backing) = binding {
+                use sha2::{Digest, Sha256};
+                tx.execute(
+                    "DELETE FROM tool_cache_sources_v1 WHERE session_id=?1 AND source=?2",
+                    params![session_id, source],
+                )?;
+                if let Some(file_name) = backing.filter(|_| !chunks.is_empty()) {
+                    tx.execute(
+                        "INSERT INTO tool_cache_sources_v1 (session_id,source,file_name,bytes,digest)
+                         VALUES (?1,?2,?3,?4,?5)",
+                        params![session_id,source,file_name,text.len() as i64,hex::encode(Sha256::digest(text.as_bytes()))],
+                    )?;
+                }
+            }
             if chunks.is_empty() {
                 tx.commit()?;
                 return Ok(IndexOutcome {
@@ -327,7 +389,6 @@ impl ContentIndex {
     /// near-ties without letting proximity override a decisive RRF lead.
     /// Single-term queries skip the pass entirely, leaving RRF order byte-for-
     /// byte unchanged.
-    #[cfg(test)]
     pub fn search(
         &self,
         session_id: &str,
@@ -412,7 +473,6 @@ impl ContentIndex {
     /// `ctx_search` tool asks the result store, which scopes the count to the
     /// session's own key set (a global count would leak the existence of other
     /// sessions' output).
-    #[cfg(test)]
     pub fn len(&self, session_id: &str) -> Result<usize, IndexError> {
         self.len_sessions(&[session_id])
     }
@@ -439,11 +499,7 @@ impl ContentIndex {
         Ok(n as usize)
     }
 
-    /// Distinct session ids that currently own rows in either FTS table. Used
-    /// by the tool-result TTL sweeper to map removed blob directories back to
-    /// their index rows: the dir name is a sanitized, non-invertible form of
-    /// the key, so the sweep matches *forward* — list ids, sanitize each,
-    /// compare against the removed dir names.
+    /// Distinct session ids that currently own rows in either FTS table.
     pub fn list_sessions(&self) -> Result<Vec<String>, IndexError> {
         let conn = self.lock();
         let mut stmt =
@@ -454,6 +510,59 @@ impl ContentIndex {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Reconcile before publishing a tool cache and on every sweep. A legacy
+    /// row without a binding cannot prove ownership from its display label.
+    /// An immediate transaction keeps a concurrent replacement out of the
+    /// interval between checking a binding and removing its chunks.
+    pub(crate) fn reconcile_tool_cache(
+        &self,
+        mut valid: impl FnMut(&str, &str, u64, &str) -> bool,
+    ) -> Result<(), IndexError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tool_cache_sources_v1 (
+            session_id TEXT NOT NULL, source TEXT NOT NULL, file_name TEXT NOT NULL,
+            bytes INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (session_id, source)
+        ) WITHOUT ROWID;",
+        )?;
+        let mut stale = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT session_id, source, file_name, bytes, digest FROM tool_cache_sources_v1",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let session: String = row.get(0)?;
+                let bytes: u64 = row.get(3)?;
+                if bytes > MAX_INPUT_BYTES as u64
+                    || !valid(
+                        &session,
+                        &row.get::<_, String>(2)?,
+                        bytes,
+                        &row.get::<_, String>(4)?,
+                    )
+                {
+                    stale.push((session, row.get::<_, String>(1)?));
+                }
+            }
+        }
+        for (session, source) in stale {
+            tx.execute(
+                "DELETE FROM tool_cache_sources_v1 WHERE session_id=?1 AND source=?2",
+                params![session, source],
+            )?;
+        }
+        tx.execute_batch(
+            "DELETE FROM chunks WHERE (session_id, source) NOT IN
+            (SELECT session_id, source FROM tool_cache_sources_v1);
+            DELETE FROM chunks_tri WHERE (session_id, source) NOT IN
+            (SELECT session_id, source FROM tool_cache_sources_v1);",
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Drop every chunk owned by `session_id` from both FTS tables, leaving the
@@ -467,7 +576,22 @@ impl ContentIndex {
     /// concurrent session's index, leaving their `[Full output persisted: …]`
     /// markers pointing at rows (and blobs) that no longer exist.
     pub fn clear(&self, session_id: &str) -> Result<(), IndexError> {
-        let conn = self.lock();
+        Self::clear_chunks(&self.lock(), session_id)
+    }
+
+    pub(crate) fn clear_tool_session(&self, session_id: &str) -> Result<(), IndexError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM tool_cache_sources_v1 WHERE session_id=?1",
+            [session_id],
+        )?;
+        Self::clear_chunks(&tx, session_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn clear_chunks(conn: &Connection, session_id: &str) -> Result<(), IndexError> {
         conn.execute(
             "DELETE FROM chunks WHERE session_id = ?1",
             params![session_id],
@@ -971,6 +1095,125 @@ mod tests {
 
     /// Session scope every single-session test writes and reads under.
     const SESS: &str = "agent:main:s1";
+
+    fn spill_rows(index: &ContentIndex, session: &str, expected: &[&str]) {
+        let conn = index.lock();
+        for table in ["chunks", "chunks_tri"] {
+            let sql = format!("SELECT body FROM {table} WHERE session_id=?1 ORDER BY chunk_no");
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let rows = stmt
+                .query_map([session], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(rows, expected, "{table}");
+        }
+    }
+
+    #[test]
+    fn spill_unicode_quota_and_atomic_replace() {
+        let index = ContentIndex::open_in_memory().unwrap();
+        let replace =
+            |text: &str| index.index_text(SESS, "scratchpad:12345678", "scratchpad", text);
+        let original = "中文🙂 stalecontent";
+        replace(original).unwrap();
+        let lengths: (usize, usize) = index
+            .lock()
+            .query_row(
+                "SELECT length(body), length(CAST(body AS BLOB)) FROM chunks",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(lengths, (original.chars().count(), original.len()));
+        assert!(lengths.0 < lengths.1);
+        let first = "line\n".repeat(20);
+        let text = format!("{first}freshcontent");
+        for _ in 0..2 {
+            assert_eq!(replace(&text).unwrap().sections, 2);
+            spill_rows(&index, SESS, &[first.trim_end(), "freshcontent"]);
+            assert!(index.search(SESS, "stalecontent", 1).unwrap().is_empty());
+            assert_eq!(index.search(SESS, "freshcontent", 2).unwrap().len(), 1);
+        }
+        assert_eq!(replace("").unwrap().sections, 0);
+        spill_rows(&index, SESS, &[]);
+        assert!(index.search(SESS, "freshcontent", 1).unwrap().is_empty());
+
+        let max_lines = "x\n".repeat(MAX_SECTIONS * DEFAULT_CHUNK_LINES);
+        assert_eq!(replace(&max_lines).unwrap().sections, MAX_SECTIONS);
+        assert!(matches!(
+            replace(&format!("{max_lines}x")),
+            Err(IndexError::TooManySections { .. })
+        ));
+        assert!(matches!(
+            replace(&"x".repeat(MAX_INPUT_BYTES + 1)),
+            Err(IndexError::InputTooLarge { .. })
+        ));
+        assert_eq!(replace("").unwrap().sections, 0);
+
+        // Pin the existing mixed units without changing the quota policy.
+        let limit = MAX_SESSION_INDEX_BYTES / 2;
+        let padding = format!("汉{}", " ".repeat(MAX_INPUT_BYTES - 3));
+        let sources = limit / MAX_INPUT_BYTES;
+        for i in 0..sources {
+            index
+                .index_text(SESS, &format!("other{i}"), "", &padding)
+                .unwrap();
+        }
+        let remaining = limit - sources * padding.chars().count();
+        // A multibyte suffix distinguishes UTF-8 byte charging on the new
+        // body from SQLite character charging on the other sources.
+        let exact = format!("{}汉", "q".repeat(remaining - "汉".len()));
+        assert_eq!(exact.len(), remaining);
+        assert!((exact.chars().count() + 1) < remaining);
+        replace(&exact).unwrap();
+        assert!(matches!(
+            replace(&format!("{exact}q")),
+            Err(IndexError::SessionQuotaExceeded { .. })
+        ));
+        assert_eq!(index.search(SESS, &exact, 1).unwrap()[0].body, exact);
+    }
+
+    #[test]
+    fn spill_failed_index_transaction_rolls_back_both_tables() {
+        for fault in ["readonly", "chunks", "chunks_tri", "commit"] {
+            let index = ContentIndex::open_in_memory().unwrap();
+            let write = |session: &str, body: &str| {
+                index.index_text(session, "scratchpad:12345678", "", body)
+            };
+            write(SESS, "originalword").unwrap();
+            write("other", "unrelatedword").unwrap();
+            let sql = match fault {
+                "readonly" => "PRAGMA query_only=ON".to_string(),
+                // Only COMMIT checks the deferred constraint.
+                "commit" => "PRAGMA foreign_keys=ON;
+                    CREATE TABLE parent(id INTEGER PRIMARY KEY);
+                    CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+                    CREATE TRIGGER defer_failure AFTER INSERT ON chunks_tri_content
+                    BEGIN INSERT INTO child VALUES(1); END;".to_string(),
+                table => format!("CREATE TRIGGER deny_write BEFORE INSERT ON {table}_content
+                    BEGIN SELECT RAISE(ABORT, 'denied'); END;"),
+            };
+            index.lock().execute_batch(&sql).unwrap();
+            let err = write(SESS, "replacementword").unwrap_err();
+            let IndexError::Sqlite(rusqlite::Error::SqliteFailure(code, _)) = err else {
+                panic!("unexpected {fault} error: {err}");
+            };
+            match fault {
+                "readonly" => assert_eq!(code.code, rusqlite::ErrorCode::ReadOnly),
+                "commit" => assert_eq!(
+                    code.extended_code,
+                    rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+                ),
+                _ => assert_eq!(code.code, rusqlite::ErrorCode::ConstraintViolation),
+            }
+            assert!(index.lock().is_autocommit());
+            spill_rows(&index, SESS, &["originalword"]);
+            spill_rows(&index, "other", &["unrelatedword"]);
+            assert_eq!(index.search(SESS, "originalword", 1).unwrap().len(), 1);
+            assert!(index.search(SESS, "replacementword", 1).unwrap().is_empty());
+        }
+    }
 
     fn sample_log() -> String {
         let mut s = String::new();

@@ -35,6 +35,35 @@ pub async fn handle(request: JsonRpcRequest) -> JsonRpcResponse {
     describe_mounted(request.id, scope, host).await
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn thinking_resource_contract_mounted_for_members_and_operators() {
+    use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
+    use crate::gateway::caller_identity::with_caller_identity;
+    let host = ProjectionHost::mount(
+        Default::default(),
+        std::sync::Arc::new(OwnershipTree::new()),
+    );
+    host.mount_gateway_resources().unwrap();
+    for role in ["member", "operator"] {
+        let scope = Scope {
+            namespace: Some("aleph/chat".into()),
+            ..Scope::default()
+        };
+        let reply = with_caller_identity(
+            Some(role.into()),
+            Some("alice".into()),
+            false,
+            None,
+            describe_mounted(None, scope, &host),
+        )
+        .await;
+        let data = reply.result.unwrap();
+        assert!(data.to_string().contains("thinking.get"), "{role}: {data}");
+        assert!(data.to_string().contains("thinking.set"));
+    }
+}
+
 async fn describe_mounted(
     id: Option<serde_json::Value>,
     scope: Scope,

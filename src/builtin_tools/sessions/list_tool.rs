@@ -334,6 +334,16 @@ impl AlephTool for SessionsListTool {
             }
         }
 
+        // Check the final projection after any asynchronous history fetch.
+        for row in &mut rows {
+            if crate::research::is_private_session(&row.key) {
+                row.topic = Some(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+                row.derived_title = None;
+                row.last_message_preview = None;
+                row.messages = None;
+            }
+        }
+
         let count = rows.len();
         let result_summary = format!("Found {count} accessible sessions");
         notify_tool_result(Self::NAME, &result_summary, true);

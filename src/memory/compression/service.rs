@@ -328,17 +328,20 @@ impl CompressionService {
             //     not hypothetical. (`source_prompts::prompt_for` has always
             //     claimed corrections never reach this path; now that is true.)
             //
-            // Both are marked processed immediately below rather than left for
-            // the stop-the-bleed retry grace: neither can ever yield a note, so
+            // Legacy dN summaries also bypass ingest to avoid counting their inputs twice.
+            // All are marked processed immediately below rather than left for
+            // the stop-the-bleed retry grace: none can yield a new note, so
             // deferring them would only grow the unprocessed queue forever.
             // Marking is safe precisely because their real consumers ignore the
             // flag.
             let (bypassed, ingestable): (Vec<RawMemory>, Vec<RawMemory>) =
                 raw_memories.iter().cloned().partition(|r| {
-                    matches!(
-                        r.source,
-                        RawMemorySource::ToolInvocation { .. } | RawMemorySource::Correction { .. }
-                    )
+                    r.is_compaction_summary()
+                        || matches!(
+                            r.source,
+                            RawMemorySource::ToolInvocation { .. }
+                                | RawMemorySource::Correction { .. }
+                        )
                 });
 
             // X1 C3: let extensions contribute context before ingest. Computed
@@ -859,6 +862,115 @@ mod tests {
     use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
     use crate::providers::create_mock_provider;
     use tempfile::{tempdir, TempDir};
+
+    #[tokio::test]
+    async fn view_memory_sources_disabled_then_authorized_attachment_without_fold_or_tool() {
+        use crate::memory::notes::ingest::{ApplyReport, CompoundIngestor};
+        use crate::sync_primitives::Mutex;
+        #[derive(Default)]
+        struct Inputs(Mutex<Vec<RawMemory>>);
+        #[async_trait::async_trait]
+        impl CompoundIngestor for Inputs {
+            async fn ingest_batch(
+                &self,
+                _: &str,
+                raws: Vec<RawMemory>,
+                _: Option<&str>,
+            ) -> Result<ApplyReport, AlephError> {
+                self.0.lock().unwrap().extend(raws);
+                Ok(ApplyReport::default())
+            }
+        }
+        let (service, store, dir) = create_test_service_with_tempdir().await;
+        let inputs = Arc::new(Inputs::default());
+        let private = "private-tool-archive-only";
+        let archive = dir.path().join("private-tool-result");
+        tokio::fs::write(&archive, private).await.unwrap();
+        let mut authorized =
+            RawMemory::new("historical attachment".into(), RawMemorySource::Attachment);
+        authorized.attachment_text = Some("已授权正文".into());
+        store.insert_raw_memory(&authorized).await.unwrap();
+        for depth in ["d0", "d2", "d11", "raw"] {
+            let r = RawMemory::new(depth.into(), RawMemorySource::SessionCompressed)
+                .with_path(format!("aleph://session/agent:default:main/{depth}/1"));
+            store.insert_raw_memory(&r).await.unwrap();
+        }
+        let telemetry = RawMemory::new(
+            archive.display().to_string(),
+            RawMemorySource::ToolInvocation {
+                tool_name: "read".into(),
+                success: true,
+                duration_ms: 1,
+            },
+        );
+        store.insert_raw_memory(&telemetry).await.unwrap();
+        let disabled = CompressionService::new(
+            service.database.clone(),
+            store.clone(),
+            create_mock_provider(),
+            Arc::new(
+                crate::memory::embedding_provider::tests::MockEmbeddingProvider::new(1024, "mock"),
+            ),
+            CompressionConfig::default(),
+        )
+        .with_compound_ingestor(inputs.clone())
+        .require_runtime();
+        assert!(disabled.compress_to_notes("default").await.is_err());
+        assert!(inputs.0.lock().unwrap().is_empty());
+        assert_eq!(store.count_unprocessed("default").await.unwrap(), 6);
+        let service = service.with_compound_ingestor(inputs.clone());
+        service.compress_to_notes("default").await.unwrap();
+        service.compress_to_notes("default").await.unwrap();
+        assert_eq!(tokio::fs::read_to_string(&archive).await.unwrap(), private);
+        let seen = inputs.0.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().any(|r| r.content == "raw"));
+        assert!(seen
+            .iter()
+            .any(|r| r.attachment_text == authorized.attachment_text));
+        let private_tool_bytes_seen = seen
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap().matches(private).count() * private.len())
+            .sum::<usize>();
+        assert_eq!(private_tool_bytes_seen, 0);
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_survive_processing_and_reopen() {
+        use crate::memory::store::raw_memory::RawSourceKey;
+        let dir = tempdir().unwrap();
+        let session = "agent:main:private";
+        let mut raw = RawMemory::new("authorized".into(), RawMemorySource::Attachment)
+            .with_session(session)
+            .with_agent("main");
+        raw.attachment_text = Some("授权附件".into());
+        raw.source_keys = [4, 9]
+            .map(|seq| RawSourceKey {
+                session: session.into(),
+                branch: session.into(),
+                seq,
+            })
+            .to_vec();
+        let ids = [raw.id.clone()];
+        {
+            let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+            store.insert_raw_memory(&raw).await.unwrap();
+            assert_eq!(store.mark_raw_as_processed(&ids).await.unwrap(), 1);
+        }
+        let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+        assert!(store
+            .get_raws_by_ids("other", &ids)
+            .await
+            .unwrap()
+            .is_empty());
+        let rows = store.get_raws_by_ids("main", &ids).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        raw.is_processed = true;
+        assert_eq!(
+            serde_json::to_value(&rows[0]).unwrap(),
+            serde_json::to_value(raw).unwrap()
+        );
+    }
 
     /// Records every batch it is handed, and dawdles inside `ingest_batch` so the
     /// read-then-mark window is wide enough for a second caller to slip into.

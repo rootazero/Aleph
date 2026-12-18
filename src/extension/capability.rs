@@ -38,6 +38,11 @@ pub type McpServerDeclaration = McpManagerConfig;
 /// this type has no deserializer and its authority fields are private to Core.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ContextGrant {
+    /// Fresh even when re-issued in the same second for an identical mount.
+    #[serde(skip)]
+    pub(crate) issuance: uuid::Uuid,
+    #[serde(skip)]
+    pub(crate) session_epoch: u64,
     pub(crate) capability_id: String,
     /// Binds consent to the complete descriptor the host approved.
     descriptor_fingerprint: String,
@@ -94,6 +99,8 @@ impl ContextGrant {
         now: u64,
     ) -> Result<Self, ContextGrantError> {
         let grant = Self {
+            issuance: uuid::Uuid::new_v4(),
+            session_epoch: caller.session_epoch,
             capability_id: descriptor.id.clone(),
             descriptor_fingerprint: crate::context::fabric::canonical_fingerprint(
                 &serde_json::to_value(descriptor)

@@ -159,6 +159,7 @@ pub struct StatusBar<'a> {
     pub locale: Locale,
     /// Known settings and the route for the current or most recent Auto turn.
     pub knobs: SessionKnobs<'a>,
+    pub thinking: Option<&'a aleph_protocol::thinking::ThinkingView>,
 }
 
 impl StatusBar<'_> {
@@ -229,6 +230,17 @@ impl StatusBar<'_> {
         // install defaults. Enumerated from `SessionKnob::ALL` so a knob added
         // to the parser cannot quietly fail to appear here.
         for knob in SessionKnob::ALL {
+            if knob == SessionKnob::Think {
+                if let Some(view) = self.thinking {
+                    let summary = super::thinking_picker::summary(view, self.locale);
+                    out.push(Segment::one(
+                        SegKind::Knob,
+                        format!(" thinking:{summary} "),
+                        text_style,
+                    ));
+                }
+                continue;
+            }
             let Some(value) = knob_value(&self.knobs, knob) else {
                 continue;
             };
@@ -473,6 +485,7 @@ mod tests {
             run_elapsed: Some(Duration::from_secs(12)),
             run_id: Some("run-1"),
             locale: Locale::En,
+            thinking: None,
             knobs: SessionKnobs {
                 mode: Some("code"),
                 mode_route: None,

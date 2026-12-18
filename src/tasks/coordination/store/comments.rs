@@ -25,6 +25,15 @@ pub(super) async fn add_task_comment(
     body: &str,
 ) -> crate::error::Result<CoordTaskComment> {
     let conn = store.conn.lock().await;
+    insert_comment(&conn, task_id, author, body)
+}
+
+pub(super) fn insert_comment(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    author: &str,
+    body: &str,
+) -> crate::error::Result<CoordTaskComment> {
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_epoch();
     conn.execute(

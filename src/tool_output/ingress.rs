@@ -99,6 +99,9 @@ pub(crate) fn clean_for_ingress_of(
     budget: Option<usize>,
     call_id: Option<&str>,
 ) -> IngressOutcome {
+    #[cfg(test)]
+    let _ = NATIVE_INGRESS_CALLS
+        .try_with(|calls| calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
     let raw = flatten(value);
     if call_id.is_some_and(|id| {
         crate::tools::result_processing::carries_own_persisted_marker(&raw, id, tool_name)
@@ -189,6 +192,9 @@ pub(crate) fn size_hint(value: &Value) -> usize {
         _ => 16,
     }
 }
+
+#[cfg(test)]
+tokio::task_local! {pub(crate) static NATIVE_INGRESS_CALLS: std::sync::Arc<std::sync::atomic::AtomicUsize>;}
 
 #[cfg(test)]
 mod tests {

@@ -184,11 +184,12 @@ impl SessionSearchTool {
         if let Some(known) = memo.get(session_key) {
             return *known;
         }
-        let visible = crate::gateway::visibility::ambient_transcript_visible(
-            self.context.session_store().as_ref(),
-            session_key,
-        )
-        .await;
+        let visible = !crate::research::is_private_session(session_key)
+            && crate::gateway::visibility::ambient_transcript_visible(
+                self.context.session_store().as_ref(),
+                session_key,
+            )
+            .await;
         memo.insert(session_key.to_string(), visible);
         visible
     }

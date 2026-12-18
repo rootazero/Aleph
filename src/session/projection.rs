@@ -11,6 +11,9 @@ use crate::session::events::{ErrorKind, MessageContent, SessionEvent, SessionEve
 use crate::session::tool_execution::{call_key, ToolExecutionEvidence, ToolExecutionState};
 use serde_json::Value;
 
+pub(crate) const PRIVATE_RESEARCH_PLACEHOLDER: &str =
+    "Private research omitted. Open the original session to view it.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedRow {
     pub role: String,
@@ -225,6 +228,26 @@ pub(crate) fn project_assistant_response(
     }
 }
 
+/// Raw retains the whole replay record, including call arguments and attachments.
+/// A checkpoint can refer to an unmarked legacy summary by its turn id.
+pub(super) fn is_raw_original(
+    event: &SessionEvent,
+    summaries: &std::collections::HashSet<uuid::Uuid>,
+) -> bool {
+    match event {
+        SessionEvent::SystemMessage {
+            turn_id, content, ..
+        } => !summaries.contains(turn_id) && !crate::context::compact::is_summary_text(content),
+        SessionEvent::UserMessage { .. }
+        | SessionEvent::AssistantMessage { .. }
+        | SessionEvent::ToolCallRequested { .. }
+        | SessionEvent::ToolResult { .. }
+        | SessionEvent::ToolError { .. }
+        | SessionEvent::ToolCallDenied { .. } => true,
+        _ => false,
+    }
+}
+
 /// Pure map: one session event → at most one projected message row.
 /// Internal markers (turn/run/llm/budget/session lifecycle) yield None.
 #[must_use]
@@ -289,6 +312,7 @@ pub fn project_row(event: &SessionEvent) -> Option<ProjectedRow> {
         // must pick its own wording rather than inherit this one's.
         SessionEvent::Error { kind, message, .. } => {
             let label = match kind {
+                ErrorKind::Subagent => "Sub-agent failed",
                 ErrorKind::Guardrail => "Input blocked",
                 // §5.4: a pre-seed hook seam stopped the run before it started
                 // (the set of seams is derived by `run_loop::hook_stop_tests::

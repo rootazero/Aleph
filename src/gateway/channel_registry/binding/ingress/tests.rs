@@ -354,6 +354,14 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
             total_duration_ms: 0,
         };
         if let Some(emitter) = &emitter {
+            emitter
+                .emit(StreamEvent::RunAccepted {
+                    run_id: "r1".into(),
+                    session_key: "agent:current:main".into(),
+                    accepted_at: String::new(),
+                })
+                .await
+                .unwrap();
             emitter.emit(finish("current")).await.unwrap();
         } else {
             let report = registry

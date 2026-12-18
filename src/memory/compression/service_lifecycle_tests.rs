@@ -162,6 +162,16 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn view_memory_sources_stopped_runtime_does_not_drain_authorized_rows() {
+    let fixture = Fixture::new(RawMemorySource::Attachment).await;
+    let service = fixture.service(None);
+    drop(fixture.operation);
+    fixture.runtime.stop().await.unwrap();
+    assert!(service.compress_to_notes("default").await.is_err());
+    assert_eq!(fixture.raw.count_unprocessed("default").await.unwrap(), 1);
+}
+
+#[tokio::test]
 async fn runtime_bound_compression_rejects_unadmitted_fallback() {
     let fixture = Fixture::new(RawMemorySource::Transcript).await;
     let service = Arc::new(fixture.standalone_runtime_bound_service());

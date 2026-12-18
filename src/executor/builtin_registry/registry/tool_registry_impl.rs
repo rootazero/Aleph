@@ -126,6 +126,11 @@ impl ToolRegistry for BuiltinToolRegistry {
                 })
             }
             // Core tools - use call_json directly via AlephTool trait
+            "research_contribute" => Box::pin(async move {
+                crate::builtin_tools::research::ResearchTool
+                    .call_json(arguments)
+                    .await
+            }),
             "search" => Box::pin(async move { self.search_tool.call_json(arguments).await }),
             "web_fetch" => Box::pin(async move { self.web_fetch_tool.call_json(arguments).await }),
             "file_ops" => Box::pin(async move { self.file_ops_tool.call_json(arguments).await }),
@@ -727,45 +732,24 @@ impl ToolRegistry for BuiltinToolRegistry {
                 })
             }
 
-            // Session compact tool — inject session key from session context
-            "session_compact" => {
-                let arguments = {
-                    let mut args = arguments;
-                    // The session of THIS turn; see `inject_session_key`.
-                    self.inject_session_key(&mut args);
-                    args
-                };
-                Box::pin(async move {
-                    let tool = self.session_compact_tool.as_ref().ok_or_else(|| {
-                        AlephError::tool(
-                            "session_compact not available: no SessionManager configured",
-                        )
-                    })?;
-                    tool.call_json(arguments).await
-                })
-            }
+            // These tools resolve the actual host frame, never a model-provided key.
+            "context_status" => Box::pin(async move {
+                crate::builtin_tools::ContextStatusTool
+                    .call_json(arguments)
+                    .await
+            }),
+            "session_compact" => Box::pin(async move {
+                let tool = self.session_compact_tool.as_ref().ok_or_else(|| {
+                    AlephError::tool("session_compact not available: no SessionManager configured")
+                })?;
+                tool.call_json(arguments).await
+            }),
 
-            // Session decompress tool — inject session key from session context.
-            // Built fresh per call: a unit struct over the process-global event
-            // store, so there is no registry field to hold.
-            "session_decompress" => {
-                let session_key = self.current_session_key();
-                Box::pin(async move {
-                    let session_key = session_key.ok_or_else(|| {
-                        AlephError::tool("session_decompress: no authoritative session context")
-                    })?;
-                    let mut arguments = arguments;
-                    if let Some(args) = arguments.as_object_mut() {
-                        args.insert(
-                            "__session_key".into(),
-                            serde_json::Value::String(session_key),
-                        );
-                    }
-                    crate::builtin_tools::SessionDecompressTool::new()
-                        .call_json(arguments)
-                        .await
-                })
-            }
+            "session_decompress" => Box::pin(async move {
+                crate::builtin_tools::SessionDecompressTool::new()
+                    .call_json(arguments)
+                    .await
+            }),
 
             // Session set-topic tool — inject session key from session context
             "session_rename" => {
