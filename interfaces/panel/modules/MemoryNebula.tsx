@@ -691,7 +691,9 @@ export function MemoryNebula(props: {
             </View>
             <If when={!connected() || !hasStars() || graphLoading() || graphError()}>
               <View class={connected() && hasStars()
-                ? "absolute left-2 top-14 max-w-[65%] items-start gap-1 rounded-(--radius) bg-background p-2"
+                ? galaxyOverlay() && graphNotesOpen()
+                  ? "absolute right-2 top-14 max-w-[58%] items-start gap-1 rounded-(--radius) bg-background p-2"
+                  : "absolute left-2 top-14 max-w-[65%] items-start gap-1 rounded-(--radius) bg-background p-2"
                 : "absolute left-0 right-0 top-[35%] items-center gap-2 px-8"} accessibilityLiveRegion="polite">
                 <Text class={connected() && hasStars() ? "text-foreground" : "text-center text-slate-200"}>{graphStatus()}</Text>
                 <If when={graphError()}>
