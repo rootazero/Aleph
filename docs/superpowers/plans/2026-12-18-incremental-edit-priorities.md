@@ -22,7 +22,7 @@
 - 同改锁文件不能获得单文件资格，跨包移动保留两端。
 - 旧路径窗口须匹配存档全部 ID，不能把缺失时间替换为零。
 
-## 任务一　历史与排序
+## Task 1　历史与排序
 
 新增 P 下 `__init__.py`、`history.py`、`test_history.py`。接口 `scan(base: str, limit: int = 500) -> list[dict]` 从当前仓库返回由新至旧的提交，`rank(rows: list[dict]) -> list[dict]` 返回排名。
 
@@ -31,7 +31,7 @@
 - [ ] 实现设计中的拓扑窗口、NUL 解析、归包、历史路径追踪及排序。用 Git 对象读取清单和源码，记录排除理由。
 - [ ] 同命令通过后按上述三个文件提交。
 
-## 任务二　复算与筛选
+## Task 2　复算与筛选
 
 新增 P 下 `analyze.py` 和 `test_analysis.py`，调用 `scan`、`rank`。`legacy() -> dict` 复算旧口径，`summarize(rows: list[dict]) -> dict` 给出窗口和待核名单。
 
@@ -40,7 +40,7 @@
 - [ ] 实现固定基线入口 `python3 -B -m qa.incremental_edits.priorities.analyze OUT`，写 `summary.json` 与 `commits.jsonl`。按设计分别重排两个反事实窗口，记录合并数、完整 ID、旧分母与新分母。
 - [ ] 测试通过后按路径提交代码与测试。
 
-## 任务三　证据与报告
+## Task 3　证据与报告
 
 - [ ] 运行入口，逐项检查前五实际 diff、调用链、命令与特性，按设计核验所有可能过门槛的样本。记录反例、批量影响、噪声、风险与停止条件。
 - [ ] 在 P 新增 `README.md`、机器输出和必要的人工核查记录，追加 `report.md` 第 14 节。核对旧基线、当前窗口与实际建议，保留 RPC 重开条件。
