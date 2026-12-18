@@ -211,11 +211,15 @@ fn wrap_value_with_hook_contexts(value: Value, contexts: &[String]) -> Value {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let original_bytes = value.as_str().map(str::len);
     let text = match value {
         Value::String(s) => format!("{reminders}\n\n{s}"),
         Value::Null => reminders,
         other => format!("{reminders}\n\n{other}"),
     };
+    if let Some(bytes) = original_bytes {
+        crate::tools::result_processing::delivery::wrapped(&text, bytes);
+    }
     Value::String(text)
 }
 
@@ -3219,7 +3223,9 @@ impl ScopedToolService {
                 if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AfterToolCall, ctx).await
                 {
                     if let Some(text) = hr.updated_output {
-                        crate::tools::result_processing::discard_replaced_source();
+                        crate::tools::result_processing::delivery::replacement(&text);
+                        output.metadata.images.clear();
+                        output.metadata.presentation = None;
                         output.value = Value::String(text);
                     }
                     all_contexts.extend(hr.additional_contexts);
@@ -3402,6 +3408,7 @@ impl ScopedToolService {
                 outer.intersect(self.recovery_tools())
             });
         crate::tools::result_processing::capture_scoped_source(&call_id, name, &out.value);
+        let mut policy = None;
         let admitted = crate::context::fabric::tool_admission::admit_scoped_tool_output(
             name,
             &call_id,
@@ -3409,6 +3416,7 @@ impl ScopedToolService {
             budget,
             self.result_store.as_deref(),
             recovery,
+            &mut policy,
         )
         .await;
         let (outcome, processed) = if let Ok(Some((admitted, original))) = admitted {
@@ -3420,6 +3428,11 @@ impl ScopedToolService {
                 reductions: Vec::new(),
                 compressed: false,
             };
+            crate::tools::result_processing::delivery::admitted(
+                policy.as_ref(),
+                &admitted.owner,
+                &admitted.result.text,
+            );
             (outcome, admitted.result)
         } else if let Err(error) = admitted {
             // The effect already completed. Preserve its captured source without
@@ -3448,6 +3461,13 @@ impl ScopedToolService {
                 outcome.reduced_from.as_deref(),
                 recovery,
             );
+            if allowed {
+                crate::tools::result_processing::delivery::admitted(
+                    policy.as_ref(),
+                    &crate::context::fabric::ContextOwner::Builtin,
+                    &processed.text,
+                );
+            }
             (outcome, processed)
         };
 

@@ -83,7 +83,7 @@ impl FoldAccess {
         {
             return Err(SessionError::FoldChanged);
         }
-        raw_view::verify_bodies(&mut raw, &self.caller, &self.id, None, |_, _| Ok(()))
+        raw_view::verify_bodies(&mut raw, &self.caller, &self.id, None, |_, _, _| Ok(()))
     }
     pub(crate) fn policy_key(&self) -> String {
         self.policy.cache_key(&self.revision.branch, "", "view-v1")

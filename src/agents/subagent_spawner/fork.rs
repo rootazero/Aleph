@@ -576,6 +576,7 @@ fn rebind_results(
         let SessionEvent::ToolResult { output, .. } = event else {
             unreachable!()
         };
+        output.metadata.model_delivery = None;
         match source {
             Some(ToolResultSource::Archived(raw)) => {
                 output.metadata.source = Some(ToolResultSource::Archived(raw))

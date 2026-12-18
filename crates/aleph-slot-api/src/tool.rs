@@ -427,12 +427,23 @@ pub enum ToolSourceGap {
     ForkPreview,
 }
 
+/// Core-issued binding for a model rendering. Contains no additional tool text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolModelDelivery {
+    pub binding: String,
+    pub admission: Option<String>,
+    pub reminder_bytes: usize,
+    pub replaced: bool,
+}
+
 /// Per-call side-channel: latency, cost, attached images, and the optional
 /// [`Presentation`] the panel reads to render the result.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolOutputMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ToolResultSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_delivery: Option<ToolModelDelivery>,
     /// Complete offloaded bodies belonging to this invocation, in step order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_sources: Vec<RawRef>,
@@ -464,6 +475,7 @@ impl ToolOutputMetadata {
     /// Drop all authority together at tool, callback, private and memo boundaries.
     pub fn clear_sources(&mut self) {
         self.source = None;
+        self.model_delivery = None;
         self.linked_sources.clear();
     }
 

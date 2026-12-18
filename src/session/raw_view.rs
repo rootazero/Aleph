@@ -205,7 +205,7 @@ pub(crate) async fn read_body(
     seq: u64,
 ) -> Result<RawBody, SessionError> {
     let mut result = None;
-    read_bodies(store, caller, id, revision, Some(seq), |_, body| {
+    read_bodies(store, caller, id, revision, Some(seq), |_, body, _| {
         result = body;
         Ok(())
     })
@@ -220,7 +220,8 @@ pub(crate) async fn read_bodies(
     id: &SessionId,
     revision: &RawRevision,
     only: Option<u64>,
-    mut bind: impl FnMut(&mut SessionEventRecord, Option<RawBody>) -> Result<(), SessionError> + Send,
+    mut bind: impl FnMut(&mut SessionEventRecord, Option<RawBody>, Option<&str>) -> Result<(), SessionError>
+        + Send,
 ) -> Result<RawSnapshot, SessionError> {
     authorize(caller, id)?;
     let mut result = None;
@@ -244,7 +245,11 @@ pub(crate) fn verify_bodies(
     caller: &AuthenticatedCaller,
     id: &SessionId,
     only: Option<u64>,
-    mut bind: impl FnMut(&mut SessionEventRecord, Option<RawBody>) -> Result<(), SessionError>,
+    mut bind: impl FnMut(
+        &mut SessionEventRecord,
+        Option<RawBody>,
+        Option<&str>,
+    ) -> Result<(), SessionError>,
 ) -> Result<(), SessionError> {
     let mut requests = std::collections::HashMap::new();
     let mut blobs = None;
@@ -267,12 +272,12 @@ pub(crate) fn verify_bodies(
                 }
                 let end = view.gaps.partition_point(|&(a, _)| a <= row.seq);
                 if end > 0 && view.gaps[end - 1].1 >= row.seq {
-                    bind(row, None)?;
+                    bind(row, None, tool.as_deref())?;
                     continue;
                 }
                 authorize(caller, id)?;
-                let group =
-                    sources(&row.event, &tool.ok_or_else(unavailable)?).ok_or_else(unavailable)?;
+                let tool = tool.ok_or_else(unavailable)?;
+                let group = sources(&row.event, &tool).ok_or_else(unavailable)?;
                 let store = blobs
                     .get_or_insert_with(|| scoped_store(caller.session_id()))
                     .as_ref()
@@ -282,7 +287,7 @@ pub(crate) fn verify_bodies(
                 for (ordinal, link) in group.linked {
                     linked.push((ordinal, store.read_raw(link).map_err(|_| unavailable())?));
                 }
-                bind(row, Some(RawBody { primary, linked }))?;
+                bind(row, Some(RawBody { primary, linked }), Some(&tool))?;
             }
             _ => {}
         }

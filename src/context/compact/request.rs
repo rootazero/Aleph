@@ -51,6 +51,7 @@ pub(crate) fn estimate_tool_schema_tokens(
 
 struct Durable {
     policy: Option<PolicySnapshot>,
+    native_lease: Option<std::sync::Arc<CancellationToken>>,
     token: Option<String>,
     raw: HydratedSnapshot,
     live: Vec<SessionEventRecord>,
@@ -181,6 +182,12 @@ impl<'a> RequestHistory<'a> {
         };
         let snapshot = authorized_snapshot(service, &caller, id).await?;
         let revision = snapshot.revision.clone();
+        let native = if !originals_only && fabric.is_none() && snapshot.events.iter().any(|row| matches!(&row.event,
+            SessionEvent::ToolResult { output, .. } if output.metadata.model_delivery.as_ref().is_some_and(|d| d.admission.is_some())
+        )) {
+            store.context_policy_lease(&caller).await.ok().map(|(settings, lease)|
+                (crate::context::fabric::tool_admission::native_policy(&caller, settings), lease))
+        } else { None };
         let read = async {
             let (committed, token) = match (fabric, policy.as_ref()) {
                 (Some(f), Some(p)) if enabled(p, ContextPhase::Compaction) => {
@@ -205,6 +212,13 @@ impl<'a> RequestHistory<'a> {
                 &revision,
                 &committed.folds,
                 &committed.model_receipts,
+                if originals_only {
+                    None
+                } else {
+                    policy
+                        .as_ref()
+                        .or_else(|| native.as_ref().map(|(policy, _)| policy))
+                },
             )
             .await?;
             let live = projection_events(store.as_ref(), id, &revision).await?;
@@ -215,12 +229,16 @@ impl<'a> RequestHistory<'a> {
         // A concurrent append may surface as an unavailable body or fold. Retry
         // only a proven revision change, never an authorization/storage failure.
         if authorized_snapshot(service, &caller, id).await?.revision != revision
+            || native
+                .as_ref()
+                .is_some_and(|(_, lease)| lease.is_cancelled())
             || !policy_current(fabric, &caller, policy.as_ref()).await?
         {
             return Err(SessionError::FoldChanged.into());
         }
         let (raw, live, events, folds, token) = read?;
         let source = Durable {
+            native_lease: native.map(|(_, lease)| lease),
             policy,
             token,
             raw,
@@ -249,6 +267,10 @@ impl<'a> RequestHistory<'a> {
         };
         let snapshot = authorized_snapshot(service, &self.caller, id).await?;
         Ok(&snapshot.revision == source.raw.revision()
+            && !source
+                .native_lease
+                .as_ref()
+                .is_some_and(|lease| lease.is_cancelled())
             && policy_current(self.fabric, &self.caller, source.policy.as_ref()).await?)
     }
 

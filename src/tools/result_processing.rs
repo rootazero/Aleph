@@ -27,6 +27,8 @@ use crate::session::events::{ToolImage, ToolOutput, ToolResultSource, ToolSource
 use crate::tool_output::render::Rendered;
 use crate::tools::result_store::{extract_persisted_path, ToolResultStore};
 
+pub(crate) mod delivery;
+
 // One task-local per invocation, including in parallel groups. Only Core can
 // fill this slot. A tool-supplied metadata field never establishes authority.
 #[derive(Clone)]
@@ -35,6 +37,7 @@ struct ResultCapture {
     call_id: String,
     tool: String,
     body: std::cell::RefCell<Option<Result<CapturedBody, ToolSourceGap>>>,
+    delivery: std::cell::RefCell<delivery::Capture>,
 }
 
 tokio::task_local! {
@@ -275,21 +278,22 @@ pub(crate) async fn with_result_source(
         call_id: call_id.into(),
         tool: tool.into(),
         body: Default::default(),
+        delivery: Default::default(),
     };
-    let ((mut result, input), captured) = RESULT_CAPTURE
+    let ((mut result, input), captured, delivery) = RESULT_CAPTURE
         .scope(frame, async {
             (
                 invocation.await,
                 RESULT_CAPTURE.with(|frame| frame.body.take()),
+                RESULT_CAPTURE.with(|frame| frame.delivery.take()),
             )
         })
         .await;
     if let Ok(output) = &mut result {
         output.metadata.clear_sources();
-        let source = match (
-            store.filter(|store| store.matches_session(session)),
-            captured,
-        ) {
+        let store = store.filter(|store| store.matches_session(session));
+        let bound = store.is_some();
+        let source = match (store, captured) {
             (_, Some(Err(gap))) => ToolResultSource::Gap(gap),
             (None, _) => ToolResultSource::Gap(ToolSourceGap::Unbound),
             (Some(store), body) => {
@@ -321,6 +325,9 @@ pub(crate) async fn with_result_source(
             }
         };
         output.metadata.source = Some(source);
+        if bound {
+            output.metadata.model_delivery = delivery.seal(session, call_id, tool, output);
+        }
     }
     (result, input)
 }
