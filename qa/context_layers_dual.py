@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -96,7 +97,7 @@ def validate_trace(trace):
 def toggle(rpc, enabled):
     state = 'disabled' if enabled else 'ready'
     item = assert_state(wait_state(rpc, state), not enabled, not enabled, state)
-    receipt = rpc(SET, {**edit(item, enabled), 'idempotency_key': f'context-{enabled}'})
+    receipt = rpc(SET, {**edit(item, enabled), 'idempotency_key': f'context-{enabled}-{time.monotonic_ns()}'})
     assert receipt['outcome'] == 'applied', receipt['outcome']
     wait_state(rpc, 'ready' if enabled else 'disabled')
 
@@ -117,7 +118,13 @@ class Observation:
             self.starts.append((data['run_id'], data['tool_call_id'], data['change']['display_name']))
         if topic == 'stream.agent_trace' and data['event']['kind'] == 'context_progress':
             row = data['event']['progress']
-            assert row.keys() <= PROGRESS_FIELDS and data['run_id'] == row['run_id']
+            assert data['run_id'] == row['run_id']
+            if row['phase'] == 'window':
+                assert row.keys() <= PROGRESS_FIELDS | {'omitted'}
+                assert all(isinstance(pair, list) and len(pair) == 2 and all(type(n) is int and n >= 0 for n in pair)
+                           and pair[0] <= pair[1] for pair in row.get('omitted', []))
+            else:
+                assert row.keys() <= PROGRESS_FIELDS
             self.progress.append(row)
             self.times.append(time.monotonic_ns())
 
@@ -174,6 +181,21 @@ class Script:
         self.mode_result = None
         self.runs = {}
         self.local = local()
+        self.windows = []
+        self.no_usage = 0
+
+    def response_mode(self, body):
+        if not self.local.main or self.baseline:
+            return
+        if self.phase == 'compact' and self.step >= 3 and body.get('stream'):
+            self.no_usage += 1
+            return 'no_usage'
+        if self.phase == 'window':
+            matches = re.findall(r'History omitted: original rows (\d+)–(\d+)\.', str(body['messages']))
+            self.windows.append([[int(a), int(b)] for a, b in matches])
+            if len(self.windows) == 1:
+                return 'overflow'
+
 
     def reply(self, body):
         assert body['model'] == FIXTURE['model']
@@ -334,7 +356,7 @@ async def online(rpc, port, script, trace, ipc):
     return params
 
 
-async def restarted(rpc, params, script, trace, ipc):
+async def restarted(rpc, params, script, trace, ipc, port):
     trace['restart'] = rpc('chat.history', params).get('context_progress')
     sent = start(
         rpc, script, 'resume' if script.baseline else 'recover', 'Resume after restart.', params['session_key']
@@ -361,6 +383,28 @@ async def restarted(rpc, params, script, trace, ipc):
             for row in events
         )
         trace.update(off_reason=events[-1]['reason'], off_run=off['run_id'], off_progress=events)
+        assert script.no_usage > 0, 'continuation never exercised missing provider usage'
+        key = other['session_key']
+        await finish(rpc, start(rpc, script, 'interior', FIXTURE['long'], key), script)
+        toggle(rpc, True)
+        observed = Observation()
+        cursor = len(ipc.progress)
+        async with paired(rpc, port, observed) as web:
+            sent = start(rpc, script, 'window', 'Keep the most recent instruction.', key)
+            await finish(rpc, sent, script, web)
+            await web.result('chat.history', {'session_key': key})
+            windows = ipc.progress[cursor:]
+            assert len(script.windows) == 2 and not script.windows[0] and script.windows[1]
+            assert windows == observed.progress and len(windows) == 1
+            (window,) = windows
+            assert window['phase'] == 'window' and window['run_id'] == sent['run_id'] and window['session_key'] == key
+            assert not window['continued'] and window['version'] is None and window['omitted'] == script.windows[1]
+            trace.update(window_ipc=windows, window_web=observed.progress, window_requests=script.windows,
+                         no_usage_responses=script.no_usage)
+        async with paired(rpc, port, Observation()) as web:
+            history = await web.result('chat.history', {'session_key': key, 'context_progress': True})
+            assert history['context_progress'] is None
+            toggle(rpc, False)
 
 
 def validate_tools(trace, baseline):
@@ -388,13 +432,13 @@ def verify(binary, output, baseline):
     install = gateway.install
 
     def provider(*args, **kwargs):
-        return install(*args, **kwargs, tool_turn=script.tool_turn)
+        return install(*args, **kwargs, tool_turn=script.tool_turn, response_mode=script.response_mode)
 
     with patch.object(gateway, 'install', provider), gateway.desktop_profile(output, script.reply) as (home, port):
         with gateway.start_desktop(binary, home, output, ipc.observe, name='progress') as (rpc, _):
             params = asyncio.run(online(rpc, port, script, trace, ipc))
         with gateway.start_desktop(binary, home, output, ipc.observe, name='restart') as (rpc, _):
-            asyncio.run(restarted(rpc, params, script, trace, ipc))
+            asyncio.run(restarted(rpc, params, script, trace, ipc, port))
         (written,) = home.parent.rglob('context-once.txt')
         assert written.read_bytes() == b'exactly once'
     for index, row in enumerate(script.requests):

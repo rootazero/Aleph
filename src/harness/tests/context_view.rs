@@ -378,6 +378,8 @@ async fn view_continue_same_run_request_window_preserves_tail_and_detects_new_in
         messages.push(UnifiedMessage::user("recall-marker"));
         let tail = &messages[messages.len() - tail - 1..];
         let fitted = history.window(&budget, "system", 40, tail, 400).unwrap();
+        assert!(!fitted.omitted.is_empty());
+        let fitted = fitted.messages;
         let payload = fitted
             .iter()
             .map(|m| m.transcript_text())
@@ -588,9 +590,11 @@ impl crate::providers::AiProvider for RequestProbe {
                     "prompt is too long: 20001 tokens > 20000 maximum",
                 ));
             }
-            Ok(crate::providers::adapter::ProviderResponse::text_only(
-                self.reply.to_string(),
-            ))
+            let mut response = ProviderResponse::text_only(self.reply.to_string());
+            if self.retry == RetryProbe::Overflow {
+                response.usage = Some(Default::default());
+            }
+            Ok(response)
         })
     }
     fn name(&self) -> &str {
@@ -630,6 +634,28 @@ fn plugin_result(output: serde_json::Value) -> ContextTransformResult {
         continuation: None,
         quality: ContextQuality::Exact,
         degraded: None,
+    }
+}
+
+fn assert_window_matches(progress: &[aleph_protocol::events::ContextProgress], payload: &str) {
+    use aleph_protocol::events::ContextProgressPhase::Window;
+    let windows = progress
+        .iter()
+        .filter(|p| p.phase == Window)
+        .collect::<Vec<_>>();
+    let markers = payload.matches("History omitted: original rows ").count();
+    assert_eq!(windows.len(), usize::from(markers > 0));
+    if let Some(window) = windows.first() {
+        assert_eq!(window.omitted.len(), markers);
+        for (start, end) in &window.omitted {
+            assert_eq!(
+                payload
+                    .matches(&format!("History omitted: original rows {start}–{end}."))
+                    .count(),
+                1
+            );
+        }
+        assert!(!window.continued && window.version.is_none() && window.saved_tokens.is_none());
     }
 }
 
@@ -776,8 +802,13 @@ async fn check_projection(retry: RetryProbe) {
         assert_eq!(
             progress
                 .iter()
-                .filter(|p| p.phase == aleph_protocol::events::ContextProgressPhase::Committed)
+                .filter(|p| !p.continued
+                    && p.phase == aleph_protocol::events::ContextProgressPhase::Committed)
                 .count(),
+            usize::from(automatic)
+        );
+        assert_eq!(
+            progress.iter().filter(|p| p.continued).count(),
             usize::from(automatic)
         );
         let live = session.get_events(&id, None, None).await.unwrap();
@@ -820,6 +851,7 @@ async fn check_projection(retry: RetryProbe) {
             }
         );
         let sent = calls.last().unwrap();
+        assert_window_matches(&progress, sent);
         assert_eq!(sent.matches(PLUGIN_SUMMARY).count(), usize::from(replace));
         if replace && retry == RetryProbe::Overflow {
             assert!(!calls[0].contains(PLUGIN_SUMMARY));
@@ -1399,10 +1431,9 @@ async fn check_failed_plugin(mode: crate::context::fabric::ContextMode, prior: b
     deps.context_fabric = Some(fabric.clone());
     deps.context_compactor = Some(compactor);
     let harness = AgentHarness::new(deps);
-    harness
-        .run(&id, &mut ReceiptCallback(None), &cancel)
-        .await
-        .unwrap();
+    let (result, progress) =
+        with_fold_progress(&id, harness.run(&id, &mut ReceiptCallback(None), &cancel)).await;
+    result.unwrap();
     assert_eq!(harness.final_session_id(), Some(id.clone()));
     let live = session.get_events(&id, None, None).await.unwrap();
     let builtin = mode == ContextMode::BuiltinAllowed;
@@ -1450,6 +1481,7 @@ async fn check_failed_plugin(mode: crate::context::fabric::ContextMode, prior: b
     assert_eq!(native.payloads.lock().unwrap().len(), usize::from(builtin));
     let sent = llm.payloads.lock().unwrap();
     assert_eq!(sent.len(), 1 + usize::from(prior));
+    assert_window_matches(&progress, sent.last().unwrap());
     for payload in sent.iter() {
         assert_eq!(payload.matches("active-target").count(), 1);
         assert_eq!(
@@ -1701,29 +1733,32 @@ async fn check_screened_window(grace: bool, stale: bool) {
     ))));
     let harness = AgentHarness::new(deps);
     let cancel = CancellationToken::new();
-    if grace {
-        harness
-            .fire_boundary_grace_turn(
-                &id,
-                &mut ReceiptCallback(None),
-                2,
-                crate::harness::agent::think::GraceReason::MaxIterations,
-                &cancel,
-            )
-            .await;
-    } else {
-        harness
-            .run_turn_internal(
-                &id,
-                &mut ReceiptCallback(None),
-                0,
-                0,
-                &mut Default::default(),
-                &cancel,
-            )
-            .await
-            .unwrap();
-    }
+    let (_, progress) = with_fold_progress(&id, async {
+        if grace {
+            harness
+                .fire_boundary_grace_turn(
+                    &id,
+                    &mut ReceiptCallback(None),
+                    2,
+                    crate::harness::agent::think::GraceReason::MaxIterations,
+                    &cancel,
+                )
+                .await;
+        } else {
+            harness
+                .run_turn_internal(
+                    &id,
+                    &mut ReceiptCallback(None),
+                    0,
+                    0,
+                    &mut Default::default(),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+        }
+    })
+    .await;
     let calls = llm.payloads.lock().unwrap();
     assert_eq!(calls.len(), 1);
     let payload = &calls[0];
@@ -1734,6 +1769,8 @@ async fn check_screened_window(grace: bool, stale: bool) {
     };
     assert_eq!(payload.matches(target).count(), 1);
     assert_eq!(payload.matches("session_decompress").count(), 1);
+    assert_eq!(progress.len(), 1);
+    assert_window_matches(&progress, payload);
     assert!(!payload.contains("omitted-original-"));
     assert!(!payload.contains(text));
 }
@@ -1827,7 +1864,11 @@ async fn view_continue_same_run_real_control_and_boundary_grace() {
         result.unwrap();
         use aleph_protocol::events::ContextProgressPhase as Phase;
         assert_eq!(
-            progress.iter().map(|p| p.phase).collect::<Vec<_>>(),
+            progress
+                .iter()
+                .filter(|p| !p.continued)
+                .map(|p| p.phase)
+                .collect::<Vec<_>>(),
             [
                 Phase::Queued,
                 Phase::Running,
@@ -1840,7 +1881,11 @@ async fn view_continue_same_run_real_control_and_boundary_grace() {
         );
         assert!(progress
             .iter()
-            .all(|p| p.request_id == progress[0].request_id && !p.continued));
+            .all(|p| p.request_id == progress[0].request_id));
+        assert_eq!(
+            progress.iter().filter(|p| p.continued).count(),
+            usize::from(!steer)
+        );
         assert_eq!(progress[2].version.is_some(), !steer);
         assert_eq!(
             progress[2].reason,

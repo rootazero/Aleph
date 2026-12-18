@@ -6,7 +6,9 @@ use tokio_util::sync::CancellationToken;
 use super::phases::{PhaseGate, TurnPhase};
 use super::AgentHarness;
 use crate::context::budget::{pressure::estimate_tokens_aware, LoopDirective};
-use crate::context::compact::request::{estimate_tool_schema_tokens, Preflight, RequestHistory};
+use crate::context::compact::request::{
+    estimate_tool_schema_tokens, FittedRequest, Preflight, RequestHistory,
+};
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
 use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::{HarnessError, TurnStep};
@@ -654,6 +656,9 @@ impl AgentHarness {
                     }
                 }
                 let (mut messages, mut transient_tail) = history.render();
+                // Keep candidate metadata inside this loop. A raced policy or input
+                // reload must discard it along with the unsubmitted messages.
+                let mut omitted = Vec::new();
                 let notices = transient_tail;
                 if let Some(recall) = self.deps.recall_context.as_deref() {
                     messages.push(UnifiedMessage::user(recall));
@@ -764,7 +769,10 @@ impl AgentHarness {
                             pressure.budget_tokens,
                         );
                         match candidate {
-                            Ok(fitted) => messages = fitted,
+                            Ok(fitted) => {
+                                messages = fitted.messages;
+                                omitted = fitted.omitted;
+                            }
                             Err(error) => {
                                 drop(guard);
                                 if !history.current(service, session_id).await.map_err(failed)? {
@@ -800,7 +808,7 @@ impl AgentHarness {
                 let suffix = messages[messages.len() - (transient_tail - notices)..].to_vec();
                 return Ok(Some((
                     super::current_turn_id(&history.events),
-                    messages,
+                    FittedRequest { messages, omitted },
                     suffix,
                 )));
             }
@@ -813,7 +821,7 @@ impl AgentHarness {
         if parent_cancel.is_cancelled() {
             return Err(HarnessError::Cancelled);
         }
-        let Some((turn_id, mut messages, suffix)) = prepared else {
+        let Some((turn_id, mut request, suffix)) = prepared else {
             return Ok(TurnStep::done());
         };
         // Provider failover stays inside the provider. Context retries share
@@ -842,7 +850,7 @@ impl AgentHarness {
             mut carried,
             max_tokens_retries,
         } = self
-            .call_model(&mut rescue_cx, &mut messages, callback, parent_cancel)
+            .call_model(&mut rescue_cx, &mut request, callback, parent_cancel)
             .await?;
         // Provenance of the ONE LLM call that produced the surviving response:
         // read the live wrapper's last-request target NOW, immediately after the
@@ -854,17 +862,13 @@ impl AgentHarness {
                 Some(t) => (Some(t.model), Some(t.provider), Some(t.generation)),
                 None => (None, None, None),
             };
-        // Exit-point reason fidelity. Capture the surviving response's
-        // degradation verdicts here — after every bounded recovery loop has
-        // had its chance to replace `response`, and before tool-call
-        // promotion / output guardrails may rewrite it. The Done branch below
-        // converts a verdict into a terminate reason only when this turn
-        // actually ends the run: setting them mid-turn (the previous shape)
-        // left a stale `MaxOutputTokensExhausted` behind whenever a truncated
-        // response still carried tool calls and the run later completed
-        // cleanly, and a stale `EmptyResponseExhausted` whenever a rescue
-        // replaced an empty response or a verifier veto forced a continue.
+        // Only the surviving response identifies the accepted window and confirms
+        // continuation. Record degradation before promotion and guardrails can
+        // rewrite it. Only Done may convert these flags into termination reasons.
         let empty_after_retries = is_empty_response(&response);
+        if !empty_after_retries {
+            request.responded(session_id, parent_cancel);
+        }
         let max_tokens_after_recovery = response.stop_reason == StopReason::MaxTokens;
 
         // 3c. Plain-text tool-call promotion (openclaw tool-call-repair
@@ -1234,24 +1238,15 @@ impl AgentHarness {
     async fn call_model(
         &self,
         rescue_cx: &mut RescueCx<'_>,
-        messages: &mut Vec<UnifiedMessage>,
+        request: &mut FittedRequest,
         callback: &mut dyn HarnessCallback,
         parent_cancel: &CancellationToken,
     ) -> Result<ModelReply, HarnessError> {
         let session_id = rescue_cx.session_id;
-        // Streaming gate: live token deltas require an HTTP provider seam and
-        // no *output* guardrail. The output guardrail (Stage 5a below) sanitises
-        // the FINAL assembled text, which cannot be applied retroactively to an
-        // already-emitted incremental stream — so a turn whose registry carries
-        // an output guardrail keeps the one-shot emit. A registry with only
-        // input / tool-call guardrails has a no-op output stage
-        // (`evaluate_output` short-circuits on an empty output vec), so it now
-        // streams normally instead of paying a blanket suppression for an
-        // unrelated surface — restoring live streaming for the common
-        // PII/secrets-input + tool-call-arg-guard deployment. Mock/non-HTTP
-        // providers also fall through. The streaming path previews prose up
-        // to a possible tool envelope and leaves the remaining text for the
-        // completed response to project.
+        // Streaming requires provider support and no output guardrail. Sanitizing
+        // final text cannot retract deltas already shown. Input and tool guards
+        // still permit streaming. Preview prose only up to a possible tool
+        // envelope and leave the rest for the completed response to project.
         let provider_streams = may_stream_deltas(
             self.deps.guardrails.as_deref(),
             self.deps.llm.supports_streaming(),
@@ -1260,14 +1255,18 @@ impl AgentHarness {
             let payload = build_request_payload(
                 self.deps.system_prompt.as_deref(),
                 self.deps.system_prompt_parts.as_deref(),
-                messages,
+                &request.messages,
                 rescue_cx.tools,
                 session_id,
             );
             self.stream_llm_call(payload, callback, parent_cancel, rescue_cx.started)
                 .await?
         } else {
-            (self.call_llm(rescue_cx, messages, parent_cancel).await?, 0)
+            (
+                self.call_llm(rescue_cx, &request.messages, parent_cancel)
+                    .await?,
+                0,
+            )
         };
         // Whether the SURVIVING `response` was produced by the live streaming
         // call. Every retry/rescue below re-issues the request through the
@@ -1281,7 +1280,7 @@ impl AgentHarness {
             call,
             &mut response_was_streamed,
             rescue_cx,
-            messages,
+            request,
             parent_cancel,
         )
         .await?;
@@ -1306,7 +1305,7 @@ impl AgentHarness {
                 empty_retries,
                 "provider returned an empty response; retrying",
             );
-            response = rescue::retry_after_output(self, rescue_cx, messages, parent_cancel).await?;
+            response = rescue::retry_after_output(self, rescue_cx, request, parent_cancel).await?;
         }
         // 3b. max_output_tokens recovery (claude-code parity, query.ts:1188).
         // When the provider hits its output-token cap mid-stream we get
@@ -1362,7 +1361,7 @@ impl AgentHarness {
                 .push(UnifiedMessage::user(MAX_OUTPUT_TOKENS_RESUME_NUDGE));
             // Even mid-recovery, a `prompt_too_long` may slip through after
             // the resume nudge; the rescue applies the same way.
-            response = rescue::retry_after_output(self, rescue_cx, messages, parent_cancel).await?;
+            response = rescue::retry_after_output(self, rescue_cx, request, parent_cancel).await?;
         }
         let streamed_bytes = if response_was_streamed {
             preview_bytes
@@ -1504,7 +1503,7 @@ impl AgentHarness {
                 }
             }
         };
-        let (turn_id, grace_messages) = tokio::select! {
+        let (turn_id, grace_request) = tokio::select! {
             biased;
             _ = parent_cancel.cancelled() => return,
             result = tokio::time::timeout_at(deadline, prepare) => match result {
@@ -1518,7 +1517,7 @@ impl AgentHarness {
         let grace_payload = build_request_payload(
             self.deps.system_prompt.as_deref(),
             self.deps.system_prompt_parts.as_deref(),
-            &grace_messages,
+            &grace_request.messages,
             (!grace_tools.is_empty()).then(|| grace_tools.as_ref()),
             session_id,
         )
@@ -1574,6 +1573,7 @@ impl AgentHarness {
         if text.trim().is_empty() {
             return;
         }
+        grace_request.responded(session_id, parent_cancel);
         // Stage 5a parity: the grace turn's text reaches the user through the
         // same callback + session-log channel as a primary turn, so it must
         // pass the same output guardrail. Without this the salvage path was a

@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { acceptContextProgress, contextDetail, contextLabel, endContextProgress, interruptContextProgress, pendingContextFrame, reduceContextProgress,
+import { acceptRequestWindow, windowDetail, acceptContextProgress, contextDetail, contextLabel, endContextProgress, interruptContextProgress, pendingContextFrame, reduceContextProgress,
   restoreContextProgress, type ContextProgress, type ContextState } from "./contextProgress";
 import { vialLevel } from "./vialLevel";
 
@@ -248,4 +248,24 @@ test("contextProgress a late activity frame cannot reopen a finished run before 
   const late = live(ended, 2, queued);
   expect(late?.current?.phase).toBe("skipped");
   expect(restoreContextProgress(late, { ...history, request_id: "b" }, "s")?.current?.phase).toBe("committed");
+});
+
+test("contextProgress shows scoped window spans independently of compaction or reconnect receipts", () => {
+  const raw = { ...queued, phase: "window", omitted: [[2, 4], [8, 8]], body: "private" };
+  const pending = acceptRequestWindow(null, frame(3, raw), null, "r");
+  expect(windowDetail(pending, false).includes("2–4, 8")).toBe(true);
+  expect(windowDetail(pending, true).includes("省略了历史记录 2–4、8")).toBe(true);
+  expect(JSON.stringify(pending).includes("private")).toBe(false);
+  expect(acceptRequestWindow(pending, frame(4, committed), "s", "r")).toBe(pending);
+  expect(live(null, 3, raw)).toBe(null);
+  expect(restoreContextProgress(null, { ...raw, run_id: null }, "s")).toBe(null);
+  expect(acceptRequestWindow(null, frame(3, raw), "other", "r")).toBe(null);
+  expect(acceptRequestWindow(null, frame(3, raw), "s", "other")).toBe(null);
+  expect(acceptRequestWindow(null, { ...frame(3, raw), session_key: "other" }, "s", "r")).toBe(null);
+  const full = acceptRequestWindow(pending, frame(4, { ...raw, omitted: undefined }), "s", "r");
+  expect(windowDetail(full, false)).toBe("");
+  expect(acceptRequestWindow(full, frame(3, raw), "s", "r")).toBe(full);
+  for (const omitted of [null, "private", [[2, 1]], [[1, 3], [3, 4]], [[1.5, 2]], [[1, 2, 3]], [[-1, 2]], [[1, 1e19]]]) {
+    expect(acceptRequestWindow(full, frame(5, { ...raw, omitted }), "s", "r")).toBe(full);
+  }
 });

@@ -484,11 +484,16 @@ pub struct ContextProgress {
     pub reason: Option<ContextProgressReason>,
     /// True only after the same run produced another provider response.
     pub continued: bool,
+    /// Live window only. Inclusive journal spans, never message text or fold ranges.
+    /// An empty window update clears the previous omission notice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextProgressPhase {
+    Window,
     Queued,
     Running,
     Committed,

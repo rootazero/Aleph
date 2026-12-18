@@ -20,6 +20,7 @@ const TICKS = [0.25, 0.5, 0.75];
 export function ContextVial(props: {
   level: () => number | null;
   progress: () => ContextProgress | null;
+  omitted: () => boolean;
   chinese: () => boolean;
 }) {
   const moving = signal<VialFrame | null>(null);
@@ -45,10 +46,13 @@ export function ContextVial(props: {
           const frame = moving();
           paint(cx, size, vialState(props.level()), frame?.level ?? props.level(), frame?.offsets ?? null, colors());
         }} />
-      <If when={!props.progress() || horizontalSizeClass() !== "compact"}>
+      <If when={(!props.progress() && !props.omitted()) || horizontalSizeClass() !== "compact"}>
         <Text class="text-sm font-medium text-foreground">{props.chinese() ? "上下文" : "Context"}</Text>
       </If>
-      <If when={props.progress()}>
+      <If when={props.omitted()}>
+        <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{props.chinese() ? "有省略" : "Omitted"}</Text>
+      </If>
+      <If when={props.progress() && (!props.omitted() || horizontalSizeClass() !== "compact")}>
         <Text class={props.progress()?.phase === "failed" ? "text-xs text-destructive" : "text-xs text-foreground"}
           accessibilityLiveRegion="polite">{contextLabel(props.progress(), props.chinese())}</Text>
       </If>

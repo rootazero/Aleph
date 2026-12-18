@@ -103,6 +103,29 @@ pub(crate) enum Preflight {
     Reload,
 }
 
+/// Keep the ranges with the exact payload through retries and revalidation.
+pub(crate) struct FittedRequest {
+    pub(crate) messages: Vec<UnifiedMessage>,
+    pub(crate) omitted: Vec<(u64, u64)>,
+}
+
+impl From<Vec<UnifiedMessage>> for FittedRequest {
+    fn from(messages: Vec<UnifiedMessage>) -> Self {
+        Self {
+            messages,
+            omitted: vec![],
+        }
+    }
+}
+
+impl FittedRequest {
+    pub(crate) fn responded(self, id: &SessionId, cancel: &CancellationToken) {
+        if !cancel.is_cancelled() {
+            super::progress::responded(&id.to_key_string(), self.omitted);
+        }
+    }
+}
+
 pub(crate) struct RequestHistory<'a> {
     pub(crate) events: Vec<SessionEventRecord>,
     rows: Vec<SessionEventRecord>,
@@ -576,7 +599,7 @@ impl<'a> RequestHistory<'a> {
         system: &str,
         schema: &[crate::tool_metadata::ToolDefinition],
         cancel: &CancellationToken,
-    ) -> anyhow::Result<Option<Vec<UnifiedMessage>>> {
+    ) -> anyhow::Result<Option<FittedRequest>> {
         let (mut messages, tail) = self.render();
         messages.push(UnifiedMessage::user(nudge));
         let tools = match budget {
@@ -594,7 +617,7 @@ impl<'a> RequestHistory<'a> {
             let persisted = messages.len() - tail - 1;
             self.fit_retry(&guard, system, tools, messages, persisted, usize::MAX)
         } else {
-            Ok(messages)
+            Ok(messages.into())
         };
         if !self.current(service, id).await? {
             return Ok(None);
@@ -611,11 +634,11 @@ impl<'a> RequestHistory<'a> {
         messages: Vec<UnifiedMessage>,
         persisted: usize,
         ceiling: usize,
-    ) -> anyhow::Result<Vec<UnifiedMessage>> {
+    ) -> anyhow::Result<FittedRequest> {
         let pressure = budget.peek_pressure(&messages, system, tools);
         let ceiling = ceiling.min(pressure.budget_tokens);
         if pressure.used_tokens <= ceiling {
-            return Ok(messages);
+            return Ok(messages.into());
         }
         self.window(budget, system, tools, &messages[persisted..], ceiling)
     }
@@ -629,7 +652,7 @@ impl<'a> RequestHistory<'a> {
         tools: usize,
         tail: &[UnifiedMessage],
         ceiling: usize,
-    ) -> anyhow::Result<Vec<UnifiedMessage>> {
+    ) -> anyhow::Result<FittedRequest> {
         let s = self
             .durable
             .as_ref()
@@ -666,7 +689,10 @@ impl<'a> RequestHistory<'a> {
             messages.extend_from_slice(tail);
             let used = budget.peek_pressure(&messages, system, tools).used_tokens;
             if used <= ceiling {
-                return Ok(messages);
+                return Ok(FittedRequest {
+                    messages,
+                    omitted: view.omitted,
+                });
             }
             // Wrapping and reasoning replay can differ for an isolated group.
             // Strictly lower the last candidate cost to make progress.
