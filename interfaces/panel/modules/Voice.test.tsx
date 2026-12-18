@@ -19,6 +19,8 @@ type Params = Record<string, unknown>;
 function fixture({ voiceAvailable = true, available = true, deferSynthesis = false } = {}) {
   let serviceEnabled = true;
   let finishSynthesis: (() => void) | undefined;
+  let signalSynthesis!: () => void;
+  const synthesisStarted = new Promise<void>((resolve) => { signalSynthesis = resolve; });
   const captured: unknown[] = [];
   const transcribed: Params[] = [];
   const sent: Params[] = [];
@@ -60,6 +62,7 @@ function fixture({ voiceAvailable = true, available = true, deferSynthesis = fal
       synthesized.push(params);
       return deferSynthesis ? new Promise((resolve) => {
         finishSynthesis = () => resolve(SYNTHESIS);
+        signalSynthesis();
       }) : SYNTHESIS;
     },
   };
@@ -90,6 +93,7 @@ function fixture({ voiceAvailable = true, available = true, deferSynthesis = fal
   return {
     openPanel, captured, transcribed, sent, activeRuns, synthesized, played, aborted,
     setServiceEnabled(enabled: boolean) { serviceEnabled = enabled; },
+    synthesisStarted,
     finishSynthesis() { finishSynthesis?.(); },
   };
 }
@@ -244,7 +248,8 @@ test("Voice disable drops stale synthesis and a later enable requires an explici
   await app.waitUntil(() => host.activeRuns.has("voice-run-1"));
   const completion = app.host.send("aleph.event", terminal("voice-run-1"));
   try {
-    await app.waitUntil(() => host.synthesized.length === 1);
+    await host.synthesisStarted;
+    expect(host.synthesized.length).toBe(1);
     host.setServiceEnabled(false);
     const invalidation = app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
     await app.waitFor(UNAVAILABLE);
