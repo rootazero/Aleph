@@ -1,4 +1,6 @@
 import sys
+from decimal import Decimal
+from statistics import median, quantiles
 from pathlib import Path
 from qa.incremental_edits.evidence import stats
 from qa.incremental_edits.edits import git, digest
@@ -43,6 +45,12 @@ def summarize(rows):
         }
         hot[str(phase)] = controls
         noise = max(c["iqr"] for c in controls.values())
+        # Compute the strict decision on decimal inputs, before display rounding.
+        bounds = [
+            quantiles([Decimal(str(x)) for x in c["samples"]], n=4, method="inclusive")
+            for c in controls.values()
+        ]
+        threshold = max(q[2] - q[0] for q in bounds)
         for edit in "NC":
             for order in "+-":
                 members = [
@@ -61,7 +69,12 @@ def summarize(rows):
                 groups[str(phase) + edit + order] = result
                 if edit == "N":
                     gate.append(
-                        result["slower"] >= 6 and result["pairs"]["median"] > noise
+                        result["slower"] >= 6
+                        and median(
+                            Decimal(str(y["seconds"])) - Decimal(str(x["seconds"]))
+                            for x, y in zip(old, new, strict=True)
+                        )
+                        > threshold
                     )
                 for r, d in zip(new, result["pairs"]["samples"]):
                     for key, val in [
