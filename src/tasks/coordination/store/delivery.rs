@@ -810,13 +810,33 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_replay_after_external_send_and_compaction() {
-        notice_recovery(false).await;
+        notice_recovery(Recovery::Sqlite).await;
     }
     #[tokio::test]
     async fn notice_room_revocation_checks_visibility_without_old_member_roster() {
-        notice_recovery(true).await;
+        notice_recovery(Recovery::Room).await;
     }
-    async fn notice_recovery(room: bool) {
+    #[tokio::test]
+    async fn file_notice_retries_first_send_after_receipt_creation_failure() {
+        notice_recovery(Recovery::FileRetry).await;
+    }
+    #[tokio::test]
+    async fn file_notice_adopts_legacy_history_without_resending() {
+        notice_recovery(Recovery::FileLegacy).await;
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Recovery {
+        Sqlite,
+        Room,
+        FileRetry,
+        FileLegacy,
+    }
+    async fn notice_recovery(case: Recovery) {
+        use crate::gateway::session_store::file_backend::{
+            FileSessionStore, FileSessionStoreConfig, FAIL_NOTICE_CREATE,
+        };
+        let room = case == Recovery::Room;
+        let file = matches!(case, Recovery::FileRetry | Recovery::FileLegacy);
         use crate::{
             gateway::{
                 channel::ChannelId,
@@ -860,15 +880,27 @@ mod tests {
             .await;
         let cell = Arc::new(tokio::sync::OnceCell::new());
         assert!(cell.set(channels).is_ok());
-        for pass in 0..2 {
-            let sessions = Arc::new(
-                SqliteSessionStore::new(SqliteSessionStoreConfig {
-                    db_path: dir.path().join("sessions.db"),
-                    compaction_keep: 1,
-                    ..Default::default()
-                })
-                .unwrap(),
-            );
+        for pass in 0..if file { 3 } else { 2 } {
+            let sqlite = (!file).then(|| {
+                Arc::new(
+                    SqliteSessionStore::new(SqliteSessionStoreConfig {
+                        db_path: dir.path().join("sessions.db"),
+                        compaction_keep: 1,
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+            });
+            let sessions: Arc<dyn SessionStore> = match &sqlite {
+                Some(db) => db.clone(),
+                None => Arc::new(
+                    FileSessionStore::new(FileSessionStoreConfig {
+                        base_dir: dir.path().join("files"),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                ),
+            };
             let row = SessionStore::get_or_create(sessions.as_ref(), &key)
                 .await
                 .unwrap();
@@ -1010,11 +1042,58 @@ mod tests {
                         .unwrap();
                     let notices = store.pending_notices().await.unwrap();
                     assert_eq!(notices.len(), 1);
-                    scheduler.deliver(&notices[0]).await.unwrap();
-                    assert_eq!(count.load(Ordering::SeqCst), 1);
-                    sessions.add_message(&key, "user", "newer").await.unwrap();
-                    assert_eq!(sessions.compact_session(&key).await.unwrap(), 1);
+                    if case == Recovery::FileRetry {
+                        FAIL_NOTICE_CREATE
+                            .scope((), scheduler.deliver_pending_notices())
+                            .await
+                            .unwrap();
+                        assert_eq!(store.pending_notices().await.unwrap().len(), 1);
+                        assert_eq!(sessions.get_history(&key, None).await.unwrap().len(), 1);
+                        assert_eq!(count.load(Ordering::SeqCst), 0);
+                    } else if case == Recovery::FileLegacy {
+                        let id = notices[0].key();
+                        sessions
+                            .append_message(
+                                &key,
+                                crate::gateway::session_store::types::MessageRecord {
+                                    id: id.clone(),
+                                    role: "assistant".into(),
+                                    content: "original".into(),
+                                    timestamp: chrono::Utc::now().timestamp_millis(),
+                                    metadata: Some(
+                                        json!({"notice_id":id,"external_delivery":"unknown"}),
+                                    ),
+                                    input_tokens: 0,
+                                    output_tokens: 0,
+                                    tool_call_id: None,
+                                    tool_name: None,
+                                },
+                            )
+                            .await
+                            .unwrap();
+                    } else {
+                        scheduler.deliver(&notices[0]).await.unwrap();
+                        assert_eq!(count.load(Ordering::SeqCst), 1);
+                        let sessions = sqlite.as_ref().unwrap();
+                        sessions.add_message(&key, "user", "newer").await.unwrap();
+                        assert_eq!(sessions.compact_session(&key).await.unwrap(), 1);
+                    }
                 }
+            } else if file && pass == 1 {
+                let notices = store.pending_notices().await.unwrap();
+                scheduler.deliver(&notices[0]).await.unwrap();
+                let history = sessions.get_history(&key, None).await.unwrap();
+                assert_eq!(history.len(), 1);
+                assert_eq!(
+                    history[0].metadata.as_ref().unwrap()["external_delivery"],
+                    "unknown"
+                );
+                assert_eq!(
+                    count.load(Ordering::SeqCst),
+                    usize::from(case == Recovery::FileRetry)
+                );
+                // Drop the transcript before the coordination acknowledgement.
+                sessions.truncate_messages(&key, 0).await.unwrap();
             } else {
                 scheduler.deliver_pending_notices().await.unwrap();
                 let pending = store.pending_notices().await.unwrap();
@@ -1036,10 +1115,13 @@ mod tests {
                 } else {
                     assert!(pending.is_empty());
                 }
-                assert_eq!(count.load(Ordering::SeqCst), usize::from(!room));
+                assert_eq!(
+                    count.load(Ordering::SeqCst),
+                    usize::from(!room && case != Recovery::FileLegacy)
+                );
                 assert_eq!(
                     sessions.get_history(&key, None).await.unwrap().len(),
-                    usize::from(!room)
+                    usize::from(case == Recovery::Sqlite)
                 );
             }
             runtime.stop().await.unwrap();

@@ -702,6 +702,11 @@ fn new_session_meta(
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FAIL_NOTICE_CREATE: ();
+}
+
 #[async_trait]
 impl SessionStore for FileSessionStore {
     async fn capture_channel_shell_session(
@@ -983,16 +988,29 @@ impl SessionStore for FileSessionStore {
         if tokio::fs::try_exists(&receipt).await.map_err(io)? {
             return Ok(false);
         }
-        // Recover an interrupted append before claiming the send. The scheduler
-        // serializes transcript writes, and create_new arbitrates the outbound send.
-        let existing = self
-            .get_history(key, None)
-            .await?
-            .iter()
-            .any(|m| m.id == msg.id);
-        if !existing {
+        // Only marked rows require this receipt before sending. Older rows may
+        // already have been sent without one, so adopt them without resending.
+        const RECEIPT_REQUIRED: &str = "file_notice_receipt_required";
+        let history = self.get_history(key, None).await?;
+        let may_send = if let Some(row) = history.iter().find(|row| row.id == msg.id) {
+            row.metadata
+                .as_ref()
+                .is_some_and(|meta| meta[RECEIPT_REQUIRED] == true)
+        } else {
+            let mut msg = msg;
+            let metadata = msg.metadata.get_or_insert_with(|| serde_json::json!({}));
+            if let Some(fields) = metadata.as_object_mut() {
+                fields.insert(RECEIPT_REQUIRED.into(), true.into());
+            }
             self.append_message(key, msg).await?;
-        }
+            true
+        };
+        #[cfg(test)]
+        let receipt = if FAIL_NOTICE_CREATE.try_with(|_| ()).is_ok() {
+            receipt.join("missing-parent")
+        } else {
+            receipt
+        };
         match tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1001,7 +1019,7 @@ impl SessionStore for FileSessionStore {
         {
             Ok(file) => {
                 file.sync_all().await.map_err(io)?;
-                Ok(!existing)
+                Ok(may_send)
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
             Err(e) => Err(io(e)),
