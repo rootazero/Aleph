@@ -17,6 +17,19 @@ class Analysis(unittest.TestCase):
         )
         self.assertEqual(len(old["literal"]), 1)
 
+    def test_audited_exclusions(self):
+        if __package__:
+            from .analyze import BASE, scan
+        else:
+            from analyze import BASE, scan
+        rows = scan(BASE)
+        kinds = {
+            r["id"][:10]: r["files"][0]["kind"] for r in rows if len(r["files"]) == 1
+        }
+        for oid in ("157658bfa2", "10186152b0", "f2abe1af37"):
+            self.assertEqual(kinds[oid], "test-block")
+        self.assertEqual(kinds["f77466dc1a"], "format")
+
     def test_windows(self):
         rows = [
             dict(
