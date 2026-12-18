@@ -347,6 +347,7 @@ pub(super) enum TaskWrite<'a> {
 }
 
 pub(super) struct RunRecord {
+    checkpoint: String,
     status: super::super::TaskRunStatus,
     summary: Option<String>,
     error: Option<String>,
@@ -361,14 +362,17 @@ impl RunRecord {
         };
         tx.execute(
             "UPDATE coord_task_runs SET status = ?1, ended_at = ?2, summary = ?3, error = ?4 \
-             WHERE id = ?5 AND task_id = ?6 AND status = 'running'",
+             WHERE id = ?5 AND task_id = ?6 AND status = 'running' \
+             AND (?7 OR dispatch_result IS NULL OR dispatch_result = ?8)",
             params![
                 status.as_str(),
                 now_epoch(),
                 self.summary,
                 self.error,
                 claim.claim_id().as_str(),
-                claim.task.id
+                claim.task.id,
+                stale,
+                self.checkpoint
             ],
         )
         .map(|rows| rows != 0)
@@ -381,7 +385,11 @@ pub(super) async fn settle_scheduled_run(
     claim: &ClaimedTask,
     outcome: ScheduledRunOutcome,
 ) -> Result<SettlementDisposition> {
+    if claim.task.claim_id.as_ref() != Some(claim.claim_id()) {
+        return Ok(SettlementDisposition::Stale);
+    }
     let record = RunRecord {
+        checkpoint: serde_json::to_string(&outcome).map_err(db_err)?,
         status: outcome.status,
         summary: outcome.summary,
         error: outcome.error,
@@ -461,6 +469,14 @@ pub(super) async fn update_task(
         };
         let retry = matches!(write, TaskWrite::Retry(_));
         let boundary = matches!(write, TaskWrite::Boundary);
+        // A user pause allows a running attempt to finish. Any subsequent
+        // retry (including a withdrawn intent) must wait for explicit resume.
+        if matches!(write, TaskWrite::Settle(..))
+            && update.status == Some(CoordTaskStatus::Pending)
+            && paused_from(&previous.metadata) == Some(super::super::PAUSED_FROM_IN_PROGRESS)
+        {
+            update.status = Some(CoordTaskStatus::Paused);
+        }
         let complete_claim = matches!(write, TaskWrite::CompleteClaim(_) | TaskWrite::Settle(..));
         let observed = match &write {
             TaskWrite::IfCurrent(task)
@@ -806,8 +822,8 @@ pub(in crate::tasks::coordination) async fn claim_with_admission<G: Send>(
         };
         if matches!(claim, ScheduledClaim::Run) {
             tx.execute(
-                "INSERT INTO coord_task_runs (id, task_id, agent_id, started_at, status) \
-                 VALUES (?1, ?2, ?3, ?4, 'running')",
+                "INSERT INTO coord_task_runs (id, task_id, agent_id, started_at, status, dispatch_phase) \
+                 VALUES (?1, ?2, ?3, ?4, 'running', 'intent')",
                 params![claim_id.as_str(), selected.id, owner, now],
             )
             .map_err(db_err)?;

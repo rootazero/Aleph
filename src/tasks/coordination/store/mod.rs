@@ -338,6 +338,23 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::claim_scheduled_task(self, selected, claim).await
     }
 
+    async fn begin_dispatch(&self, claim: &super::ClaimedTask) -> crate::error::Result<bool> {
+        runs::begin_dispatch(self, claim).await
+    }
+    async fn dispatch_evidence(
+        &self,
+        claim: &super::ClaimedTask,
+    ) -> crate::error::Result<super::recovery::DispatchEvidence> {
+        runs::dispatch_evidence(self, claim).await
+    }
+    async fn record_dispatch_result(
+        &self,
+        claim: &super::ClaimedTask,
+        outcome: &super::ScheduledRunOutcome,
+    ) -> crate::error::Result<bool> {
+        runs::record_dispatch_result(self, claim, outcome).await
+    }
+
     async fn settle_scheduled_run(
         &self,
         claim: &super::ClaimedTask,

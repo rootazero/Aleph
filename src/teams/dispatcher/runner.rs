@@ -98,6 +98,8 @@ impl MemberDispatchTarget {
 /// Terminal status of a member task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberRunStatus {
+    /// Delivery may have caused an effect, but no terminal response was observed.
+    Unconfirmed,
     /// The agent session finished cleanly.
     Completed,
     /// Execution failed (agent missing, adapter error, or panic).
@@ -137,7 +139,7 @@ impl MemberRunStatus {
             Self::Completed => TaskRunStatus::Completed,
             Self::Failed => TaskRunStatus::Failed,
             Self::Timeout => TaskRunStatus::Timeout,
-            Self::Busy | Self::Cancelled => TaskRunStatus::Abandoned,
+            Self::Busy | Self::Cancelled | Self::Unconfirmed => TaskRunStatus::Abandoned,
         }
     }
 }
@@ -370,6 +372,7 @@ pub(crate) async fn execute_member_task(
             session_name.as_deref(),
             team_id,
             task_id,
+            &run_id,
             task_text,
             timeout_secs,
         )
@@ -552,7 +555,7 @@ pub(crate) async fn execute_member_task(
             }
         }
         Ok(Err(join_err)) => MemberRunOutcome {
-            status: MemberRunStatus::Failed,
+            status: MemberRunStatus::Unconfirmed,
             reply: fetch_last_reply(&target_agent, &session_key).await,
             error: Some(format!("Task panicked: {join_err}")),
         },
@@ -733,6 +736,7 @@ async fn execute_acp_member_task(
     session_name: Option<&str>,
     team_id: &str,
     task_id: &str,
+    dispatch_id: &str,
     task_text: String,
     timeout_secs: u64,
 ) -> MemberRunOutcome {
@@ -756,13 +760,26 @@ async fn execute_acp_member_task(
         harness_id = harness_id,
         cwd = cwd,
         session_name = ?session_name,
+        dispatch_id,
         "team_dispatcher: routing task to ACP session"
     );
 
+    // A refused registration proves no prompt was sent. Once the registered
+    // adapter owns the prompt, a transport failure is inconclusive.
+    let adapter = match manager.admitted_adapter(harness_id).await {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            return MemberRunOutcome {
+                status: MemberRunStatus::Failed,
+                reply: None,
+                error: Some(format!("ACP admission error: {error}")),
+            }
+        }
+    };
     let prompt_fut = async move {
         manager
-            .prompt_named(
-                harness_id,
+            .prompt_registered(
+                adapter,
                 &task_text,
                 cwd,
                 session_name,
@@ -780,7 +797,7 @@ async fn execute_acp_member_task(
             error: None,
         },
         Ok(Err(e)) => MemberRunOutcome {
-            status: MemberRunStatus::Failed,
+            status: MemberRunStatus::Unconfirmed,
             reply: None,
             error: Some(format!("ACP session error: {e}")),
         },
@@ -1338,6 +1355,7 @@ mod acp_tests {
             None,
             "team",
             "task",
+            "dispatch-1",
             "hello".into(),
             3,
         )

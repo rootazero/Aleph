@@ -259,6 +259,12 @@ impl AlephTool for WorkflowStepReviewTool {
             };
             let reachable = match task_snapshot.as_ref() {
                 None => false,
+                Some(t)
+                    if action == crate::teams::TaskAccess::Review
+                        && t.owner.as_deref() == Some(self.actor().as_str()) =>
+                {
+                    false
+                }
                 Some(t) => crate::teams::task_access(
                     self.coord_store.as_ref(),
                     self.team_store.as_deref(),

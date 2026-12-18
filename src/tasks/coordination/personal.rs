@@ -340,6 +340,7 @@ mod tests {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Case {
         Diamond,
+        Restart,
         Handoff,
         Unconfirmed,
         Timeout,
@@ -441,11 +442,15 @@ mod tests {
     async fn personal_cancel_without_terminal_cannot_retry() {
         run_workflow(Case::Cancel).await;
     }
+    #[tokio::test]
+    async fn personal_restart_recovers_exact_supervised_output() {
+        run_workflow(Case::Restart).await;
+    }
     async fn run_workflow(case: Case) {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let db = Arc::new(SqliteCoordTaskStore::new(
-            Connection::open_in_memory().unwrap(),
+            Connection::open(dir.join("tasks.db")).unwrap(),
         ));
         db.migrate().await.unwrap();
         let sessions = Arc::new(
@@ -621,6 +626,68 @@ mod tests {
             )
             .await
             .unwrap();
+            if case == Case::Restart {
+                let selected = db.get_task(id).await.unwrap().unwrap();
+                let claim = db
+                    .claim_scheduled_task(
+                        &selected,
+                        crate::tasks::coordination::ScheduledClaim::Run,
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(db.begin_dispatch(&claim).await.unwrap());
+                let generation = aleph_protocol::subagents_provider::GenerationId {
+                    core_instance: uuid::Uuid::new_v4(),
+                    sequence: 1,
+                };
+                let dispatch = claim.claim_id().as_str();
+                let output = r#"{"source_ids":[218]}"#;
+                tracker
+                    .store()
+                    .record_intent(
+                        dispatch,
+                        &spec.origin.session,
+                        "work",
+                        "coder",
+                        Some(generation),
+                        true,
+                    )
+                    .unwrap();
+                tracker
+                    .store()
+                    .record_activity(dispatch, "intermediate text is not output");
+                tracker
+                    .store()
+                    .record_terminal(dispatch, Some(generation), "completed", output, true)
+                    .unwrap();
+                drop(scheduler);
+                drop(db);
+                let reopened = Arc::new(SqliteCoordTaskStore::new(
+                    Connection::open(dir.join("tasks.db")).unwrap(),
+                ));
+                reopened.migrate().await.unwrap();
+                let (scheduler, _) =
+                    crate::teams::dispatcher::lifecycle_tests::dispatcher(dir, reopened.clone())
+                        .await;
+                scheduler
+                    .context
+                    .subagents()
+                    .tracker()
+                    .store()
+                    .init_and_reconcile(dir.join("children"));
+                scheduler.dispatch_once().await;
+                let accepted = reopened.get_task(id).await.unwrap().unwrap();
+                assert_eq!(
+                    accepted.status,
+                    CoordTaskStatus::Completed,
+                    "{:?}",
+                    accepted.result
+                );
+                assert_eq!(accepted.result.as_deref(), Some(output));
+                assert_eq!(reopened.list_task_runs(id).await.unwrap().len(), 1);
+                return;
+            }
             scheduler.dispatch_once().await;
             tokio::time::timeout(Duration::from_secs(40), async {
                 while !scheduler.running.lock().await.is_empty() {

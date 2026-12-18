@@ -289,6 +289,24 @@ impl CoordRuntime {
     pub fn install_sweeper(&self, coordinator: &Arc<SessionCoordinator>) {
         let _ = self.teams.coordinator.set(Arc::downgrade(coordinator));
     }
+    /// At boot the scheduler is installed before the capability sources are
+    /// attached. A persisted queue needs a first tick without a new write.
+    pub(crate) fn recover_existing(&self) {
+        if !self.task.source().is_ok_and(|source| source.available())
+            || !(self.member_dispatch_available() || self.workflow_available())
+            || self.dispatcher.get().is_none()
+        {
+            return;
+        }
+        let directory = self
+            .teams
+            .directory
+            .clone()
+            .or_else(aleph_protocol::paths::data_dir);
+        if directory.is_some_and(|dir| dir.join("coord.db").is_file()) {
+            self.wake();
+        }
+    }
     fn wake(&self) {
         let Ok(mut worker) = self.worker.try_lock() else {
             return;
@@ -355,16 +373,13 @@ impl CoordRuntime {
     }
     #[cfg(test)]
     pub(crate) async fn connection_weak(&self) -> Weak<Mutex<Connection>> {
-        Arc::downgrade(
-            &self
-                .task
-                .value
-                .read()
-                .await
-                .as_ref()
-                .unwrap()
-                .connection_handle(),
-        )
+        self.task
+            .value
+            .read()
+            .await
+            .as_ref()
+            .map(|store| Arc::downgrade(&store.connection_handle()))
+            .unwrap_or_default()
     }
     pub async fn acquire(&self) -> Result<Arc<dyn CoordTaskStore>> {
         let source = self.task.source()?;
@@ -487,9 +502,15 @@ impl CoordRuntime {
                     }
                     let update = CoordTaskUpdate {
                         status: Some(CoordTaskStatus::Paused),
-                        result: Some(format!(
-                            "{name} disabled; verify any previous attempt before resuming"
-                        )),
+                        result: Some(match task.claim_id.as_ref() {
+                            Some(id) => format!(
+                                "{name} disabled; verify dispatch {} before resuming",
+                                id.as_str()
+                            ),
+                            None => format!(
+                                "{name} disabled; verify any previous attempt before resuming"
+                            ),
+                        }),
                         ..Default::default()
                     };
                     #[cfg(test)]
@@ -558,6 +579,12 @@ macro_rules! task_operations {
                 drop(self.runtime.store(self.generation.as_ref()).await?);
                 Ok(Some(lease))
             }
+            async fn begin_dispatch(&self, claim: &ClaimedTask) -> Result<bool> {
+                let store = self.runtime.store(self.generation.as_ref()).await?;
+                let _permit = self.runtime.admission.try_read().map_err(|_| failure("collaboration stopping"))?;
+                self.runtime.admit_claim(claim)?;
+                store.as_ref().expect("initialized").begin_dispatch(claim).await
+            }
             async fn settle_scheduled_run(
                 &self,
                 claim: &ClaimedTask,
@@ -603,6 +630,8 @@ macro_rules! task_operations {
 }
 
 task_operations! {
+    dispatch_evidence(claim: &ClaimedTask) -> recovery::DispatchEvidence;
+    record_dispatch_result(claim: &ClaimedTask, outcome: &ScheduledRunOutcome) -> bool;
     create_task(task: NewCoordTask) -> CoordTask => wake;
     record_launch(spec: &run::RunSpec, action: run::LaunchAction) -> Option<run::RunReceipt>;
     commit_run(spec: &run::RunSpec, steps: Vec<run::StepDraft>) -> run::RunReceipt => wake;

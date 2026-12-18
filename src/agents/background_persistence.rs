@@ -176,6 +176,10 @@ pub struct PersistedRun {
     /// Terminal outcome label from the tracker, when it settled normally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    /// Exact supervised output only. A masked or truncated activity trail
+    /// cannot be used to settle a workflow after restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dispatch_output: Option<String>,
     /// File name (NOT a path) of the activity trail inside this run's
     /// directory. Stored as a name so the record stays valid when `ALEPH_HOME`
     /// moves; resolve it with [`Self::partial_result_path`].
@@ -626,6 +630,7 @@ impl BackgroundRunStore {
             generation,
             ended_ms: None,
             outcome: None,
+            dispatch_output: None,
             partial_result_file: Some(RESULT_FILE.to_string()),
             announce_attempts: 0,
             announced_boot: None,
@@ -698,6 +703,13 @@ impl BackgroundRunStore {
         record.phase = RunPhase::Settled;
         record.ended_ms = Some(now_ms());
         record.outcome = Some(outcome.to_string());
+        if generation.is_some()
+            && outcome == "completed"
+            && final_text.chars().count() <= MAX_LINE_CHARS
+            && MASKER.mask(final_text) == final_text
+        {
+            record.dispatch_output = Some(final_text.to_owned());
+        }
         if suppress_notice {
             record.announced_boot = record.ended_ms;
         }

@@ -252,6 +252,7 @@ impl ZahirFacade {
                 }
             }
         }
+        runtime.recover_existing();
         Ok(())
     }
 

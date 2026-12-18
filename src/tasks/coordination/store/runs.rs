@@ -6,8 +6,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::helpers::{db_err, now_epoch};
 use super::SqliteCoordTaskStore;
 use crate::tasks::coordination::{
-    verdict_admissible, ClaimId, CoordTask, CoordTaskRun, ReviewTarget, ReviewVerdict,
-    ReviewerKind, TaskRunStatus,
+    recovery::DispatchEvidence, verdict_admissible, ClaimId, ClaimedTask, CoordTask, CoordTaskRun,
+    ReviewTarget, ReviewVerdict, ReviewerKind, ScheduledRunOutcome, TaskRunStatus,
 };
 
 /// Maximum number of run rows one `list_task_runs` call may materialise.
@@ -338,6 +338,14 @@ pub(super) fn apply_review(
     reviewer_kind: ReviewerKind,
     reviewer_id: Option<&str>,
 ) -> crate::error::Result<bool> {
+    if reviewer_kind == ReviewerKind::LeadAgent
+        && reviewer_id.is_some()
+        && target.task.owner.as_deref() == reviewer_id
+    {
+        return Err(crate::error::AlephError::invalid_input(
+            "An executor cannot review its own attempt",
+        ));
+    }
     if !verdict_admissible(target.task.status) {
         return Ok(false);
     }
@@ -368,4 +376,78 @@ pub(super) fn apply_review(
     )
     .map(|rows| rows != 0)
     .map_err(db_err)
+}
+
+// The run primary key is also the executor's dispatch ID. A claim can cross
+// the send boundary only once, and only while the task still points at it.
+pub(super) async fn begin_dispatch(
+    store: &SqliteCoordTaskStore,
+    claim: &ClaimedTask,
+) -> crate::error::Result<bool> {
+    let conn = store.conn.lock().await;
+    conn.execute(
+        "UPDATE coord_task_runs SET dispatch_phase='sent' WHERE id=?1 AND task_id=?2
+        AND status='running' AND dispatch_phase='intent' AND EXISTS
+        (SELECT 1 FROM coord_tasks WHERE id=?2 AND claim_id=?1 AND status='in_progress')",
+        params![claim.claim_id().as_str(), claim.id],
+    )
+    .map(|n| n == 1)
+    .map_err(db_err)
+}
+
+pub(super) async fn record_dispatch_result(
+    store: &SqliteCoordTaskStore,
+    claim: &ClaimedTask,
+    outcome: &ScheduledRunOutcome,
+) -> crate::error::Result<bool> {
+    let result = serde_json::to_string(outcome).map_err(db_err)?;
+    let conn = store.conn.lock().await;
+    conn.execute(
+        "UPDATE coord_task_runs SET dispatch_result=?3 WHERE id=?1 AND task_id=?2
+        AND status='running' AND dispatch_result IS NULL AND dispatch_phase='sent'",
+        params![claim.claim_id().as_str(), claim.id, result],
+    )
+    .map(|n| n == 1)
+    .map_err(db_err)
+}
+
+pub(super) async fn dispatch_evidence(
+    store: &SqliteCoordTaskStore,
+    claim: &ClaimedTask,
+) -> crate::error::Result<DispatchEvidence> {
+    let mut conn = store.conn.lock().await;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    let args = params![claim.claim_id().as_str(), claim.id];
+    // Withdraw an unsent intent under the same writer lock used by begin_dispatch.
+    // A crash between withdrawal and reset remains provably safe to requeue.
+    tx.execute(
+        "UPDATE coord_task_runs SET dispatch_phase='withdrawn' WHERE id=?1 AND task_id=?2
+        AND status='running' AND dispatch_phase='intent'",
+        args,
+    )
+    .map_err(db_err)?;
+    let row = tx
+        .query_row(
+            "SELECT dispatch_phase, dispatch_result FROM coord_task_runs
+        WHERE id=?1 AND task_id=?2 AND status='running'",
+            args,
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_err)?;
+    tx.commit().map_err(db_err)?;
+    Ok(match row {
+        Some((Some(phase), None)) if phase == "withdrawn" => DispatchEvidence::NeverSent,
+        Some((Some(phase), Some(result))) if phase == "sent" => serde_json::from_str(&result)
+            .map(DispatchEvidence::Finished)
+            .unwrap_or(DispatchEvidence::Unknown),
+        _ => DispatchEvidence::Unknown,
+    })
 }

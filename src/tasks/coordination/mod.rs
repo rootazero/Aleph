@@ -12,6 +12,7 @@ pub mod acceptance;
 pub mod dag;
 pub(crate) mod launch;
 mod personal;
+pub mod recovery;
 pub mod retry;
 pub mod run;
 pub mod runtime;
@@ -281,6 +282,7 @@ impl std::ops::Deref for ClaimedTask {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct ScheduledRunOutcome {
     pub(crate) status: TaskRunStatus,
     pub(crate) summary: Option<String>,
@@ -349,7 +351,7 @@ pub struct NewCoordTask {
     pub metadata: serde_json::Value,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CoordTaskUpdate {
     pub status: Option<CoordTaskStatus>,
     pub owner: Option<AgentId>,
@@ -390,7 +392,7 @@ pub(crate) fn managed_by_dispatcher(metadata: &serde_json::Value) -> bool {
 }
 
 /// Shallow patch applied to the current stored metadata in a write transaction.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskMetadataUpdate(pub serde_json::Value);
 
 /// Shallow JSON merge-patch (RFC 7386 semantics, one level deep) for task
@@ -944,6 +946,17 @@ pub trait CoordTaskStore: Send + Sync {
         selected: &CoordTask,
         claim: ScheduledClaim,
     ) -> crate::error::Result<Option<ClaimedTask>>;
+
+    async fn begin_dispatch(&self, claim: &ClaimedTask) -> crate::error::Result<bool>;
+    async fn dispatch_evidence(
+        &self,
+        claim: &ClaimedTask,
+    ) -> crate::error::Result<recovery::DispatchEvidence>;
+    async fn record_dispatch_result(
+        &self,
+        claim: &ClaimedTask,
+        outcome: &ScheduledRunOutcome,
+    ) -> crate::error::Result<bool>;
 
     async fn settle_scheduled_run(
         &self,

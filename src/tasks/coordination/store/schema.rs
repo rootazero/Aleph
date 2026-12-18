@@ -246,6 +246,10 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     )
     .map_err(db_err)?;
 
+    // NULL on pre-migration attempts means unknown, never proof of non-delivery.
+    add_column_if_missing(conn, "coord_task_runs", "dispatch_phase", "TEXT")?;
+    add_column_if_missing(conn, "coord_task_runs", "dispatch_result", "TEXT")?;
+
     // Phase C — step-level review fields on the per-attempt history.
     // Additive: existing dbs get NULL on these columns, matching the
     // "no review recorded" semantic. Idempotent via PRAGMA introspection.

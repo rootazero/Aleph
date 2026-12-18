@@ -642,6 +642,14 @@ impl TaskScheduler {
                     continue;
                 }
             };
+            match self.coord_store.begin_dispatch(&task).await {
+                Ok(true) => (),
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::warn!(task_id=%task.id,%error,"dispatcher: could not mark dispatch");
+                    continue;
+                }
+            }
             queue.admit(&owner);
             slots -= 1;
 
@@ -789,26 +797,13 @@ impl TaskScheduler {
     }
 
     async fn pause_unconfirmed(&self, task: &ClaimedTask, reason: &str) {
-        let message = format!(
-            "Personal dispatch {}: {reason}. Verify the child before resuming.",
-            task.claim_id().as_str()
-        );
-        let outcome = ScheduledRunOutcome {
-            status: super::TaskRunStatus::Abandoned,
-            summary: None,
-            error: Some(message.clone()),
-            update: CoordTaskUpdate {
-                status: Some(CoordTaskStatus::Paused),
-                result: Some(message),
-                ..Default::default()
-            },
-        };
+        let outcome = super::recovery::unconfirmed(task, reason);
         if let Err(error) = self.coord_store.settle_scheduled_run(task, outcome).await {
-            tracing::error!(task_id=%task.id,dispatch_id=%task.claim_id().as_str(),%error,"could not pause unconfirmed personal dispatch");
+            tracing::error!(task_id=%task.id,dispatch_id=%task.claim_id().as_str(),%error,"could not pause unconfirmed dispatch");
         }
     }
 
-    async fn settle_attempt(
+    pub(super) async fn settle_attempt(
         &self,
         task: ClaimedTask,
         team_owner: Option<String>,
@@ -819,6 +814,19 @@ impl TaskScheduler {
         let summary = outcome.reply.clone();
         let error = outcome.error.clone();
         let (update, backoff, artifact) = match outcome.status {
+            MemberRunStatus::Timeout if team_owner.is_some() => {
+                self.pause_unconfirmed(&task, "executor timed out without a confirmed result")
+                    .await;
+                return;
+            }
+            MemberRunStatus::Unconfirmed => {
+                self.pause_unconfirmed(
+                    &task,
+                    error.as_deref().unwrap_or("missing executor response"),
+                )
+                .await;
+                return;
+            }
             MemberRunStatus::Completed => {
                 use crate::teams::dispatcher::output_contract::SchemaOutcome;
                 let reply = outcome.reply.unwrap_or_default();
@@ -869,17 +877,22 @@ impl TaskScheduler {
                 (update, backoff, None)
             }
         };
-        let settled = self
+        let outcome = ScheduledRunOutcome {
+            status,
+            summary,
+            error,
+            update,
+        };
+        // Persist the exact validated decision before publishing any dependent work.
+        if let Err(error) = self
             .coord_store
-            .settle_scheduled_run(
-                &task,
-                ScheduledRunOutcome {
-                    status,
-                    summary,
-                    error,
-                    update,
-                },
-            )
+            .record_dispatch_result(&task, &outcome)
+            .await
+        {
+            tracing::warn!(%task_id,%error,"dispatcher: could not checkpoint result; settling directly");
+        }
+        let settled = self
+            .reconcile(&task, super::recovery::DispatchEvidence::Finished(outcome))
             .await;
         match settled {
             Ok(SettlementDisposition::Stale) => {
