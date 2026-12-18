@@ -217,6 +217,24 @@ def identity(a):
         ]
     }
     return dict(
+        ids={
+            t["name"]: p["id"]
+            for p in json.loads(
+                subprocess.check_output(
+                    "cargo metadata --locked --no-deps --format-version 1".split(),
+                    env=env(a, "X"),
+                )
+            )["packages"]
+            for t in p["targets"]
+            if p["name"] in ("aleph-client", "aleph-desktop-host", "aleph-nsh-shell")
+            and t["name"]
+            in (
+                "aleph_client",
+                "aleph_desktop_host",
+                "aleph_nsh_shell",
+                "aleph-nsh-shell",
+            )
+        },
         base=BASE,
         root=str(ROOT),
         archive=str(a),
