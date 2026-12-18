@@ -14,7 +14,6 @@ mod permission;
 mod types;
 
 pub use command_handler::serialize_parsed_command;
-pub(crate) use command_handler::unavailable_swarm;
 pub use types::{
     ChannelConfig, ChannelPermissionLevel, ChannelPolicyConfig, DmPolicy, GroupPolicy,
     RoutingError, SlashAccessConfig, SLASH_COMMAND_MODE_KEY,
@@ -1299,9 +1298,6 @@ impl InboundMessageRouter {
         if ctx.message.text.trim().starts_with('/') {
             let slash_text = strip_bot_mention(ctx.message.text.trim());
             let slash_text = slash_text.as_str();
-            if let Some(mode) = unavailable_swarm(slash_text) {
-                return self.execute_for_context_with_metadata(&ctx, mode).await;
-            }
 
             // Try unified command resolution first (async, all sources)
             if let Some(ref parser) = self.command_parser {

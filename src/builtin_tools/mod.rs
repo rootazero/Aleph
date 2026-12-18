@@ -132,6 +132,7 @@ pub mod skill_manage;
 pub mod skill_reader;
 pub mod skill_status;
 pub mod strategy_manage;
+pub mod swarm;
 pub mod system_tool;
 pub mod task_manage;
 pub mod team;

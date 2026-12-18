@@ -31,6 +31,7 @@ mod runs;
 mod runs_graph;
 mod schema;
 mod settlement;
+mod swarm;
 mod workflow_settlement;
 
 #[cfg(test)]
@@ -205,6 +206,7 @@ impl SqliteCoordTaskStore {
     pub async fn migrate(&self) -> crate::error::Result<()> {
         let conn = self.conn.lock().await;
         schema::migrate(&conn)?;
+        swarm::migrate(&conn)?;
         observation::migrate(&conn)?;
         settlement::migrate(&conn)
     }

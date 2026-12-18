@@ -471,6 +471,7 @@ pub(crate) mod tests {
         ("spend.query", Class::Admin),
         ("subagent.tree", Class::Open),
         // Existing protocol/version handshake; Open is not an auth exemption.
+        ("swarm.preview", Class::Open),
         ("system.hello", Class::Open),
         ("system.info", Class::Open),
         ("teams.acp_member.add", Class::Open),

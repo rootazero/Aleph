@@ -793,6 +793,10 @@ pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
         description: <crate::builtin_tools::team::workflow_step::WorkflowStepReviewTool as crate::tools::AlephTool>::DESCRIPTION,
     },
     BuiltinToolDefinition {
+        name: "swarm",
+        description: crate::builtin_tools::swarm::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
         name: "workflow",
         // Point at the constant, do not restate it. A hand-written literal here
         // SHADOWS the tool's own `DESCRIPTION` (agent_init builds the model's
@@ -1208,6 +1212,7 @@ pub fn create_tool_boxed(
         | "team_acp_member"
         | "team_workflow_canvas"
         | "workflow_step_review"
+        | "swarm"
         | "workflow"
         | "message_send"
         | "inbox_read"

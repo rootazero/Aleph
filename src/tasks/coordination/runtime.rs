@@ -211,6 +211,7 @@ impl TeamsRuntime {
 pub struct CoordRuntime {
     task: Slot<SqliteCoordTaskStore>,
     workflow: Slot<()>,
+    swarm: Slot<()>,
     // Stop takes the write side only for the transition to Stopping. Never
     // hold a provider, registry or configuration lock across database work.
     pub(crate) admission: Arc<RwLock<()>>,
@@ -227,6 +228,7 @@ impl CoordRuntime {
         Arc::new_cyclic(|owner| Self {
             task: Slot::default(),
             workflow: Default::default(),
+            swarm: Default::default(),
             admission: Default::default(),
             resume_dispatch: Default::default(),
             teams: Arc::new(TeamsRuntime {
@@ -293,7 +295,9 @@ impl CoordRuntime {
     /// attached. A persisted queue needs a first tick without a new write.
     pub(crate) fn recover_existing(&self) {
         if !self.task.source().is_ok_and(|source| source.available())
-            || !(self.member_dispatch_available() || self.workflow_available())
+            || !(self.member_dispatch_available()
+                || self.workflow_available()
+                || self.swarm_available())
             || self.dispatcher.get().is_none()
         {
             return;
@@ -317,7 +321,11 @@ impl CoordRuntime {
         let Ok(tasks) = self.task.source() else {
             return;
         };
-        if !tasks.available() || !(self.member_dispatch_available() || self.workflow_available()) {
+        if !tasks.available()
+            || !(self.member_dispatch_available()
+                || self.workflow_available()
+                || self.swarm_available())
+        {
             return;
         }
         if worker.is_some() {
@@ -337,6 +345,7 @@ impl CoordRuntime {
             "tasks" => &self.task.source,
             "teams" => &self.teams.db.source,
             "workflow" => &self.workflow.source,
+            "swarm" => &self.swarm.source,
             _ => return Ok(()),
         };
         let mut current = target
@@ -351,9 +360,20 @@ impl CoordRuntime {
         *current = Some(source);
         Ok(())
     }
-    pub(super) fn member_dispatch_available(&self) -> bool {
+    pub(crate) fn member_dispatch_available(&self) -> bool {
         self.task.source().is_ok_and(|s| s.available())
             && self.teams.db.source().is_ok_and(|s| s.available())
+    }
+    pub(crate) fn swarm_available(&self) -> bool {
+        self.swarm.source().is_ok_and(|s| s.available())
+    }
+    pub(crate) async fn swarm_store(
+        &self,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, Option<SqliteCoordTaskStore>>> {
+        if !self.swarm_available() {
+            return Err(failure("Swarm unavailable"));
+        }
+        self.store(None).await
     }
     pub(crate) fn workflow_available(&self) -> bool {
         self.workflow.source().is_ok_and(|s| s.available())
@@ -430,6 +450,9 @@ impl CoordRuntime {
         if selected.team_id.is_some() && !self.teams.db.source()?.available() {
             return Err(failure("Teams is stopping"));
         }
+        if selected.metadata.get("swarm_run_id").is_some() && !self.swarm_available() {
+            return Err(failure("Swarm is stopping"));
+        }
         if selected.metadata.get("workflow_run_id").is_some() && !self.workflow_available() {
             return Err(failure("Workflow is stopping"));
         }
@@ -486,6 +509,9 @@ impl CoordRuntime {
             let slot = self.task.value.read().await;
             if let Some(store) = slot.as_ref() {
                 for task in store.list_tasks(Default::default()).await? {
+                    if name == "swarm" && task.metadata.get("swarm_run_id").is_none() {
+                        continue;
+                    }
                     if name == "workflow" && task.metadata.get("workflow_run_id").is_none() {
                         continue;
                     }
@@ -550,6 +576,11 @@ impl CoordRuntime {
         let drain_result = drain.await;
         loop_result?;
         drain_result?;
+        if matches!(name, "tasks" | "swarm" | "teams") {
+            if let Some(store) = self.task.value.read().await.as_ref() {
+                store.interrupt_decisions(name == "teams").await?;
+            }
+        }
         pause_result?;
         match name {
             "tasks" => self.release().await?,
@@ -638,10 +669,10 @@ task_operations! {
     create_workflow_tasks(run_id: &str, tasks: Vec<NewCoordTask>) -> Vec<CoordTask> => wake;
     get_task(id: &str) -> Option<CoordTask>;
     read_task_settlement(id: &str) -> Option<(CoordTask, Option<TaskSettlementSnapshot>)>;
-    update_task(id: &str, update: CoordTaskUpdate) -> CoordTask;
+    update_task(id: &str, update: CoordTaskUpdate) -> CoordTask => wake;
     edit_task(id: &str, update: CoordTaskUpdate) -> CoordTask => wake;
-    update_task_if_current(observed: &CoordTask, update: CoordTaskUpdate) -> Option<CoordTask>;
-    complete_claim(observed: &CoordTask, update: CoordTaskUpdate) -> Option<CoordTask>;
+    update_task_if_current(observed: &CoordTask, update: CoordTaskUpdate) -> Option<CoordTask> => wake;
+    complete_claim(observed: &CoordTask, update: CoordTaskUpdate) -> Option<CoordTask> => wake;
     retry_task(observed: &CoordTask) -> Option<CoordTask> => wake;
     control_task(id: &str, control: TaskControl) -> CoordTaskStatus => wake;
 

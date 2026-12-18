@@ -449,6 +449,7 @@ impl TaskScheduler {
         });
         self.track_child(
             task.metadata.get("workflow_run_id").is_some(),
+            task.metadata.get("swarm_run_id").is_some(),
             Some(attempt),
             completion,
             child,

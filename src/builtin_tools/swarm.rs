@@ -1,0 +1,38 @@
+//! A tool call can propose a launch. Only the authenticated parent can authorize it.
+use crate::{
+    error::{AlephError, Result},
+    tasks::coordination::{launch::RunCommand, CoordTaskStore},
+    teams::TeamStore,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+pub const DESCRIPTION:&str="Propose dynamic collaboration for an explicit user goal. The original human must confirm. Use team_id only for a selected team.";
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arguments {
+    goal: String,
+    team_id: Option<String>,
+}
+pub(crate) async fn launch(
+    tasks: &dyn CoordTaskStore,
+    teams: Option<&dyn TeamStore>,
+    args: Value,
+) -> Result<Value> {
+    let Arguments { goal, team_id } = serde_json::from_value(args)
+        .map_err(|_| AlephError::invalid_input("Expected a Swarm goal and optional team_id"))?;
+    if goal.trim().is_empty() || team_id.as_ref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(AlephError::invalid_input(
+            "Expected a nonempty goal and team",
+        ));
+    }
+    let command = RunCommand::Swarm {
+        goal,
+        team: team_id,
+    };
+    let receipt = crate::workflow::launch::launch_swarm(tasks, teams, command).await?;
+    Ok(json!({"run_id":receipt.run_id,"status":"started"}))
+}
+pub(crate) struct SwarmTool {
+    pub tasks: std::sync::Arc<dyn CoordTaskStore>,
+    pub teams: Option<std::sync::Arc<dyn TeamStore>>,
+}

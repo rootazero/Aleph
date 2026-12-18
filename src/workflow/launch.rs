@@ -45,6 +45,7 @@ pub(crate) async fn with_channel<T>(
 #[derive(Clone)]
 pub(crate) struct ParentTurn {
     registry: Option<Arc<crate::agents::AgentRegistry>>,
+    model: Value,
     workspace: Value,
     pub(crate) sessions: Option<std::sync::Arc<dyn crate::gateway::session_store::SessionStore>>,
     session: String,
@@ -61,6 +62,155 @@ pub(crate) struct ParentTurn {
 
 tokio::task_local! {
     pub(crate) static PARENT: Option<ParentTurn>;
+}
+
+impl ParentTurn {
+    async fn swarm_spec(
+        &self,
+        teams: Option<&dyn TeamStore>,
+        command: &RunCommand,
+    ) -> Result<RunSpec> {
+        let RunCommand::Swarm { goal, team } = command else {
+            return Err(denied());
+        };
+        let (origin, proof) = self.verify(teams, team.as_deref(), command, false).await?;
+        let mut snapshot = json!({"launch_version":1,"goal":goal,"access":proof.access,"budget":crate::swarm::Budget::default(),"direct":proof.direct});
+        let target = if let Some(team_id) = team {
+            let store = teams.ok_or_else(denied)?;
+            let team = store.get_team(team_id).await?.ok_or_else(denied)?;
+            let mut roster = store.get_members(team_id).await?;
+            roster.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+            if proof.access["roster"] != digest(json!([team, roster]))
+                || team.leader_id.trim().is_empty()
+            {
+                return Err(denied());
+            }
+            snapshot["coordinator"] = json!(team.leader_id);
+            let members = roster
+                .into_iter()
+                .map(|m| (m.agent_id, m.role))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            if members.is_empty() {
+                return Err(denied());
+            }
+            RunTarget::Team {
+                team_id: team_id.clone(),
+                members,
+            }
+        } else {
+            let agent = current_turn_context()
+                .ok_or_else(denied)?
+                .session_key
+                .agent_id()
+                .to_string();
+            let roles = self
+                .registry
+                .as_ref()
+                .ok_or_else(denied)?
+                .spawnable_roles(self.workspace["path"].as_str().map(std::path::Path::new))
+                .into_iter()
+                .map(|r| (r.id.clone(), crate::agents::RolePin::new(&r)))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            if roles.is_empty() {
+                return Err(denied());
+            }
+            snapshot["roles"] = json!(roles);
+            snapshot["workspace"] = self.workspace.clone();
+            snapshot["coordinator"] = json!(agent);
+            snapshot["model"] = if self.model.is_null() {
+                crate::providers::session_model_handle::get_session_model(&self.session)
+                    .map(|p| json!({"provider":p.provider,"model":p.model}))
+                    .unwrap_or_default()
+            } else {
+                self.model.clone()
+            };
+            RunTarget::Personal {
+                parent_agent: agent,
+            }
+        };
+        let authorization_digest = digest(json!([
+            "swarm.launch.v1",
+            proof.message,
+            origin,
+            target,
+            snapshot
+        ]));
+        Ok(RunSpec {
+            kind: RunKind::Swarm,
+            target,
+            origin,
+            request_id: proof.message.to_string(),
+            authorization_digest,
+            snapshot,
+            parent_run: None,
+            parent_step: None,
+        })
+    }
+}
+pub(crate) async fn launch_swarm(
+    tasks: &dyn CoordTaskStore,
+    teams: Option<&dyn TeamStore>,
+    command: RunCommand,
+) -> Result<RunReceipt> {
+    let parent = PARENT
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .ok_or_else(denied)?;
+    let spec = parent.swarm_spec(teams, &command).await?;
+    if let Some(receipt) = tasks.record_launch(&spec, LaunchAction::Prepare).await? {
+        return Ok(receipt);
+    }
+    if !parent.slash {
+        let deps = CHANNEL
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+            .ok_or_else(denied)?;
+        if !current_turn_context().is_some_and(|t| t.is_channel_routable()) {
+            return Err(denied());
+        }
+        let scope = match &spec.target {
+            RunTarget::Personal { .. } => format!(
+                "当前会话的临时子代理，可选角色 {}",
+                spec.snapshot["roles"]
+                    .as_object()
+                    .ok_or_else(denied)?
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ),
+            RunTarget::Team { team_id, members } => format!(
+                "与团队 {team_id} 共享，可选成员 {}",
+                members.keys().cloned().collect::<Vec<_>>().join("、")
+            ),
+        };
+        let preview = format!(
+            "启动 Swarm？目标 {}。{}。{}。协调者可按证据调整分工，全部交付并通过所需审核后汇总到原会话。",
+            spec.snapshot["goal"], scope, crate::swarm::help()
+        );
+        let question = ClarificationRequest::select(
+            &preview,
+            vec![
+                ClarificationOption::new("launch", "确认启动"),
+                ClarificationOption::new("decline", "拒绝"),
+            ],
+        );
+        let answer = crate::clarification::ask::ask_author(&deps, &spec.origin.user, question)
+            .await
+            .map_err(|_| denied())?;
+        if !matches!(answer.result.answers.as_slice(),[a] if a.selected_indices==[0] && a.value=="launch")
+            || parent.swarm_spec(teams, &command).await? != spec
+        {
+            tasks.record_launch(&spec, LaunchAction::Decline).await?;
+            return Err(denied());
+        }
+    }
+    if parent.cancel.is_cancelled() {
+        return Err(denied());
+    }
+    tasks.commit_run(&spec, vec![]).await
 }
 
 impl ParentTurn {
@@ -84,6 +234,7 @@ impl ParentTurn {
             .clone();
         Some(Self {
             registry,
+            model: json!(request.model_override),
             workspace: json!({
                 "path":request.workspace_path(),
                 "directory":request.metadata.get(crate::projects::DIRECTORY_KEY),
@@ -775,6 +926,7 @@ pub(crate) mod tests {
         .collect();
         let origin = ParentTurn {
             registry: Some(Arc::new(crate::agents::AgentRegistry::with_builtins())),
+            model: Value::Null,
             workspace: json!({}),
             session: turn.session_key.to_key_string(),
             run_id: turn.run_id.clone(),

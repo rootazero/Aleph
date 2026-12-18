@@ -30,12 +30,15 @@ impl RunCommand {
             } => Ok(
                 json!({"action":"run","name":name,"team_id":team.as_deref().unwrap_or_default(),"input":input,"args":args,"role_mapping":role_mapping}),
             ),
-            Self::Swarm { .. } => Err(AlephError::invalid_input("Swarm execution is unavailable")),
+            Self::Swarm { goal, team } => Ok(json!({"goal":goal,"team_id":team})),
         }
     }
 }
 fn usage() -> AlephError {
-    AlephError::invalid_input("Use /workflow run <name> [--input <text>] [--team <id>] or /swarm \"<goal>\" [--team <id>]")
+    AlephError::invalid_input(format!(
+        "Use /workflow run <name> [--input <text>] [--team <id>] or {}",
+        crate::swarm::help()
+    ))
 }
 
 pub(crate) fn parse_run_command(text: &str) -> Result<Option<RunCommand>> {

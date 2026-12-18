@@ -234,7 +234,7 @@ impl ZahirFacade {
         runtime: Arc<crate::tasks::coordination::runtime::CoordRuntime>,
     ) -> crate::error::Result<()> {
         let _ = self.collaboration.runtime.set(Arc::downgrade(&runtime));
-        for name in ["tasks", "teams", "workflow"] {
+        for name in ["tasks", "teams", "workflow", "swarm"] {
             if let Some(entry) = self.provider_adapter.entry(&id(name)) {
                 if let Some(binding) = entry.collaboration {
                     runtime.mount(
@@ -348,7 +348,7 @@ impl ZahirFacade {
 
     pub(super) async fn prepare_replacement(&self) -> Result<(), ProviderRegistryError> {
         self.drain_withdrawn().await?;
-        for name in ["tasks", "teams", "workflow", "group_chat"] {
+        for name in ["tasks", "teams", "workflow", "swarm", "group_chat"] {
             if let Some(entry) = self
                 .provider_adapter
                 .entry(&id(name))
@@ -387,6 +387,7 @@ impl ZahirFacade {
                 live_apply::GROUP_CHAT_TARGET,
             ),
             ("teams", config.teams_enabled, live_apply::TEAMS_TARGET),
+            ("swarm", config.swarm_enabled, live_apply::SWARM_TARGET),
             (
                 "workflow",
                 config.workflow_enabled,

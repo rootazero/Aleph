@@ -29,7 +29,14 @@ async fn collaboration_sources_follow_registration() {
         namespace: Some("aleph/agents".into()),
         ..Scope::default()
     });
-    for name in ["tasks", "group_chat", "teams", "workflow", "subagents"] {
+    for name in [
+        "tasks",
+        "group_chat",
+        "teams",
+        "workflow",
+        "swarm",
+        "subagents",
+    ] {
         assert!(
             snapshot
                 .capabilities
@@ -59,7 +66,7 @@ async fn collaboration_sources_follow_registration() {
     };
     assert!(facade.describe(restricted).capabilities.is_empty());
     let descriptions = facade.describe_collaboration(&Scope::default());
-    assert_eq!(descriptions.len(), 5);
+    assert_eq!(descriptions.len(), requests.len());
     assert_eq!(subagents.worker_state(), ProviderState::Cold);
     for index in 0..requests.len() {
         let (name, req) = &requests[index];
@@ -200,7 +207,7 @@ async fn collaboration_sources_follow_registration_settings() {
         .unwrap();
     let provider_group = super::group::provider_group_fixture();
     assert_ne!(roundtable.id, provider_group.id);
-    for name in ["tasks", "group_chat", "teams", "workflow"] {
+    for name in ["tasks", "group_chat", "teams", "workflow", "swarm"] {
         let id = format!("{name}:native");
         let row = super::settings::list(&patcher)
             .await
@@ -381,7 +388,9 @@ async fn operations(
     handlers.register("teams.workflow.approve_step", move |req| {
         handlers::teams::handle_workflow_approve_step(req, teams.clone(), tasks.clone())
     });
+    handlers.register("swarm.preview", crate::swarm::capability::preview);
     let requests = [
+        ("swarm", "swarm.preview", json!({})),
         ("group_chat", "group_chat.list", json!({})),
         ("teams", "teams.list", json!({})),
         ("tasks", "teams.list_tasks", json!({"team_id":"T"})),

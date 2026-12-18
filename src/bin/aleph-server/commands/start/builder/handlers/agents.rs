@@ -369,6 +369,9 @@ pub(in crate::commands::start) fn register_teams_handlers(
         coord_store
     );
 
+    server
+        .handlers_mut()
+        .register("swarm.preview", alephcore::swarm::capability::preview);
     // Phase C — step-level workflow review RPCs. Panel calls these from
     // the workflow-graph drawer; the lead agent can also drive them via
     // the workflow_step_review builtin tool (R8).

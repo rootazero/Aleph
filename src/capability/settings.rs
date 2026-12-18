@@ -117,6 +117,14 @@ const NATIVE: &[NativeSetting] = &[
         enabled: |config| config.execution.teams_enabled,
     },
     NativeSetting {
+        id: "swarm:native",
+        kind: "swarm",
+        category: "execution",
+        label: "Swarm",
+        path: live_apply::SWARM_TARGET,
+        enabled: |config| config.execution.swarm_enabled,
+    },
+    NativeSetting {
         id: "workflow:native",
         kind: "workflow",
         category: "execution",
@@ -218,7 +226,7 @@ impl NativeSetting {
             }
             "a2a" => restart_state(configured, patcher.a2a_mounted()),
             "acp" => restart_state(configured, patcher.acp_mounted()),
-            "tasks" | "group_chat" | "teams" | "workflow" => {
+            "tasks" | "group_chat" | "teams" | "workflow" | "swarm" => {
                 if let Some(reason) = patcher.collaboration_stop_error(self.kind) {
                     blocked_reason = Some(reason);
                     (false, "stopping")
@@ -1208,6 +1216,7 @@ mod tests {
             "group_chat:native",
             "teams:native",
             "workflow:native",
+            "swarm:native",
             "subagents:native",
             "voice:native",
         ] {

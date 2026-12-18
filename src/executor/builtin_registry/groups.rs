@@ -237,6 +237,7 @@ pub static TOOL_CATEGORIES: &[ToolCategory] = &[
             "task_comment",
             "team_acp_member",
             "workflow_step_review",
+            "swarm",
             "workflow",
             "team_task_control",
             "task_exit_journal",

@@ -2071,10 +2071,12 @@ impl ScopedToolService {
                 .shell_ingress
                 .clone()
                 .filter(|_| entry.descriptor.name == "bash");
-            let workflow_parent = self
-                .workflow_parent
-                .clone()
-                .filter(|_| matches!(entry.descriptor.name.as_str(), "workflow" | "loop"));
+            let workflow_parent = self.workflow_parent.clone().filter(|_| {
+                matches!(
+                    entry.descriptor.name.as_str(),
+                    "workflow" | "swarm" | "loop"
+                )
+            });
             let search_call = (entry.descriptor.name == crate::builtin_tools::SearchTool::NAME)
                 .then(|| {
                     (
@@ -2263,7 +2265,7 @@ impl ScopedToolService {
             let workflow_parent = self
                 .workflow_parent
                 .clone()
-                .filter(|_| matches!(name.as_str(), "workflow" | "loop"));
+                .filter(|_| matches!(name.as_str(), "workflow" | "swarm" | "loop"));
             let pinned_worker = super::is_pinned_worker_launch() && name == "subagent";
             let invoke = async move {
                 ExecutionJournal::invoke(

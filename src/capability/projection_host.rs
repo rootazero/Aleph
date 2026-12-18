@@ -1073,6 +1073,10 @@ impl ProjectionHost {
                 crate::workflow::capability::registration(ingress("workflow")),
                 config.workflow_enabled,
             ),
+            (
+                crate::swarm::capability::registration(ingress("swarm")),
+                config.swarm_enabled,
+            ),
             (subagents.provider_registration(), config.subagents_enabled),
         ] {
             if !enabled {

@@ -101,6 +101,8 @@ pub struct ExecutionConfig {
 
     #[serde(default = "default_collaboration_enabled")]
     pub workflow_enabled: bool,
+    #[serde(default = "default_collaboration_enabled")]
+    pub swarm_enabled: bool,
 
     /// Pin the companion to an installed revision. Omit to select the
     /// installation's default revision on the next authorized activation.
@@ -214,6 +216,7 @@ impl Default for ExecutionConfig {
             group_chat_enabled: default_collaboration_enabled(),
             teams_enabled: default_collaboration_enabled(),
             workflow_enabled: default_collaboration_enabled(),
+            swarm_enabled: default_collaboration_enabled(),
             subagents_provider_revision: None,
             busy_queue_max_per_session: default_busy_queue_max_per_session(),
             busy_queue_max_wait_secs: default_busy_queue_max_wait_secs(),
@@ -236,6 +239,7 @@ impl ExecutionConfig {
             "subagents" => self.subagents_enabled,
             "group_chat" => self.group_chat_enabled,
             "workflow" => self.workflow_enabled,
+            "swarm" => self.swarm_enabled,
             "teams" => self.teams_enabled,
             _ => false,
         }))
@@ -246,6 +250,7 @@ impl ExecutionConfig {
         action: Option<&str>,
     ) -> Option<&'static [&'static str]> {
         Some(match name {
+            "swarm" => &["swarm", "tasks"],
             "scratchpad" => &["tasks"],
             "subagent" => &["subagents"],
             "groupchat" => &["group_chat"],

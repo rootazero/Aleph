@@ -107,7 +107,12 @@ impl ToolRegistry for BuiltinToolRegistry {
         if let Some(config) = self.config.as_ref() {
             if matches!(
                 tool_name,
-                "scratchpad" | "workflow" | "workflow_step_review" | "subagent" | "groupchat"
+                "scratchpad"
+                    | "swarm"
+                    | "workflow"
+                    | "workflow_step_review"
+                    | "subagent"
+                    | "groupchat"
             ) || tool_name.starts_with("task_")
                 || tool_name.starts_with("team_")
             {
@@ -1122,6 +1127,22 @@ impl BuiltinToolRegistry {
                     )
                 })?;
                 tool.call_json(arguments).await
+            }),
+            "swarm" => Box::pin(async move {
+                let tool = self
+                    .swarm_tool
+                    .as_ref()
+                    .ok_or_else(|| AlephError::tool("Swarm requires Tasks"))?;
+                crate::workflow::launch::with_channel(
+                    self.clarification_manager_cell.get(),
+                    self.channel_registry_cell.get(),
+                    crate::builtin_tools::swarm::launch(
+                        tool.tasks.as_ref(),
+                        tool.teams.as_deref(),
+                        arguments,
+                    ),
+                )
+                .await
             }),
             "workflow" => Box::pin(async move {
                 let tool = self.workflow_tool.as_ref().ok_or_else(|| {

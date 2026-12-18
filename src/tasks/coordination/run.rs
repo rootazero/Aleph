@@ -98,8 +98,11 @@ impl RunSpec {
 /// Only graph materialization can supply workflow identity and routing.
 pub(crate) fn reserves_run_fields(metadata: &serde_json::Value) -> bool {
     metadata.as_object().is_some_and(|object| {
-        object
-            .keys()
-            .any(|key| key == "workflow" || key.starts_with("workflow_"))
+        object.keys().any(|key| {
+            key == "workflow"
+                || key.starts_with("workflow_")
+                || key == "swarm"
+                || key.starts_with("swarm_")
+        })
     })
 }

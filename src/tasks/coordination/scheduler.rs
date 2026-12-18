@@ -42,7 +42,6 @@ enum StepTarget {
 impl StepTarget {
     fn personal(task: &CoordTask, spec: &super::run::RunSpec) -> Option<Self> {
         if !matches!(spec.target, super::run::RunTarget::Personal { .. })
-            || spec.kind != super::run::RunKind::Workflow
             || spec.snapshot["launch_version"] != 1
         {
             return None;
@@ -59,7 +58,12 @@ impl StepTarget {
         {
             return Some(Self::Collect);
         }
-        let pin = serde_json::from_value(spec.snapshot["roles"][step].clone()).ok()?;
+        let role = if spec.kind == super::run::RunKind::Swarm {
+            task.owner.as_deref()?
+        } else {
+            step
+        };
+        let pin = serde_json::from_value(spec.snapshot["roles"][role].clone()).ok()?;
         Self::for_task(task, false, Some(&pin))
     }
     // A pin must come from the verified binding, never from editable task metadata.
@@ -203,6 +207,7 @@ impl Default for DispatcherConfig {
 /// The launch and its nested adapter execution share one completion boundary.
 #[derive(Clone)]
 struct DispatchChild {
+    swarm: bool,
     recovered: bool,
     personal: Option<tokio_util::sync::CancellationToken>,
     workflow: bool,
@@ -221,6 +226,7 @@ pub struct TaskScheduler {
     pub(crate) team_store: Option<Arc<dyn TeamStore>>,
     pub(crate) artifact_store: Option<Arc<dyn ArtifactStore>>,
     pub(crate) inbox_provider: Option<Arc<TeamInboxContextProvider>>,
+    pub(crate) swarm_models: Option<Arc<crate::MultiProviderRegistry>>,
     pub(crate) context: GatewayContext,
     pub(crate) projects: Arc<crate::projects::ProjectStore>,
     pub(crate) config: DispatcherConfig,
@@ -266,6 +272,7 @@ impl TaskScheduler {
             team_store,
             artifact_store,
             inbox_provider,
+            swarm_models: None,
             context,
             projects,
             config,
@@ -290,6 +297,10 @@ impl TaskScheduler {
     }
 
     /// Wake the dispatch loop for one tick.
+    pub fn with_swarm_models(mut self, models: Arc<crate::MultiProviderRegistry>) -> Self {
+        self.swarm_models = Some(models);
+        self
+    }
     pub fn signal(&self) {
         self.signal.notify_one();
     }
@@ -301,11 +312,12 @@ impl TaskScheduler {
         completion: tokio_util::task::TaskTracker,
         handle: tokio::task::JoinHandle<()>,
     ) {
-        self.track_child(workflow, attempt, completion, handle, None, false);
+        self.track_child(workflow, false, attempt, completion, handle, None, false);
     }
-    fn track_child(
+    pub(crate) fn track_child(
         &self,
         workflow: bool,
+        swarm: bool,
         attempt: Option<(CoordTaskId, ClaimId)>,
         completion: tokio_util::task::TaskTracker,
         handle: tokio::task::JoinHandle<()>,
@@ -318,6 +330,7 @@ impl TaskScheduler {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         children.retain(|child| !child.completion.is_empty());
         children.push(DispatchChild {
+            swarm,
             recovered,
             personal,
             workflow,
@@ -344,6 +357,7 @@ impl TaskScheduler {
                 .iter()
                 .filter(|child| {
                     (source != "workflow" || child.workflow)
+                        && (source != "swarm" || child.swarm)
                         && (source != "teams" || child.personal.is_none())
                         && child.attempt.is_none() == timers
                 })
@@ -452,7 +466,17 @@ impl TaskScheduler {
             .team_store
             .as_ref()
             .filter(|_| self.available(false, false));
-        if teams.is_none() && !self.available(true, true) {
+        let swarm_runtime = self
+            .runtime
+            .get()
+            .and_then(|r| r.upgrade())
+            .filter(|r| r.swarm_available());
+        if let Some(runtime) = &swarm_runtime {
+            if let Err(error) = self.coordinate_swarm(runtime).await {
+                tracing::warn!(%error,"Swarm coordination failed");
+            }
+        }
+        if teams.is_none() && !self.available(true, true) && swarm_runtime.is_none() {
             return;
         }
         // 1. Release locks held longer than the TTL (crashed-runner safety net).
@@ -541,10 +565,11 @@ impl TaskScheduler {
         // no deadline and pass through untouched.
         let now = Self::now_epoch();
         let mut bindings = HashMap::new();
-        for task in pending
-            .iter()
-            .filter(|t| t.team_id.is_none() && t.metadata.get("workflow_run_id").is_some())
-        {
+        for task in pending.iter().filter(|t| {
+            t.team_id.is_none()
+                && (t.metadata.get("workflow_run_id").is_some()
+                    || t.metadata.get("swarm_run_id").is_some())
+        }) {
             if let Ok(Some(spec)) = self.coord_store.task_run(&task.id).await {
                 if let Some(target) = StepTarget::personal(task, &spec) {
                     bindings.insert(task.id.clone(), (spec, target));
@@ -579,7 +604,34 @@ impl TaskScheduler {
                 queue.next_target(resolve)
             }
         }) {
-            let workflow = matches!(target, StepTarget::Clarify | StepTarget::Collect)
+            let swarm = task.metadata.get("swarm_run_id").is_some();
+            if swarm {
+                let Some(runtime) = swarm_runtime.as_ref() else {
+                    continue;
+                };
+                let Some(session) = task.metadata["origin_session"].as_str() else {
+                    continue;
+                };
+                if !crate::gateway::goal_budget::swarm_budget_available(
+                    self.context.session_store(),
+                    session,
+                )
+                .await
+                {
+                    if let (Ok(db), Some(id)) = (
+                        runtime.swarm_store().await,
+                        task.metadata["swarm_run_id"].as_str(),
+                    ) {
+                        if let Some(store) = db.as_ref() {
+                            if let Err(error) = store.wait_for_budget(id).await {
+                                tracing::warn!(%error,"Could not pause Swarm");
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            let workflow = !swarm && matches!(target, StepTarget::Clarify | StepTarget::Collect)
                 || task.metadata.get("workflow_run_id").is_some();
             if !self.available(workflow, task.team_id.is_none()) {
                 continue;
@@ -713,7 +765,15 @@ impl TaskScheduler {
                 drop(running);
                 dispatcher.signal();
             }));
-            self.track_child(workflow, Some(attempt), completion, child, cancel, false);
+            self.track_child(
+                workflow,
+                swarm,
+                Some(attempt),
+                completion,
+                child,
+                cancel,
+                false,
+            );
         }
     }
 
@@ -921,11 +981,14 @@ impl TaskScheduler {
                         tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
                         signal.notify_one();
                     });
-                    self.track(
+                    self.track_child(
                         task.metadata.get("workflow_run_id").is_some(),
+                        task.metadata.get("swarm_run_id").is_some(),
                         None,
                         completion,
                         timer,
+                        None,
+                        false,
                     );
                 }
             }

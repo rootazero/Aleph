@@ -30,7 +30,7 @@ impl From<AlephError> for LaunchError {
 }
 
 impl TaskScheduler {
-    pub(super) async fn personal_authority(&self, spec: &RunSpec) -> Result<Granted> {
+    pub(crate) async fn personal_authority(&self, spec: &RunSpec) -> Result<Granted> {
         let RunTarget::Personal { parent_agent } = &spec.target else {
             return Err(unavailable());
         };
@@ -135,7 +135,12 @@ impl TaskScheduler {
         let step = claim.metadata[crate::workflow::WORKFLOW_STEP_KEY]
             .as_str()
             .ok_or_else(unavailable)?;
-        let pin = &spec.snapshot["roles"][step];
+        let role = if spec.kind == super::run::RunKind::Swarm {
+            claim.owner.as_deref().ok_or_else(unavailable)?
+        } else {
+            step
+        };
+        let pin = &spec.snapshot["roles"][role];
         let handoff =
             crate::teams::dispatcher::handoff::personal_handoff(&self.coord_store, claim).await;
         let mut input = json!({

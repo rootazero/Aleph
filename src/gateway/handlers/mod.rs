@@ -1680,6 +1680,7 @@ fn is_collaboration_method(method: &str) -> bool {
         || crate::group_chat::capability::owns(method)
         || crate::teams::capability::owns(method)
         || crate::workflow::capability::owns(method)
+        || crate::swarm::capability::owns(method)
         || crate::gateway::subagents::registration::owns(method)
 }
 

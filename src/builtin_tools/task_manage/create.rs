@@ -143,7 +143,7 @@ fn with_managed_marker(metadata: Option<serde_json::Value>) -> serde_json::Value
 impl AlephTool for TaskCreateTool {
     const NAME: &'static str = "task_create";
     const DESCRIPTION: &'static str =
-        "Create a new coordination task for the agent swarm. Tasks can have \
+        "Create a new coordination task for the shared scheduler. Tasks can have \
          dependencies (blocked_by), priority levels, and be assigned to a team \
          or specific agent owner. Once dependencies are met, the team \
          dispatcher runs the task automatically. Supply `acceptance_criteria` \
@@ -176,7 +176,7 @@ impl AlephTool for TaskCreateTool {
             .is_some_and(crate::tasks::coordination::run::reserves_run_fields)
         {
             return Err(crate::error::AlephError::invalid_input(
-                "Workflow fields are reserved",
+                "Workflow and Swarm fields are reserved",
             ));
         }
         // Compose the metadata channel: dispatcher marker first, then fold in

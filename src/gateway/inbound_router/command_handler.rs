@@ -120,12 +120,6 @@ pub(super) fn truncate_for_topic(s: &str, max_chars: usize) -> &str {
     crate::utils::text_format::truncate_chars(s, max_chars)
 }
 
-/// Keep unavailable orchestration commands out of ordinary model turns.
-pub(crate) fn unavailable_swarm(input: &str) -> Option<String> {
-    (input.split_whitespace().next() == Some("/swarm"))
-        .then(|| serde_json::json!({"type":"disabled","command_name":"swarm"}).to_string())
-}
-
 /// Serialize a `ParsedCommand` directly into the slash-command mode JSON used
 /// by `ExecutionEngine` fast path. Preserves source-specific fields per
 /// command kind:

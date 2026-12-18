@@ -2526,7 +2526,7 @@ impl Zahir for ZahirFacade {
                 id.namespace == "aleph/agents"
                     && matches!(
                         id.name.as_str(),
-                        "tasks" | "teams" | "group_chat" | "workflow" | "subagents"
+                        "tasks" | "teams" | "group_chat" | "workflow" | "swarm" | "subagents"
                     )
             })
             .map(|id| self.collaboration_subscription(id.clone()))

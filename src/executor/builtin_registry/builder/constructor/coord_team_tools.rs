@@ -430,6 +430,20 @@ impl BuiltinToolRegistry {
             None
         };
 
+        if config.coord_task_store.is_some() {
+            let tool = UnifiedTool::new(
+                "builtin:swarm".to_string(),
+                "swarm",
+                crate::builtin_tools::swarm::DESCRIPTION,
+                ToolSource::Builtin,
+            ).with_parameters_schema(serde_json::json!({
+                "type": "object",
+                "properties": {"goal": {"type": "string"}, "team_id": {"type": "string"}},
+                "required": ["goal"],
+                "additionalProperties": false
+            }));
+            tools.insert("swarm".into(), tool);
+        }
         // Build the workflow-template tool when CoordTaskStore is present.
         // `run` materialises a saved template into the coord-task DAG; the
         // dispatch signal wakes the team dispatcher so it starts promptly.

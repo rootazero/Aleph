@@ -820,6 +820,10 @@ pub(in crate::tasks::coordination) async fn claim_with_admission<G: Send>(
                 )
             }
         };
+        if !super::swarm::charge_claim(&tx, &selected.id)? {
+            tx.commit().map_err(db_err)?;
+            return Ok(None);
+        }
         if matches!(claim, ScheduledClaim::Run) {
             tx.execute(
                 "INSERT INTO coord_task_runs (id, task_id, agent_id, started_at, status, dispatch_phase) \

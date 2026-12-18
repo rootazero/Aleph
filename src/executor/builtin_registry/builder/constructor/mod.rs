@@ -1165,6 +1165,14 @@ impl BuiltinToolRegistry {
             team_digest_tool,
         ) = Self::build_coord_team_tools(&config, &mut tools, &current_agent_id);
 
+        let swarm_tool =
+            config
+                .coord_task_store
+                .clone()
+                .map(|tasks| crate::builtin_tools::swarm::SwarmTool {
+                    tasks,
+                    teams: config.team_store.clone(),
+                });
         // Messaging, plan-approval, lifecycle, artifact, collaborative-session,
         // skill, and note tools (extracted to collab_session_tools.rs).
         let (
@@ -1440,6 +1448,7 @@ impl BuiltinToolRegistry {
             team_workflow_canvas_tool,
             workflow_step_review_tool,
             workflow_tool,
+            swarm_tool,
             team_task_control_tool,
             task_exit_journal_tool,
             message_send_tool,

@@ -1275,6 +1275,9 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                     dispatcher_cfg,
                     dispatch_signal.clone(),
                 );
+                if let Some(models) = multi_reg.clone() {
+                    dispatcher = dispatcher.with_swarm_models(models);
+                }
                 // Wire the channel-registry cell so workflow `clarify` steps can
                 // push their question to the user's originating channel once the
                 // registry is injected (deferred, like the tool registry's).

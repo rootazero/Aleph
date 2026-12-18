@@ -188,9 +188,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             return None;
         }
 
-        if let Some(mode) = crate::gateway::inbound_router::unavailable_swarm(trimmed) {
-            return Some(mode);
-        }
         let parser = self.command_parser.read().await.clone()?;
         let parsed = match parser.parse_in_workspace(trimmed, workspace).await {
             Some(parsed) => parsed,
@@ -464,7 +461,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .ok_or_else(|| ExecutionError::Failed("Missing tool_id".to_string()))?;
         let args_str = mode["args"].as_str().unwrap_or("");
 
-        let launch_tool = matches!(tool_id, "workflow" | "loop");
+        let launch_tool = matches!(tool_id, "workflow" | "loop" | "swarm");
         let verified_slash = launch_tool
             && mode["source"] == "slash_command"
             && mode["catalog_command_id"] == format!("builtin:{tool_id}")
@@ -1336,9 +1333,13 @@ mod arg_mapping_tests {
                 ["action"],
             "list"
         );
-        assert!(build_tool_arguments("swarm", "goal", "/swarm goal")
+        assert_eq!(
+            build_tool_arguments("swarm", "goal --team t", "/swarm goal --team t").unwrap(),
+            serde_json::json!({"goal":"goal","team_id":"t"})
+        );
+        assert!(build_tool_arguments("swarm", "", "/swarm")
             .unwrap_err()
-            .contains("unavailable"));
+            .contains(&crate::swarm::help()));
     }
 
     use crate::executor::create_tool_boxed;

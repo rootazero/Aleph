@@ -126,7 +126,7 @@ pub(super) async fn commit_run(
     let team_id = match &spec.target {
         RunTarget::Team { team_id, .. } => Some(team_id.as_str()),
         RunTarget::Personal { parent_agent }
-            if spec.kind == RunKind::Workflow
+            if (spec.kind == RunKind::Workflow || spec.snapshot["launch_version"] == 1)
                 && !parent_agent.trim().is_empty()
                 && !spec.origin.user.trim().is_empty()
                 && !spec.origin.session.trim().is_empty() =>
@@ -145,7 +145,7 @@ pub(super) async fn commit_run(
     }
     // Hash the original logical request, before generated IDs and ambient author stamps.
     let mut request = json!(["aleph.run.v1", spec, steps]);
-    let launch = spec.kind == RunKind::Workflow && spec.snapshot["launch_version"] == 1;
+    let launch = spec.snapshot["launch_version"] == 1;
     if launch {
         // The planner runs independently on retries. Preserve the winning frame on disk,
         // but compare only the authorized inputs and graph, not this derived output.
@@ -190,6 +190,14 @@ pub(super) async fn commit_run(
                         "Launch request unavailable, expired or already consumed",
                     ));
                 }
+            }
+            if launch && spec.kind == RunKind::Swarm {
+                if !steps.is_empty() {
+                    return Err(AlephError::invalid_input(
+                        "Swarm starts without a fixed graph",
+                    ));
+                }
+                super::swarm::initialize(&tx, &run_id, spec)?;
             }
             let order = resolve_graph(&mut steps, &task_ids, team_id)?;
             let now = now_epoch();
