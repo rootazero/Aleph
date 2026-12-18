@@ -17,8 +17,11 @@ import tempfile
 
 ARCHIVES = {
     'source': 'aleph-leptos-panel-pre-removal.tar.gz',
-    'tracked-dist': 'aleph-leptos-panel-tracked-dist.tar.gz',
 }
+# Tracked dist files are build output, not original source. They stay in the
+# manifest for Git provenance but are never packed into an archive; their bytes
+# remain recoverable from the recorded source commit, tree and blob id.
+DIST_PREFIX = 'interfaces/webchat/dist/'
 GIT_MODES = {'100644': 0o644, '100755': 0o755}
 
 
@@ -65,13 +68,15 @@ def record_selection(selection):
                 mode, kind, blob, size = metadata.split()
                 if kind != 'blob' or mode not in GIT_MODES:
                     raise ValueError(f'Unsupported Git entry {raw_path!r} ({mode} {kind})')
-                archive_kind = 'tracked-dist' if raw_path.startswith('interfaces/webchat/dist/') else 'source'
+                tracked_dist = raw_path.startswith(DIST_PREFIX)
                 entries[raw_path] = {
                     'path': raw_path, 'source_commit': commit, 'source_tree': tree,
                     'git_mode': mode, 'git_blob': blob, 'size': int(size),
                     'removal_slice': group['removal_slice'], 'disposition': disposition,
-                    'archive': ARCHIVES[archive_kind],
+                    'archive': None if tracked_dist else ARCHIVES['source'],
                 }
+                if tracked_dist:
+                    entries[raw_path]['provenance'] = 'git-blob'
                 if 'replacement' in group:
                     entries[raw_path]['replacement'] = group['replacement']
     return [entries[path] for path in sorted(entries)]
@@ -97,13 +102,15 @@ def create_archive(entries, output):
             ['git', 'cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         ))
         writers = {}
-        for archive in sorted({entry['archive'] for entry in entries}):
+        for archive in sorted({entry['archive'] for entry in entries if entry['archive']}):
             target = stack.enter_context((output / archive).open('xb'))
             zipped = stack.enter_context(gzip.GzipFile(filename='', fileobj=target, mode='wb', mtime=0))
             writers[archive] = stack.enter_context(tarfile.open(format=tarfile.PAX_FORMAT, fileobj=zipped, mode='w|'))
         for entry in entries:
             data = git_blob(batch, entry)
             entry['sha256'] = hashlib.sha256(data).hexdigest()
+            if entry['archive'] is None:
+                continue
             member = tarfile.TarInfo(entry['path'])
             member.size = entry['size']
             member.mode = GIT_MODES[entry['git_mode']]
@@ -124,14 +131,14 @@ def verify(entries, output):
     listed = manifest['files']
     if [{key: value for key, value in entry.items() if key != 'sha256'} for entry in listed] != entries:
         raise ValueError('Manifest does not match the selected Git objects')
-    names = sorted({'MANIFEST.json', *(entry['archive'] for entry in listed)})
+    names = sorted({'MANIFEST.json', *(entry['archive'] for entry in listed if entry['archive'])})
     expected_sums = ''.join(f'{sha256(output / name)}  {name}\n' for name in names)
     if (output / 'SHA256SUMS').read_text(encoding='ascii') != expected_sums:
         raise ValueError('Archive checksum mismatch')
     with tempfile.TemporaryDirectory(prefix='aleph-leptos-archive-') as directory, subprocess.Popen(
         ['git', 'cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     ) as batch:
-        for archive in sorted({entry['archive'] for entry in listed}):
+        for archive in sorted({entry['archive'] for entry in listed if entry['archive']}):
             members = [entry for entry in listed if entry['archive'] == archive]
             with tarfile.open(output / archive, 'r|gz') as reader:
                 for member, entry in zip(reader, members, strict=True):
@@ -150,6 +157,11 @@ def verify(entries, output):
                     data = git_blob(batch, entry)
                     if archived != data or sha256(extracted) != entry['sha256'] or stat.S_IMODE(extracted.stat().st_mode) != member.mode:
                         raise ValueError(f'Extracted file differs from Git source: {member.name!r}')
+        for entry in listed:
+            if entry['archive'] is not None:
+                continue
+            if hashlib.sha256(git_blob(batch, entry)).hexdigest() != entry['sha256']:
+                raise ValueError(f"Git blob differs from manifest digest: {entry['path']!r}")
         batch.stdin.close()
         if batch.wait() != 0:
             raise RuntimeError('git cat-file failed')
