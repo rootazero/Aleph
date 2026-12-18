@@ -293,6 +293,10 @@ fn render_step_call(step: &WorkflowManifestStep) -> String {
         WorkflowStepKind::Clarify => render_clarify_call(step),
         WorkflowStepKind::Agent => render_agent_call(step),
         WorkflowStepKind::Collect => render_collect_call(step),
+        WorkflowStepKind::Swarm { rounds, dispatches } => format!(
+            "swarm({}, {{ rounds: {rounds}, dispatches: {dispatches} }})",
+            serde_json::json!(step.prompt)
+        ),
     }
 }
 

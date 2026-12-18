@@ -507,6 +507,18 @@ pub(crate) async fn materialize_bound(
     launch: Option<RunSpec>,
 ) -> Result<MaterializedWorkflow> {
     let order = def.validated_order()?;
+    if def
+        .steps
+        .iter()
+        .any(|step| matches!(step.kind, super::WorkflowStepKind::Swarm { .. }))
+        && !launch
+            .as_ref()
+            .is_some_and(|spec| spec.snapshot["swarm_binding"].is_object())
+    {
+        return Err(crate::error::AlephError::invalid_input(
+            "Swarm steps require an authorized workflow launch",
+        ));
+    }
 
     let lowering = WorkflowLowering {
         name: &def.name,
@@ -515,7 +527,7 @@ pub(crate) async fn materialize_bound(
         clarify_ctx,
         notification_origin: if launch
             .as_ref()
-            .is_some_and(|s| s.snapshot["ordered"] == true)
+            .is_some_and(|s| s.snapshot["ordered"] == true || s.parent_run.is_some())
         {
             None
         } else {
@@ -704,6 +716,13 @@ impl WorkflowLowering<'_> {
                     WORKFLOW_NAME_KEY: self.name,
                     WORKFLOW_STEP_KEY: step.id,
                     CLARIFY_META_KEY: clarify_meta.to_value(),
+                }),
+            )
+        } else if matches!(step.kind, super::WorkflowStepKind::Swarm { .. }) {
+            (
+                crate::tasks::coordination::child_run::CHILD_OWNER.into(),
+                json!({
+                    MANAGED_BY_KEY:MANAGED_BY_DISPATCHER, WORKFLOW_NAME_KEY:self.name, WORKFLOW_STEP_KEY:step.id,
                 }),
             )
         } else if step.kind.is_collect() {

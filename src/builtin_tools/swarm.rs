@@ -18,6 +18,9 @@ pub(crate) async fn launch(
     teams: Option<&dyn TeamStore>,
     args: Value,
 ) -> Result<Value> {
+    if args.get("control").is_some() {
+        return crate::workflow::launch::control_swarm(tasks, teams, args).await;
+    }
     let Arguments { goal, team_id } = serde_json::from_value(args)
         .map_err(|_| AlephError::invalid_input("Expected a Swarm goal and optional team_id"))?;
     if goal.trim().is_empty() || team_id.as_ref().is_some_and(|s| s.trim().is_empty()) {

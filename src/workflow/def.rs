@@ -89,6 +89,8 @@ pub enum WorkflowStepKind {
     /// `WorkflowStepDef`; see
     /// [`crate::workflow::compile`] for the materialisation rules.
     Collect,
+    /// Run the rendered prompt with a bounded dynamic coordinator.
+    Swarm { rounds: u32, dispatches: u32 },
 }
 
 impl WorkflowStepKind {
@@ -111,7 +113,7 @@ impl WorkflowStepKind {
     /// `agent` resolved against the team registry.
     #[must_use]
     pub const fn runs_no_agent(&self) -> bool {
-        matches!(self, Self::Clarify | Self::Collect)
+        matches!(self, Self::Clarify | Self::Collect | Self::Swarm { .. })
     }
 }
 
@@ -324,6 +326,21 @@ impl WorkflowDef {
                 crate::capability::mode::require_mode(mode).map_err(AlephError::invalid_input)?;
             }
             match step.kind {
+                WorkflowStepKind::Swarm { rounds, dispatches } => {
+                    if rounds == 0
+                        || dispatches == 0
+                        || step.prompt.trim().is_empty()
+                        || !step.agent.is_empty()
+                        || step.review
+                        || step.max_retries.is_some()
+                        || step.timeout_seconds.is_some()
+                        || !step.collect_from.is_empty()
+                        || !step.choices.is_empty()
+                        || step.reduce.is_some()
+                    {
+                        return Err(AlephError::invalid_input("Swarm requires a goal and positive round and dispatch limits without agent options"));
+                    }
+                }
                 WorkflowStepKind::Agent => {
                     if step.agent.trim().is_empty() {
                         return Err(AlephError::invalid_input(format!(
@@ -484,6 +501,7 @@ impl WorkflowDef {
                 .is_some_and(|group| !group.trim().is_empty())
                 || step.tolerate_failed_deps
                 || step.kind.is_collect()
+                || matches!(step.kind, WorkflowStepKind::Swarm { .. })
             {
                 return Err(AlephError::invalid_input(format!(
                     "ordered workflow step '{}' cannot use parallel groups, tolerate_failed_deps, or collect",

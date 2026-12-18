@@ -191,6 +191,7 @@ pub(super) async fn commit_run(
                     ));
                 }
             }
+            super::swarm::bind_child(&tx, &run_id, spec)?;
             if launch && spec.kind == RunKind::Swarm {
                 if !steps.is_empty() {
                     return Err(AlephError::invalid_input(
@@ -206,6 +207,10 @@ pub(super) async fn commit_run(
                 if spec.kind == RunKind::Workflow {
                     step.task.metadata[WORKFLOW_RUN_ID_KEY] = json!(run_id);
                     step.task.metadata[WORKFLOW_STEP_KEY] = json!(step.step_id);
+                }
+                if spec.parent_run.is_some() {
+                    step.task.metadata[crate::gateway::execution_engine::AUTHOR_USER_KEY] =
+                        json!(spec.origin.user);
                 }
                 stamp_task_author(&mut step.task.metadata);
                 insert_task(&tx, &task_ids[index], &step.task, now)?;

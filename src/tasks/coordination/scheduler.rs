@@ -472,6 +472,22 @@ impl TaskScheduler {
             .and_then(|r| r.upgrade())
             .filter(|r| r.swarm_available());
         if let Some(runtime) = &swarm_runtime {
+            if runtime.workflow_available() {
+                if let Ok(db) = runtime.swarm_store().await {
+                    let _permit = runtime.admission.read().await;
+                    if let Some(store) = db
+                        .as_ref()
+                        .filter(|_| runtime.workflow_available() && runtime.swarm_available())
+                    {
+                        if let Err(error) = store
+                            .advance_children(runtime.member_dispatch_available())
+                            .await
+                        {
+                            tracing::warn!(%error,"Child run reconciliation failed");
+                        }
+                    }
+                }
+            }
             if let Err(error) = self.coordinate_swarm(runtime).await {
                 tracing::warn!(%error,"Swarm coordination failed");
             }
@@ -584,7 +600,10 @@ impl TaskScheduler {
         };
         let (internal, agents): (Vec<_>, Vec<_>) = pending
             .into_iter()
-            .filter(|t| is_retry_eligible(&t.metadata, now))
+            .filter(|t| {
+                t.owner.as_deref() != Some(super::child_run::CHILD_OWNER)
+                    && is_retry_eligible(&t.metadata, now)
+            })
             .partition(|t| matches!(resolve(t), Some(StepTarget::Clarify | StepTarget::Collect)));
         let running_snapshot = self
             .running
@@ -605,6 +624,15 @@ impl TaskScheduler {
             }
         }) {
             let swarm = task.metadata.get("swarm_run_id").is_some();
+            let nested = (swarm || task.metadata.get("workflow_run_id").is_some())
+                && matches!(self.coord_store.task_run(&task.id).await,Ok(Some(spec)) if spec.parent_run.is_some());
+            if nested
+                && !swarm_runtime
+                    .as_ref()
+                    .is_some_and(|rt| rt.workflow_available())
+            {
+                continue;
+            }
             if swarm {
                 let Some(runtime) = swarm_runtime.as_ref() else {
                     continue;
@@ -784,8 +812,8 @@ impl TaskScheduler {
                 dispatcher.signal();
             }));
             self.track_child(
-                workflow,
-                swarm,
+                workflow || nested,
+                swarm || nested,
                 Some(attempt),
                 completion,
                 child,

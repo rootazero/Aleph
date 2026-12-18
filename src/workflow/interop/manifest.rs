@@ -373,7 +373,7 @@ impl WorkflowManifest {
     pub fn step_pins(&self) -> std::collections::HashMap<String, StepPins> {
         let mut out = std::collections::HashMap::new();
         for step in &self.steps {
-            if step.kind == WorkflowStepKind::Clarify {
+            if step.kind.runs_no_agent() {
                 continue;
             }
             let non_blank = |v: &Option<String>| {

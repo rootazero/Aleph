@@ -4,7 +4,7 @@ mod coordinator;
 pub fn help() -> String {
     let b = Budget::default();
     format!(
-        "/swarm \"<goal>\" [--team <id>] · 最多 {} 轮决策，累计 {} 次派发（含重试）",
+        "/swarm \"<goal>\" [--team <id>] · 最多 {} 轮决策，累计 {} 次派发（含重试）\n/swarm --control <run_id> status|approve <digest>|decline <digest>|increase <rounds> <dispatches>|finish|cancel [--team <id>]",
         b.rounds, b.dispatches
     )
 }

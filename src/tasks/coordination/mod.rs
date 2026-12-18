@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 pub mod acceptance;
+pub(crate) mod child_run;
 pub mod dag;
 pub(crate) mod launch;
 mod personal;
@@ -860,6 +861,15 @@ pub trait CoordTaskStore: Send + Sync {
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;
+
+    async fn control_swarm(
+        &self,
+        _control: &child_run::VerifiedControl,
+    ) -> crate::error::Result<serde_json::Value> {
+        Err(crate::error::AlephError::invalid_input(
+            "Swarm controls unavailable",
+        ))
+    }
 
     /// Reserve the original human message or retire its outstanding preview.
     async fn record_launch(

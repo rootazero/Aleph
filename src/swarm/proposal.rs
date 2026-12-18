@@ -36,6 +36,11 @@ pub enum Change {
         step: String,
         question: String,
     },
+    Workflow {
+        step: String,
+        name: String,
+        input: String,
+    },
     Wait,
     Resolve {
         step: String,

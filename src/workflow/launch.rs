@@ -74,6 +74,16 @@ impl ParentTurn {
             return Err(denied());
         };
         let (origin, proof) = self.verify(teams, team.as_deref(), command, false).await?;
+        self.swarm_binding(teams, team, goal, origin, proof).await
+    }
+    async fn swarm_binding(
+        &self,
+        teams: Option<&dyn TeamStore>,
+        team: &Option<String>,
+        goal: &str,
+        origin: RunOrigin,
+        proof: LaunchProof,
+    ) -> Result<RunSpec> {
         let mut snapshot = json!({"launch_version":1,"goal":goal,"access":proof.access,"budget":crate::swarm::Budget::default(),"direct":proof.direct});
         let target = if let Some(team_id) = team {
             let store = teams.ok_or_else(denied)?;
@@ -146,6 +156,37 @@ impl ParentTurn {
             parent_step: None,
         })
     }
+}
+pub(crate) async fn control_swarm(
+    tasks: &dyn CoordTaskStore,
+    teams: Option<&dyn TeamStore>,
+    args: Value,
+) -> Result<Value> {
+    let parent = PARENT
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .filter(|p| p.slash)
+        .ok_or_else(denied)?;
+    let command = parse_run_command(&parent.text)?.ok_or_else(denied)?;
+    if command.arguments()? != args {
+        return Err(denied());
+    }
+    let RunCommand::Control { id, team, action } = &command else {
+        return Err(denied());
+    };
+    let (origin, proof) = parent
+        .verify(teams, team.as_deref(), &command, false)
+        .await?;
+    tasks
+        .control_swarm(&crate::tasks::coordination::child_run::VerifiedControl {
+            origin,
+            access: proof.access,
+            request: proof.message.to_string(),
+            id: id.clone(),
+            action: action.clone(),
+        })
+        .await
 }
 pub(crate) async fn launch_swarm(
     tasks: &dyn CoordTaskStore,
@@ -515,6 +556,13 @@ struct PendingLaunch {
     strategy: tokio::sync::OnceCell<Option<crate::strategy::Strategy>>,
 }
 
+pub(crate) fn manifest_revision(manifest: &WorkflowManifest) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(hex::encode(Sha256::digest(
+        serde_json::to_vec(manifest).map_err(|_| denied())?,
+    )))
+}
+
 impl<'a> LaunchService<'a> {
     pub(crate) fn new(
         store: &'a dyn CoordTaskStore,
@@ -604,10 +652,7 @@ impl<'a> LaunchService<'a> {
                     .to_string(),
             }
         };
-        use sha2::{Digest, Sha256};
-        let revision = hex::encode(Sha256::digest(
-            serde_json::to_vec(&self.manifest).map_err(|_| denied())?,
-        ));
+        let revision = manifest_revision(self.manifest)?;
         let mut snapshot = json!({
             "launch_version":1,
             "revision":revision,
@@ -641,13 +686,39 @@ impl<'a> LaunchService<'a> {
             parent_step: None,
         })
     }
+    async fn pinned_specification(
+        &self,
+        origin: &RunOrigin,
+        request: &RunCommand,
+        proof: &LaunchProof,
+    ) -> Result<RunSpec> {
+        let mut spec = self.specification(origin, request, proof)?;
+        if self
+            .definition
+            .steps
+            .iter()
+            .any(|s| matches!(s.kind, super::WorkflowStepKind::Swarm { .. }))
+        {
+            let RunCommand::Workflow { team, .. } = request else {
+                return Err(denied());
+            };
+            let binding = self
+                .parent()?
+                .swarm_binding(self.teams, team, "", origin.clone(), proof.clone())
+                .await?;
+            spec.snapshot["swarm_target"] = json!(binding.target);
+            spec.snapshot["swarm_binding"] = binding.snapshot;
+            spec.authorization_digest = digest(json!([spec.authorization_digest, spec.snapshot]));
+        }
+        Ok(spec)
+    }
     async fn prepare(
         &self,
         origin: &RunOrigin,
         request: RunCommand,
         proof: LaunchProof,
     ) -> Result<LaunchDecision> {
-        let spec = self.specification(origin, &request, &proof)?;
+        let spec = self.pinned_specification(origin, &request, &proof).await?;
         if let Some(receipt) = self
             .store
             .record_launch(&spec, LaunchAction::Prepare)
@@ -775,7 +846,9 @@ impl<'a> LaunchService<'a> {
             .get_or_init(|| plan_workflow_strategy(self.planner, self.definition, input))
             .await;
         let (current, proof) = self.attest(&pending.command).await?;
-        let fresh = self.specification(&current, &pending.command, &proof)?;
+        let fresh = self
+            .pinned_specification(&current, &pending.command, &proof)
+            .await?;
         if self.parent()?.cancel.is_cancelled()
             || fresh != pending.spec
             || (self.registered && super::store::load(name)? != *self.manifest)

@@ -86,6 +86,13 @@ pub fn parse_workflow_js(src: &str) -> Result<ImportOutcome> {
     if trimmed.starts_with('{') {
         let manifest: WorkflowManifest = serde_json::from_str(trimmed)
             .map_err(|e| AlephError::invalid_input(format!("manifest JSON parse failed: {e}")))?;
+        if manifest
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, crate::workflow::WorkflowStepKind::Swarm { .. }))
+        {
+            manifest.validate()?;
+        }
         return Ok(ImportOutcome {
             manifest,
             dropped: Vec::new(),
@@ -117,6 +124,13 @@ pub fn parse_workflow_js(src: &str) -> Result<ImportOutcome> {
             };
             AlephError::invalid_input(format!("embedded @aleph-workflow parse failed: {e}{hint}"))
         })?;
+        if manifest
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, crate::workflow::WorkflowStepKind::Swarm { .. }))
+        {
+            manifest.validate()?;
+        }
         return Ok(ImportOutcome {
             manifest,
             dropped: Vec::new(),

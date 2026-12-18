@@ -995,6 +995,16 @@ mod tests {
         Replay,
         Unreadable,
         Workflow,
+        Nested,
+        Restart,
+    }
+    #[tokio::test]
+    async fn budget_pause_survives_restart_scheduler() {
+        swarm_loop(Scenario::Restart).await;
+    }
+    #[tokio::test]
+    async fn nested_runs_stay_in_scope_one_slot() {
+        swarm_loop(Scenario::Nested).await;
     }
 
     #[tokio::test]
@@ -1067,12 +1077,11 @@ mod tests {
                 retired: Default::default(),
             };
             runtime.mount(name, source.clone()).unwrap();
-            if name == stopped {
+            if name == stopped && scenario != Scenario::Nested {
                 source.withdrawn.cancel();
                 runtime.stop_source(name).await.unwrap();
             }
         }
-        let db = runtime.acquire().await.unwrap();
         let teams = Arc::new(SqliteTeamStore::new(Connection::open_in_memory().unwrap()));
         teams.migrate().await.unwrap();
         let team = teams
@@ -1102,7 +1111,7 @@ mod tests {
         );
         let text = if is_team {
             format!("/swarm research --team {}", team.id)
-        } else if scenario == Scenario::Workflow {
+        } else if matches!(scenario, Scenario::Workflow | Scenario::Nested) {
             "/workflow run report".to_owned()
         } else {
             "/swarm research".to_owned()
@@ -1168,6 +1177,44 @@ mod tests {
             "test".into(),
             Arc::new(Script(tx)),
         ));
+        let interrupted = if scenario == Scenario::Restart {
+            let store = crate::tasks::coordination::store::SqliteCoordTaskStore::new(
+                Connection::open(dir.join("coord.db")).unwrap(),
+            );
+            store.migrate().await.unwrap();
+            let cmd = parse_run_command(&text).unwrap().unwrap();
+            let receipt = crate::tools::turn_context::TURN_CONTEXT
+                .scope(
+                    turn.clone(),
+                    PARENT.scope(
+                        Some(origin.clone()),
+                        crate::workflow::launch::launch_swarm(&store, None, cmd),
+                    ),
+                )
+                .await
+                .unwrap();
+            for _ in 1..8 {
+                let s = store.next_decision().await.unwrap().unwrap();
+                store
+                    .decision_failed(&s.run_id, s.version, "no proposal")
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                store
+                    .next_decision()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .budget
+                    .rounds_used,
+                8
+            );
+            Some(receipt.run_id)
+        } else {
+            None
+        };
+        let db = runtime.acquire().await.unwrap();
         let scheduler = Arc::new(
             TaskScheduler::new(
                 db.clone(),
@@ -1178,7 +1225,14 @@ mod tests {
                 Arc::new(crate::projects::ProjectStore::new(
                     Connection::open_in_memory().unwrap(),
                 )),
-                Default::default(),
+                if scenario == Scenario::Nested {
+                    crate::tasks::coordination::scheduler::DispatcherConfig {
+                        max_concurrent: 1,
+                        ..Default::default()
+                    }
+                } else {
+                    Default::default()
+                },
                 Default::default(),
             )
             .with_swarm_models(models),
@@ -1201,6 +1255,99 @@ mod tests {
                 .await;
         }
         let command = parse_run_command(&text).unwrap().unwrap();
+        if let Some(id) = interrupted {
+            runtime.install_dispatcher(&scheduler);
+            for _ in 0..3 {
+                scheduler.dispatch_once().await;
+            }
+            let s = runtime
+                .swarm_store()
+                .await
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .swarm_snapshot(&id)
+                .await
+                .unwrap();
+            assert_eq!((s.state.as_str(), s.budget.rounds_used), ("budget", 8));
+            assert!(calls.try_recv().is_err());
+            let new_dispatches = db.list_tasks(Default::default()).await.unwrap().len();
+            let final_notices = crate::gateway::session_store::SessionStore::get_history(
+                sessions.as_ref(),
+                &key,
+                None,
+            )
+            .await
+            .unwrap()
+            .len();
+            assert_eq!((new_dispatches, final_notices), (0, 0));
+            let input = format!("/swarm --control {id} increase 1 0");
+            let (control_turn, mut author) = parent(&input, true);
+            author.sessions = Some(sessions.clone());
+            crate::workflow::launch::tests::read_only_workspace(&mut author, dir);
+            let args = parse_run_command(&input)
+                .unwrap()
+                .unwrap()
+                .arguments()
+                .unwrap();
+            let response = crate::tools::turn_context::TURN_CONTEXT
+                .scope(
+                    control_turn,
+                    PARENT.scope(
+                        Some(author),
+                        crate::builtin_tools::swarm::launch(db.as_ref(), None, args),
+                    ),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response["budget"]["rounds"], 9);
+            scheduler.dispatch_once().await;
+            let (q, send) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(q["budget"]["rounds_used"], 9);
+            send.send(json!({})).unwrap();
+            runtime.stop().await.unwrap();
+            return;
+        }
+        if scenario == Scenario::Nested {
+            let def:WorkflowDef=serde_json::from_value(json!({"name":"report","binding":"roles","steps":[{"id":"a","kind":{"swarm":{"rounds":8,"dispatches":8}},"prompt":"investigate"}]})).unwrap();
+            let manifest = WorkflowManifest::from_def(&def);
+            let service = LaunchService::new(db.as_ref(), None, &manifest, &def).unregistered();
+            let LaunchDecision::Started(receipt) = crate::tools::turn_context::TURN_CONTEXT
+                .scope(turn, PARENT.scope(Some(origin), service.launch(command)))
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            runtime.install_dispatcher(&scheduler);
+            tokio::time::timeout(Duration::from_secs(15),async {
+                loop {
+                    scheduler.dispatch_once().await;
+                    if let Ok((q,send))=calls.try_recv(){
+                        assert_eq!(q["goal"],"investigate");
+                        let change=if q["tasks"].as_array().unwrap().is_empty(){json!({"action":"add","step":"one","owner":"coder","task":"research","deliverable":"result"})}else{json!({"action":"summarize","summary":"delivered","evidence":["one"]})};
+                        send.send(json!({"id":q["version"].to_string(),"version":q["version"],"reason":"research","changes":[change]})).unwrap();
+                    }
+                    let t=db.get_task(&receipt.task_ids[0]).await.unwrap().unwrap();
+                    if t.status==CoordTaskStatus::Completed {assert_eq!(t.result.as_deref(),Some("delivered"));break}
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            let conn = Connection::open(dir.join("coord.db")).unwrap();
+            let totals: (u32, u32) = conn
+                .query_row(
+                    "SELECT sum(rounds_used),sum(dispatches_used) FROM coord_swarm",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(totals, (2, 1));
+            runtime.stop().await.unwrap();
+            return;
+        }
         if scenario == Scenario::Workflow {
             let def:WorkflowDef=serde_json::from_value(json!({"name":"report","binding":"roles","steps":[{"id":"a","agent":"coder","prompt":"first"}]})).unwrap();
             let manifest = WorkflowManifest::from_def(&def);

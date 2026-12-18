@@ -438,6 +438,7 @@ impl CoordRuntime {
             let conn = open(&source, self.teams.directory.clone(), "coord.db").await?;
             let store = SqliteCoordTaskStore::new(conn).with_event_bus(self.bus.clone());
             store.migrate().await?;
+            store.interrupt_decisions(false).await?;
             source.validate(generation)?;
             *slot = Some(store);
         }
@@ -509,10 +510,18 @@ impl CoordRuntime {
             let slot = self.task.value.read().await;
             if let Some(store) = slot.as_ref() {
                 for task in store.list_tasks(Default::default()).await? {
-                    if name == "swarm" && task.metadata.get("swarm_run_id").is_none() {
+                    let nested = matches!(name, "swarm" | "workflow")
+                        && store
+                            .task_run(&task.id)
+                            .await?
+                            .is_some_and(|spec| spec.parent_run.is_some());
+                    if !nested && name == "swarm" && task.metadata.get("swarm_run_id").is_none() {
                         continue;
                     }
-                    if name == "workflow" && task.metadata.get("workflow_run_id").is_none() {
+                    if !nested
+                        && name == "workflow"
+                        && task.metadata.get("workflow_run_id").is_none()
+                    {
                         continue;
                     }
                     if name == "teams" && task.team_id.is_none() {
@@ -639,6 +648,16 @@ macro_rules! task_operations {
             ) -> Result<Option<ClaimedTask>> {
                 let store = self.runtime.store(self.generation.as_ref()).await?;
                 self.runtime.admit_claim(selected)?;
+                let db=store.as_ref().expect("initialized");
+                let bound=db.task_run(&selected.id).await?;
+                let nested=bound.as_ref().is_some_and(|spec|spec.parent_run.is_some());
+                if nested && !(self.runtime.workflow_available() && self.runtime.swarm_available()){return Ok(None)}
+                if let Some(parent)=bound.as_ref().filter(|spec|spec.kind==run::RunKind::Workflow).and_then(|s|s.parent_run.as_deref()){
+                    let scheduler=self.runtime.dispatcher.get().and_then(Weak::upgrade).ok_or_else(||failure("Swarm scheduler unavailable"))?;
+                    let spec=db.child_parent(parent).await?;
+                    if scheduler.swarm_authority(&spec).await.is_err(){scheduler.pause_unauthorized_swarm(db,parent,&spec,None).await?;return Ok(None)}
+                    if !crate::gateway::goal_budget::swarm_budget_available(scheduler.context.session_store(),&spec.origin.session).await{db.wait_for_budget(parent,None).await?;return Ok(None)}
+                }
                 if let Some(id)=selected.metadata["swarm_run_id"].as_str(){
                     let db=store.as_ref().expect("initialized");
                     let spec=db.task_run(&selected.id).await?.ok_or_else(||failure("Missing Swarm launch binding"))?;
@@ -651,6 +670,7 @@ macro_rules! task_operations {
                 let admit = || {
                     let permit = self.runtime.admission.try_read().map_err(|_| failure("collaboration stopping"))?;
                     self.runtime.admit_claim(selected)?;
+                    if nested && !(self.runtime.workflow_available() && self.runtime.swarm_available()){return Err(failure("Child source stopped"))}
                     Ok(permit)
                 };
                 store::claim_with_admission(
@@ -689,6 +709,7 @@ task_operations! {
     read_review_target(observed: &CoordTask) -> Option<ReviewTarget>;
     review_task_attempt(target: ReviewTarget, decision: TaskReviewDecision) -> ReviewDisposition => wake;
     submit_review(observed: &CoordTask, decision: TaskReviewDecision) -> ReviewDisposition => wake;
+    control_swarm(control: &super::child_run::VerifiedControl) -> serde_json::Value => wake;
     task_run(id: &str) -> Option<run::RunSpec>;
     select_tasks(filter: CoordTaskFilter, selection: run::TaskSelection) -> Vec<CoordTask>;
     list_tasks(filter: CoordTaskFilter) -> Vec<CoordTask>;

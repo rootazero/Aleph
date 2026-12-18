@@ -224,6 +224,12 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::create_task(self, input).await
     }
 
+    async fn control_swarm(
+        &self,
+        control: &super::child_run::VerifiedControl,
+    ) -> crate::error::Result<serde_json::Value> {
+        self.apply_control(control).await
+    }
     async fn record_launch(
         &self,
         spec: &super::run::RunSpec,

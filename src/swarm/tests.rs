@@ -740,3 +740,289 @@ async fn swarm_wait_transitions_only_affect_the_observed_decision() {
     assert_ne!(response.unwrap(), claim.unwrap());
     assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, "authority");
 }
+
+#[tokio::test]
+async fn budget_pause_survives_restart() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let open = || rusqlite::Connection::open(file.path()).unwrap();
+    let (store, id) = setup_db(8, open()).await;
+    for _ in 1..8 {
+        let s = store.next_decision().await.unwrap().unwrap();
+        store
+            .decision_failed(&id, s.version, "invalid response")
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store
+            .next_decision()
+            .await
+            .unwrap()
+            .unwrap()
+            .budget
+            .rounds_used,
+        8
+    );
+    drop(store);
+    let store = SqliteCoordTaskStore::new(open());
+    store.migrate().await.unwrap();
+    store.interrupt_decisions(false).await.unwrap();
+    let s = store.swarm_snapshot(&id).await.unwrap();
+    assert_eq!(s.state, "budget");
+    assert_eq!(s.budget.rounds_used, 8);
+    assert!(store.next_decision().await.unwrap().is_none());
+    let (new_dispatches, final_notices): (u32, u32) = open()
+        .query_row(
+            "SELECT dispatches_used,summary IS NOT NULL FROM coord_swarm WHERE run_id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((new_dispatches, final_notices), (0, 0));
+    let increase = verified(
+        &s,
+        "add",
+        Control::Budget(BudgetDecision::Increase {
+            rounds: 1,
+            dispatches: 0,
+        }),
+    );
+    store.control_swarm(&increase).await.unwrap();
+    drop(store);
+    let store = SqliteCoordTaskStore::new(open());
+    store.migrate().await.unwrap();
+    store.control_swarm(&increase).await.unwrap();
+    let resumed = store.next_decision().await.unwrap().unwrap();
+    assert_eq!((resumed.budget.rounds, resumed.budget.rounds_used), (9, 9));
+    assert_eq!(resumed.run_id, id);
+    assert_eq!(
+        store
+            .control_swarm(&verified(
+                &s,
+                "cancel",
+                Control::Budget(BudgetDecision::Cancel)
+            ))
+            .await
+            .unwrap()["state"],
+        "cancelled"
+    );
+}
+
+use crate::tasks::coordination::child_run::{BudgetDecision, Control, VerifiedControl};
+fn verified(s: &Snapshot, request: &str, action: Control) -> VerifiedControl {
+    VerifiedControl {
+        origin: s.spec.origin.clone(),
+        access: s.spec.snapshot["access"].clone(),
+        id: s.run_id.clone(),
+        request: request.into(),
+        action,
+    }
+}
+
+#[tokio::test]
+async fn nested_runs_stay_in_scope_saved_workflow() {
+    use crate::workflow::{store::save_at, WorkflowDef, WorkflowManifest};
+    let files = tempfile::tempdir().unwrap();
+    let template = |prompt: &str| {
+        let def: WorkflowDef = serde_json::from_value(
+            json!({"name":"fixed","steps":[{"id":"work","agent":"research","prompt":prompt}]}),
+        )
+        .unwrap();
+        save_at(files.path(), &WorkflowManifest::from_def(&def)).unwrap();
+    };
+    template("original {input}");
+    let (db, id) = setup(1).await;
+    for (n, accept) in [false, true].into_iter().enumerate() {
+        let d = db.next_decision().await.unwrap().unwrap();
+        let change = Change::Workflow {
+            step: format!("fixed{n}"),
+            name: "fixed".into(),
+            input: "scope".into(),
+        };
+        db.apply_proposal_at(&id, proposal(d.version, vec![change]), files.path())
+            .await
+            .unwrap();
+        let s = db.swarm_snapshot(&id).await.unwrap();
+        let preview: serde_json::Value =
+            serde_json::from_str(s.feedback.as_deref().unwrap()).unwrap();
+        let token = preview["authorization"].as_str().unwrap().to_string();
+        let mut wrong = verified(&s, "wrong", Control::Approve(token.clone()));
+        wrong.origin.user = "outsider".into();
+        assert!(db.control_swarm(&wrong).await.is_err());
+        assert!(db
+            .control_swarm(&verified(&s, "wrong", Control::Approve("stale".into())))
+            .await
+            .is_err());
+        let control = verified(
+            &s,
+            &format!("decision{n}"),
+            if accept {
+                Control::Approve(token)
+            } else {
+                Control::Decline(token)
+            },
+        );
+        db.control_swarm(&control).await.unwrap();
+        db.control_swarm(&control).await.unwrap();
+        if accept {
+            template("changed");
+        }
+        db.advance_children(true).await.unwrap();
+        db.advance_children(true).await.unwrap();
+        if !accept {
+            assert!(db.list_tasks(Default::default()).await.unwrap().is_empty())
+        }
+    }
+    let s = db.swarm_snapshot(&id).await.unwrap();
+    assert_eq!(s.tasks.len(), 1);
+    let wait = &s.tasks[0];
+    let t = db
+        .list_tasks(Default::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id != wait.id)
+        .unwrap();
+    assert_eq!(t.description, "original scope");
+    let binding = db.task_run(&t.id).await.unwrap().unwrap();
+    assert_eq!(binding.parent_run.as_ref(), Some(&id));
+    assert_eq!(binding.parent_step.as_deref(), Some("fixed1"));
+    assert_eq!(binding.origin, s.spec.origin);
+    db.control_task(&wait.id, TaskControl::Pause).await.unwrap();
+    assert_eq!(
+        db.get_task(&t.id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Paused
+    );
+    db.control_task(&wait.id, TaskControl::Resume)
+        .await
+        .unwrap();
+    let done = finish(&db, &db.get_task(&t.id).await.unwrap().unwrap(), "report").await;
+    let retry = db.retry_task(&done).await.unwrap().unwrap();
+    assert!(db
+        .claim_scheduled_task(&retry, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .is_none());
+    let paused = db.swarm_snapshot(&id).await.unwrap();
+    assert_eq!(paused.state, "budget");
+    let increase = verified(
+        &paused,
+        "more",
+        Control::Budget(BudgetDecision::Increase {
+            rounds: 0,
+            dispatches: 1,
+        }),
+    );
+    db.control_swarm(&increase).await.unwrap();
+    db.control_swarm(&increase).await.unwrap();
+    finish(&db, &retry, "report").await;
+    db.advance_children(true).await.unwrap();
+    let after = db.swarm_snapshot(&id).await.unwrap();
+    assert_eq!(
+        (
+            after.budget.rounds_used,
+            after.budget.dispatches_used,
+            after.budget.dispatches
+        ),
+        (2, 2, 2)
+    );
+    assert_eq!(after.tasks[0].status, CoordTaskStatus::Completed);
+    db.wait_for_budget(&id, None).await.unwrap();
+    assert_eq!(
+        db.control_swarm(&verified(
+            &after,
+            "finish",
+            Control::Budget(BudgetDecision::Finish)
+        ))
+        .await
+        .unwrap()["state"],
+        "partial"
+    );
+}
+
+#[tokio::test]
+async fn nested_runs_stay_in_scope_charge_ancestors_and_reject_recursion() {
+    use crate::workflow::{store::save_at, WorkflowDef, WorkflowManifest};
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("coord.db");
+    let def:WorkflowDef=serde_json::from_value(json!({"name":"review","steps":[{"id":"investigate","kind":{"swarm":{"rounds":20,"dispatches":20}},"prompt":"verify"}]})).unwrap();
+    save_at(files.path(), &WorkflowManifest::from_def(&def)).unwrap();
+    let (db, id) = setup_db(8, rusqlite::Connection::open(&path).unwrap()).await;
+    let root = db.next_decision().await.unwrap().unwrap();
+    let request = Change::Workflow {
+        step: "nested".into(),
+        name: "review".into(),
+        input: "scope".into(),
+    };
+    db.apply_proposal_at(
+        &id,
+        proposal(root.version, vec![request.clone()]),
+        files.path(),
+    )
+    .await
+    .unwrap();
+    let pending = db.swarm_snapshot(&id).await.unwrap();
+    let preview: serde_json::Value =
+        serde_json::from_str(pending.feedback.as_deref().unwrap()).unwrap();
+    db.control_swarm(&verified(
+        &pending,
+        "ok",
+        Control::Approve(preview["authorization"].as_str().unwrap().into()),
+    ))
+    .await
+    .unwrap();
+    drop(db);
+    let db = SqliteCoordTaskStore::new(rusqlite::Connection::open(path).unwrap());
+    db.migrate().await.unwrap();
+    for _ in 0..2 {
+        db.advance_children(true).await.unwrap();
+    }
+    let inner = db.next_decision().await.unwrap().unwrap();
+    assert_eq!((inner.budget.rounds, inner.budget.dispatches), (7, 8));
+    assert_ne!(inner.run_id, id);
+    assert!(db
+        .apply_proposal_at(
+            &inner.run_id,
+            proposal(inner.version, vec![request]),
+            files.path()
+        )
+        .await
+        .is_err());
+    db.apply_proposal(&inner.run_id, proposal(inner.version, vec![add("one")]))
+        .await
+        .unwrap();
+    let assigned = db.swarm_snapshot(&inner.run_id).await.unwrap();
+    finish(&db, &assigned.tasks[0], "done").await;
+    let summarize = |step: &str| Change::Summarize {
+        summary: "delivered".into(),
+        evidence: vec![step.into()],
+    };
+    let next = db.next_decision().await.unwrap().unwrap();
+    db.apply_proposal(
+        &inner.run_id,
+        proposal(next.version, vec![summarize("one")]),
+    )
+    .await
+    .unwrap();
+    db.advance_children(true).await.unwrap();
+    let outer = db.next_decision().await.unwrap().unwrap();
+    assert_eq!(outer.run_id, id);
+    assert_eq!(outer.tasks[0].status, CoordTaskStatus::Completed);
+    db.apply_proposal(&id, proposal(outer.version, vec![summarize("nested")]))
+        .await
+        .unwrap();
+    let result = db.swarm_snapshot(&id).await.unwrap();
+    assert_eq!(result.state, "completed");
+    assert_eq!(
+        (result.budget.rounds_used, result.budget.dispatches_used),
+        (4, 1)
+    );
+    assert_eq!(
+        db.swarm_snapshot(&inner.run_id)
+            .await
+            .unwrap()
+            .budget
+            .dispatches_used,
+        1
+    );
+}

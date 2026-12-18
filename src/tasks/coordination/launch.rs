@@ -13,6 +13,11 @@ pub(crate) enum RunCommand {
         args: HashMap<String, String>,
         role_mapping: HashMap<String, String>,
     },
+    Control {
+        id: String,
+        team: Option<String>,
+        action: super::child_run::Control,
+    },
     Swarm {
         goal: String,
         team: Option<String>,
@@ -30,6 +35,9 @@ impl RunCommand {
             } => Ok(
                 json!({"action":"run","name":name,"team_id":team.as_deref().unwrap_or_default(),"input":input,"args":args,"role_mapping":role_mapping}),
             ),
+            Self::Control { id, team, action } => {
+                Ok(json!({"control":action,"run_id":id,"team_id":team}))
+            }
             Self::Swarm { goal, team } => Ok(json!({"goal":goal,"team_id":team})),
         }
     }
@@ -82,6 +90,48 @@ pub(crate) fn parse_run_command(text: &str) -> Result<Option<RunCommand>> {
             return Err(usage());
         }
         tokens.push((token, close.is_some()));
+    }
+    if swarm && rest.contains(['\n', '\r']) {
+        return Err(usage());
+    }
+    if swarm
+        && tokens
+            .first()
+            .is_some_and(|(flag, quoted)| flag == "--control" && !quoted)
+    {
+        use super::child_run::{BudgetDecision, Control};
+        let mut args = tokens
+            .iter()
+            .skip(1)
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>();
+        let team = if args.len() >= 2 && args[args.len() - 2] == "--team" {
+            let v = args.pop().unwrap();
+            args.pop();
+            Some(v.to_owned())
+        } else {
+            None
+        };
+        let Some((id, rest)) = args.split_first() else {
+            return Err(usage());
+        };
+        let action = match rest {
+            ["status"] => Control::Status,
+            ["approve", token] => Control::Approve(token.to_string()),
+            ["decline", token] => Control::Decline(token.to_string()),
+            ["increase", rounds, dispatches] => Control::Budget(BudgetDecision::Increase {
+                rounds: rounds.parse().map_err(|_| usage())?,
+                dispatches: dispatches.parse().map_err(|_| usage())?,
+            }),
+            ["finish"] => Control::Budget(BudgetDecision::Finish),
+            ["cancel"] => Control::Budget(BudgetDecision::Cancel),
+            _ => return Err(usage()),
+        };
+        return Ok(Some(RunCommand::Control {
+            id: id.to_string(),
+            team,
+            action,
+        }));
     }
     let positional = tokens
         .first()
