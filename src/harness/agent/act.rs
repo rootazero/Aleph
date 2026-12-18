@@ -889,7 +889,7 @@ impl AgentHarness {
                 if private {
                     output.metadata.source_gap(ToolSourceGap::Protected);
                 } else {
-                    self.apply_turn_budget(budget_turn_id, call, &mut output);
+                    self.apply_turn_budget(session_id, budget_turn_id, call, &mut output);
                 }
                 self.persist_tool_success(
                     session_id,
@@ -944,6 +944,7 @@ impl AgentHarness {
     /// sees that, not the full text). No-op when budget is unset.
     fn apply_turn_budget(
         &self,
+        session_id: &SessionId,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         call: &NativeToolCall,
         output: &mut ToolOutput,
@@ -966,14 +967,13 @@ impl AgentHarness {
         let Some(spill) = spills.into_iter().find(|s| s.call_id == call.id) else {
             return;
         };
-        output.value =
-            serde_json::Value::String(crate::tools::result_processing::spill_replacement(
-                self.deps.result_store.as_deref(),
-                &spill.call_id,
-                &spill.tool_name,
-                &spill.original_text,
-                self.deps.tools.recovery_tools(),
-            ));
+        crate::tools::result_processing::delivery::apply_spill(
+            &session_id.to_key_string(),
+            output,
+            spill,
+            self.deps.result_store.as_deref(),
+            self.deps.tools.recovery_tools(),
+        );
     }
 
     async fn record_tool_request(
