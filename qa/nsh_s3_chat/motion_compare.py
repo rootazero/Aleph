@@ -1,0 +1,70 @@
+"""Compare matched native captures named VERSION-SCENE-{noise,first,repeat}-NN[-a|-b]."""
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import re
+from statistics import median
+
+from motion_score import assess, resources
+
+
+NAME = re.compile(r'([^-]+)-([^-]+)-(noise|first|repeat)-(\d+)(?:-[ab])?')
+
+
+def read_run(path):
+    version, scenario, group, pair = NAME.fullmatch(path.name).groups()
+    report = json.loads((path / 'report.json').read_text())
+    if not report['complete'] or report['version'] != version or report['scenario'] != scenario:
+        raise ValueError(f'Incomplete or mislabeled capture {path}')
+    if scenario != 'cancel' and report['reply_sha256'] != report['expected_sha256']:
+        raise ValueError(f'Wrong reply {path}')
+    digest = (report['input_sha256'], report['reply_sha256'], report['capture_fps_limit'])
+    samples = [json.loads(line) for line in (path / 'resources.jsonl').read_text().splitlines()]
+    metrics = {f'{role}.{key}': value for role, values in resources(samples).items() for key, value in values.items()}
+    return dict(version=version, scenario=scenario, group=group, pair=int(pair), digest=digest, metrics=metrics)
+
+
+def compare(rows):
+    scenes = defaultdict(list)
+    for row in rows:
+        scenes[row['scenario']].append(row)
+    output = {}
+    for scene, runs in scenes.items():
+        output[scene] = {}
+        digests = [r['digest'] for r in runs]
+        if len(set(digests)) != 1:
+            raise ValueError(f'Incompatible workload or capture settings for {scene}')
+        for version in sorted({r['version'] for r in runs} - {'V0'}):
+            result = output[scene][version] = {}
+            for metric in sorted({key for r in runs for key in r['metrics']}):
+                groups = defaultdict(lambda: defaultdict(list))
+                for r in runs:
+                    if r['version'] in ('V0', version) and metric in r['metrics']:
+                        groups[r['group'], r['pair']][r['version']].append(r['metrics'][metric])
+                deltas = defaultdict(list)
+                for (group, _), values in sorted(groups.items()):
+                    base = values['V0']
+                    if group == 'noise' and len(base) == 2 and not values[version]:
+                        deltas[group].append(abs(base[1] - base[0]))
+                    elif group != 'noise' and len(base) == len(values[version]) == 1:
+                        deltas[group].append(values[version][0] - base[0])
+                noise = deltas['noise']
+                pairs = [deltas['first'], deltas['repeat']]
+                entry = result[metric] = dict(decision='incomplete', differences=deltas)
+                if min(map(len, [noise, *pairs])) >= 5:
+                    resolution = 1 if metric.endswith('_bytes') else 0.001
+                    entry.update(decision=assess(noise, pairs, digests, resolution),
+                                 median_delta=list(map(median, pairs)), bound=max(resolution, max(noise)))
+    return output
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=['compare'])
+    parser.add_argument('root', type=Path)
+    args = parser.parse_args()
+    captures = [read_run(p) for p in args.root.iterdir() if p.is_dir() and NAME.fullmatch(p.name)]
+    if not captures:
+        parser.error('No matched capture directories')
+    print(json.dumps(compare(captures), indent=2))
