@@ -341,9 +341,8 @@ fn response_id_key(id: &Value) -> Option<std::borrow::Cow<'_, str>> {
 
 #[cfg(any(unix, windows))]
 fn parse_desktop_reply(text: &str, requests: &RequestState) -> std::io::Result<Value> {
-    local_ipc::parse_voice_response_payload(text, local_ipc::MAX_FRAME_BYTES as usize, |id| {
-        id.as_str()
-            .is_some_and(|id| requests.expects_voice_synthesis(id))
+    local_ipc::parse_desktop_response(text, |id| {
+        id.as_str().and_then(|id| requests.expected_reply(id))
     })
 }
 
@@ -2236,6 +2235,35 @@ mod tests {
 #[cfg(test)]
 mod wire_contract {
     use super::{classify_frame, Inbound};
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn desktop_long_history_is_scoped_to_content_and_pending_request() {
+        use super::{local_ipc, parse_desktop_reply, RequestState};
+        let requests = std::sync::Arc::new(RequestState::new());
+        assert!(requests.mark_ready());
+        let _history = requests.reserve("1".into(), "chat.history", false).unwrap();
+        let _other = requests
+            .reserve("2".into(), "sessions.list", false)
+            .unwrap();
+        let content = "汉字".repeat(50_000);
+        let reply = json!({"jsonrpc":"2.0", "id":"1", "result":{"messages":[{"content":content}]}});
+        let text = reply.to_string();
+        assert!(local_ipc::parse_payload(&text).is_err());
+        assert_eq!(parse_desktop_reply(&text, &requests).unwrap(), reply);
+        for bad in [
+            text.replace("\"1\"", "\"2\""),
+            text.replace("\"1\"", "1"),
+            text.replace("\"content\"", "\"role\""),
+            text.replace("\"messages\"", "\"other\""),
+            text.replace("\"result\"", "\"error\""),
+            text.replace("\"result\"", "\"method\":\"chat.history\",\"result\""),
+        ] {
+            assert!(parse_desktop_reply(&bad, &requests).is_err());
+        }
+        requests.resolve("1", Ok(json!({})));
+        assert!(parse_desktop_reply(&text, &requests).is_err());
+    }
 
     #[cfg(any(unix, windows))]
     #[test]

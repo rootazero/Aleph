@@ -8,7 +8,7 @@ use std::{
 };
 
 use aleph_client::local_ipc::{
-    parse_payload, parse_request_payload, parse_voice_response_payload, read_frame, write_frame,
+    parse_desktop_response, parse_request_payload, read_frame, write_frame, DesktopReply,
     HELLO_TIMEOUT, MAX_FRAME_BYTES, MAX_INFLIGHT,
 };
 use aleph_protocol::panel_voice::{
@@ -363,11 +363,10 @@ async fn serve_requests(
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "IPC event loss warning timed out"));
                 }
                 completed = jobs.next(), if !jobs.is_empty() && lost_deadline.is_none() => {
-                    if let Some((id, response, voice_synthesis, transcript_read, permit)) = completed {
+                    if let Some((id, response, reply, transcript_read, permit)) = completed {
                         let id: Value = id;
-                        let voice_synthesis: bool = voice_synthesis;
                         let response: String = response?;
-                        let text = ipc_response(response, &id, voice_synthesis)?;
+                        let text = ipc_response(response, &id, reply)?;
                         let ack = enqueue(writes, IpcWrite {
                             text,
                             requires_live_peer: transcript_read,
@@ -447,7 +446,7 @@ async fn serve_requests(
                 ));
             }
             let response = execute(executor, peer, &text, &request).await?;
-            let text = ipc_response(response, &id, false)?;
+            let text = ipc_response(response, &id, DesktopReply::Ordinary)?;
             let ack = enqueue(writes, IpcWrite::without_input_permit(text))?;
             pending_control = Some((id, ack));
             continue;
@@ -496,9 +495,13 @@ async fn serve_requests(
                     | "context.breakdown"
             );
             let result = execute(executor, peer, &text, &request).await;
-            let voice_synthesis =
-                request.method == aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD;
-            (id, result, voice_synthesis, transcript_read, permit)
+            (
+                id,
+                result,
+                DesktopReply::for_method(&request.method),
+                transcript_read,
+                permit,
+            )
         });
     }
 }
@@ -550,8 +553,8 @@ fn serialize(response: &JsonRpcResponse) -> io::Result<String> {
 }
 
 // A large Core result is a correlated RPC error, not a transport failure.
-fn ipc_response(text: String, id: &Value, synthesis: bool) -> io::Result<String> {
-    if response_fits(&text, synthesis.then_some(id)) {
+fn ipc_response(text: String, id: &Value, reply: DesktopReply) -> io::Result<String> {
+    if response_fits(&text, Some((id, reply))) {
         return Ok(text);
     }
     serialize(&JsonRpcResponse::error(
@@ -561,12 +564,11 @@ fn ipc_response(text: String, id: &Value, synthesis: bool) -> io::Result<String>
     ))
 }
 
-fn response_fits(text: &str, synthesis_id: Option<&Value>) -> bool {
-    let budget = MAX_FRAME_BYTES as usize;
-    match synthesis_id {
-        Some(expected) => parse_voice_response_payload(text, budget, |id| id == expected).is_ok(),
-        None => text.len() <= budget && parse_payload(text).is_ok(),
-    }
+fn response_fits(text: &str, expected: Option<(&Value, DesktopReply)>) -> bool {
+    parse_desktop_response(text, |id| {
+        expected.and_then(|(request_id, kind)| (id == request_id).then_some(kind))
+    })
+    .is_ok()
 }
 
 async fn send(write: &mut (impl AsyncWrite + Unpin), text: &str) -> io::Result<()> {
