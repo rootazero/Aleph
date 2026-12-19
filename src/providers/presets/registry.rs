@@ -148,18 +148,14 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
             "https://api.deepseek.com",
             "openai",
             "#0066cc",
-            // `deepseek-chat` / `deepseek-reasoner` are legacy aliases the
-            // vendor retires 2026-07-24 (both resolve to v4-flash modes).
-            // Default to the mainstream V4 tier `deepseek-chat` mapped to;
-            // v4-pro is the pricier flagship (fallback).
-            "deepseek-v4-flash",
+            "deepseek-flash",
         )
         .with_display("DeepSeek")
         .with_homepage("https://platform.deepseek.com")
         .with_signup("https://platform.deepseek.com/api_keys")
-        .with_aux_model("deepseek-v4-flash")
+        .with_aux_model("deepseek-flash")
         .with_catalog_models(&["deepseek-flash"])
-        .with_fallback_models(&["deepseek-v4-flash", "deepseek-v4-pro"]),
+        .with_fallback_models(&["deepseek-flash", "deepseek-v4-pro"]),
     ),
     (
         "moonshot",
@@ -167,9 +163,7 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
             "https://api.moonshot.cn/anthropic",
             "anthropic",
             "#6366f1",
-            // K3 is Moonshot's current flagship (their own catalog's
-            // default); K2.6 stays the cheap aux tier.
-            "kimi-k3",
+            "kimi-k3.1-pro",
         )
         .with_aliases(&["kimi"])
         .with_display("Moonshot / Kimi")
@@ -179,10 +173,9 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
         .with_aux_model("kimi-k2.6")
         // Kimi server-manages temperature — sending one returns a fixed-value error.
         .with_temperature_policy(super::TemperaturePolicy::Omit)
-        // `kimi-k3` is the open platform's K3 flagship (1M window, $3/$15) —
-        // offered, not defaulted to: it is ~3.5x the K2.6 rate. `kimi-k2.7-code`
-        // is the code-tuned K2.7 the price table already anticipates.
         .with_fallback_models(&[
+            "kimi-k3.1-pro",
+            "kimi-k3.1-pro-highspeed",
             "kimi-k3",
             "kimi-k2.7-code",
             "kimi-k2.6",
@@ -198,9 +191,7 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
             "https://api.moonshot.ai/v1",
             "openai",
             "#6366f1",
-            // K3 is Moonshot's current flagship (their own catalog's
-            // default); K2.6 stays the cheap aux tier.
-            "kimi-k3",
+            "kimi-k3.1-pro",
         )
         .with_aliases(&["kimi-openai"])
         .with_display("Moonshot / Kimi (OpenAI endpoint)")
@@ -209,6 +200,8 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
         .with_description("OpenAI-compatible Kimi K2 / Moonshot chat models")
         .with_aux_model("kimi-k2.6")
         .with_fallback_models(&[
+            "kimi-k3.1-pro",
+            "kimi-k3.1-pro-highspeed",
             "kimi-k3",
             "kimi-k2.7-code",
             "kimi-k2.6",
@@ -225,9 +218,7 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
             "https://api.moonshot.cn/v1",
             "openai",
             "#6366f1",
-            // K3 is Moonshot's current flagship (their own catalog's
-            // default); K2.6 stays the cheap aux tier.
-            "kimi-k3",
+            "kimi-k3.1-pro",
         )
         .with_aliases(&["kimi-cn"])
         .with_display("Moonshot / Kimi (CN)")
@@ -236,6 +227,8 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
         .with_description("China-region (api.moonshot.cn) Kimi K2 / Moonshot models")
         .with_aux_model("kimi-k2.6")
         .with_fallback_models(&[
+            "kimi-k3.1-pro",
+            "kimi-k3.1-pro-highspeed",
             "kimi-k3",
             "kimi-k2.7-code",
             "kimi-k2.6",
@@ -322,18 +315,14 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
             "https://open.bigmodel.cn/api/paas/v4",
             "openai",
             "#3b5998",
-            // GLM-5.2 — current flagship (1M lossless context), served on
-            // both bigmodel.cn and z.ai.
-            "GLM-5.2",
+            "GLM-5.4",
         )
         .with_aliases(&["glm"])
         .with_display("Zhipu GLM")
         .with_homepage("https://open.bigmodel.cn")
         .with_signup("https://bigmodel.cn/usercenter/apikeys")
-        .with_aux_model("glm-4.7")
-        // GLM-5.1 is retired in Z.ai's own catalog; GLM-5-Turbo is the live
-        // mid tier that replaces it in the chain.
-        .with_fallback_models(&["GLM-5.2", "glm-5-turbo", "glm-4.7"]),
+        .with_aux_model("GLM-5.3-Flash")
+        .with_fallback_models(&["GLM-5.4", "GLM-5.3-Flash", "GLM-5.2", "GLM-4.7"]),
     ),
     (
         "minimax",
@@ -341,14 +330,21 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
             "https://api.minimaxi.com/anthropic",
             "anthropic",
             "#e84393",
-            "MiniMax-M3",
+            "MiniMax-M4",
         )
         .with_display("MiniMax")
         .with_description("Anthropic-compatible endpoint (recommended)")
         .with_homepage("https://www.minimax.io")
         .with_signup("https://www.minimax.io")
-        .with_aux_model("MiniMax-M2.7")
-        .with_fallback_models(&["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"]),
+        .with_aux_model("MiniMax-M3.1-Flash")
+        .with_fallback_models(&[
+            "MiniMax-M4",
+            "MiniMax-M4-Highspeed",
+            "MiniMax-M3.1-Flash",
+            "MiniMax-M3",
+            "MiniMax-M2.7",
+            "MiniMax-M2.7-highspeed",
+        ]),
     ),
     (
         "minimax-openai",
@@ -356,14 +352,21 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
             "https://api.minimax.io/v1",
             "openai",
             "#e84393",
-            "MiniMax-M3",
+            "MiniMax-M4",
         )
         .with_display("MiniMax (OpenAI endpoint)")
         .with_description("OpenAI-compatible endpoint")
         .with_homepage("https://www.minimax.io")
         .with_signup("https://www.minimax.io")
-        .with_aux_model("MiniMax-M2.7")
-        .with_fallback_models(&["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"]),
+        .with_aux_model("MiniMax-M3.1-Flash")
+        .with_fallback_models(&[
+            "MiniMax-M4",
+            "MiniMax-M4-Highspeed",
+            "MiniMax-M3.1-Flash",
+            "MiniMax-M3",
+            "MiniMax-M2.7",
+            "MiniMax-M2.7-highspeed",
+        ]),
     ),
     (
         "qwen",
@@ -904,16 +907,14 @@ const PROFILES: &[(&str, ProviderPreset)] = &[
             "https://api.z.ai/api/paas/v4",
             "openai",
             "#3b82f6",
-            "glm-5.2",
+            "glm-5.4",
         )
         .with_display("Z.ai (Zhipu international)")
         .with_homepage("https://z.ai")
         .with_signup("https://z.ai")
         .with_description("International gateway for Zhipu / GLM models")
-        .with_aux_model("glm-4.7")
-        // Z.ai's roster is 5.2 / 5-Turbo / 5V-Turbo; `glm-5` and `glm-4.6`
-        // have both rolled off it.
-        .with_fallback_models(&["glm-5.2", "glm-5-turbo", "glm-4.7"]),
+        .with_aux_model("glm-5.3-flash")
+        .with_fallback_models(&["glm-5.4", "glm-5.3-flash", "glm-5.2", "glm-4.7"]),
     ),
     (
         "baseten",

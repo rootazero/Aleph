@@ -853,11 +853,26 @@ const CAPABILITY_TABLE: &[(&str, ModelCapabilities)] = &[
         },
     ),
     // ── MiniMax ──────────────────────────────────────────────────────────
-    // Aleph ships a `minimax` preset (default MiniMax-M3) with per-model
-    // metadata so panel picker / list_models / context budgeting size it
-    // correctly. M2.x is a 204K-window text-only reasoning model; M3 widens the
-    // window to 1M AND is natively multimodal (image/video). Figures are
-    // vendor-doc references (2026-07).
+    (
+        "minimax-m4",
+        ModelCapabilities {
+            context_window: 1_000_000,
+            max_output_tokens: 256_000,
+            supports_vision: true,
+            supports_tools: true,
+            supports_reasoning: true,
+        },
+    ),
+    (
+        "minimax-m3.1-flash",
+        ModelCapabilities {
+            context_window: 1_000_000,
+            max_output_tokens: 512_000,
+            supports_vision: true,
+            supports_tools: true,
+            supports_reasoning: true,
+        },
+    ),
     (
         // M3 is natively multimodal — its Anthropic-compatible endpoint
         // accepts image_url / video_url content blocks (vendor doc + openclaw
@@ -966,6 +981,16 @@ const CAPABILITY_TABLE: &[(&str, ModelCapabilities)] = &[
         ModelCapabilities {
             context_window: 1_048_576,
             max_output_tokens: 131_072,
+            supports_vision: true,
+            supports_tools: true,
+            supports_reasoning: true,
+        },
+    ),
+    (
+        "kimi-k3.1-pro",
+        ModelCapabilities {
+            context_window: 1_048_576,
+            max_output_tokens: 1_048_576,
             supports_vision: true,
             supports_tools: true,
             supports_reasoning: true,
@@ -1143,9 +1168,27 @@ const CAPABILITY_TABLE: &[(&str, ModelCapabilities)] = &[
             supports_reasoning: true,
         },
     ),
-    // GLM-5.2 is the current flagship: 1M lossless context, 128K output. Its
-    // `glm-5.2` prefix MUST precede `glm-5` (which it starts with). GLM-5 /
-    // GLM-5.1 keep the 200K window per the official bigmodel.cn / z.ai docs.
+    // Place the 1M models before the broad GLM-5 prefix.
+    (
+        "glm-5.4",
+        ModelCapabilities {
+            context_window: 1_000_000,
+            max_output_tokens: 128_000,
+            supports_vision: true,
+            supports_tools: true,
+            supports_reasoning: true,
+        },
+    ),
+    (
+        "glm-5.3",
+        ModelCapabilities {
+            context_window: 1_000_000,
+            max_output_tokens: 128_000,
+            supports_vision: true,
+            supports_tools: true,
+            supports_reasoning: true,
+        },
+    ),
     (
         "glm-5.2",
         ModelCapabilities {

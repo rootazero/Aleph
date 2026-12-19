@@ -1808,6 +1808,15 @@ const QUOTA_BILLED_MODELS: &[&str] = &[
     "k2.5",
 ];
 
+/// No verified price yet. Block broader family rates on both lookup passes.
+const UNPRICED_MODEL_PREFIXES: &[&str] = &[
+    "kimi-k3.1-pro",
+    "minimax-m4",
+    "minimax-m3.1-flash",
+    "glm-5.4",
+    "glm-5.3",
+];
+
 /// Find the first [`Rates`] row in `vendor`'s section that prefix-matches an
 /// already-canonicalised model id.
 fn rates_in(vendor: &str, canonical_model: &str) -> Option<Rates> {
@@ -1837,7 +1846,11 @@ fn rates_in(vendor: &str, canonical_model: &str) -> Option<Rates> {
 /// their vendor no matter which provider id is asked about.
 fn lookup_rates(provider: &str, model: &str) -> Option<ResolvedRates> {
     let canonical = canonicalize_model(model);
-    if QUOTA_BILLED_MODELS.contains(&canonical.as_str()) {
+    if QUOTA_BILLED_MODELS.contains(&canonical.as_str())
+        || UNPRICED_MODEL_PREFIXES
+            .iter()
+            .any(|prefix| prefix_matches(&canonical, prefix))
+    {
         return None;
     }
 
@@ -2879,6 +2892,41 @@ mod tests {
             "expected $3.00, got ${}",
             est.usd
         );
+    }
+
+    #[test]
+    fn new_models_do_not_inherit_legacy_prices() {
+        use crate::providers::model_catalog::{ModelRecord, ModelSource};
+        for (provider, id) in [
+            ("moonshot", "kimi-k3.1-pro"),
+            ("moonshot", "kimi-k3.1-pro-highspeed"),
+            ("minimax", "MiniMax-M4"),
+            ("minimax", "MiniMax-M4-Highspeed"),
+            ("minimax", "MiniMax-M3.1-Flash"),
+            ("zhipu", "GLM-5.4"),
+            ("zhipu", "GLM-5.3"),
+            ("zhipu", "GLM-5.3-Flash"),
+        ] {
+            let routed = format!("{provider}/{id}");
+            for (vendor, model) in [(provider, id), ("openrouter", routed.as_str())] {
+                assert!(rate_card(vendor, model).is_none(), "{vendor}/{model}");
+                let record =
+                    ModelRecord::resolve(vendor, model, None, ModelSource::PresetDefault, None);
+                assert!(record.cost.is_none(), "{vendor}/{model}");
+            }
+        }
+        for (vendor, id, input, output) in [
+            ("moonshot", "kimi-k3", 3.0, 15.0),
+            ("minimax", "MiniMax-M3", 0.30, 1.20),
+            ("zhipu", "GLM-5.2", 1.40, 4.40),
+        ] {
+            let card = rate_card(vendor, id).unwrap();
+            assert_eq!(
+                (card.input_per_mtok, card.output_per_mtok),
+                (Some(input), Some(output)),
+                "{id}"
+            );
+        }
     }
 
     #[test]

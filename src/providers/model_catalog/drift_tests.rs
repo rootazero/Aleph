@@ -23,6 +23,81 @@ use crate::providers::presets::{
 };
 
 #[test]
+fn domestic_presets_keep_current_ladders_and_aux_models() {
+    let moonshot = &[
+        "kimi-k3.1-pro",
+        "kimi-k3.1-pro-highspeed",
+        "kimi-k3",
+        "kimi-k2.7-code",
+        "kimi-k2.6",
+        "kimi-latest",
+        "moonshot-v1-128k",
+        "moonshot-v1-32k",
+        "moonshot-v1-8k",
+    ][..];
+    let minimax = &[
+        "MiniMax-M4",
+        "MiniMax-M4-Highspeed",
+        "MiniMax-M3.1-Flash",
+        "MiniMax-M3",
+        "MiniMax-M2.7",
+        "MiniMax-M2.7-highspeed",
+    ][..];
+    for (name, aux, ladder) in [
+        (
+            "deepseek",
+            "deepseek-flash",
+            &["deepseek-flash", "deepseek-v4-pro"][..],
+        ),
+        ("moonshot", "kimi-k2.6", moonshot),
+        ("moonshot-openai", "kimi-k2.6", moonshot),
+        ("moonshot-cn", "kimi-k2.6", moonshot),
+        ("minimax", "MiniMax-M3.1-Flash", minimax),
+        ("minimax-openai", "MiniMax-M3.1-Flash", minimax),
+        (
+            "zhipu",
+            "GLM-5.3-Flash",
+            &["GLM-5.4", "GLM-5.3-Flash", "GLM-5.2", "GLM-4.7"],
+        ),
+        (
+            "zai",
+            "glm-5.3-flash",
+            &["glm-5.4", "glm-5.3-flash", "glm-5.2", "glm-4.7"],
+        ),
+    ] {
+        let preset = get_preset(name).unwrap();
+        assert_eq!(preset.default_model, ladder[0], "{name}");
+        assert_eq!(preset.default_aux_model, Some(aux), "{name}");
+        assert_eq!(preset.fallback_models, ladder, "{name}");
+    }
+}
+
+#[test]
+fn domestic_models_have_verified_limits_and_modalities() {
+    for (id, context, output) in [
+        ("kimi-k3.1-pro", 1_048_576, 1_048_576),
+        ("kimi-k3.1-pro-highspeed", 1_048_576, 1_048_576),
+        ("MiniMax-M4", 1_000_000, 256_000),
+        ("MiniMax-M4-Highspeed", 1_000_000, 256_000),
+        ("MiniMax-M3.1-Flash", 1_000_000, 512_000),
+        ("GLM-5.4", 1_000_000, 128_000),
+        ("GLM-5.3", 1_000_000, 128_000),
+        ("GLM-5.3-Flash", 1_000_000, 128_000),
+    ] {
+        let caps = capabilities_for(id).unwrap();
+        assert_eq!(
+            (caps.context_window, caps.max_output_tokens),
+            (context, output),
+            "{id}"
+        );
+        assert!(
+            caps.supports_vision && caps.supports_tools && caps.supports_reasoning,
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn verified_direct_records_are_selectable_and_transport_scoped() {
     use super::{ModelLifecycle, ModelSource};
 
@@ -356,7 +431,7 @@ fn advertised_models_have_capability_rows() {
     );
 }
 
-/// If a model's vendor is one Aleph prices at all, the model must have a rate.
+/// Priced vendors must have rates except for explicitly unpriced releases.
 ///
 /// Scoped deliberately: demanding a rate for *every* preset would demand rates
 /// for vendors Aleph has no price table for, which is a different (and
@@ -374,6 +449,20 @@ fn advertised_models_of_priced_vendors_have_rates() {
     let mut missing = Vec::new();
     for (name, preset) in PRESETS.iter() {
         for model in advertised_models(preset) {
+            // Only these exact releases lack verified prices. New variants still need review.
+            if matches!(
+                model.to_ascii_lowercase().as_str(),
+                "kimi-k3.1-pro"
+                    | "kimi-k3.1-pro-highspeed"
+                    | "minimax-m4"
+                    | "minimax-m4-highspeed"
+                    | "minimax-m3.1-flash"
+                    | "glm-5.4"
+                    | "glm-5.3-flash"
+            ) {
+                assert!(rate_card(name, model).is_none(), "{name}/{model}");
+                continue;
+            }
             // "Priced vendor" is defined by the outcome, not by peeking into
             // the private table: some *other* model of this provider prices,
             // so this one should too.
