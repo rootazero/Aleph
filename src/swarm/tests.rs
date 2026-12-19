@@ -1160,6 +1160,39 @@ async fn pair(limit: u32) -> (SqliteCoordTaskStore, Snapshot, CoordTask, CoordTa
     (db, s, task("first"), task("second"))
 }
 #[tokio::test]
+async fn admin_stop_nested_workflow_only_restores_unclaimed_children() {
+    let (db, parent, a, b) = pair(3).await;
+    let old = db
+        .claim_scheduled_task(&a, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    db.begin_dispatch(&old).await.unwrap();
+    db.pause_source("workflow").await.unwrap();
+    let id = &parent.run_id;
+    assert_eq!(db.swarm_snapshot(id).await.unwrap().state, "paused");
+    assert!(db.next_decision().await.unwrap().is_none());
+    for task in [&a, &b] {
+        assert_eq!(
+            db.get_task(&task.id).await.unwrap().unwrap().status,
+            CoordTaskStatus::Paused
+        );
+    }
+    db.control_run("u", id, "resume", RunControl::Resume)
+        .await
+        .unwrap();
+    assert_eq!(db.swarm_snapshot(id).await.unwrap().state, "waiting");
+    assert_eq!(
+        db.get_task(&b.id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Pending
+    );
+    let unknown = db.get_task(&a.id).await.unwrap().unwrap();
+    assert_eq!(unknown.status, CoordTaskStatus::Paused);
+    assert!(unknown.result.unwrap().contains(old.claim_id().as_str()));
+    assert!(!db.begin_dispatch(&old).await.unwrap());
+}
+
+#[tokio::test]
 async fn nested_runs_stay_in_scope_pause_in_flight() {
     let (db, s, a, b) = pair(3).await;
     let wait = &s.tasks[0].id;
