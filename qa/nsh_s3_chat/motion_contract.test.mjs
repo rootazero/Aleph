@@ -3,6 +3,40 @@ import { createTranscriptFollow } from '../../interfaces/panel/modules/chat/tran
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+test('a new line accelerates, coasts through another line and settles without recoil', () => {
+  for (const hz of [60, 120]) {
+    const positions = [0];
+    const f = createTranscriptFollow(y => positions.push(y));
+    f.layout(580, 500);
+    for (let i = 0; i < hz; ++i) {
+      if (i === hz / 10) f.layout(620, 500);
+      if (!f.frame(i * 1000 / hz)) break;
+    }
+    const steps = positions.slice(1).map((p, i) => p - positions[i]);
+    assert.ok(steps[0] < steps[3]);
+    assert.ok(steps[hz / 10] >= steps[hz / 10 - 1] * .85);
+    assert.ok(steps.every(d => d > 0));
+    assert.ok(steps.at(-1) < steps[3]);
+    assert.equal(positions.at(-1), 120);
+    assert.ok(steps.length < hz * .8);
+  }
+});
+
+test('a zero offset while replacing virtual rows does not cancel a pending end jump', () => {
+  const f = createTranscriptFollow(() => assert.fail('unexpected automatic scroll'));
+  const observe = y => f.observe({ offset: { y }, contentSize: { height: 1899 }, size: { height: 415 } }, false);
+  f.resume(1484, true);
+  observe(0);
+  assert.equal(f.following(), true);
+  observe(1484);
+  observe(1200);
+  assert.equal(f.following(), false);
+  f.resume(1484, true);
+  f.interrupt();
+  observe(1484);
+  assert.equal(f.following(), false);
+});
+
 test('layout compensation during or after an upward drag cannot authorize following', () => {
   for (const end of [300, 290]) {
     const f = createTranscriptFollow(() => assert.fail('unexpected automatic scroll'));

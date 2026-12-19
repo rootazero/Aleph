@@ -23,8 +23,9 @@ test("tool after text moves partway on the first frame and settles without a scr
 test("a shrinking tool clamps an unacknowledged write to the new bottom", () => {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));
-  follow.layout(500, 300);
+  follow.layout(800, 300);
   follow.frame(0);
+  expect(writes[0] > 10).toBe(true);
   follow.layout(310, 300);
   expect(follow.frame(16)).toBe(false);
   expect(writes.at(-1)).toBe(10);
@@ -83,6 +84,17 @@ test("content size includes earlier rows and the footer and stays idle off botto
   expect(follow.layout(800, 200)).toBe(false);
   expect(follow.frame(16)).toBe(false);
   expect(writes.length).toBe(1);
+});
+
+test("rounded native offsets preserve the last fraction of a spring step", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.layout(337, 300);
+  for (let t = 0; t < 800 && follow.frame(t); t += 8) {
+    follow.observe(scroll(Math.round(writes.at(-1)!), 37), false);
+  }
+  expect(writes.at(-1)).toBe(37);
+  expect(follow.frame(800)).toBe(false);
 });
 
 test("resuming after a pause only spends a normal frame of motion", () => {

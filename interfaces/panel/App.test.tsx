@@ -14304,9 +14304,11 @@ test("a successful reply keeps revealing before terminal history replaces its li
   await app.wait(200);
   expect(rpcParams(app, "chat.history").length).toBe(reads);
   expect(app.shows("text:" + reply)).toBe(false);
+  expect(app.shows("id:chat-reply-status")).toBe(true);
   await app.wait(6500);
   await app.waitFor("Thought blocks");
   expect(app.shows("id:chat-reveal-edge")).toBe(false);
+  expect(app.shows("id:chat-reply-status")).toBe(false);
   expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
 });
 

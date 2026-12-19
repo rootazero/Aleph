@@ -1,4 +1,33 @@
-import { Canvas, lifecycle, Path2D, reduceMotion, token, View, type JSX } from "nsh";
+import { Canvas, cleanup, effect, lifecycle, Path2D, reduceMotion, signal, Text, token, View, type JSX } from "nsh";
+
+// Animate one glyph mask in the compositor, without repainting the transcript.
+const shine = (x: number) => `linear-gradient(100deg, rgba(0,0,0,0.64) ${x - 27}%, rgba(0,0,0,0.78) ${x - 12}%, black ${x}%, rgba(0,0,0,0.78) ${x + 12}%, rgba(0,0,0,0.64) ${x + 27}%)`;
+const leading = shine(-28);
+const trailing = shine(128);
+
+export function ReplyStatus(props: { foreground: () => boolean; label: string }) {
+  const sweeping = signal(false);
+  const active = () => props.foreground() && lifecycle() === "active" && !reduceMotion();
+  effect(() => {
+    if (!active()) return;
+    const sweep = () => {
+      sweeping.set(true);
+      timer = setTimeout(() => {
+        sweeping.set(false);
+        timer = setTimeout(sweep, 240);
+      }, 1120);
+    };
+    let timer = setTimeout(sweep, 60);
+    cleanup(() => { clearTimeout(timer); sweeping.set(false); });
+  });
+  return <View testID="chat-reply-status" style={active() ? {
+    maskImage: sweeping() ? trailing : leading,
+    transitionProperty: "mask-image", transitionTimingFunction: "linear",
+    transitionDuration: sweeping() ? 1100 : 0,
+  } : {}}>
+    <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{props.label}</Text>
+  </View>;
+}
 
 export type OutcomeRef = { generation: string; run_id: string; seq: string };
 export type SessionOutcome = { kind: "completed" | "failed"; result: OutcomeRef };

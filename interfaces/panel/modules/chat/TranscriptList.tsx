@@ -253,10 +253,10 @@ export function TranscriptList(props: {
   };
   const jump = () => {
     stop();
-    follow.resume((contentHeight ?? 0) - viewportHeight);
+    jumpPending = paused();
+    follow.resume((contentHeight ?? 0) - viewportHeight, !jumpPending && !!list);
     following.set(true);
     newRows.set(0);
-    jumpPending = paused();
     if (jumpPending) return;
     list?.scrollToEnd({ animated: false });
     measureOutcome();
@@ -277,7 +277,7 @@ export function TranscriptList(props: {
     measuredTail = key;
     if (initialLayout) {
       initialLayout = false;
-      if (follow.following()) follow.resume(contentHeight - viewportHeight);
+      if (follow.following()) follow.resume(contentHeight - viewportHeight, true);
       return;
     }
     if (!follow.following()) return;

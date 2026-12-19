@@ -8,7 +8,7 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
-import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
+import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { openPublishedBrowser } from "./chat/publishedBrowser";
@@ -2589,7 +2589,13 @@ export function Chat(props: {
   }
   const resyncingConversation = () => recovering() && !historyFailed();
   const awaitingApproval = () => approvals.pendingCount() > 0;
-  const replying = () => !recovering() && !awaitingApproval() && ((activeRun() && !canResume()) || sending());
+  const replying = () => !recovering() && !awaitingApproval() && ((activeRun() && !canResume()) || sending() || !!settling());
+  const replyLabel = () => {
+    if (!chinese()) return "Aleph · replying";
+    const tail = rows.get(keys().at(-1) ?? "")?.();
+    if (tail?.kind === "tool") return "正在处理…";
+    return settling() || (tail?.kind === "text" && tail.streaming && tail.text) ? "正在回复…" : "正在思考…";
+  };
   const showNewConversation = () => !props.projectRoom && (!desktop() || !props.desktop?.showSidebar());
   const showHistoryTools = () => historyReady() && !waitingForAdmission();
   const showConversationTitleRow = () => roomProjectId() || horizontalSizeClass() === "compact" ||
@@ -2758,7 +2764,7 @@ export function Chat(props: {
                 </PanelAction>
               </If>
               <If when={replying()}>
-                <Text class="text-xs text-primary" accessibilityLiveRegion="polite">Aleph · replying</Text>
+                <ReplyStatus foreground={sdk.chatForeground} label={replyLabel()} />
               </If>
               <If when={sessionKey()}>
                 <If when={showNewConversation()}>

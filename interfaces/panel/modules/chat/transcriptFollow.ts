@@ -8,7 +8,12 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
   let following = true;
   let offset = 0;
   let target = 0;
+  let velocity = 0;
   let previousFrame: number | undefined;
+  function pause() {
+    previousFrame = undefined;
+    velocity = 0;
+  }
   let lastWrite: number | undefined;
   let startEnd = 0;
   let closestGap = Infinity;
@@ -17,21 +22,23 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     following = false;
     startEnd = target;
     closestGap = Infinity;
-    previousFrame = undefined;
+    pause();
     lastWrite = undefined;
   }
 
-  function resume(end = offset) {
+  function resume(end = offset, pendingJump = false) {
     following = true;
     offset = target = Math.max(0, end);
-    previousFrame = lastWrite = undefined;
+    pause();
+    // A virtual list can report zero between replacing rows and applying scrollToEnd.
+    lastWrite = pendingJump ? target : undefined;
   }
 
   return {
     following: () => following,
     interrupt,
     resume,
-    pause() { previousFrame = undefined; },
+    pause,
     layout(contentHeight: number, viewportHeight: number) {
       if (!following) return false;
       target = Math.max(0, contentHeight - viewportHeight);
@@ -59,22 +66,26 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
         if (mayResume && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
       }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
-      offset = next;
+      offset = lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON ? lastWrite : next;
       if (lastWrite !== undefined && next >= lastWrite - POSITION_EPSILON) lastWrite = undefined;
     },
     frame(nowMs: number) {
       const remaining = target - (lastWrite ?? offset);
       if (!following || remaining === 0) {
-        previousFrame = undefined;
+        pause();
         return false;
       }
-      const elapsed = previousFrame === undefined ? 16 : Math.min(nowMs - previousFrame, 50);
+      // Exact critically damped step. Carry speed across new lines, never past the end.
+      const dt = previousFrame === undefined ? 16 : Math.max(0, Math.min(nowMs - previousFrame, 50));
       previousFrame = nowMs;
-      const movement = Math.max(2, remaining * (1 - Math.exp(-elapsed / FOLLOW_TIME_MS)));
-      const next = remaining <= movement ? target : (lastWrite ?? offset) + movement;
+      const decay = Math.exp(-dt / FOLLOW_TIME_MS);
+      const slope = remaining / FOLLOW_TIME_MS - velocity;
+      const gap = (remaining + slope * dt) * decay;
+      velocity = (velocity + slope * dt / FOLLOW_TIME_MS) * decay;
+      const next = gap <= POSITION_EPSILON || remaining <= 0 ? target : target - gap;
       lastWrite = next;
       writeOffset(next);
-      if (next === target) previousFrame = undefined;
+      if (next === target) pause();
       return next < target;
     },
     reset() { resume(0); },
