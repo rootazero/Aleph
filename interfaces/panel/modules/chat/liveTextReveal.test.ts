@@ -47,3 +47,56 @@ test("split graphemes and Markdown survive reveal", () => {
   reveal.update("authoritative final", "succeeded", 1000);
   expect(reveal.frame(1000)).toEqual({ text: "authoritative final", pending: false });
 });
+
+test("split_surrogate never shows an unfinished emoji", () => {
+  const r = createLiveTextReveal(() => 100);
+  r.update("a\ud83d", "live", 0);
+  expect(r.frame(0)).toEqual({ text: "a", pending: false });
+  r.update("a😀", "live", 100);
+  expect(r.frame(100).text).toBe("a😀");
+});
+
+test("a split skin tone modifier does not reveal the next character", () => {
+  const r = createLiveTextReveal(() => 100);
+  r.update("👩\ud83c", "live", 0);
+  expect(r.frame(0).text).toBe("👩");
+  r.update("👩🏽x", "live", 1000);
+  expect(r.frame(1000).text).toBe("👩🏽");
+  expect(r.frame(1010).text).toBe("👩🏽x");
+});
+
+test("a late suffix on success keeps the original backlog paced", () => {
+  const r = createLiveTextReveal(() => 100);
+  const text = "文".repeat(100);
+  r.update(text, "live", 0);
+  r.update(text, "succeeded", 20);
+  r.update(text + "。", "succeeded", 30);
+  expect(r.frame(30).text).toBe(text.slice(0, 7));
+  expect(r.frame(1000).text).toBe(text + "。");
+});
+
+test("idle_credit only extends the previous grapheme on arrival", () => {
+  for (const [start, end] of [["e", "\u0301"], ["🇨", "🇳"], ["👩", "‍💻"], ["\r", "\n"]]) {
+    const r = createLiveTextReveal(() => 100);
+    r.update(start, "live", 0);
+    expect(r.frame(0).text).toBe(start);
+    r.update(start + end + "x".repeat(100), "live", 10000);
+    expect(r.frame(10000).text).toBe(start + end);
+    expect(r.frame(10010).text).toBe(start + end + "x");
+  }
+});
+
+test("background arrivals and speed changes apply only to their own intervals", () => {
+  let speed = 100;
+  const r = createLiveTextReveal(() => speed);
+  r.update("abcd", "live", 0);
+  expect(r.frame(0).text).toBe("abcd");
+  const text = "abcd" + "x".repeat(100);
+  r.update(text, "live", 1000);
+  expect(r.frame(1100).text.length).toBe(14);
+  speed = 400;
+  r.update(text, "succeeded", 1200);
+  expect(r.frame(1300).text.length).toBe(64);
+  r.update(text, "immediate", 1301);
+  expect(r.frame(1301)).toEqual({ text, pending: false });
+});
