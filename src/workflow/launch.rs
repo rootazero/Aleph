@@ -84,6 +84,14 @@ pub(crate) fn resolve_definition(
     Ok(def)
 }
 
+fn launch_uses_legacy_authority(subject: FireSubject<'_>) -> Result<bool> {
+    match crate::scope::authority::resolve(&subject) {
+        FireAuthority::Granted(g) if g.role_ceiling.is_none() => Ok(false),
+        FireAuthority::Legacy => Ok(true),
+        _ => Err(denied()),
+    }
+}
+
 fn denied() -> AlephError {
     AlephError::invalid_input("A verified original human turn with current team access is required. Use /workflow run <name> --team <id> [--input <text>]")
 }
@@ -514,17 +522,12 @@ impl ParentTurn {
         if !visibility::session_visible_to(&row, &self.principal) {
             return Err(denied());
         }
-        let auth = crate::scope::authority::resolve(&FireSubject {
+        let legacy = launch_uses_legacy_authority(FireSubject {
             owner: row.owner_user_id.as_deref(),
             author: Some(&self.principal),
             carried_role: turn.caller_role.as_deref(),
             ..Default::default()
-        });
-        let legacy = match auth {
-            FireAuthority::Granted(g) if g.role_ceiling.is_none() => false,
-            FireAuthority::Legacy => true,
-            _ => return Err(denied()),
-        };
+        })?;
         let project = row.scope_id.clone().filter(|s| {
             matches!(
                 crate::scope::ScopeId::parse(s),
@@ -1618,7 +1621,21 @@ impl RoomTurn {
             project: team.scope_id.clone(),
             reply_to: None,
         };
-        let access = json!({"owner":team.owner_user_id,"scope":team.scope_id,"roster":digest(json!([team,members])),"role":crate::gateway::caller_identity::current_caller_role()});
+        let role = crate::gateway::caller_identity::current_caller_role();
+        let mut access = json!({
+            "owner": team.owner_user_id,
+            "scope": team.scope_id,
+            "roster": digest(json!([team, members])),
+            "role": role,
+        });
+        if matches!(command, RunCommand::Workflow { .. }) {
+            access["legacy"] = json!(launch_uses_legacy_authority(FireSubject {
+                owner: team.owner_user_id.as_deref(),
+                scope: team.scope_id.as_deref(),
+                author: Some(&self.speaker),
+                carried_role: role.as_deref(),
+            })?);
+        }
         let key = digest(json!(["room", id, self.speaker, self.message]));
         let message = Uuid::parse_str(&key[..32]).map_err(|_| denied())?;
         let proof = LaunchProof {
@@ -1665,14 +1682,17 @@ impl RoomTurn {
         } else if !direct && expected.is_none() {
             response["pending_id"] = json!(spec.authorization_digest);
             return Ok(response);
-        } else if let Some(s) = service {
-            let LaunchDecision::Started(r) = s.commit(&command, spec, None).await? else {
-                return Err(denied());
-            };
-            r
         } else {
+            // Notice delivery rechecks the room session as soon as the run is committed.
             ensure_room_origin(sessions.ok_or_else(denied)?, &session_key, &spec.origin).await?;
-            tasks.commit_run(&spec, vec![]).await?
+            if let Some(s) = service {
+                let LaunchDecision::Started(r) = s.commit(&command, spec, None).await? else {
+                    return Err(denied());
+                };
+                r
+            } else {
+                tasks.commit_run(&spec, vec![]).await?
+            }
         };
         response["run_id"] = json!(receipt.run_id);
         Ok(response)

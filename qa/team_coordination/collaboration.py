@@ -383,6 +383,16 @@ def concurrent_room(binary, root, model, report):
         assert [final[i]['status'] for i in (first, second)] == ['cancelled', 'completed']
 
 
+def room_notices(history, run_id, second):
+    rows = [r for r in history if r.get('run_ref', {}).get('run_id') == run_id]
+    rows.sort(key=lambda r: r['run_ref']['version'])
+    assert [r['run_ref']['version'] for r in rows] == [1, 2], rows
+    assert len({r['message_id'] for r in rows}) == 2
+    assert run_id in rows[0]['content'] and '已启动' in rows[0]['content']
+    assert second in rows[1]['content'], rows
+    return rows
+
+
 def clarification(binary, root, model, report):
     with gateway_run(binary, root, model) as (address, home, _), client(address) as rpc:
         directory = home / 'workflows'
@@ -402,7 +412,8 @@ def clarification(binary, root, model, report):
             )
         session = send(rpc, '/workflow run question')
         team = rpc('teams.create', name='QA question', leader_id='main')['team_id']
-        rpc('teams.chat.send', team_id=team, message='/workflow run askteam', request_id='qa-ask')
+        command = dict(team_id=team, message='/workflow run askteam', request_id='qa-ask')
+        receipt = rpc('teams.chat.send', **command)['orchestration']
         for key, target in [('question', None), ('askteam', team)]:
 
             def paused():
@@ -418,9 +429,33 @@ def clarification(binary, root, model, report):
             return question in json.dumps(report['question_history'])
 
         try:
-            return wait_for(delivered, 5)
+            wait_for(delivered, 5)
         except AssertionError:
             return False
+        run_id = receipt['run_id']
+        assert report['askteam']['run_id'] == run_id
+        before = room_notices(report['question_history'], run_id, question)
+        assert before[1]['run_ref']['task_id'] == report['askteam']['steps'][0]['task_id']
+        with client(address) as reconnect:
+            assert reconnect('teams.chat.send', **command)['orchestration'] == receipt
+            report['answer'] = reconnect('teams.chat.send', team_id=team, message='4')
+        try:
+            result = wait_for(lambda: finished(rpc, 'workflow', team), 5)
+        except AssertionError:
+            result = run_status(rpc, 'workflow', team)
+        report['answer_status'] = result
+        assert result['run_id'] == run_id
+        report['answered_history'] = rpc('teams.chat.history', team_id=team)['items']
+    with gateway_run(binary, root.parent / 'questions-restart', model, root) as (address, _, _), client(address) as rpc:
+        report['question_history_after'] = rpc('teams.chat.history', team_id=team)['items']
+    for history in (report['answered_history'], report['question_history_after']):
+        rows = [r for r in history if r.get('run_ref', {}).get('run_id') == run_id]
+        rows.sort(key=lambda r: r['run_ref']['version'])
+        assert rows[:2] == before and len(rows) == len({r['run_ref']['version'] for r in rows})
+    if [step['status'] for step in result['steps']] != ['completed', 'completed']:
+        return False
+    assert [step['result'] for step in result['steps']] == ['4', '4']
+    return True
 
 
 def controlled(binary, out, model, report):
@@ -511,6 +546,7 @@ def controlled(binary, out, model, report):
         with client(address) as reconnect:
             assert reconnect('teams.chat.send', **command)['orchestration'] == receipt
         report['room'] = wait_for(lambda: finished(rpc, 'workflow', team))
+        assert report['room']['run_id'] == receipt['run_id']
         assert len(rpc('workflow.list_runs', team_id=team)['runs']) == 1
         user = rpc('users.create', display_name='QA second user', role='member')['user']['user_id']
         ticket = rpc('gateway.ticket.create', user_id=user)['ticket']
@@ -612,9 +648,14 @@ def controlled(binary, out, model, report):
         if r.get('run_ref', {}).get('run_id') == receipt['run_id']
     } != {1, 2}:
         failures.append('missing team start or summary delivery')
+    else:
+        summary = 'join completed ' + report['room']['steps'][-1]['result']
+        before = room_notices(report['history'], receipt['run_id'], summary)
+        assert receipt['run_id'] in before[1]['content']
+        assert room_notices(report['history_after'], receipt['run_id'], summary) == before
     concurrent_room(binary, out / 'pair', model, report)
     if not clarification(binary, out / 'questions', model, report):
-        failures.append('missing team question delivery')
+        failures.append('team answer did not resume workflow' if 'answer' in report else 'missing team question delivery')
     assert not failures, failures
 
 

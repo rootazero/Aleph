@@ -2347,6 +2347,20 @@ pub(crate) mod chat_send_gate_tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].steps.len(), 1);
         assert_eq!(runs[0].spec.request_id, "stable");
+        assert_eq!(runs[0].spec.snapshot["access"]["legacy"], true);
+        let key = crate::routing::session_key::SessionKey::task(
+            "leader",
+            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+            &team_id,
+        );
+        let meta = ctx
+            .session_store()
+            .get_metadata(&key)
+            .await
+            .unwrap()
+            .expect("first workflow must persist its room origin");
+        assert_eq!(meta.key, runs[0].spec.origin.session);
+        assert_eq!(meta.owner_user_id.as_deref(), Some("u-bob"));
         let mut checks = Vec::new();
         let mapped:crate::workflow::WorkflowDef=serde_json::from_value(json!({"name":"mapped","binding":"roles","steps":[{"id":"one","agent":"leader","prompt":"report"}]})).unwrap();
         crate::workflow::store::save(&crate::workflow::WorkflowManifest::from_def(&mapped))
@@ -2372,10 +2386,11 @@ pub(crate) mod chat_send_gate_tests {
             args: Default::default(),
             role_mapping: std::collections::HashMap::from([("leader".into(), "chosen".into())]),
         };
+        let (_scratch, confirmation) = gateway_context();
         room.submit(
             tasks.as_ref(),
             store.as_ref(),
-            command,
+            command.clone(),
             crate::workflow::launch::RoomSubmission::Preview,
         )
         .await
@@ -2384,6 +2399,20 @@ pub(crate) mod chat_send_gate_tests {
             .run_records("u-bob", crate::tasks::coordination::run::RunQuery::Pending)
             .await
             .unwrap();
+        let sessions = confirmation.session_store();
+        assert!(sessions.get_metadata(&key).await.unwrap().is_none());
+        let mut stale = pending[0].spec.clone();
+        stale.authorization_digest.clear();
+        assert!(room
+            .submit(
+                tasks.as_ref(),
+                store.as_ref(),
+                command.clone(),
+                crate::workflow::launch::RoomSubmission::Confirm(sessions.as_ref(), &stale)
+            )
+            .await
+            .is_err());
+        assert!(sessions.get_metadata(&key).await.unwrap().is_none());
         checks.push((
             "mapped",
             pending[0].spec.snapshot["definition"]["steps"][0]["agent"] == "chosen",
@@ -2418,6 +2447,44 @@ pub(crate) mod chat_send_gate_tests {
                     .len()
                     == 1,
         ));
+        let receipt = room
+            .submit(
+                tasks.as_ref(),
+                store.as_ref(),
+                command.clone(),
+                crate::workflow::launch::RoomSubmission::Confirm(
+                    sessions.as_ref(),
+                    &pending[0].spec,
+                ),
+            )
+            .await
+            .unwrap();
+        let meta = sessions
+            .get_metadata(&key)
+            .await
+            .unwrap()
+            .expect("confirmed workflow must persist its room origin");
+        assert_eq!(meta.owner_user_id.as_deref(), Some("u-bob"));
+        let (_scratch, replay) = gateway_context();
+        let replayed = room
+            .submit(
+                tasks.as_ref(),
+                store.as_ref(),
+                command,
+                crate::workflow::launch::RoomSubmission::Confirm(
+                    replay.session_store().as_ref(),
+                    &pending[0].spec,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replayed, receipt);
+        assert!(replay
+            .session_store()
+            .get_metadata(&key)
+            .await
+            .unwrap()
+            .is_none());
         let private_store =
             crate::teams::SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
         private_store.migrate().await.unwrap();
