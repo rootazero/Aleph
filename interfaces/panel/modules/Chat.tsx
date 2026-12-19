@@ -734,6 +734,7 @@ export function Chat(props: {
     return history;
   };
 
+  const workflowRevision = signal(0);
   const load = async (terminalRun?: string, preparedHistory?: History, correction?: number) => {
     const key = sessionKey();
     if (!key) return;
@@ -1549,6 +1550,13 @@ export function Chat(props: {
       const result = await sdk.sendChat(params, lease);
       if (sendIsStale()) {
         if (sdk.active() && sessionKey() === result.session_key) void load();
+        return "sent";
+      }
+      if (result.workflow_answer) {
+        pendingCanvasEvents = null;
+        apply(model.resolveSend(result.session_key, null, Date.now()) as Patch);
+        workflowRevision.update(n => n + 1);
+        void load();
         return "sent";
       }
       if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message,
@@ -2483,7 +2491,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() ? sessionKey() : null}>
-          {(key) => <RunActivity sdk={sdk} session={key()} chinese={chinese} revision={0} onOpenTask={(runId, id, target) => {
+          {(key) => <RunActivity sdk={sdk} session={key()} chinese={chinese} revision={workflowRevision()} projectId={roomProjectId()} onAnswered={() => void load()} onOpenTask={(runId, id, target) => {
             if (!target) return;
             openTeam(target, { runId, id });
           }} />}

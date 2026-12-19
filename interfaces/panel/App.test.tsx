@@ -17334,3 +17334,96 @@ test("TeamsRunActivity reviews a personal child Workflow attempt without indepen
   expect([decision.action, decision.session, decision.run_id, decision.task_id, decision.review_id])
     .toEqual(["approve_step", "s-1", "child", "child-task", "child-attempt"]);
 });
+
+for (const room of [false, true]) {
+  test(`TeamsRunActivity WorkflowAnswer targets parallel questions and retries in ${room ? "team" : "private"} chat`, async () => {
+    const method = room ? "teams.chat.send" : "chat.send";
+    const history = room ? "teams.chat.history" : "chat.history";
+    const scope = room ? { team_id: "blue" } : { session_key: "s-1" };
+    const answered = new Set<string>();
+    let attempt = 0;
+    const { handlers } = chatGateway({
+      "teams.list": () => ({ teams: room ? [{ id: "blue", name: "Blue team" }] : [] }),
+      "teams.chat.history": () => ({ items: [] }),
+      "workflow.list_runs": () => ({ runs: ["one", "two", "three", "four"].map(id => ({
+        kind: "workflow", name: "Report", run_id: id, session: room ? "agent:main:team_chat:blue" : "s-1",
+        team_id: room ? "blue" : undefined, steps: [{ step_id: "ask", task_id: `ask-${id}`, subject: "Report",
+          owner: "__clarify__", status: answered.has(id) ? "completed" : "paused",
+          clarification: id === "three" ? undefined : { question: "Which city?", choices: id === "one" ? ["London", "Paris"] : [], room } }],
+      })) }), "workflow.pending": () => ({ pending: [] }),
+      "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+      [method]: params => {
+        if (++attempt === 1) return new FixtureRefusal("Reply lost", -32090);
+        const task_id = (params as { reply_to_task_id: string }).reply_to_task_id;
+        if (attempt === 4) return new FixtureRefusal("Answer denied", -32602);
+        const run_id = task_id.slice(4);
+        answered.add(run_id);
+        return { run_id: room ? null : run_id, ...scope, workflow_answer: { run_id, task_id } };
+      },
+    });
+    const app = room ? await openPanel({ storage: {}, host: { handlers } }) : await openChat(handlers);
+    if (room) { await app.waitFor("label:Blue team"); await app.press("label:Blue team"); }
+    const input = "label:Answer two ask-two";
+    await app.waitFor(input);
+    expect(app.shows("label:Answer three ask-three")).toBe(false);
+    const composer = room ? "label:Message team" : "label:Message";
+    await app.type(composer, "@main draft");
+    await app.type(input, "Rome");
+    await app.compose(input, "luo");
+    expect(rpcCalls(app, method)).toBe(0);
+    await app.compose(input, "");
+    const reads = rpcCalls(app, history);
+    await app.press("label:Send answer two ask-two");
+    await app.waitFor("Retry answer");
+    await app.press("Retry answer");
+    await app.waitFor(input, { state: "gone" });
+    const calls = rpcParams(app, method);
+    const request_id = calls[0].request_id;
+    expect(Boolean(request_id)).toBe(true);
+    const expected = { ...scope, request_id, message: "Rome", reply_to_task_id: "ask-two" };
+    expect(calls).toEqual([expected, expected]);
+    await app.waitUntil(() => rpcCalls(app, history) > reads);
+    await app.press("label:Paris one ask-one");
+    await app.waitFor("label:Paris one ask-one", { state: "gone" });
+    expect(rpcParams(app, method)[2].reply_to_task_id).toBe("ask-one");
+    expect(rpcParams(app, method)[2].message).toBe("Paris");
+    expect(app.value(composer)).toBe("@main draft");
+    const remaining = "label:Answer four ask-four";
+    await app.type(remaining, "private answer");
+    await app.submit(remaining);
+    await app.waitFor("Answer declined. Check the question and try again.");
+    expect(app.value(remaining)).toBe("private answer");
+    await app.type(remaining, "revised answer");
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "other-user" });
+    await app.waitUntil(() => !app.shows(remaining) || app.value(remaining) === "");
+    expect(rpcCalls(app, method)).toBe(4);
+  });
+}
+
+for (const room of [false, true]) {
+  test(`TeamsRunActivity WorkflowAnswer reloads ordinary ${room ? "team" : "private"} answers without waiting for a stream`, async () => {
+    const method = room ? "teams.chat.send" : "chat.send";
+    const history = room ? "teams.chat.history" : "chat.history";
+    const { handlers } = chatGateway({
+      "teams.list": () => ({ teams: room ? [{ id: "blue", name: "Blue team" }] : [] }),
+      "teams.chat.history": () => ({ items: [] }),
+      "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+      "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+      [method]: () => ({ session_key: "s-1", run_id: room ? null : "one", streaming: false,
+        workflow_answer: { run_id: "one", task_id: "ask-one" } }),
+    });
+    const app = room ? await openPanel({ storage: {}, host: { handlers } }) : await openChat(handlers);
+    if (room) { await app.waitFor("label:Blue team"); await app.press("label:Blue team"); }
+    const composer = room ? "label:Message team" : "label:Message";
+    await app.waitFor(composer);
+    await app.waitUntil(() => rpcCalls(app, "workflow.list_runs") > 0);
+    const reads = rpcCalls(app, history);
+    const snapshots = rpcCalls(app, "workflow.list_runs");
+    await app.type(composer, "London");
+    await app.submit(composer);
+    await app.waitUntil(() => rpcCalls(app, history) > reads && rpcCalls(app, "workflow.list_runs") > snapshots);
+    expect(app.value(composer)).toBe("");
+    expect(app.shows(room ? "Stop team reply" : "label:Stop")).toBe(false);
+    expect(rpcCalls(app, method)).toBe(1);
+  });
+}

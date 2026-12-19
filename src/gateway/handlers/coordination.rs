@@ -301,6 +301,7 @@ async fn execute(
     };
     let records = tasks.run_records(&user, query).await?;
     let mut rows = Vec::new();
+    let mut questions = std::collections::HashMap::new();
     for r in &records {
         let spec = &r.spec;
         if spec.kind != kind || spec.origin.user != user {
@@ -382,6 +383,42 @@ async fn execute(
             let proposal = swarm.remove("proposal");
             if scoped {
                 row["proposal"] = proposal.unwrap_or_default();
+            }
+        }
+        if scoped
+            && kind == RunKind::Workflow
+            && !child_workflow
+            && matches!(op, "list_runs" | "status")
+        {
+            for step in row["steps"].as_array_mut().into_iter().flatten() {
+                if step["status"] != "paused"
+                    || step["owner"] != crate::workflow::clarify::CLARIFY_OWNER
+                {
+                    continue;
+                }
+                // The answer route also requires a published notice for this exact run and task.
+                let session = spec.origin.session.as_str();
+                if !questions.contains_key(session) {
+                    questions.insert(
+                        session,
+                        tasks.workflow_questions(&user, session, None).await?,
+                    );
+                }
+                let Some((_, task)) = questions[session].iter().find(|(_, task)| {
+                    step["task_id"] == task.id
+                        && task.metadata["workflow_run_id"].as_str() == r.run_id.as_deref()
+                }) else {
+                    continue;
+                };
+                if let Some(meta) = answer::delivered_question(task, &user, session) {
+                    if answer::authorized(spec, task, team.filter(|_| room), teams, sessions)
+                        .await
+                        .is_ok()
+                    {
+                        step["clarification"] =
+                            json!({"question":meta.question,"choices":meta.choices,"room":room});
+                    }
+                }
             }
         }
         if scoped && team.is_none() && matches!(op, "list_runs" | "status") {

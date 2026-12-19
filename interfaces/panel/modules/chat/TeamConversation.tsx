@@ -370,11 +370,12 @@ export function TeamConversationView(props: {
     try {
       const result = await sdk.invokeOnConnection("teams.chat.send", {
         team_id: id, message: body, request_id: request, idempotency_key: request,
-      }) as { run_id: string | null; orchestration?: { kind: string; run_id?: string; pending_id?: string } };
+      }) as { run_id: string | null; workflow_answer?: { run_id: string; task_id: string }; orchestration?: { kind: string; run_id?: string; pending_id?: string } };
       if (!valid()) return;
       if (command) sdk.rememberTeamCommand(id, undefined);
       unknown.set(false);
       if (submitted === draftRevision && draft().trim() === body) changeDraft("");
+      if (result.workflow_answer) revision.update(n => n + 1);
       if (result.orchestration) {
         orchestration.set(result.orchestration.run_id ?? result.orchestration.pending_id);
         revision.update(n => n + 1);
@@ -482,7 +483,7 @@ export function TeamConversationView(props: {
           </View>}
         </List>}
       </If>
-      <RunActivity sdk={sdk} team={props.team()} session={props.team().id} chinese={props.chinese} receipt={orchestration()} revision={revision()} onOpenTask={openTask} />
+      <RunActivity sdk={sdk} team={props.team()} session={props.team().id} chinese={props.chinese} receipt={orchestration()} revision={revision()} onAnswered={() => void load()} onOpenTask={openTask} />
       <If when={run()}><PanelAction class="self-start" disabled={pending()} onPress={() => void stop()} label="Stop team reply" /></If>
       <If when={unknown()}>
         <If when={unknownCommand()} else={<PanelAction class="self-start" onPress={() => { unknown.set(false); notice.set(null); }} label="Resume composing" />}>

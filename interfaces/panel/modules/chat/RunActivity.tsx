@@ -5,7 +5,8 @@ import { newIdempotencyKey } from "../chatIdempotency";
 import { taskStatusLabel } from "../teamTasks";
 
 type Kind = "workflow" | "swarm";
-type Step = { step_id: string; task_id: string; subject: string; owner?: string; status: string; result?: string; review_id?: string; require_grounding?: boolean };
+type Question = { question: string; choices: string[]; room: boolean };
+type Step = { clarification?: Question; step_id: string; task_id: string; subject: string; owner?: string; status: string; result?: string; review_id?: string; require_grounding?: boolean };
 type Activity = {
   kind: Kind; session: string; parent_run?: string; team_id?: string; pending_id?: string; run_id?: string; request_id: string;
   preview?: { destination: string; completion: string; actors: string[]; reviews: string[]; composition: string[] };
@@ -20,6 +21,7 @@ const kinds: Kind[] = ["workflow", "swarm"];
 
 export function RunActivity(props: {
   sdk: PanelSdk; session: string; team?: Target; receipt?: string; chinese: () => boolean; revision: number;
+  projectId?: string | null; onAnswered(): void;
   onOpenTask(runId: string, taskId: string, team?: Target, trigger?: ViewRef): void;
 }) {
   const { sdk } = props;
@@ -84,7 +86,7 @@ export function RunActivity(props: {
     }
   }
   effect(() => {
-    props.session; props.team?.id; sdk.connectionScope(); sdk.connection().state; sdk.connection().subject;
+    props.session; props.projectId; props.team?.id; sdk.connectionScope(); sdk.connection().state; sdk.connection().subject;
     untracked(() => {
       ++epoch;
       ++read;
@@ -97,7 +99,7 @@ export function RunActivity(props: {
     });
   });
   effect(() => {
-    props.session; props.team?.id; props.revision; sdk.connectionScope(); sdk.connection().state; sdk.connection().subject;
+    props.session; props.projectId; props.team?.id; props.revision; sdk.connectionScope(); sdk.connection().state; sdk.connection().subject;
     untracked(() => void refresh());
   });
   const off = sdk.on("team.", ({ topic }) => {
@@ -113,6 +115,74 @@ export function RunActivity(props: {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();
   });
   cleanup(() => { disposed = true; off(); stream(); connection(); });
+
+  function answerForm(question: () => Question, run: string, task: string) {
+    const draft = signal("");
+    const composing = signal(false);
+    const sending = signal(false);
+    const answered = signal(false);
+    const error = signal("");
+    const retry = signal<{ message: string; request_id: string } | null>(null);
+    const label = (text: string) => `${text} ${run} ${task}`;
+    const source = props.team ? { team_id: props.team.id } : {
+      session_key: props.session, ...(props.projectId ? { project_id: props.projectId } : {}),
+    };
+    const method = props.team ? "teams.chat.send" : "chat.send";
+    const generation = epoch;
+    const scope = sdk.connectionScope();
+    let mounted = true;
+    cleanup(() => { mounted = false; });
+    const current = () => mounted && !disposed && generation === epoch && sdk.active() && sdk.connectionScope() === scope;
+    async function submit(text: string) {
+      if (!current() || sending() || answered() || composing() || !text.trim()) return;
+      const payload = retry() ?? { message: text.trim(), request_id: newIdempotencyKey() };
+      sending.set(true);
+      error.set("");
+      try {
+        const result = await sdk.invokeOnConnection(method, {
+          ...source, ...payload, reply_to_task_id: task,
+        }) as { workflow_answer?: { run_id: string; task_id: string } };
+        if (result.workflow_answer?.run_id !== run || result.workflow_answer.task_id !== task) throw new Error("Missing answer receipt");
+        if (!current()) return;
+        answered.set(true);
+        props.onAnswered();
+        void refresh();
+      } catch (failure) {
+        if (!current()) return;
+        // Core may return INVALID_PARAMS while a previous delivery is still unconfirmed.
+        if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE &&
+          !/Chat delivery pending|Cannot verify chat delivery/.test(failure.message)) {
+          retry.set(null);
+          error.set(t("Answer declined. Check the question and try again.", "回答未被接受，请核对问题后重试。"));
+        } else {
+          retry.set(payload);
+          error.set(t("Answer unconfirmed. Check progress or retry the same answer.", "回答尚未确认，请刷新进度或重试原回答。"));
+        }
+        void refresh();
+      } finally {
+        if (current()) sending.set(false);
+      }
+    }
+    return <If when={!answered()}><View class="gap-1">
+      <Text class="text-sm font-semibold text-foreground">{question().question}</Text>
+      <If when={!!error()}><PanelStatus error message={error()} /></If>
+      <If when={retry()} else={<If when={question().choices.length > 0} else={<View class="gap-1">
+        <PanelInput accessibilityLabel={label(t("Answer", "回答"))} value={draft()} disabled={sending()}
+          placeholder={t("Your answer", "输入回答")} onChange={({ value }) => draft.set(value)}
+          onCompositionChange={({ composing: active }) => composing.set(active)} submitBehavior="submit"
+          onSubmit={() => void submit(draft())} />
+        <PanelAction class="self-start" disabled={sending() || composing() || !draft().trim()} label={t("Send answer", "提交回答")}
+          accessibilityLabel={label(t("Send answer", "提交回答"))} onPress={() => void submit(draft())} />
+      </View>}>
+        <View class="flex-row flex-wrap gap-1"><Each of={question().choices}>{choice =>
+          <PanelAction disabled={sending()} accessibilityLabel={label(choice())} label={choice()} onPress={() => void submit(choice())} />
+        }</Each></View>
+      </If>}>{pending => <View class="gap-1">
+        <Text>{pending().message}</Text>
+        <PanelAction class="self-start" disabled={sending()} label={t("Retry answer", "重试回答")} onPress={() => void submit(pending().message)} />
+      </View>}</If>
+    </View></If>;
+  }
 
   async function write(row: Activity, action: string, details: Record<string, unknown> = {}) {
     if (busy() || !rows().includes(row) || !sdk.active()) return;
@@ -168,12 +238,12 @@ export function RunActivity(props: {
     return ` · ${labels[status] ?? taskStatusLabel(status, props.chinese())}`;
   };
   return <If when={rows().length > 0 || unavailable() || !!failure()}>
-    <Scroll class={touchLayout() ? "max-h-64 shrink-0 border-t border-border" : "max-h-56 shrink-0 border-t border-border"}>
+    <Scroll class={`${touchLayout() ? (props.team ? "max-h-64" : "max-h-52") : "max-h-56"} shrink-0 border-t border-border`}>
       <View class="gap-1 py-1">
         <If when={!!failure()}><PanelStatus error message={failure()} /></If>
         <If when={unavailable()}><PanelStatus error message={t("Some runs could not be loaded", "部分运行无法读取")} /></If>
         <PanelAction tone="quiet" class="self-start" disabled={busy()} onPress={() => { failure.set(""); void refresh(); }} label={t("Refresh progress", "刷新进度")} />
-        <Each of={rows()} key={row => `${row.kind}:${row.pending_id ?? row.run_id}`}>{(row) => {
+        <Each of={rows()} key={row => JSON.stringify([row.kind, row.session, row.team_id, row.pending_id ?? row.run_id])}>{(row) => {
           const target = () => targets.find(team => team.id === row().team_id);
           const kind = () => row().kind === "workflow" ? t("Workflow", "工作流") : t("Swarm", "动态协作");
           const paused = () => row().swarm?.state === "paused" || row().steps.some(step => step.status === "paused");
@@ -213,6 +283,8 @@ export function RunActivity(props: {
               });
               return <View class="gap-1">
                 <Text class="text-sm text-foreground">{step().step_id} · {step().subject} · {step().owner || t("Unassigned", "待分配")} · {taskStatusLabel(step().status, props.chinese())}</Text>
+                <If when={row().kind === "workflow" && row().run_id && !row().parent_run && step().status === "paused" &&
+                  step().owner === "__clarify__" && step().clarification?.room === !!props.team ? step().clarification : null}>{question => answerForm(question, row().run_id!, step().task_id)}</If>
                 <If when={step().result}>{(result) => <Text class="text-sm text-foreground">{result()}</Text>}</If>
                 <If when={!row().team_id && step().status === "waiting_review" && step().review_id}>
                   <If when={step().require_grounding}>

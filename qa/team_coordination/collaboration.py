@@ -613,6 +613,12 @@ def clarification(binary, root, model, report):
         except AssertionError:
             return False
         run_id = receipt['run_id']
+        def question_steps():
+            for source in [dict(session=session), dict(team_id=team)]:
+                yield rpc('workflow.list_runs', **source)['runs'][0]['steps'][0]
+
+        for room, step in enumerate(question_steps()):
+            assert step.get('clarification') == dict(question=question, choices=['4', '6'], room=bool(room)), step
         assert report['askteam']['run_id'] == run_id
         before = room_notices(report['question_history'], run_id, question)
         assert before[1]['run_ref']['task_id'] == report['askteam']['steps'][0]['task_id']
@@ -638,6 +644,7 @@ def clarification(binary, root, model, report):
         if any([step['status'] for step in report[k]['steps']] != ['completed', 'completed']
                for k in ('answer_status', 'personal_status')):
             return False
+        assert all('clarification' not in step for step in question_steps())
         assert [step['result'] for step in report['answer_status']['steps']] == ['4', '4']
         assert [step['result'] for step in report['personal_status']['steps']] == ['6', '6']
 

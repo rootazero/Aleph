@@ -32,7 +32,25 @@ fn answer(meta: &ClarifyTaskMeta, text: &str, explicit: bool) -> Option<String> 
     (matches.next().is_none() && interpreted.value == *label).then_some(interpreted.value)
 }
 
-async fn authorized(
+pub(super) fn delivered_question(
+    task: &CoordTask,
+    user: &str,
+    session: &str,
+) -> Option<ClarifyTaskMeta> {
+    if task.owner.as_deref() != Some(CLARIFY_OWNER)
+        || task.metadata["origin_session"] != session
+        || task.metadata["author_user_id"] != user
+        || clarify_delivered_at(&task.metadata).is_none()
+        || task.metadata.get(CLARIFY_DELIVERY_PENDING_KEY).is_some()
+        || paused_from(&task.metadata).is_some()
+    {
+        return None;
+    }
+    let meta = ClarifyTaskMeta::from_metadata(&task.metadata)?;
+    (meta.session_key.is_empty() || meta.session_key == session).then_some(meta)
+}
+
+pub(super) async fn authorized(
     spec: &RunSpec,
     task: &CoordTask,
     team: Option<&str>,
@@ -193,22 +211,12 @@ pub async fn workflow_answer(
             || spec.origin.session != session
             || spec.parent_run.is_some()
             || spec.snapshot.get("room_command").is_some() != team.is_some()
-            || task.owner.as_deref() != Some(CLARIFY_OWNER)
-            || task.metadata["origin_session"] != session
-            || task.metadata["author_user_id"] != user
-            || clarify_delivered_at(&task.metadata).is_none()
-            || task.metadata.get(CLARIFY_DELIVERY_PENDING_KEY).is_some()
-            || paused_from(&task.metadata).is_some()
         {
             continue;
         }
-        let Some(meta) = ClarifyTaskMeta::from_metadata(&task.metadata) else {
+        let Some(meta) = delivered_question(&task, &user, session) else {
             continue;
         };
-        // Room launches have no external channel route. Their exact origin is pinned above.
-        if !meta.session_key.is_empty() && meta.session_key != session {
-            continue;
-        }
         let saved = &task.metadata["workflow_answer"];
         if request.is_some() && saved["request"].as_str() == request.as_deref() {
             if saved["payload"] != payload || task.status != CoordTaskStatus::Completed {
