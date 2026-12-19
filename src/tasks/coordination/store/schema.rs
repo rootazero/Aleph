@@ -347,6 +347,21 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // could not be told from the age of a fresh one.
     add_column_if_missing(conn, "coord_task_journals", "updated_at", "INTEGER")?;
 
+    // Upgrade only bound personal steps. Legacy tasks may carry identical
+    // workflow metadata, but have no authoritative run association.
+    conn.execute(
+        "UPDATE coord_tasks SET metadata=json_set(metadata,'$.managed_by',?1)
+         WHERE id IN (SELECT s.task_id FROM coord_run_steps s JOIN coord_runs r USING(run_id)
+                      WHERE json_type(r.spec,'$.target.personal')='object')
+           AND team_id IS NULL AND CASE WHEN json_valid(metadata)
+               THEN json_extract(metadata,'$.managed_by')=?2 ELSE 0 END",
+        [
+            super::runs_graph::PERSONAL_DISPATCHER,
+            super::super::MANAGED_BY_DISPATCHER,
+        ],
+    )
+    .map_err(db_err)?;
+
     super::workflow_settlement::migrate(conn)
 }
 

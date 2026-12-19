@@ -11,6 +11,25 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+// Older schedulers treat every dispatcher task as a team assignment. Keep this
+// marker on disk only, outside logical requests, receipts and public metadata.
+pub(super) const PERSONAL_DISPATCHER: &str = "personal_dispatcher";
+
+pub(super) fn dispatcher_for(target: &RunTarget) -> &'static str {
+    match target {
+        RunTarget::Personal { .. } => PERSONAL_DISPATCHER,
+        RunTarget::Team { .. } => super::super::MANAGED_BY_DISPATCHER,
+    }
+}
+
+pub(super) fn is_personal_step(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM coord_run_steps s JOIN coord_runs r USING(run_id)
+         WHERE s.task_id=?1 AND json_type(r.spec,'$.target.personal')='object')",
+    )?
+    .query_row([id], |row| row.get(0))
+}
+
 pub(super) async fn record_launch(
     store: &SqliteCoordTaskStore,
     spec: &RunSpec,
@@ -235,6 +254,10 @@ pub(super) async fn commit_run(
                 if spec.parent_run.is_some() {
                     step.task.metadata[crate::gateway::execution_engine::AUTHOR_USER_KEY] =
                         json!(spec.origin.user);
+                }
+                if super::super::managed_by_dispatcher(&step.task.metadata) {
+                    step.task.metadata[super::super::MANAGED_BY_KEY] =
+                        json!(dispatcher_for(&spec.target));
                 }
                 stamp_task_author(&mut step.task.metadata);
                 insert_task(&tx, &task_ids[index], &step.task, now)?;

@@ -2441,6 +2441,78 @@ pub(super) mod run_graph {
         (spec, drafts)
     }
 
+    #[tokio::test]
+    async fn downgrade_marker_requires_personal_binding_and_preserves_replay() {
+        let db = setup_store().await;
+        let (mut spec, mut steps) = request("team", "personal");
+        spec.target = RunTarget::Personal {
+            parent_agent: "main".into(),
+        };
+        for step in &mut steps {
+            step.task.team_id = None;
+            step.task.metadata = json!({"managed_by":"dispatcher"});
+        }
+        let receipt = db.commit_run(&spec, steps.clone()).await.unwrap();
+        let id = &receipt.task_ids[3];
+        let mut ordinary = steps[3].task.clone();
+        ordinary.metadata["workflow_run_id"] = json!(receipt.run_id);
+        let legacy = db.create_task(ordinary.clone()).await.unwrap();
+        ordinary.metadata["managed_by"] = json!("personal_dispatcher");
+        let forged = db.create_task(ordinary).await.unwrap();
+        let (team, mut drafts) = request("team", "team");
+        for step in &mut drafts {
+            step.task.metadata = json!({"managed_by":"dispatcher"});
+        }
+        let team = db.commit_run(&team, drafts).await.unwrap();
+        let marker = |conn: &Connection, id: &str| -> String {
+            conn.query_row(
+                "SELECT json_extract(metadata,'$.managed_by') FROM coord_tasks WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        {
+            let conn = db.conn.lock().await;
+            assert_eq!(marker(&conn, id), "personal_dispatcher");
+            // Simulate a database written before the storage marker existed.
+            conn.execute("UPDATE coord_tasks SET metadata=json_set(metadata,'$.managed_by','dispatcher') WHERE id=?1", [id]).unwrap();
+            assert_eq!(marker(&conn, id), "dispatcher");
+        }
+        db.migrate().await.unwrap();
+        db.migrate().await.unwrap();
+        assert_eq!(db.commit_run(&spec, steps).await.unwrap(), receipt);
+        let snapshot = db
+            .load_workflow_settlement_run(&receipt.run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.tasks.len(), receipt.task_ids.len());
+        assert!(snapshot
+            .tasks
+            .iter()
+            .all(|task| receipt.task_ids.contains(&task.id)));
+        assert!(!crate::teams::dispatcher::is_dispatcher_managed(
+            &db.get_task(&forged.id).await.unwrap().unwrap()
+        ));
+        assert!(crate::teams::dispatcher::is_dispatcher_managed(
+            &db.get_task(id).await.unwrap().unwrap()
+        ));
+        db.update_task(
+            id,
+            CoordTaskUpdate {
+                metadata: Some(TaskMetadataUpdate(json!({"note":"saved"}))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let conn = db.conn.lock().await;
+        assert_eq!(marker(&conn, id), "personal_dispatcher");
+        assert_eq!(marker(&conn, &legacy.id), "dispatcher");
+        assert_eq!(marker(&conn, &team.task_ids[3]), "dispatcher");
+    }
+
     fn turn(agent: &str) -> crate::tools::turn_context::TurnContext {
         crate::tools::turn_context::TurnContext {
             session_key: crate::routing::session_key::SessionKey::main(agent),

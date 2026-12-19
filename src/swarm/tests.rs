@@ -820,6 +820,80 @@ fn verified(s: &Snapshot, request: &str, action: Control) -> VerifiedControl {
 }
 
 #[tokio::test]
+async fn downgrade_marker_covers_personal_swarm_and_nested_workflow() {
+    use crate::{
+        builtin_tools::swarm::launch,
+        workflow::{launch::tests::human_turn, store::save_at, WorkflowDef, WorkflowManifest},
+    };
+    let db = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+    db.migrate().await.unwrap();
+    human_turn(
+        "/swarm compare",
+        true,
+        launch(&db, None, json!({"goal":"compare"})),
+    )
+    .await
+    .unwrap();
+    let s = db.next_decision().await.unwrap().unwrap();
+    let mut add = add("investigate");
+    if let Change::Add { owner, .. } = &mut add {
+        *owner = "researcher".into();
+    }
+    let proposal1 = proposal(s.version, vec![add]);
+    let version = db
+        .apply_proposal(&s.run_id, proposal1.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        db.apply_proposal(&s.run_id, proposal1).await.unwrap(),
+        version
+    );
+    let first = db.swarm_snapshot(&s.run_id).await.unwrap().tasks.remove(0);
+    finish(&db, &first, "evidence").await;
+
+    let files = tempfile::tempdir().unwrap();
+    let def: WorkflowDef = serde_json::from_value(json!({
+        "name":"fixed", "binding":"roles",
+        "steps":[{"id":"work","agent":"researcher","prompt":"compare {input}"}]
+    }))
+    .unwrap();
+    save_at(files.path(), &WorkflowManifest::from_def(&def)).unwrap();
+    let next = db.next_decision().await.unwrap().unwrap();
+    db.apply_proposal_at(
+        &s.run_id,
+        proposal(
+            next.version,
+            vec![Change::Workflow {
+                step: "fixed1".into(),
+                name: "fixed".into(),
+                input: "scope".into(),
+            }],
+        ),
+        files.path(),
+    )
+    .await
+    .unwrap();
+    let pending = db.swarm_snapshot(&s.run_id).await.unwrap();
+    let preview: serde_json::Value =
+        serde_json::from_str(pending.feedback.as_deref().unwrap()).unwrap();
+    let token = preview["authorization"].as_str().unwrap().to_owned();
+    db.control_swarm(&verified(&pending, "approved", Control::Approve(token)))
+        .await
+        .unwrap();
+    db.advance_children(false).await.unwrap();
+    let tasks = db.list_tasks(Default::default()).await.unwrap();
+    assert_eq!(tasks.len(), 3);
+    assert!(tasks
+        .iter()
+        .all(crate::teams::dispatcher::is_dispatcher_managed));
+    let conn = db.connection_handle();
+    let conn = conn.lock().await;
+    // The original Swarm task, its wait step and the Workflow child are all hidden from older dispatchers.
+    let count: i64 = conn.query_row("SELECT count(*) FROM coord_tasks WHERE json_extract(metadata,'$.managed_by')='personal_dispatcher'", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 3);
+}
+
+#[tokio::test]
 async fn nested_runs_stay_in_scope_saved_workflow() {
     use crate::workflow::{store::save_at, WorkflowDef, WorkflowManifest};
     let files = tempfile::tempdir().unwrap();

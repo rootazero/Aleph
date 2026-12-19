@@ -9,7 +9,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::super::{CoordTask, CoordTaskId, CoordTaskStatus, Priority};
 
 /// Read a task row from a rusqlite Row. Caller must ensure column order matches.
-pub(super) fn read_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoordTask> {
+pub(super) fn read_task_row(
+    conn: &Connection,
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<CoordTask> {
     let status_str: String = row.get(4)?;
     let priority_str: String = row.get(6)?;
     let result_val: Option<String> = row.get(7)?;
@@ -36,7 +39,7 @@ pub(super) fn read_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoordTa
         )
     })?;
 
-    Ok(CoordTask {
+    let mut task = CoordTask {
         id: row.get(0)?,
         team_id: row.get(1)?,
         subject: row.get(2)?,
@@ -64,7 +67,16 @@ pub(super) fn read_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoordTa
         claim_id: row
             .get::<_, Option<String>>("claim_id")?
             .map(super::super::ClaimId),
-    })
+    };
+    // An unbound task can supply arbitrary metadata. Never promote its marker.
+    if task.team_id.is_none()
+        && task.metadata[super::super::MANAGED_BY_KEY] == super::runs_graph::PERSONAL_DISPATCHER
+        && super::runs_graph::is_personal_step(conn, &task.id)?
+    {
+        task.metadata[super::super::MANAGED_BY_KEY] =
+            serde_json::json!(super::super::MANAGED_BY_DISPATCHER);
+    }
+    Ok(task)
 }
 
 /// Load dependency list for a task.
@@ -191,7 +203,9 @@ pub(super) fn load_task(conn: &Connection, task_id: &str) -> rusqlite::Result<Op
     let mut stmt = conn.prepare_cached(
         "SELECT id, team_id, subject, description, status, owner, priority, result, metadata, created_at, started_at, completed_at, locked_by, locked_at, claim_id FROM coord_tasks WHERE id = ?1",
     )?;
-    let task_opt: Option<CoordTask> = stmt.query_row(params![task_id], read_task_row).optional()?;
+    let task_opt: Option<CoordTask> = stmt
+        .query_row(params![task_id], |row| read_task_row(conn, row))
+        .optional()?;
 
     match task_opt {
         Some(mut task) => {

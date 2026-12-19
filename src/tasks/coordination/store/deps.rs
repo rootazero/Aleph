@@ -69,7 +69,7 @@ pub(super) async fn get_newly_unblocked(
 
     let rows = stmt
         .query_map(params![settled_id], |row| {
-            let task = read_task_row(row)?;
+            let task = read_task_row(&conn, row)?;
             let unresolved: i64 = row.get("unresolved")?;
             let dead: i64 = row.get("dead")?;
             Ok((task, unresolved, dead))

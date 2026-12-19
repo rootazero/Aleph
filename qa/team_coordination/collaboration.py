@@ -291,7 +291,13 @@ def send(rpc, message):
     return rpc('chat.send', message=message, channel='gui:qa-collaboration')['session_key']
 
 
-def rollback(baseline, first, root, report):
+def rollback(binary, baseline, first, root, report):
+    def personal_tasks(db):
+        return db.execute(
+            "SELECT t.* FROM coord_tasks t JOIN coord_run_steps s ON s.task_id=t.id "
+            "JOIN coord_runs r USING(run_id) WHERE json_type(r.spec,'$.target.personal')='object' ORDER BY t.id"
+        ).fetchall()
+
     # Never mutate the candidate database. Inject one pending step into a stopped copy.
     assert (first / 'gateway.exit').read_text().strip() == '0'
     snapshot = root / 'snapshot'
@@ -306,6 +312,9 @@ def rollback(baseline, first, root, report):
             (task,),
         )
         before = db.execute('SELECT count(*) FROM coord_task_runs WHERE task_id=?', (task,)).fetchone()[0]
+        original = personal_tasks(db)
+        assert original
+        assert db.execute('SELECT count(*) FROM coord_tasks WHERE locked_by IS NOT NULL').fetchone() == (0,)
     with fixture['ThreadingHTTPServer'](('127.0.0.1', 0), fixture['Model']) as model:
         model.completed = []
         threading.Thread(target=model.serve_forever, daemon=True).start()
@@ -323,14 +332,34 @@ def rollback(baseline, first, root, report):
                     'SELECT status,claim_id,result,(SELECT count(*) FROM coord_task_runs WHERE task_id=?) FROM coord_tasks WHERE id=?',
                     (task, task),
                 ).fetchone()
+                unchanged = original == personal_tasks(db)
             report['rollback'] = dict(
+                personal_rows=len(original),
+                unchanged=unchanged,
                 sha256=fixture['sha256'](baseline),
                 board=len(board),
                 before=before,
                 after=row,
                 calls=len(model.completed),
             )
-            return row == ('pending', None, None, before)
+            if not unchanged or row != ('pending', None, None, before):
+                return False
+            with (
+                gateway_run(binary, root / 'restored', model, root / 'old') as (address, home, _),
+                client(address) as rpc,
+                closing(sqlite3.connect(home / 'data/coord.db')) as db,
+            ):
+                rpc('teams.create_task', team_id=team, subject='QA wake after restore', description='QA')
+                wait_for(
+                    lambda: db.execute(
+                        "SELECT 1 FROM coord_tasks WHERE id=? AND status='completed'", (task,)
+                    ).fetchone(),
+                    45,
+                )
+                attempts = db.execute('SELECT count(*) FROM coord_task_runs WHERE task_id=?', (task,)).fetchone()[0]
+                report['rollback']['restored_attempts'] = attempts
+                assert attempts == before + 1, report['rollback']
+                return True
         finally:
             model.shutdown()
 
@@ -865,7 +894,7 @@ def controlled(binary, out, model, report):
         assert all(status == 'completed' for status, _ in report['drain'])
     failures = []
     if os.environ.get('BASELINE') and not rollback(
-        Path(os.environ['BASELINE']).resolve(strict=True), first, out / 'rollback', report
+        binary, Path(os.environ['BASELINE']).resolve(strict=True), first, out / 'rollback', report
     ):
         failures.append('old server changed a pending personal step')
     if report['default_swarm']['swarm']['state'] != 'completed':

@@ -56,6 +56,20 @@ use crate::workflow::compile::{
 /// the correct fix is the cursor above, which is a follow-up.
 const TASK_LIST_ROW_CAP: usize = 10_000;
 
+fn encode_updated_metadata(
+    conn: &Connection,
+    task: &CoordTask,
+    mut metadata: serde_json::Value,
+) -> crate::error::Result<String> {
+    if task.team_id.is_none()
+        && managed_by_dispatcher(&metadata)
+        && super::runs_graph::is_personal_step(conn, &task.id).map_err(db_err)?
+    {
+        metadata[super::super::MANAGED_BY_KEY] = json!(super::runs_graph::PERSONAL_DISPATCHER);
+    }
+    serde_json::to_string(&metadata).map_err(db_err)
+}
+
 pub(super) async fn create_task(
     store: &SqliteCoordTaskStore,
     mut input: NewCoordTask,
@@ -685,7 +699,7 @@ pub(super) async fn update_task(
 
         if let Some(metadata) = metadata.filter(|value| value != &previous.metadata) {
             sets.push(format!("metadata = ?{idx}"));
-            values.push(Box::new(serde_json::to_string(&metadata).map_err(db_err)?));
+            values.push(Box::new(encode_updated_metadata(&tx, &previous, metadata)?));
             idx += 1;
         }
 
@@ -761,7 +775,7 @@ pub(super) async fn control_task(
             ))),
         };
         let metadata = merge_metadata_patch(&previous.metadata, json!({ PAUSED_FROM_KEY: null }));
-        let metadata = serde_json::to_string(&metadata).map_err(db_err)?;
+        let metadata = encode_updated_metadata(&tx, &previous, metadata)?;
         tx.execute(
             "UPDATE coord_tasks SET status = ?1, metadata = ?2, \
              claim_id = CASE WHEN ?1 = 'pending' THEN NULL ELSE claim_id END WHERE id = ?3",
@@ -835,7 +849,7 @@ pub(in crate::tasks::coordination) async fn claim_with_admission<G: Send>(
                     &previous.metadata,
                     json!({ CLARIFY_DELIVERY_PENDING_KEY: now }),
                 );
-                let metadata = serde_json::to_string(&metadata).map_err(db_err)?;
+                let metadata = encode_updated_metadata(&tx, &previous, metadata)?;
                 (
                     CoordTaskStatus::Paused,
                     previous.started_at,
@@ -1021,8 +1035,26 @@ fn list_tasks_in_window(
             TASK_LIST_ROW_CAP as i64
         }
         TaskListWindow::Workflow(run_id) => {
-            let run_id_sql = super::workflow_settlement::run_id_sql("t.metadata");
-            where_clauses.push(format!("({run_id_sql}) = ?{idx}"));
+            // Explicit status/control lookups must still see personal workflows.
+            // Keep the legacy settlement index and its background scan unchanged.
+            let personal: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coord_runs WHERE run_id=?1
+                 AND json_extract(spec,'$.kind')='workflow'
+                 AND json_type(spec,'$.target.personal')='object')",
+                    [run_id],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if personal {
+                where_clauses.push(format!(
+                    "t.team_id IS NULL AND t.id IN
+                    (SELECT task_id FROM coord_run_steps WHERE run_id=?{idx})"
+                ));
+            } else {
+                let run_id_sql = super::workflow_settlement::run_id_sql("t.metadata");
+                where_clauses.push(format!("({run_id_sql}) = ?{idx}"));
+            }
             values.push(Box::new(run_id.to_string()));
             idx += 1;
             -1 // SQLite imposes no row limit.
@@ -1124,7 +1156,7 @@ fn list_tasks_in_window(
 
     let rows = stmt
         .query_map(params_ref.as_slice(), |row| {
-            let mut task = read_task_row(row)?;
+            let mut task = read_task_row(conn, row)?;
             let unresolved: i64 = row.get("unresolved_parents")?;
             let dead: i64 = row.get("dead_parents")?;
             let dep_csv: Option<String> = row.get("dep_ids")?;

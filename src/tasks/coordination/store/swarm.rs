@@ -3,6 +3,7 @@ use super::{
     crud::{insert_task, workflow_task_id},
     helpers::{db_err, now_epoch},
     row_decode::load_task,
+    runs_graph::dispatcher_for,
     SqliteCoordTaskStore,
 };
 use crate::{
@@ -531,7 +532,7 @@ impl SqliteCoordTaskStore {
             {
                 return Err(invalid("Duplicate step or missing assignment"));
             }
-            let mut metadata = json!({"swarm_run_id":run_id,WORKFLOW_STEP_KEY:step,"managed_by":"dispatcher","origin_session":s.spec.origin.session});
+            let mut metadata = json!({"swarm_run_id":run_id,WORKFLOW_STEP_KEY:step,"managed_by":dispatcher_for(&s.spec.target),"origin_session":s.spec.origin.session});
             metadata[crate::gateway::execution_engine::AUTHOR_USER_KEY] = json!(s.spec.origin.user);
             let team_id = match &s.spec.target {
                 RunTarget::Personal { .. } => None,
@@ -718,7 +719,7 @@ pub(super) fn bind_child(db: &Connection, id: &str, spec: &RunSpec) -> Result<()
                     owner: Some(CHILD_OWNER.into()),
                     priority: Priority::Normal,
                     blocked_by: vec![],
-                    metadata: json!({"swarm_run_id":parent,WORKFLOW_STEP_KEY:step,"managed_by":"dispatcher","origin_session":spec.origin.session,crate::gateway::execution_engine::AUTHOR_USER_KEY:spec.origin.user}),
+                    metadata: json!({"swarm_run_id":parent,WORKFLOW_STEP_KEY:step,"managed_by":dispatcher_for(&spec.target),"origin_session":spec.origin.session,crate::gateway::execution_engine::AUTHOR_USER_KEY:spec.origin.user}),
                 };
                 insert_task(db, &task_id, &task, now_epoch())?;
                 db.execute(
