@@ -302,9 +302,7 @@ async fn execute(
         if spec.kind != kind || spec.origin.user != user {
             continue;
         }
-        if spec.parent_run.is_some()
-            && !(kind == RunKind::Swarm && matches!(op, "status" | "control" | "list_runs"))
-        {
+        if spec.parent_run.is_some() && !matches!(op, "status" | "control" | "list_runs") {
             continue;
         }
         let Some(root) = root_spec(&records, spec) else {
@@ -360,6 +358,12 @@ async fn execute(
         let mut scoped = (room || p["session"] == spec.origin.session)
             && root.snapshot["access"]["role"]
                 == json!(crate::gateway::caller_identity::current_caller_role());
+        // bind_child requires the approved Swarm grant. Only its original personal
+        // session can inspect and review the resulting Workflow attempts.
+        let child_workflow = kind == RunKind::Workflow && spec.parent_run.is_some();
+        if child_workflow && (!scoped || team.is_some() || room) {
+            continue;
+        }
         if let Some(team_id) = team.filter(|_| scoped && row["swarm"]["state"] == "approval") {
             scoped = admitted(&["teams"], async {
                 let team = teams.get_team(team_id).await?.ok_or_else(denied)?;
@@ -461,7 +465,9 @@ async fn execute(
                         .await;
                 }
                 let action: RunControl = serde_json::from_value(p.clone()).map_err(|_| denied())?;
-                if spec.parent_run.is_some() && !matches!(action, RunControl::Budget(_)) {
+                if spec.parent_run.is_some()
+                    && !(kind == RunKind::Swarm && matches!(action, RunControl::Budget(_)))
+                {
                     return Err(denied());
                 }
                 tasks.control_run(&user, id, request, action).await?;
@@ -617,5 +623,203 @@ mod tests {
             assert!(rpc("swarm.status",scope).await.is_err());
             assert!(rpc("swarm.control",action).await.is_err());
         }).await;
+    }
+
+    #[tokio::test]
+    async fn panel_reviews_approved_personal_swarm_child_workflow() {
+        use crate::swarm::{Change, Proposal};
+        use crate::tasks::coordination::{
+            CoordTaskUpdate, ScheduledClaim, ScheduledRunOutcome, SettlementDisposition,
+            TaskRunStatus,
+        };
+        use crate::workflow::{store::save_at, WorkflowDef, WorkflowManifest};
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: tmp.path().to_owned(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let (turn, mut parent) = launch::tests::parent("please plan", false);
+        let key = turn.session_key.clone();
+        sessions.get_or_create(&key).await.unwrap();
+        let roles = parent.registry.clone().unwrap();
+        parent.sessions = Some(sessions.clone());
+        let user = visibility::owner_or_legacy(None).to_owned();
+        let tasks = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        tasks.migrate().await.unwrap();
+        let teams = SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        let command = RunCommand::Swarm {
+            goal: "plan".into(),
+            team: None,
+        };
+        crate::tools::turn_context::TURN_CONTEXT
+            .scope(
+                turn,
+                PARENT.scope(Some(parent), launch::preview_swarm(&tasks, None, &command)),
+            )
+            .await
+            .unwrap();
+        CALLER_USER
+            .scope(Some(user), async {
+                let rpc = |method: &'static str, params: Value| {
+                    let (teams, tasks, sessions, roles) =
+                        (&teams, &tasks, sessions.clone(), roles.clone());
+                    async move {
+                        execute(
+                            method,
+                            &params,
+                            teams,
+                            tasks,
+                            sessions.as_ref(),
+                            Some(&roles),
+                        )
+                        .await
+                    }
+                };
+                let session = key.to_key_string();
+                let list = rpc("swarm.pending", json!({"session":session}))
+                    .await
+                    .unwrap();
+                let pending = &list["pending"][0];
+                let confirmed = rpc(
+                    "swarm.confirm",
+                    json!({"session":session,"pending_id":pending["pending_id"],"accepted":true}),
+                )
+                .await
+                .unwrap();
+                let id = confirmed["run_id"].as_str().unwrap();
+                let snapshot = tasks.next_decision().await.unwrap().unwrap();
+                let role = snapshot.spec.snapshot["roles"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .unwrap();
+                let definition: WorkflowDef = serde_json::from_value(json!({
+                    "name":"nested", "binding":"roles", "steps":[{
+                        "id":"draft", "agent":role, "prompt":"draft {input}", "review":true
+                    }]
+                }))
+                .unwrap();
+                save_at(tmp.path(), &WorkflowManifest::from_def(&definition)).unwrap();
+                tasks
+                    .apply_proposal_at(
+                        id,
+                        Proposal {
+                            id: "propose".into(),
+                            version: snapshot.version,
+                            reason: "review a draft".into(),
+                            changes: vec![Change::Workflow {
+                                step: "write".into(),
+                                name: "nested".into(),
+                                input: "notes".into(),
+                            }],
+                        },
+                        tmp.path(),
+                    )
+                    .await
+                    .unwrap();
+                let parent = rpc("swarm.status", json!({"session":session,"run_id":id}))
+                    .await
+                    .unwrap();
+                rpc(
+                    "swarm.control",
+                    json!({"session":session,"run_id":id,"request_id":"accept",
+                "action":"approve","token":parent["proposal"]["token"]}),
+                )
+                .await
+                .unwrap();
+                tasks.advance_children(true).await.unwrap();
+                let child = tasks
+                    .run_records(&snapshot.spec.origin.user, RunQuery::Runs)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|record| record.spec.parent_run.as_deref() == Some(id))
+                    .unwrap();
+                let child_id = child.run_id.unwrap();
+                let task = tasks
+                    .get_task(child.steps[0]["task_id"].as_str().unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let claim = tasks
+                    .claim_scheduled_task(&task, ScheduledClaim::Run)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    tasks
+                        .settle_scheduled_run(
+                            &claim,
+                            ScheduledRunOutcome {
+                                status: TaskRunStatus::Completed,
+                                summary: Some("draft output".into()),
+                                error: None,
+                                update: CoordTaskUpdate {
+                                    status: Some(CoordTaskStatus::WaitingReview),
+                                    result: Some("draft output".into()),
+                                    ..Default::default()
+                                },
+                            }
+                        )
+                        .await
+                        .unwrap(),
+                    SettlementDisposition::Applied
+                );
+                let list = rpc("workflow.list_runs", json!({"session":session}))
+                    .await
+                    .unwrap();
+                let row = &list["runs"][0];
+                assert_eq!(row["run_id"], child_id);
+                assert_eq!(row["parent_run"], id);
+                let step = &row["steps"][0];
+                assert_eq!(step["result"], "draft output");
+                let attempt = step["review_id"].as_str().unwrap();
+                let scope = json!({"session":session,"run_id":child_id});
+                assert_eq!(
+                    rpc("workflow.status", scope.clone()).await.unwrap()["steps"][0]["review_id"],
+                    attempt
+                );
+                assert!(rpc("workflow.status", json!({"run_id":child_id}))
+                    .await
+                    .is_err());
+                let mut review = json!({"session":session,"run_id":child_id,"request_id":"review",
+                "task_id":task.id,"action":"approve_step","review_id":attempt});
+                for (field, value) in [
+                    ("session", "other"),
+                    ("review_id", "stale"),
+                    ("action", "pause"),
+                    ("action", "cancel"),
+                    ("action", "resume"),
+                    ("action", "retry_failed"),
+                    ("action", "budget"),
+                ] {
+                    let mut invalid = review.clone();
+                    invalid[field] = json!(value);
+                    invalid["decision"] = json!("Finish");
+                    assert!(
+                        rpc("workflow.control", invalid).await.is_err(),
+                        "{field} {value}"
+                    );
+                }
+                assert!(CALLER_USER
+                    .scope(
+                        Some("other".into()),
+                        rpc("workflow.control", review.clone())
+                    )
+                    .await
+                    .is_err());
+                rpc("workflow.control", review.clone()).await.unwrap();
+                assert_eq!(
+                    tasks.get_task(&task.id).await.unwrap().unwrap().status,
+                    CoordTaskStatus::Completed
+                );
+                review["action"] = json!("reject_step");
+                assert!(rpc("workflow.control", review).await.is_err());
+            })
+            .await;
     }
 }

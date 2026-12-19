@@ -392,8 +392,19 @@ export function TeamConversationView(props: {
         notice.set("The message may have reached the team. Check the transcript before sending again.");
         void load();
       } else {
-        if (command && !retry) sdk.rememberTeamCommand(id, undefined);
-        notice.set((error as Error).message);
+        // Only the send RPC can reject the command. A status lookup cannot
+        // establish whether a previous submission committed.
+        if (command && error.code === -32602) {
+          sdk.rememberTeamCommand(id, undefined);
+          unknownRequest = "";
+          unknownCommand.set("");
+          unknown.set(false);
+        } else if (command) {
+          unknownRequest = request;
+          unknownCommand.set(body);
+          unknown.set(true);
+        }
+        notice.set(error.message);
       }
     } finally {
       if (valid()) { pending.set(false); settled.clear(); }

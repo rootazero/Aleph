@@ -16,7 +16,7 @@ async function main() {
     renameSync(`${path}.tmp`, path);
     await expect.poll(() => existsSync(path)).toBe(false);
   };
-  // Cut the local connection after Core commits but before Panel receives the reply.
+  // Drop a committed or rejected command reply before Panel receives it.
   await page.addInitScript(() => {
     const Original = window.WebSocket;
     window.WebSocket = class extends Original {
@@ -26,7 +26,7 @@ async function main() {
         this.addEventListener('message', event => {
           if (!window.dropRunReply || !(event.data instanceof ArrayBuffer)) return;
           const reply = JSON.parse(new TextDecoder().decode(new Uint8Array(event.data, 4)));
-          if (!reply.result?.orchestration?.run_id) return;
+          if (window.dropRunReply === 'refusal' ? reply.error?.code !== -32602 : !reply.result?.orchestration?.run_id) return;
           window.dropRunReply = false;
           event.stopImmediatePropagation();
           this.close();
@@ -189,6 +189,36 @@ async function main() {
     await expect(cancel).toHaveCount(0);
     assert.equal(calls.filter(call => call.method === 'teams.chat.cancel').length, 0);
     await page.screenshot({ path: `${evidence}/cancelled.png` });
+    assert.equal(calls.filter(call => call.method === 'teams.chat.send').length, 2);
+
+    const missing = '/workflow run missing-local-template';
+    const attempts = () => calls.filter(call => call.method === 'teams.chat.send' && call.params.message === missing);
+    await composer.fill(missing);
+    await page.evaluate(() => { window.dropRunReply = 'refusal'; });
+    await composer.press('Enter');
+    await expect(reconnect).toBeVisible();
+    assert.equal(attempts()[0].reply.error.code, -32602);
+    await reconnect.click();
+    await openTeam('Cobalt');
+    const retry = button('Retry original command');
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect.poll(() => attempts()[1]?.reply?.error?.code).toBe(-32602);
+    assert.equal(attempts()[1].params.request_id, attempts()[0].params.request_id);
+    await expect(retry).toHaveCount(0);
+    await expect(composer).toHaveValue(missing);
+    await expect(button('Send to team')).toBeEnabled();
+    await page.screenshot({ path: `${evidence}/refused.png` });
+    const revised = 'Local message after refusal';
+    await composer.fill(revised);
+    await composer.press('Enter');
+    await expect(page.getByText(revised, { exact: true })).toBeVisible();
+    await button('Back to conversation').click();
+    await openTeam('Cobalt');
+    await expect(page.getByText(revised, { exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect(composer).toHaveValue('');
+    await page.screenshot({ path: `${evidence}/after-refusal.png` });
     await fixture({ kind: 'revoke' });
     const start = calls.length;
     await page.evaluate(team => window.notifyFixtureChange(team), cobalt);
@@ -210,11 +240,11 @@ async function main() {
     await openTeam('Juniper');
     await expect(composer).toHaveValue('');
     await page.screenshot({ path: `${evidence}/after-switch.png` });
-    assert.equal(calls.filter(call => call.method === 'teams.chat.send').length, 2);
+    assert.equal(calls.filter(call => call.method === 'teams.chat.send').length, 5);
     assert(resources.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
     assert(!resources.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
     console.log(JSON.stringify({ sent: true, liveEvent: true, separateHistory: true, durableReload: true,
-      selectedMention: true, foreignAbsent: true, focusRestored: true, swarmCancelled: true, reviewed: true, disconnected: true, revoked: true, simulatedIdentity: true, paired: Boolean(ticket), width }));
+      selectedMention: true, foreignAbsent: true, focusRestored: true, swarmCancelled: true, reviewed: true, refusedRetryCleared: true, disconnected: true, revoked: true, simulatedIdentity: true, paired: Boolean(ticket), width }));
   } catch (error) {
     await page.screenshot({ path: `${evidence}/failure.png` });
     console.error('Panel:', (await page.locator('body').innerText()).slice(0, 1800));

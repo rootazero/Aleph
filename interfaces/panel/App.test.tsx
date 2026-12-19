@@ -17273,3 +17273,64 @@ test("TeamsRunActivity discards the previous account's unresolved command and la
   expect(rpcCalls(app, "swarm.status")).toBe(0);
   expect(rpcCalls(app, "teams.chat.send")).toBe(1);
 });
+
+test("TeamsRunActivity releases a refused retry for editing and ordinary chat without restoring it on reentry", async () => {
+  let sends = 0;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "workflow.status": () => new FixtureRefusal("No receipt", -32602),
+    "teams.chat.send": () => {
+      ++sends;
+      if (sends === 1) return new FixtureRefusal("Lost connection", -32090);
+      if (sends === 2) return new FixtureRefusal("Server error", -32603);
+      if (sends === 3) return new FixtureRefusal("Invalid workflow parameters", -32602);
+      return { run_id: "ordinary-reply" };
+    },
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  const open = async () => { await app.waitFor("label:Release team"); await app.press("label:Release team"); };
+  const input = "label:Message team";
+  await open();
+  await app.type(input, "/workflow run missing");
+  await app.submit(input);
+  await app.waitFor("Retry original command");
+  await app.press("Retry original command");
+  await app.waitFor("Server error");
+  await app.clear(input);
+  await app.type(input, "Revised draft");
+  await app.submit(input);
+  expect(sends).toBe(2);
+  await app.press("Retry original command");
+  await app.waitFor("Invalid workflow parameters");
+  expect(app.shows("Retry original command")).toBe(false);
+  expect(app.value(input)).toBe("Revised draft");
+  await app.submit(input);
+  await app.waitFor("Stop team reply");
+  const requests = rpcParams(app, "teams.chat.send");
+  expect(requests.slice(0, 3).every(p => p.request_id === requests[0].request_id && p.message === "/workflow run missing")).toBe(true);
+  expect(requests[3].message).toBe("Revised draft");
+  expect(requests[3].request_id === requests[0].request_id).toBe(false);
+  await app.press("label:Back to conversation");
+  await open();
+  await app.waitFor("No team messages yet");
+  expect(app.shows("Retry original command")).toBe(false);
+  expect(rpcCalls(app, "workflow.status")).toBe(3);
+});
+
+test("TeamsRunActivity reviews a personal child Workflow attempt without independent run controls", async () => {
+  const { handlers } = chatGateway({
+    "workflow.list_runs": () => ({ runs: [{ kind: "workflow", session: "s-1", parent_run: "parent", run_id: "child", name: "Nested", steps: [
+      { step_id: "draft", task_id: "child-task", status: "waiting_review", result: "Nested output", review_id: "child-attempt" },
+    ] }] }),
+    "workflow.control": () => ({ run_id: "child" }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Nested output");
+  expect(app.shows("Pause")).toBe(false);
+  expect(app.shows("Cancel Workflow")).toBe(false);
+  await app.press("Approve step");
+  const decision = rpcParams(app, "workflow.control")[0];
+  expect([decision.action, decision.session, decision.run_id, decision.task_id, decision.review_id])
+    .toEqual(["approve_step", "s-1", "child", "child-task", "child-attempt"]);
+});
