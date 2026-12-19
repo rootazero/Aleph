@@ -481,7 +481,7 @@ def receipt(args):
                 ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
                 phases = [desktop.run('connected', ipc, settle=6, capture_screen=not motion)]
                 key, first = desktop.layout()
-                expected = s2.tabs('overview', 'sessions', 'chat', 'capabilities')
+                expected = s2.tabs('overview', 'chat')
                 s2.require([tab for tab in first['order'] if tab in expected] == expected,
                            f'default layout lacks the Chat module: {first}')
 

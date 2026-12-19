@@ -10,11 +10,11 @@ import numpy as np
 def track(a, b, limit=120):
     # Compare the same interior rows, independent of the moving bottom edge.
     n = min(limit, len(a) // 5)
-    windows = np.lib.stride_tricks.sliding_window_view(a, len(a) - 2*n)
-    match = b[n:-n]
+    windows = np.lib.stride_tricks.sliding_window_view(a, len(a) - 2*n, axis=0)
+    match = b[n:-n].T
     if np.std(match) < 1:
         return None
-    errors = np.mean(np.abs(windows - match), axis=1)
+    errors = np.mean(np.abs(windows - match), axis=tuple(range(1, windows.ndim)))
     i = int(errors.argmin())
     if errors[i] > np.std(match) * 0.45 or abs(i - n) == n:
         return None
@@ -35,7 +35,12 @@ def analyze(video, crop):
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
         for frame in frames:
             pixels = np.frombuffer(proc.stdout.read(w*h), np.uint8).reshape(h, w)
-            profile = pixels.mean(axis=1)
+            # Narrow crops preserve the individual strokes of numbered motion rows.
+            if w <= 32:
+                gray = pixels.astype(np.float32)
+                profile = (gray[:-2] + 2 * gray[1:-1] + gray[2:]) / 4
+            else:
+                profile = pixels.mean(axis=1)
             yield {'ms': float(frame['best_effort_timestamp_time']) * 1000,
                    'dy': None if last is None else track(last, profile),
                    'contrast': float(pixels[-60:].std())}

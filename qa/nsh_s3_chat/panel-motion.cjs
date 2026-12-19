@@ -18,7 +18,14 @@ function loopback(raw) {
 }
 
 async function capture(page, out) {
-  await page.getByLabel(/^(Open Chat|打开对话)$/).click({ timeout: 20000 });
+  const direct = page.getByLabel(/^(Open Chat|打开对话)$/);
+  const menu = page.getByLabel(/^(More|更多|Chat tools and pages|聊天工具与页面)$/);
+  await direct.or(menu).first().waitFor({ timeout: 20000 });
+  if (await direct.isVisible()) await direct.click();
+  else {
+    await menu.first().click();
+    await page.getByLabel(/^(More: Chat|更多[：:] *对话)$/).click();
+  }
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   const list = page.locator(transcript);
   await composer.fill(prompt);

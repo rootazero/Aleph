@@ -41,6 +41,10 @@ class MotionReplayTests(unittest.TestCase):
         self.addCleanup(client.close)
         client.request('POST', '/v1/messages', json.dumps({'stream': True, 'messages': [
             {'role': 'user', 'content': fixture_provider.MOTION_PROMPT}]}))
+        client.getresponse().read()
+        self.assertFalse(replay.started.is_set())
+        client.request('POST', '/v1/messages', json.dumps({'stream': True, 'tools': [{'name': 'file_write'}],
+            'messages': [{'role': 'user', 'content': fixture_provider.MOTION_PROMPT}]}))
         response = client.getresponse()
         self.assertEqual(response.status, 200)
         events = [json.loads(line[6:]) for line in response.read().decode().splitlines() if line.startswith('data: ')]

@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import ScreenCaptureKit
@@ -163,6 +164,8 @@ guard args.count == 6, let shell = Int32(args[1]), shell > 0, let core = Int32(a
     fail("usage: motion-capture SHELL_PID CORE_PID WINDOW_ID OUT FPS (0 disables recording)")
 }
 if #available(macOS 13.0, *) {
+    // Initialize the window server connection before ScreenCaptureKit.
+    if fps > 0 { _ = NSApplication.shared }
     do { try await capture(shell, core, windowID, URL(fileURLWithPath: args[4]), fps) }
     catch { fail("Capture error: \(error)") }
 } else { fail("Requires macOS 13 or later") }

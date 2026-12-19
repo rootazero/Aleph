@@ -57,7 +57,7 @@ def add_options(parser):
     parser.add_argument('--no-record', action='store_true', help='collect resources without video or screenshots')
     parser.add_argument('--fps', type=int, default=120, help='requested maximum capture rate')
     parser.add_argument('--timeout', type=float, help='seconds to wait for the final marker')
-    parser.add_argument('--tail', type=float, default=2.0, help='seconds to sample after completion')
+    parser.add_argument('--tail', type=float, default=15.0, help='seconds to sample after the accessibility marker')
 
 
 def now():

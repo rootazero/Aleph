@@ -16,5 +16,11 @@ class VideoTest(unittest.TestCase):
         rows = np.tile(np.arange(23, dtype=float), 20)
         self.assertIsNone(track(rows, np.roll(rows, 4)))
 
+    def test_digits_with_the_same_row_mean(self):
+        rows = np.zeros((400, 12))
+        for i in range(20):
+            rows[20*i:20*i+10, i % 11] = 100
+        self.assertEqual(track(rows, np.roll(rows, -3, axis=0)), 3)
+
     def test_no_texture(self):
         self.assertIsNone(track(np.zeros(400), np.zeros(400)))

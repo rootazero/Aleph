@@ -168,7 +168,10 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             if tool_turn is not None:
                 step = tool_turn(messages, tools) or step
             scripted = motion is not None and fixture_turn == MOTION_PROMPT and body.get('stream')
-            if scripted:
+            # Routing and title generation include the prompt but have no agent tools.
+            if scripted and not tools:
+                text, steps, thinking = 'Motion replay', [], False
+            elif scripted:
                 text, steps, thinking = motion.response(messages, tools)
             else:
                 steps = [step] if step else []
