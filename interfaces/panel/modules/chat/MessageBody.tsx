@@ -115,15 +115,13 @@ export function MessageBody(props: {
       <TextView markdown={visible().text} options={{ html: false, mdx: false, alerts: true, streaming: streaming() }}
         extensions={streaming() ? [] : MERMAID} renderCustom={renderDiagram} selectable
         renderImage={({ alt }) => <Text class="text-muted-foreground">{alt || "Image not loaded"}</Text>}
-        streamingCaret={visible().pending ? (
-          <View class="relative h-4 w-0" accessibilityElementsHidden style={{ pointerEvents: "none" }}>
-            <View testID="chat-reveal-edge" class="absolute right-0 top-0 h-4 w-8"
-              style={{ pointerEvents: "none", backgroundImage: `linear-gradient(90deg, transparent, ${token("background")})` }} />
-          </View>
-        ) : undefined}
         onLinkPress={({ url }) => {
           if (/^https?:\/\/[^\s\\/]/i.test(url)) void openUrl(url).catch(() => undefined);
         }} />
+      <If when={visible().pending}>
+        <View testID="chat-reveal-edge" class="absolute inset-x-0 bottom-0 h-4" accessibilityElementsHidden
+          style={{ pointerEvents: "none", backgroundImage: `linear-gradient(transparent, ${token("background")})` }} />
+      </If>
     </View>
   );
 }
