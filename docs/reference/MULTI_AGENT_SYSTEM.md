@@ -573,7 +573,7 @@ stored strings, so legacy rows need no migration.
 
 ### Team Chat (`teams.chat.*`) / 团队群聊
 
-[群聊命令](../../src/gateway/handlers/coordination.rs)以发言人、当前团队和消息编号确定来源。完整命令可直接启动，自然语言提案等待原用户确认。普通回复按回复编号停止，编排按运行编号控制。团队通知按运行及版本持久化。新团队首条工作流命令会保存房间归属，重连重发沿用原请求编号。[项目会话选择](../../src/teams/room_session.rs)复用同项目的会话。旧键属于个人时，按项目、团队和代理另选项目键，保留团队编号及原个人历史。读取失败、无法识别作用域或命中其他项目时拒绝。当前成员资格和本次发言人的身份仍须核验，详见[运行证据](../superpowers/runs/2026-12-16-workflow-execution.md)。
+[群聊命令](../../src/gateway/handlers/coordination.rs)以发言人、当前团队和消息编号确定来源。完整命令可直接启动，自然语言提案等待原用户确认。普通回复按回复编号停止，编排按运行编号控制。团队通知按运行及版本持久化。新团队首条工作流命令会保存房间归属，重连重发时，客户端应保留显式 `request_id`。缺少该字段时，[传输层](../../src/gateway/server/connection/dispatch.rs)为每个连接分配独立的随机标识，同一连接内相同的 JSON-RPC 编号复用回执。重连后同号算新消息，旧客户端无法跨连接去重。[项目会话选择](../../src/teams/room_session.rs)复用同项目的会话。旧键属于个人时，按项目、团队和代理另选项目键，保留团队编号及原个人历史。读取失败、无法识别作用域或命中其他项目时拒绝。当前成员资格和本次发言人的身份仍须核验，详见[运行证据](../superpowers/runs/2026-12-16-workflow-execution.md)。
 
 [发送入口](../../src/gateway/handlers/teams/canvas.rs)先保存发言。已有多位真人发言时，没有提及成员或全体的消息只记录并通知参与者，返回 `run_id: null`。触发回复时，[广播器](../../src/teams/broadcast/mod.rs)根据提及分派成员，成员回复可继续提及其他人。`[team_broadcast]` 限制链深、单轮宽度和累计激活次数。以下运行编号和取消规则适用于触发回复的消息。
 
@@ -1189,6 +1189,8 @@ The pause marker is durable and provably cleared on resume — it has to be,
 because a paused row is invisible to every janitor.
 
 自动调度也覆盖由工作流、动态协作建立的步骤。团队任务使用 `managed_by: dispatcher`，个人运行步骤在数据库中使用 `personal_dispatcher`。[读取任务](../../src/tasks/coordination/store/row_decode.rs)时须确认个人运行关联，单靠元数据不能赋予调度资格。`team_delegate` 同步调用单个成员，其任务不由调度器认领。
+
+管理员停用时，[运行存储](../../src/tasks/coordination/store/runs_graph.rs)在同一事务内保存可恢复步骤和 Swarm 的原状态，记录停用来源。没有步骤的 Swarm 也会暂停。已消耗的轮次不退回，恢复时若轮次已耗尽则进入预算等待。普通重启仍沿用决策代次核实。已有用户暂停、澄清问题和效果未知的尝试不能由停用路径重新认领。[后台记录](../../src/agents/background_persistence.rs)只为有代次的受监督成功派发额外保存可恢复的原文，仍受脱敏和长度限制。
 
 Task outcomes are broadcast as `TeamTaskCompleted` / `TeamTaskFailed` events;
 the **`TeamNotifier`** routes them to the team leader's inbox (R5).
