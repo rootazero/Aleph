@@ -610,3 +610,53 @@ fn custom_minimax_chat_xhigh_inherits_high() {
 fn custom_minimax_responses_xhigh_inherits_high() {
     assert_custom_minimax_xhigh("openai-responses");
 }
+
+#[test]
+fn forced_off_uses_lowest_unique_choice_despite_minimal_max_alias() {
+    for (model, base, low, max) in [
+        (
+            "MiniMax-M4",
+            "https://api.minimax.io/v1",
+            ThinkingWire::OpenAiEffort("low"),
+            ThinkingWire::OpenAiEffort("max"),
+        ),
+        (
+            "kimi-k3.1-pro",
+            "https://api.moonshot.cn/v1",
+            ThinkingWire::OpenAiEffort("low"),
+            ThinkingWire::OpenAiEffort("max"),
+        ),
+        (
+            "glm-5.4",
+            "https://api.z.ai/api/paas/v4",
+            switched(Low, true),
+            switched(Max, true),
+        ),
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        config.base_url = Some(base.into());
+        config.model_defs.push(
+            serde_json::from_value(serde_json::json!({
+                "id": model,
+                "thinking_level_map": {"minimal":"max", "low":"low", "high":"high", "max":"max"}
+            }))
+            .unwrap(),
+        );
+        let profile = ThinkingProfile::for_protocol("openai-chat", model, &config);
+        assert_eq!(profile.choices(32768).first(), Some(&Low), "{model}");
+        assert_eq!(
+            profile.resolve(Minimal, 32768).unwrap().wire,
+            max,
+            "{model}"
+        );
+        assert_eq!(
+            profile.resolve(Off, 32768).unwrap(),
+            ResolvedThinking {
+                effective: Some(Low),
+                reason: Some(Adjustment::LevelUnavailable),
+                wire: low,
+            },
+            "{model}"
+        );
+    }
+}

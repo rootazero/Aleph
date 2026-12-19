@@ -522,6 +522,7 @@ impl ThinkingProfile {
                 });
             }
         }
+        let unique = self.unique(output_limit);
         let candidates = self
             .entries
             .iter()
@@ -530,7 +531,14 @@ impl ThinkingProfile {
             .clone()
             .rev()
             .find(|(level, _)| *level as u8 <= requested as u8)
-            .or_else(|| candidates.clone().next());
+            .or_else(|| {
+                // A raw alias can point above the lowest effective choice.
+                if requested == Off {
+                    unique.first()
+                } else {
+                    candidates.clone().next()
+                }
+            });
         let Some(&(selected, raw)) = selected else {
             return Ok(ResolvedThinking {
                 effective: None,
@@ -539,8 +547,7 @@ impl ThinkingProfile {
             });
         };
         let wire = self.capped(raw, output_limit)?;
-        let effective = self
-            .unique(output_limit)
+        let effective = unique
             .into_iter()
             .find(|(_, w)| *w == wire)
             .map(|(l, _)| l)
