@@ -63,7 +63,7 @@ MOTION_BURSTS = tuple(
 
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
             settled_thoughts=False, cache_read_tokens=0, observe_messages=None, reply_for=None,
-            trace=None, response_mode=None):
+            trace=None, response_mode=None, motion=None):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -167,9 +167,14 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                     return
             if tool_turn is not None:
                 step = tool_turn(messages, tools) or step
+            scripted = motion is not None and fixture_turn == MOTION_PROMPT and body.get('stream')
+            if scripted:
+                text, steps, thinking = motion.response(messages, tools)
+            else:
+                steps = [step] if step else []
             if trace is None:
                 with log.open('a', encoding='utf-8') as stream:
-                    print(f'request {request}: turn={fixture_turn!r}, tool={step[1] if step else None}, '
+                    print(f'request {request}: turn={fixture_turn!r}, tool={steps[0][1] if steps else None}, '
                           f'wait={release.name if release else None}', file=stream)
                     if fixture_turn == 'Read the fixture attachment':
                         image_source = {'type': 'base64', 'media_type': 'image/png', 'data': ATTACHMENT_IMAGE_BASE64}
@@ -210,7 +215,7 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                 event('content_block_stop', index=index)
                 index += 1
             event('content_block_start', index=index, content_block={'type': 'text', 'text': ''})
-            if fixture_turn == MOTION_PROMPT:
+            if fixture_turn == MOTION_PROMPT and motion is None:
                 for burst in MOTION_BURSTS:
                     time.sleep(0.2)
                     event('content_block_delta', index=index, delta={
@@ -220,9 +225,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                 for delta in (text,) if isinstance(text, str) else text:
                     event('content_block_delta', index=index, delta={'type': 'text_delta', 'text': delta})
             event('content_block_stop', index=index)
-            if step:
+            for call_id, name, arguments in steps:
                 index += 1
-                call_id, name, arguments = step
                 time.sleep(0.3)
                 event('content_block_start', index=index, content_block={
                     'type': 'tool_use', 'id': call_id, 'name': name, 'input': {},
@@ -239,7 +243,7 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                 while not release.exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
             event('message_delta', delta={
-                'stop_reason': 'tool_use' if step else 'end_turn', 'stop_sequence': None,
+                'stop_reason': 'tool_use' if steps else 'end_turn', 'stop_sequence': None,
             }, usage={'output_tokens': 12})
             event('message_stop')
             self.wfile.write(b'0\r\n\r\n')
