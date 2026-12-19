@@ -25,12 +25,22 @@ def assess(noise, pairs, digests, resolution):
 
 
 def summarize(samples, refresh_ms):
-    def moving(row):
-        return row.get('phase') == 'moving' if 'phase' in row else bool(row.get('dy'))
-    intervals = [b['ms'] - a['ms'] for a, b in zip(samples, samples[1:])
-                 if moving(a) and moving(b) and not b.get('dropped')]
+    # Keep zero-displacement frames between the first and last visible motion.
+    moving_indices = [i for i, row in enumerate(samples) if row.get('dy')]
+    def moving(i, row):
+        if 'phase' in row:
+            return row['phase'] == 'moving'
+        return moving_indices and moving_indices[0] <= i <= moving_indices[-1] and row.get('dy') is not None
+    intervals = []
+    excluded = 0
+    for i, (a, b) in enumerate(zip(samples, samples[1:])):
+        if a.get('dropped') or b.get('dropped'):
+            excluded += 1
+        elif moving(i, a) and moving(i + 1, b):
+            intervals.append(b['ms'] - a['ms'])
     intervals.sort()
-    return {'intervals': len(intervals),
+    return {'intervals': len(intervals), 'excluded_intervals': excluded,
+            'capture_gaps': sum(bool(row.get('dropped')) for row in samples),
             'p50_p95_p99_ms': [intervals[math.ceil(q * len(intervals)) - 1] for q in (.5, .95, .99)] if intervals else None,
             'missed': sum(max(0, round(dt / refresh_ms) - 1) for dt in intervals),
             'down': sum((s.get('dy') or 0) < 0 for s in samples),

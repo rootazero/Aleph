@@ -38,6 +38,25 @@ class CompareTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare([capture(3), capture(15)])
 
+    def test_separate_output_and_tail_and_reject_mismatched_speed(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'V0-rows-first-01'
+            path.mkdir()
+            report = dict(complete=True, scenario='rows', version='V0', input_sha256='input',
+                          expected_sha256='abc', reply_sha256='abc', capture_fps_limit=0)
+            (path / 'events.jsonl').write_text('\n'.join(json.dumps(dict(event=k, ms=v)) for k, v in
+                [('provider_request', 0), ('marker', 2000), ('tail_start', 2000), ('tail_end', 17000)]))
+            (path / 'resources.jsonl').write_text('\n'.join(json.dumps(dict(role='shell', ms=t,
+                cpu_ns=min(t, 2000) * 500000, rss_bytes=1)) for t in range(0, 17001, 500)))
+            def capture(speed):
+                (path / 'report.json').write_text(json.dumps(dict(report, speed=speed)))
+                return read_run(path)
+            run = capture(100)
+            self.assertEqual(run['metrics']['shell.active'], 50)
+            self.assertEqual(run['metrics']['shell.idle'], 0)
+            with self.assertRaises(ValueError):
+                compare([run, capture(200)])
+
     def test_incomplete_capture(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'V0-rows-first-01'

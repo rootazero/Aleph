@@ -26,9 +26,22 @@ def read_run(path):
     if abs(duration - tail) > 0.1:
         raise ValueError(f'Unexpected sampling tail {path}')
     restarts = [e['core_pid'] for e in events if e['event'] == 'restart']
-    digest = (report['input_sha256'], report['reply_sha256'], report['capture_fps_limit'], tail)
+    window = next((e['window'] for e in events if e['event'] == 'ready'), {})
+    digest = (report['input_sha256'], report['reply_sha256'], report['capture_fps_limit'], tail,
+              report.get('speed', 100), window.get('width'), window.get('height'))
     samples = [json.loads(line) for line in (path / 'resources.jsonl').read_text().splitlines()]
     metrics = {f'{role}.{key}': value for role, values in resources(samples, restarts).items() for key, value in values.items()}
+    if 'provider_end' in times and 'marker' in times:
+        metrics['marker_ms'] = times['marker'] - times['provider_end']
+    for phase, start, stop in [('active', 'provider_request', 'marker'), ('idle', 'tail_start', 'tail_end')]:
+        if start not in times or stop not in times:
+            continue
+        subset = [s for s in samples if times[start] < s['ms'] < times[stop]]
+        # Do not extrapolate through a process restart or undersampled short tail.
+        for role in {s['role'] for s in subset}:
+            rows = [s for s in subset if s['role'] == role]
+            if len(rows) >= 2 and rows[0].get('pid') == rows[-1].get('pid'):
+                metrics[f'{role}.{phase}'] = resources(rows)[role]['cpu_percent']
     return dict(version=version, scenario=scenario, group=group, pair=int(pair), digest=digest, metrics=metrics)
 
 

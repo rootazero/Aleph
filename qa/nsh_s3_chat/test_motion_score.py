@@ -10,6 +10,14 @@ class MotionTest(unittest.TestCase):
         samples[1]['phase'] = 'idle'
         self.assertEqual(summarize(samples, 16)['missed'], 0)
 
+    def test_stationary_samples_within_motion_and_capture_gaps(self):
+        samples = [dict(ms=i * 16, dy=d) for i, d in enumerate([1, 0, 0, 1])]
+        self.assertEqual(summarize(samples, 16)['intervals'], 3)
+        samples[2].update(dropped=True, dy=None)
+        result = summarize(samples, 16)
+        self.assertEqual((result['capture_gaps'], result['excluded_intervals']), (1, 2))
+        self.assertEqual(result['missed'], 0)
+
     def test_unknown_is_not_motion(self):
         samples = [{'ms': 0, 'dy': 5}, {'ms': 80, 'dy': None}, {'ms': 96, 'dy': -2}]
         result = summarize(samples, 16)

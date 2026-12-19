@@ -45,6 +45,8 @@ def analyze(video, crop):
         '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', video])
     frames = json.loads(timestamps)['frames']
     log = Path(video).with_name('frames.jsonl')
+    if not log.exists() and Path(video).name == 'window.mov':
+        raise ValueError('Missing native capture log frames.jsonl')
     gaps = capture_gaps(map(json.loads, log.read_text().splitlines()),
                         [float(f['best_effort_timestamp_time']) * 1000 for f in frames]) if log.exists() else set()
     cmd = ['ffmpeg', '-loglevel', 'error', '-i', video, '-vf', f'crop={w}:{h}:{x}:{y},format=gray',

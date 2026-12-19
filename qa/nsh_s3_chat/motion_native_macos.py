@@ -100,7 +100,7 @@ class Replay:
         (out / 'input.json').write_text(workload, encoding='utf-8')
         self.details = {'version': args.version, 'scenario': args.motion, 'input_sha256': digest(workload),
                         'expected_sha256': digest(self.expected), 'capture_fps_limit': self.fps,
-                        'marker': self.marker, 'complete': False, 'tail_seconds': args.tail}
+                        'marker': self.marker, 'complete': False, 'tail_seconds': args.tail, 'speed': 100}
 
     def event(self, kind, **fields):
         with self.lock, (self.out / 'events.jsonl').open('a', encoding='utf-8') as log:
