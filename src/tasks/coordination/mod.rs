@@ -807,6 +807,12 @@ pub struct ReviewTarget {
     run_id: String,
 }
 
+impl ReviewTarget {
+    pub(crate) fn attempt_id(&self) -> &str {
+        &self.run_id
+    }
+}
+
 pub enum TaskReviewVerdict {
     Approve,
     Fail { replacement_result: Option<String> },

@@ -418,7 +418,27 @@ pub(super) async fn records(
                 .collect()
         };
         let steps=values("SELECT json_object('step_id',s.step_id,'task_id',s.task_id,'status',t.status,'owner',t.owner,'subject',t.subject,'result',t.result) FROM coord_run_steps s JOIN coord_tasks t ON t.id=s.task_id WHERE s.run_id=?1 ORDER BY s.position")?;
-        let swarm=values("SELECT json_object('state',state,'version',version,'rounds_left',rounds-rounds_used,'dispatches_left',dispatches-dispatches_used,'summary',summary,'feedback',feedback,'reason',(SELECT reason FROM coord_swarm_proposals WHERE run_id=?1 ORDER BY version DESC LIMIT 1)) FROM coord_swarm WHERE run_id=?1")?.pop();
+        let mut swarm=values("SELECT json_object('state',state,'version',version,'rounds_left',rounds-rounds_used,'dispatches_left',dispatches-dispatches_used,'summary',summary,'feedback',feedback,'reason',(SELECT reason FROM coord_swarm_proposals WHERE run_id=?1 ORDER BY version DESC LIMIT 1)) FROM coord_swarm WHERE run_id=?1")?.pop();
+        if let Some(snapshot) = &mut swarm {
+            // Cancellation may leave the original approval notice in feedback.
+            if snapshot["state"] == "approval"
+                || snapshot["feedback"]
+                    .as_str()
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                    .is_some_and(|feedback| feedback.get("authorization").is_some())
+            {
+                snapshot["feedback"] = serde_json::Value::Null;
+            }
+            if snapshot["state"] == "approval" {
+                snapshot["proposal"] = values(
+                    "SELECT json_object('step', step, 'token', json_extract(spec,'$.authorization_digest'),
+                     'name', json_extract(spec,'$.snapshot.manifest.name'),
+                     'input', json_extract(spec,'$.snapshot.input'),
+                     'budget', json_extract(spec,'$.snapshot.budget'))
+                     FROM coord_children WHERE parent=?1 AND state='approval' AND child IS NULL",
+                )?.pop().unwrap_or_default();
+            }
+        }
         let controls=values("SELECT json_object('request_id',request_id,'action',json(action)) FROM coord_control_receipts WHERE run_id=?1")?;
         records.push(RunRecord {
             run_id,

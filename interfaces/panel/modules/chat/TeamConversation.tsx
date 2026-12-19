@@ -1,5 +1,5 @@
 import { cleanup, computed, effect, keymap, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
-import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
+import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { RunActivity } from "./RunActivity";
 import { Teams } from "../Teams";
@@ -207,6 +207,26 @@ export function TeamConversationView(props: {
   const settled = new Set<string>();
   const current = (id: string) => active && sdk.active() && teamId === id;
 
+  function revokeAccess() {
+    ++generation;
+    ++historyTicket;
+    sdk.rememberTeamCommand(teamId, undefined);
+    settled.clear();
+    pending.set(false);
+    run.set(null);
+    messages.set(null);
+    taskRequest.set(null);
+    tasks.set(null);
+    workspace.set(null);
+    unknown.set(false);
+    unknownCommand.set("");
+    unknownRequest = "";
+    changeDraft("");
+    notice.set(null);
+    orchestration.set(undefined);
+    props.close();
+  }
+
   async function load() {
     const ticket = ++historyTicket;
     const id = teamId;
@@ -218,11 +238,23 @@ export function TeamConversationView(props: {
       if (ticket === historyTicket && current(id)) {
         if (!Array.isArray(reply?.items)) throw new Error("Invalid team history.");
         messages.set(reply.items);
+        const interrupted = sdk.teamCommand(id);
+        if (interrupted && !pending() && !unknown()) {
+          unknownRequest = interrupted.request;
+          unknownCommand.set(interrupted.body);
+          unknown.set(true);
+          if (!draft()) changeDraft(interrupted.body);
+          void recover(false);
+        }
         historyError.set(null);
         props.onHistoryRead?.(id, revision);
       }
     } catch (error) {
       if (ticket === historyTicket && current(id)) {
+        if (error instanceof RpcError && (error.code === -32008 || error.code === RESOURCE_NOT_FOUND)) {
+          revokeAccess();
+          return;
+        }
         messages.set(null);
         historyError.set((error as Error).message);
       }
@@ -262,15 +294,8 @@ export function TeamConversationView(props: {
     if (!current(teamId)) return;
     const prefix = `team.${teamId}.`;
     if (topic === "team.changed" && (data as { team_id?: string })?.team_id === teamId) {
-      ++generation;
-      orchestration.set(undefined);
-      notice.set(null);
-      pending.set(false);
+      if ((data as { change?: string }).change === "deleted") return revokeAccess();
       messages.set(null);
-      workspace.set(null);
-      taskRequest.set(null);
-      tasks.set(null);
-      run.set(null);
       void load();
     } else if (topic === `${prefix}message` || topic === `${prefix}system`) {
       void load();
@@ -294,6 +319,7 @@ export function TeamConversationView(props: {
     try {
       const receipt = await sdk.invokeOnConnection(`${kind}.status`, { team_id: teamId, request_id: request }) as { run_id?: string; request_id?: string };
       if (!active || version !== generation || request !== unknownRequest || !receipt.run_id || receipt.request_id !== request) return false;
+      sdk.rememberTeamCommand(teamId, undefined);
       unknown.set(false);
       orchestration.set(receipt.run_id);
       notice.set(`${kind} · ${receipt.run_id}`);
@@ -303,12 +329,25 @@ export function TeamConversationView(props: {
       return true;
     } catch { return false; }
   }
-  async function send() {
+  async function recover(retry: boolean) {
+    const command = sdk.teamCommand(teamId);
+    if (!command || pending() || !current(teamId)) return;
+    const version = generation;
+    pending.set(true);
+    const resolved = await checkReceipt(command.request, command.body, version);
+    if (!current(teamId) || generation !== version) return;
+    pending.set(false);
+    if (resolved) return;
+    if (retry) await send(command);
+    else notice.set(props.chinese() ? "暂未查到运行回执" : "Run receipt not yet available");
+  }
+
+  async function send(retry?: { body: string; request: string }) {
     const id = teamId;
     const version = generation;
     const valid = () => current(id) && generation === version;
     if (!valid() || composing()) return;
-    const input = draft();
+    const input = retry?.body ?? draft();
     const appearance = dispatchAppearanceCommand(sdk, input, props.chinese());
     if (appearance) {
       const revision = draftRevision;
@@ -320,18 +359,22 @@ export function TeamConversationView(props: {
       return;
     }
     const body = input.trim();
-    if (!body || pending() || unknown() || run()) return;
+    if (!body || pending() || (!retry && (unknown() || sdk.teamCommand(id))) || run()) return;
     pending.set(true);
     notice.set(null);
     settled.clear();
-    const request = newIdempotencyKey();
+    const request = retry?.request ?? newIdempotencyKey();
+    const command = /^\/(workflow|swarm)\b/.test(body);
+    if (command) sdk.rememberTeamCommand(id, { request, body });
     const submitted = draftRevision;
     try {
       const result = await sdk.invokeOnConnection("teams.chat.send", {
         team_id: id, message: body, request_id: request, idempotency_key: request,
       }) as { run_id: string | null; orchestration?: { kind: string; run_id?: string; pending_id?: string } };
       if (!valid()) return;
-      if (submitted === draftRevision) changeDraft("");
+      if (command) sdk.rememberTeamCommand(id, undefined);
+      unknown.set(false);
+      if (submitted === draftRevision && draft().trim() === body) changeDraft("");
       if (result.orchestration) {
         orchestration.set(result.orchestration.run_id ?? result.orchestration.pending_id);
         revision.update(n => n + 1);
@@ -340,15 +383,16 @@ export function TeamConversationView(props: {
       void load();
     } catch (error) {
       if (!valid()) return;
-      if (error instanceof RpcError && error.code === HOST_UNAVAILABLE) {
+      if (!(error instanceof RpcError) || error.code === HOST_UNAVAILABLE) {
         unknownRequest = request;
-        unknownCommand.set(/^\/(workflow|swarm)\b/.test(body) ? body : "");
+        unknownCommand.set(command ? body : "");
         unknown.set(true);
-        if (/^\/(workflow|swarm)\b/.test(body) && await checkReceipt(request, body, version)) return;
+        if (command && await checkReceipt(request, body, version)) return;
         if (!valid()) return;
         notice.set("The message may have reached the team. Check the transcript before sending again.");
         void load();
       } else {
+        if (command && !retry) sdk.rememberTeamCommand(id, undefined);
         notice.set((error as Error).message);
       }
     } finally {
@@ -430,9 +474,12 @@ export function TeamConversationView(props: {
       <RunActivity sdk={sdk} team={props.team()} session={props.team().id} chinese={props.chinese} receipt={orchestration()} revision={revision()} onOpenTask={openTask} />
       <If when={run()}><PanelAction class="self-start" disabled={pending()} onPress={() => void stop()} label="Stop team reply" /></If>
       <If when={unknown()}>
-        <If when={unknownCommand()}><PanelAction class="self-start" label={props.chinese() ? "查询回执" : "Check receipt"}
-          onPress={() => void checkReceipt(unknownRequest, unknownCommand(), generation)} /></If>
-        <PanelAction class="self-start" onPress={() => { unknown.set(false); notice.set(null); }} label="Resume composing" />
+        <If when={unknownCommand()} else={<PanelAction class="self-start" onPress={() => { unknown.set(false); notice.set(null); }} label="Resume composing" />}>
+          <View class="flex-row flex-wrap gap-2">
+            <PanelAction disabled={pending()} label={props.chinese() ? "查询回执" : "Check receipt"} onPress={() => void recover(false)} />
+            <PanelAction disabled={pending()} label={props.chinese() ? "重试原命令" : "Retry original command"} onPress={() => void recover(true)} />
+          </View>
+        </If>
       </If>
       <If when={mention() !== null}>
         <TeamMentions sdk={sdk} team={props.team} query={() => mention()?.query ?? ""} focused={focused}

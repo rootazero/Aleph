@@ -1,13 +1,15 @@
 import { cleanup, effect, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
-import { PanelAction, PanelStatus, touchLayout } from "../../ui";
+import { PanelAction, PanelInput, PanelSelect, PanelStatus, touchLayout } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { taskStatusLabel } from "../teamTasks";
 
 type Kind = "workflow" | "swarm";
-type Step = { step_id: string; task_id: string; subject: string; owner?: string; status: string; result?: string };
+type Step = { step_id: string; task_id: string; subject: string; owner?: string; status: string; result?: string; review_id?: string; require_grounding?: boolean };
 type Activity = {
   kind: Kind; session: string; parent_run?: string; team_id?: string; pending_id?: string; run_id?: string; request_id: string;
+  preview?: { destination: string; completion: string; actors: string[]; reviews: string[]; composition: string[] };
+  proposal?: { step: string; name: string; input: string; token: string; budget?: { rounds: number; dispatches: number } };
   controls?: { request_id: string }[];
   name?: string; goal?: string; request?: { input?: string; args?: Record<string, string>; role_mapping?: Record<string, string> }; steps: Step[];
   budget?: [string, number, number][] | { rounds: number; dispatches: number };
@@ -112,17 +114,17 @@ export function RunActivity(props: {
   });
   cleanup(() => { disposed = true; off(); stream(); connection(); });
 
-  async function write(row: Activity, action: string, decision?: unknown) {
+  async function write(row: Activity, action: string, details: Record<string, unknown> = {}) {
     if (busy() || !rows().includes(row) || !sdk.active()) return;
     const generation = epoch;
-    const operation = JSON.stringify([action, decision]);
+    const operation = JSON.stringify([action, details]);
     const request = uncertain && uncertain.run === row.run_id && uncertain.action === operation ? uncertain.request : newIdempotencyKey();
     ++read;
     busy.set(true); failure.set(""); cancel.set("");
     try {
       await sdk.invokeOnConnection(`${row.kind}.${row.pending_id ? "confirm" : "control"}`, {
         ...address(row.team_id), ...(row.pending_id ? { pending_id: row.pending_id, accepted: action === "accept" }
-          : { run_id: row.run_id, request_id: request, action, ...(decision ? { decision } : {}) }),
+          : { run_id: row.run_id, request_id: request, action, ...details }),
       });
     } catch (error) {
       if (!disposed && generation === epoch) {
@@ -180,16 +182,55 @@ export function RunActivity(props: {
           return <View class="gap-1 border-b border-border py-2">
             <Text class="text-sm font-semibold text-foreground">{kind()} · {row().name || row().goal} · {row().run_id || t("Preview", "预览")}</Text>
             <Text class="text-xs text-muted-foreground">{target() ? t(`Shared with ${target()!.name}`, `共享给 ${target()!.name}`) : t("Private conversation", "仅当前私聊")}{state(row())}</Text>
+            <If when={row().pending_id ? row().preview : null}>{(preview) => <View class="gap-1">
+              <Text class="text-sm text-foreground">{preview().destination === "team_chat"
+                ? t("Results return to this team chat", "结果返回本群聊") : t("Results return to this conversation", "结果返回本会话")}</Text>
+              <If when={preview().actors.length > 0}><Text>{t("Assigned", "分工")} · {preview().actors.join(", ")}</Text></If>
+              <If when={preview().composition.length > 0}><Text>{t("Calls", "组合调用")} · {preview().composition.join(", ")}</Text></If>
+              <If when={preview().reviews.length > 0}><Text>{t("Review", "审核点")} · {preview().reviews.map(item => item === "workflow_proposal" ? t("Workflow proposal", "工作流提案") : item).join(", ")}</Text></If>
+              <Text>{preview().completion === "summary" ? t("Completion · Final summary", "完成条件 · 最终汇总") : t("Completion · All steps settled", "完成条件 · 全部步骤结算")}</Text>
+            </View>}</If>
             <If when={row().request?.input}>{(input) => <Text class="text-sm text-foreground">{input()}</Text>}</If>
             <If when={parameters(row())}><Text class="text-sm text-foreground">{parameters(row())}</Text></If>
             <If when={budget(row())}><Text class="text-xs text-muted-foreground">{budget(row())}</Text></If>
             <If when={row().swarm?.reason}>{(reason) => <Text class="text-sm text-foreground">{reason()}</Text>}</If>
             <If when={row().swarm?.feedback}>{(feedback) => <Text class="text-sm text-foreground">{feedback()}</Text>}</If>
-            <Each of={row().steps} key={step => step.task_id}>{(step) => {
+            <If when={row().swarm?.state === "approval" && !!row().proposal?.token ? row().proposal : null}>{(proposal) => <View class="gap-1">
+              <Text class="font-semibold text-foreground">{proposal().step} · {proposal().name}</Text>
+              <Text>{proposal().input}</Text>
+              <If when={proposal().budget}>{(limits) => <Text>{limits().rounds} {t("rounds", "轮")} · {limits().dispatches} {t("dispatches", "次派发")}</Text>}</If>
+              <View class="flex-row flex-wrap gap-1">
+                <PanelAction disabled={busy()} label={t("Approve proposal", "批准提案")} onPress={() => void write(row(), "approve", { token: proposal().token })} />
+                <PanelAction disabled={busy()} label={t("Decline proposal", "拒绝提案")} onPress={() => void write(row(), "decline", { token: proposal().token })} />
+              </View>
+            </View>}</If>
+            <Each of={row().steps} key={step => `${step.task_id}:${step.review_id ?? ""}`}>{(step) => {
               let trigger: ViewRef | undefined;
+              const evidence = signal({ kind: "", source: "", value: "" });
+              const review = (approve: boolean) => write(row(), approve ? "approve_step" : "reject_step", {
+                task_id: step().task_id, review_id: step().review_id,
+                ...(approve && step().require_grounding ? { grounding: evidence() } : {}),
+              });
               return <View class="gap-1">
                 <Text class="text-sm text-foreground">{step().step_id} · {step().subject} · {step().owner || t("Unassigned", "待分配")} · {taskStatusLabel(step().status, props.chinese())}</Text>
                 <If when={step().result}>{(result) => <Text class="text-sm text-foreground">{result()}</Text>}</If>
+                <If when={!row().team_id && step().status === "waiting_review" && step().review_id}>
+                  <If when={step().require_grounding}>
+                    <PanelSelect label={t("Evidence type", "证据类型")} placeholder={t("Select evidence type", "选择证据类型")}
+                      value={evidence().kind || null} disabled={busy()} items={[
+                        { value: "exit_code", title: t("Exit code", "退出码") }, { value: "numeric", title: t("Numeric measurement", "数值测量") },
+                        { value: "line_count", title: t("Line count", "行数") },
+                      ]} onChange={kind => evidence.update(previous => ({ ...previous, kind: kind ?? "" }))} />
+                    <PanelInput accessibilityLabel={t("Evidence source", "证据来源")} placeholder={t("Command or data source", "命令或数据来源")}
+                      value={evidence().source} onChange={({ value }) => evidence.update(previous => ({ ...previous, source: value }))} />
+                    <PanelInput accessibilityLabel={t("Measured result", "实测结果")} placeholder={t("Measured result", "实测结果")}
+                      value={evidence().value} onChange={({ value }) => evidence.update(previous => ({ ...previous, value }))} />
+                  </If>
+                  <View class="flex-row flex-wrap gap-1">
+                    <PanelAction disabled={busy()} label={t("Approve step", "批准步骤")} onPress={() => void review(true)} />
+                    <PanelAction disabled={busy()} label={t("Reject step", "拒绝步骤")} onPress={() => void review(false)} />
+                  </View>
+                </If>
                 <If when={target()}><PanelAction tone="quiet" class="self-start" ref={node => { trigger = node; }}
                   accessibilityLabel={`${t("View task", "查看任务")} ${row().run_id} ${step().task_id}`} label={t("View task", "查看任务")}
                   onPress={() => props.onOpenTask(row().run_id!, step().task_id, target(), trigger)} /></If>
@@ -203,13 +244,13 @@ export function RunActivity(props: {
               </If>
               <If when={row().run_id && !finished()}>
                 <If when={row().swarm?.state === "budget"}>
-                  <PanelAction disabled={busy()} label={t("Add 1 round and 1 dispatch", "增加一轮和一次派发")} onPress={() => void write(row(), "budget", { Increase: { rounds: 1, dispatches: 1 } })} />
-                  <If when={row().parent_run}><PanelAction disabled={busy()} label={t("Cancel step", "取消步骤")} onPress={() => void write(row(), "budget", "Cancel")} /></If>
-                  <PanelAction disabled={busy()} label={t("Finish", "结束并汇总")} onPress={() => void write(row(), "budget", "Finish")} />
+                  <PanelAction disabled={busy()} label={t("Add 1 round and 1 dispatch", "增加一轮和一次派发")} onPress={() => void write(row(), "budget", { decision: { Increase: { rounds: 1, dispatches: 1 } } })} />
+                  <If when={row().parent_run}><PanelAction disabled={busy()} label={t("Cancel step", "取消步骤")} onPress={() => void write(row(), "budget", { decision: "Cancel" })} /></If>
+                  <PanelAction disabled={busy()} label={t("Finish", "结束并汇总")} onPress={() => void write(row(), "budget", { decision: "Finish" })} />
                 </If>
                 <If when={!row().parent_run}>
-                  <PanelAction disabled={busy()} label={failed() ? t("Retry failed", "重试失败步骤") : paused() ? t("Resume", "恢复") : t("Pause", "暂停")}
-                    onPress={() => void write(row(), failed() ? "retry_failed" : paused() ? "resume" : "pause")} />
+                  <PanelAction disabled={busy()} label={paused() ? t("Resume", "恢复") : failed() ? t("Retry failed", "重试失败步骤") : t("Pause", "暂停")}
+                    onPress={() => void write(row(), paused() ? "resume" : failed() ? "retry_failed" : "pause")} />
                   <PanelAction disabled={busy()} label={cancel() === row().run_id ? t(`Confirm cancel ${row().run_id}`, `确认取消 ${row().run_id}`) : t(`Cancel ${kind()}`, `取消${kind()}`)}
                     onPress={() => cancel() === row().run_id ? void write(row(), "cancel") : cancel.set(row().run_id!)} />
                 </If>

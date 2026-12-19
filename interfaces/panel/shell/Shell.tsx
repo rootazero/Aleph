@@ -192,6 +192,7 @@ export function Shell() {
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
   // Session composers are generation-bound. Unbound drafts can follow the same identity across reconnects.
+  const teamCommands: ShellAccess["teamCommands"] = new Map();
   const chatComposers = new Map<string, ChatComposerState>();
   const composerSettlements = new Map<string, Signal<number>>();
   const chatSendFiles = new Map<string, DraftFile[]>();
@@ -203,6 +204,7 @@ export function Shell() {
     reembed.clear();
     intents.clear();
     observationPositions.clear();
+    teamCommands.clear();
     chatComposers.clear();
     composerSettlements.clear();
     chatSendFiles.clear();
@@ -442,6 +444,7 @@ export function Shell() {
   }
 
   const access: ShellAccess = {
+    teamCommands,
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     generation: () => generation(),

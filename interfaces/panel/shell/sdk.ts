@@ -80,6 +80,8 @@ export function createChatSends(generation: () => number, connected: () => boole
   };
 }
 
+export type TeamCommand = { request: string; body: string };
+
 export type ConnectionState = {
   live_events?: boolean;
   native_browser_workspace?: true;
@@ -176,6 +178,7 @@ export type CommandSpec = {
 /** What the shell lends a module's SDK; read at call time, never cached. */
 export type ShellAccess = {
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
+  teamCommands: Map<string, TeamCommand>;
   generation(): number;
   chatForeground?(): boolean;
   runAppearanceCommand?(input: string): Promise<string>;
@@ -289,6 +292,8 @@ export type PanelSdk = {
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
   connectionScope(): object;
+  teamCommand(team: string): TeamCommand | undefined;
+  rememberTeamCommand(team: string, command: TeamCommand | undefined): void;
   /** A started request may finish after this module unmounts, while its shell generation remains current. */
   invokeOnConnection(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Close a Design viewer on its original connection, including after Chat unmounts. */
@@ -380,6 +385,12 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       return runAppearanceCommand(input);
     } : undefined,
     connectionScope: () => scopeForConnection(shell, generation),
+    teamCommand: team => current() && key === CHAT_TAB ? shell.teamCommands.get(team) : undefined,
+    rememberTeamCommand(team, command) {
+      if (!current() || key !== CHAT_TAB) return;
+      if (command) shell.teamCommands.set(team, command);
+      else shell.teamCommands.delete(team);
+    },
     async invoke(method, params = {}) {
       if (!current()) throw new Error("disposed");
       try {

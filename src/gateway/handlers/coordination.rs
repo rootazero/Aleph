@@ -10,7 +10,7 @@ use crate::{
         child_run::{Control, VerifiedControl},
         launch::RunCommand,
         run::{LaunchAction, RunControl, RunKind, RunQuery, RunRecord, RunSpec, RunTarget},
-        CoordTaskStore,
+        CoordTaskStatus, CoordTaskStore, ReviewerKind, TaskReviewDecision, TaskReviewVerdict,
     },
     teams::TeamStore,
     workflow::launch::RoomTurn,
@@ -155,6 +155,120 @@ fn root_spec<'a>(records: &'a [RunRecord], mut spec: &'a RunSpec) -> Option<&'a 
     None
 }
 
+fn preview(spec: &RunSpec) -> Value {
+    let mut actors = Vec::new();
+    let mut reviews = Vec::new();
+    let mut composition = Vec::new();
+    if spec.kind == RunKind::Swarm {
+        composition.push("Workflow".to_owned());
+        reviews.push("workflow_proposal".to_owned());
+        match &spec.target {
+            RunTarget::Team { members, .. } => actors.extend(members.keys().cloned()),
+            RunTarget::Personal { .. } => {
+                if let Some(roles) = spec.snapshot["roles"].as_object() {
+                    actors.extend(roles.keys().cloned());
+                }
+            }
+        }
+    }
+    for step in spec.snapshot["definition"]["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = step["id"].as_str() else {
+            continue;
+        };
+        if let Some(budget) = step["kind"].get("swarm") {
+            composition.push(format!(
+                "{id} → Swarm ({}/{})",
+                budget["rounds"], budget["dispatches"]
+            ));
+        } else if let Some(agent) = step["agent"].as_str().filter(|agent| !agent.is_empty()) {
+            actors.push(format!("{id} → {agent}"));
+        }
+        if step["kind"] == "clarify" || step["review"] == true || step["require_grounding"] == true
+        {
+            reviews.push(id.to_owned());
+        }
+    }
+    json!({"destination": if spec.snapshot.get("room_command").is_some() { "team_chat" } else { "origin_session" },
+           "completion": if spec.kind == RunKind::Swarm { "summary" } else { "steps" },
+           "actors":actors,"reviews":reviews,"composition":composition})
+}
+
+async fn personal_review(
+    tasks: &dyn CoordTaskStore,
+    row: &mut Value,
+    p: &Value,
+    user: &str,
+    decide: bool,
+) -> Result<bool> {
+    use crate::builtin_tools::team::task_review::GroundingEvidence;
+    let Some(steps) = row["steps"].as_array_mut() else {
+        return Ok(false);
+    };
+    for step in steps {
+        if step["status"] != "waiting_review" || (decide && step["task_id"] != p["task_id"]) {
+            continue;
+        }
+        let id = step["task_id"].as_str().ok_or_else(denied)?.to_owned();
+        let Some(task) = tasks.get_task(&id).await? else {
+            continue;
+        };
+        if task.team_id.is_some()
+            || task.status != CoordTaskStatus::WaitingReview
+            || step["result"] != json!(task.result)
+        {
+            continue;
+        }
+        let Some(target) = tasks.read_review_target(&task).await? else {
+            continue;
+        };
+        let grounded = crate::tasks::coordination::acceptance::require_grounding(&task.metadata);
+        if !decide {
+            step["review_id"] = json!(target.attempt_id());
+            step["require_grounding"] = json!(grounded);
+            continue;
+        }
+        if p["review_id"] != target.attempt_id() {
+            return Err(denied());
+        }
+        let approve = p["action"] == "approve_step";
+        let evidence = if approve && (grounded || !p["grounding"].is_null()) {
+            let evidence: GroundingEvidence =
+                serde_json::from_value(p["grounding"].clone()).map_err(|_| denied())?;
+            evidence.validate().map_err(AlephError::invalid_input)?;
+            Some(evidence.audit_comment())
+        } else {
+            None
+        };
+        let verdict = if approve {
+            TaskReviewVerdict::Approve
+        } else {
+            TaskReviewVerdict::Fail {
+                replacement_result: None,
+            }
+        };
+        tasks
+            .review_task_attempt(
+                target,
+                TaskReviewDecision {
+                    verdict,
+                    reviewer_kind: ReviewerKind::User,
+                    reviewer_id: Some(user.to_owned()),
+                },
+            )
+            .await?
+            .require_applied()?;
+        if let Some(comment) = evidence {
+            tasks.add_task_comment(&id, user, &comment).await?;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 async fn execute(
     method: &str,
     p: &Value,
@@ -200,8 +314,9 @@ async fn execute(
             RunTarget::Team { team_id, .. } if Some(team_id.as_str()) == team => {
                 if !admitted(&["teams"], async {
                     Ok(teams.get_team(team_id).await?.is_some_and(|t| {
-                        (root.snapshot.get("room_command").is_none()
-                            || t.scope_id == spec.origin.project)
+                        t.status == crate::teams::TeamStatus::Active
+                            && (root.snapshot.get("room_command").is_none()
+                                || t.scope_id == spec.origin.project)
                             && visibility::owner_and_scope_visible_to(
                                 t.owner_user_id.as_deref(),
                                 t.scope_id.as_deref(),
@@ -231,9 +346,43 @@ async fn execute(
             continue;
         }
         let mut row = json!({"kind":kind,"parent_run":spec.parent_run,"parent_step":spec.parent_step,"run_id":r.run_id,"request_id":spec.request_id,"team_id":team,"session":spec.origin.session,"steps":r.steps,"swarm":r.swarm,"controls":r.controls,"name":spec.snapshot["definition"]["name"],"goal":spec.snapshot["goal"]});
+        // A control receipt identifies the decision, never its authorization material.
+        if let Some(controls) = row["controls"].as_array_mut() {
+            for receipt in controls {
+                for action in ["Approve", "Decline"] {
+                    if receipt["action"].get(action).is_some() {
+                        receipt["action"] = json!(action.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        let room = root.snapshot.get("room_command").is_some();
+        let mut scoped = (room || p["session"] == spec.origin.session)
+            && root.snapshot["access"]["role"]
+                == json!(crate::gateway::caller_identity::current_caller_role());
+        if let Some(team_id) = team.filter(|_| scoped && row["swarm"]["state"] == "approval") {
+            scoped = admitted(&["teams"], async {
+                let team = teams.get_team(team_id).await?.ok_or_else(denied)?;
+                let mut members = teams.get_members(team_id).await?;
+                members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+                Ok(root.snapshot["access"]["roster"]
+                    == crate::tasks::coordination::launch::digest(json!([team, members])))
+            })
+            .await?;
+        }
+        if let Some(swarm) = row["swarm"].as_object_mut() {
+            let proposal = swarm.remove("proposal");
+            if scoped {
+                row["proposal"] = proposal.unwrap_or_default();
+            }
+        }
+        if scoped && team.is_none() && matches!(op, "list_runs" | "status") {
+            personal_review(tasks, &mut row, p, &user, false).await?;
+        }
         match op {
             "list_runs" => rows.push(row),
             "pending" => {
+                row["preview"] = preview(spec);
                 row["pending_id"] = json!(spec.authorization_digest);
                 row["request"] = spec.snapshot["request"].clone();
                 row["budget"] = spec.snapshot["budget"].clone();
@@ -280,9 +429,21 @@ async fn execute(
                     .as_str()
                     .filter(|v| !v.trim().is_empty())
                     .ok_or_else(denied)?;
+                if matches!(p["action"].as_str(), Some("approve_step" | "reject_step")) {
+                    if !scoped
+                        || team.is_some()
+                        || !personal_review(tasks, &mut row, p, &user, true).await?
+                    {
+                        return Err(denied());
+                    }
+                    return Ok(json!({"run_id":id,"request_id":request,"action":p["action"]}));
+                }
                 if kind == RunKind::Swarm
                     && matches!(p["action"].as_str(), Some("approve" | "decline"))
                 {
+                    if !scoped {
+                        return Err(denied());
+                    }
                     let token = p["token"].as_str().ok_or_else(denied)?.to_owned();
                     let action = if p["action"] == "approve" {
                         Control::Approve(token)
@@ -376,6 +537,85 @@ mod tests {
             let status=rpc("swarm.status",json!({"run_id":id})).await;
             assert_eq!(status["swarm"]["rounds_left"],before+1);
             assert_eq!(status["controls"].as_array().unwrap().len(),1);
+        }).await;
+    }
+    #[tokio::test]
+    async fn panel_review_requires_live_origin_and_pinned_attempt() {
+        use crate::tasks::coordination::{CoordTaskStatus, NewCoordTask, Priority, TaskRunStatus};
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: tmp.path().to_owned(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let (turn, mut parent) = launch::tests::parent("please plan", false);
+        let key = turn.session_key.clone();
+        sessions.get_or_create(&key).await.unwrap();
+        let roles = parent.registry.clone().unwrap();
+        parent.sessions = Some(sessions.clone());
+        let user = visibility::owner_or_legacy(None).to_owned();
+        let tasks = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        tasks.migrate().await.unwrap();
+        let teams = SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        let command = RunCommand::Swarm {
+            goal: "plan".into(),
+            team: None,
+        };
+        crate::tools::turn_context::TURN_CONTEXT
+            .scope(
+                turn,
+                PARENT.scope(Some(parent), launch::preview_swarm(&tasks, None, &command)),
+            )
+            .await
+            .unwrap();
+        CALLER_USER.scope(Some(user),async {
+            let rpc = |method: &'static str, params: Value| {
+                let (teams, tasks, sessions, roles) = (&teams, &tasks, sessions.clone(), roles.clone());
+                async move { execute(method,&params,teams,tasks,sessions.as_ref(),Some(&roles)).await }
+            };
+            let session = key.to_key_string();
+            let list = rpc("swarm.pending",json!({"session":session})).await.unwrap();
+            let pending = &list["pending"][0];
+            let confirmed = rpc("swarm.confirm",json!({"session":session,"pending_id":pending["pending_id"],"accepted":true})).await.unwrap();
+            let id = confirmed["run_id"].as_str().unwrap();
+            let task = tasks.create_task(NewCoordTask { team_id:None,subject:"review".into(),description:String::new(),owner:Some("worker".into()),priority:Priority::Normal,blocked_by:vec![],metadata:json!({}) }).await.unwrap();
+            let attempt = tasks.start_task_run(&task.id,"worker").await.unwrap();
+            tasks.finish_task_run(&attempt,TaskRunStatus::Completed,Some("verified".into()),None).await.unwrap();
+            let db = tasks.connection_handle();
+            {
+                let sql = db.lock().await;
+                sql.execute("UPDATE coord_tasks SET status='waiting_review',result='verified' WHERE id=?1",[&task.id]).unwrap();
+                sql.execute("INSERT INTO coord_run_steps(run_id,step_id,position,task_id) VALUES(?1,'draft',0,?2)",rusqlite::params![id,task.id]).unwrap();
+                sql.execute("INSERT INTO coord_children(parent,step,spec,state) VALUES(?1,'next',?2,'approval')",rusqlite::params![id,json!({"authorization_digest":"issued","snapshot":{"manifest":{"name":"weekly"},"input":"notes"}}).to_string()]).unwrap();
+                sql.execute("UPDATE coord_swarm SET state='approval',feedback='{}' WHERE run_id=?1",[id]).unwrap();
+            }
+            let scope = json!({"session":session,"run_id":id});
+            let row = rpc("swarm.status",scope.clone()).await.unwrap();
+            assert_eq!(row["steps"][0]["review_id"],attempt);
+            assert_eq!(row["proposal"]["token"],"issued");
+            let unscoped = rpc("swarm.status", json!({"run_id":id})).await.unwrap();
+            assert!(unscoped["proposal"].is_null() && unscoped["steps"][0]["review_id"].is_null());
+            assert!(unscoped["swarm"]["feedback"].is_null());
+            assert_eq!(pending["preview"]["destination"],"origin_session");
+            assert!(pending["preview"]["completion"].is_string());
+            let mut review=json!({"run_id":id,"request_id":"decision","action":"approve_step","session":session,"task_id":task.id,"review_id":"stale"});
+            assert!(rpc("swarm.control",review.clone()).await.is_err());
+            review["review_id"]=json!(attempt);
+            assert!(CALLER_USER.scope(Some("other".into()),rpc("swarm.control",review.clone())).await.is_err());
+            rpc("swarm.control",review).await.unwrap();
+            assert_eq!(tasks.get_task(&task.id).await.unwrap().unwrap().status,CoordTaskStatus::Completed);
+            let mut action=json!({"run_id":id,"request_id":"approve","action":"approve","session":"wrong","token":"issued"});
+            assert!(rpc("swarm.control",action.clone()).await.is_err());
+            action["session"]=json!(session);
+            rpc("swarm.control",action.clone()).await.unwrap();
+            let approved = rpc("swarm.status",scope.clone()).await.unwrap();
+            assert_eq!(approved["swarm"]["state"],"approved");
+            assert!(!approved.to_string().contains("issued"));
+            sessions.delete_session(&key).await.unwrap();
+            assert!(rpc("swarm.status",scope).await.is_err());
+            assert!(rpc("swarm.control",action).await.is_err());
         }).await;
     }
 }
