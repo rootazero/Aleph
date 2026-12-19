@@ -263,6 +263,7 @@ pub(crate) fn current_paired_shell_origin() -> Option<PairedShellOrigin> {
 
 #[derive(Clone)]
 pub(super) struct DispatchPeer {
+    room_request_scope: uuid::Uuid,
     pub(super) connections: Arc<ConnectionTable>,
     pub(super) conn_id: String,
     legacy_loopback: bool,
@@ -309,6 +310,7 @@ impl DispatchPeer {
             legacy_loopback,
             bound: None,
             paired_panel_store: None,
+            room_request_scope: uuid::Uuid::new_v4(),
         }
     }
 
@@ -792,6 +794,11 @@ pub(super) async fn dispatch_for_peer(
 ) -> String {
     let view = peer.view();
     let dispatch = dispatch_ordinary(text, mc, &view, &req.method, req.id.clone(), start, permit);
+    if req.method == "teams.chat.send" {
+        return crate::gateway::caller_identity::ROOM_REQUEST_SCOPE
+            .scope(peer.room_request_scope, dispatch)
+            .await;
+    }
     if req.method == "chat.send" {
         let origin = peer.paired_shell_origin(start).await;
         return PAIRED_SHELL_ORIGIN.scope(origin, dispatch).await;

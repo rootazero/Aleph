@@ -65,7 +65,12 @@ pub(crate) async fn command(
                 .id
                 .as_ref()
                 .filter(|v| v.is_number() || v.is_string())
-                .map(|id| format!("rpc:{id}"))
+                .map(|id| {
+                    let scope = crate::gateway::caller_identity::ROOM_REQUEST_SCOPE
+                        .try_with(|scope| *scope)
+                        .unwrap_or_else(|_| uuid::Uuid::new_v4());
+                    format!("rpc:{scope}:{id}")
+                })
         })
         .ok_or_else(denied)?;
     let turn = RoomTurn {

@@ -751,6 +751,20 @@ async function main() {
   });
   check(control.run_id === null && control.orchestration?.result?.run_id === runId,
     "room control resolves the speaker's Swarm without a chat fanout", JSON.stringify(control));
+  const legacyRuns = new Set();
+  for (const [index, message] of ["/swarm research", "/swarm research", "/swarm compare"].entries()) {
+    const legacy = new Conn(`legacy-${index}`);
+    const { ticket } = await op.ok("gateway.ticket.create", { user_id: bob.user_id });
+    legacy.nextId = 0;
+    await legacy.open(REMOTE, { client_type: "panel", bootstrap_ticket: ticket,
+      device_id: `legacy-${index}`, device_name: "QA legacy" });
+    check(legacy.nextId === 1, "legacy command uses RPC id 1");
+    const result = await legacy.ok("teams.chat.send", { team_id: team.id, message });
+    const id = result.orchestration?.run_id;
+    check(Boolean(id) && !legacyRuns.has(id), "new connection starts a distinct legacy run", JSON.stringify(result));
+    legacyRuns.add(id);
+    legacy.close();
+  }
   const other = await conns.alice.ok("swarm.list_runs", { team_id: team.id });
   check(!other.runs.some((r) => r.run_id === runId), "another speaker cannot recover a private receipt", JSON.stringify(other));
   for (const source of ["workflow", "swarm"]) {

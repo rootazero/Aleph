@@ -2015,6 +2015,12 @@ pub(crate) mod chat_send_gate_tests {
     /// broadcast, but no run minted.
     #[tokio::test]
     async fn team_command_does_not_fan_out() {
+        crate::gateway::caller_identity::ROOM_REQUEST_SCOPE
+            .scope(uuid::Uuid::new_v4(), team_command_does_not_fan_out_on_connection())
+            .await;
+    }
+
+    async fn team_command_does_not_fan_out_on_connection() {
         let (store, team_id) = team_owned_by("u-bob").await;
         let messages = message_store().await;
         seed_human_message(&messages, &team_id, "u-alice").await;
@@ -2064,6 +2070,12 @@ pub(crate) mod chat_send_gate_tests {
 
     #[tokio::test]
     async fn team_swarm_requires_a_durable_origin_before_dispatch() {
+        crate::gateway::caller_identity::ROOM_REQUEST_SCOPE
+            .scope(uuid::Uuid::new_v4(), team_swarm_requires_a_durable_origin_before_dispatch_on_connection())
+            .await;
+    }
+
+    async fn team_swarm_requires_a_durable_origin_before_dispatch_on_connection() {
         use crate::gateway::session_store::file_backend::{
             FileSessionStore, FileSessionStoreConfig,
         };
