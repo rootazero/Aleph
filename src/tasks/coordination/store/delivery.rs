@@ -943,7 +943,9 @@ mod tests {
                 )
                 .with_clarify_delivery(cell.clone()),
             );
-            runtime.install_dispatcher(&scheduler);
+            // Drive delivery manually across reopens. Registering the dispatcher would
+            // let commit_run spawn a competing worker outside FAIL_NOTICE_CREATE.
+            scheduler.runtime.set(Arc::downgrade(&runtime)).unwrap();
             let store =
                 SqliteCoordTaskStore::new(Connection::open(dir.path().join("coord.db")).unwrap());
             if pass == 0 {
