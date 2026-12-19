@@ -22,8 +22,8 @@ The main LLM composes generic subagents. Fixed MoA fan-out and semantic model ro
 | **Teams** | [团队存储](../../src/teams/scoped.rs)按 `team_id` 管理成员和可见范围。[群聊广播](../../src/teams/broadcast/mod.rs)唤醒可发言的注册 Agent，跳过 ACP 外部执行器。团队任务可派给两类成员。 |
 | **Tasks** | [会话清单](../../src/builtin_tools/scratchpad.rs)记录本会话的计划。[协调任务库](../../src/tasks/coordination/store/mod.rs)在 `coord.db` 中管理任务图、执行尝试、状态和结算。[会话唤醒](SESSION_WAKEUPS.md)可以订阅结算。 |
 | **Subagents** | [委派入口](../../src/agents/subagent_tool/loop_tool.rs)按任务选择可用角色，在独立子会话执行。父会话接收结果或摘要。见[角色与执行结果](SUBAGENTS_CAPABILITY.md#角色与执行结果)。 |
-| **Workflow** | [工作流工具](../../src/builtin_tools/workflow_tool.rs)要求运行时提供团队编号，检查名册后将模板编译为协调任务。见[步骤与运行限制](WORKFLOW_TEMPLATES.md#步骤与运行限制)。 |
-| **Swarm** | 旧模块中的协调任务已迁到 `src/tasks/coordination/`。[设计稿](../superpowers/specs/2026-12-16-workflow-execution-design.md)定义的动态协作尚未作为独立能力和 `/swarm` 命令提供。 |
+| **Workflow** | [固定流程](WORKFLOW_TEMPLATES.md)按模板编译步骤。角色模板在私聊默认由临时子代理执行，成员模板要求团队，群聊固定使用当前团队。 |
+| **Swarm** | [动态协调器](../../src/swarm/coordinator.rs)读取目标、可用执行者、任务反馈和剩余预算。`/swarm "核对两份报价"` 启动，`/swarm --control <运行编号> status` 查看。默认文件会话后端存在[预算读取限制](../superpowers/runs/2026-12-16-workflow-execution.md)。 |
 | **Capability Group / 能力组** | `capability_group` manages configured provider membership and enablement. Each member provider owns call admission and runtime lifecycle. / `capability_group` 管理 Provider 归属和启停。成员 Provider 各自持有调用准入及运行时生命周期。 [Capability architecture](ARCHITECTURE.md#capability-group-composition--能力组编排) |
 | **Group（角色圆桌）** | [圆桌会话](../../src/group_chat/mod.rs)通过 `group_chat.*` 和 `/groupchat` 组织 Persona，单独保存配置、会话编号、所属用户和讨论记录。团队群聊通过 `teams.chat.*` 和团队编号选择成员。见[圆桌接口](GATEWAY.md#persona-roundtable--persona-圆桌)。 |
 | **Channel group or project Room / 渠道群组或项目房间** | A channel group identifies the conversation. Project room bindings supply the project scope for authorized participants. / 渠道群组标识会话，项目房间绑定为已授权成员提供项目作用域。 [Channel binding](GATEWAY.md#a-conversation-can-be-bound-to-a-project-room) |
@@ -573,6 +573,8 @@ stored strings, so legacy rows need no migration.
 
 ### Team Chat (`teams.chat.*`) / 团队群聊
 
+[群聊命令](../../src/gateway/handlers/coordination.rs)以发言人、当前团队和消息编号确定来源。完整命令可直接启动，自然语言提案等待原用户确认。普通回复按回复编号停止，编排按运行编号控制。团队通知按运行及版本持久化。新团队首条命令可能没有历史通知，详见[运行证据](../superpowers/runs/2026-12-16-workflow-execution.md)。
+
 [发送入口](../../src/gateway/handlers/teams/canvas.rs)先保存发言。已有多位真人发言时，没有提及成员或全体的消息只记录并通知参与者，返回 `run_id: null`。触发回复时，[广播器](../../src/teams/broadcast/mod.rs)根据提及分派成员，成员回复可继续提及其他人。`[team_broadcast]` 限制链深、单轮宽度和累计激活次数。以下运行编号和取消规则适用于触发回复的消息。
 
 - **Fan-out tree identity**: the `run_id` returned by `teams.chat.send` names
@@ -736,7 +738,7 @@ templates declare, no reviewer carries an edit tool, nothing globs `team_*`.
 - **团队事件范围 / Team event scope**. Core 在投递前检查团队可见性。Panel 按当前团队筛选已获准的消息，通配订阅不会扩大授权范围。
   Core checks team visibility before delivery. Panel filters admitted events for the active team. Wildcard subscriptions do not expand access.
 - **停止回复**　`teams.chat.cancel` 按本轮广播的运行编号取消。暂停任务和审核步骤使用[独立的团队操作](GATEWAY.md#teams-workspace--团队工作台)。
-- **系统通知**　`GroupChatBroadcaster::post_system` 同时发布事件并尝试写入团队消息库。[工作流结算](../../src/teams/dispatcher/schedule/settle.rs)在原渠道投递失败且有团队编号时只发布系统事件。该分支没有写入群聊历史，因此窗口刷新后可能看不到摘要。
+- **系统通知**　`GroupChatBroadcaster::post_system` 发布事件并尝试写入团队消息库。[旧工作流结算](../../src/tasks/coordination/scheduler/settle.rs)保留原投递分支。新运行从[持久通知表](../../src/tasks/coordination/store/delivery.rs)重放，群聊投递先校验来源再写历史。来源校验失败时通知可能滞留。
 
 #### History replay fidelity
 
@@ -1059,8 +1061,8 @@ task.
 
 ## Infrastructure: Autonomous Dispatcher
 
-The **`TeamDispatcher`** (`src/teams/dispatcher/`) drives a team's
-coordination-task DAG to completion without leader micro-management.
+[任务调度器](../../src/tasks/coordination/scheduler.rs)统一认领、派发并结算个人和团队的协调任务。`TeamDispatcher` 是其[兼容名称](../../src/teams/dispatcher/mod.rs)。
+[个人路径](../../src/tasks/coordination/personal.rs)使用固定的角色快照。团队路径保留成员执行器和 [ACP 桥接](../../src/teams/dispatcher/acp_bridge.rs)。
 
 - **Event-driven**: `task_create` and task completion signal the dispatcher
   (a `tokio::sync::Notify`); there is no polling. A fallback tick (default
@@ -1280,12 +1282,10 @@ src/teams/
 ├── plans.rs                // PlanManager (plan submit / approve / reject)
 ├── notifier.rs             // TeamNotifier (task outcomes → leader inbox)
 ├── dispatcher/
-│   ├── mod.rs              // TeamDispatcher, DispatcherConfig, dispatch loop
+│   ├── mod.rs              团队适配和调度器兼容名称
 │   ├── schedule/
-│   │   ├── mod.rs           // dispatch_once, run_task, persist_artifact
-│   │   ├── select.rs        // select_schedulable, is_zombie, is_stale_review
-│   │   ├── failure.rs       // fail_or_retry (bounded retry + backoff)
-│   │   └── reclaim.rs       // reclaim_zombies / reclaim_orphaned / warn_stale_reviews
+│   │   ├── mod.rs          成员派发与交付物
+│   │   └── authority.rs    执行身份复核
 │   ├── runner.rs           // execute_member_task (shared with team_delegate)
 │   └── handoff.rs          // build_handoff_context
 ├── messages/

@@ -39,6 +39,8 @@ The parent Run owns foreground children. The root Session owns background childr
 
 ## 角色与执行结果
 
+[个人编排](../../src/tasks/coordination/personal.rs)从模板步骤或 Swarm 派发的所有者取得启动时固定的角色，以隔离上下文运行。`workflow_role_pin` 随请求交给[执行引擎](../../src/gateway/execution_engine/run_loop/inner.rs)。团队成员和 Persona 圆桌各自保留身份。受控角色派发与真实模型自主选角分开核验，见[验收入口](../../qa/team_coordination/collaboration.py)。
+
 [角色注册表](../../src/agents/registry.rs)内置 `default`（通用）、`coder`（编程）、`explore`（探索）、`researcher`（调研）、`plan`（规划）、`verify`（验证）和 `loop-auditor`（独立测量）。`main` 是主代理。`team_delegate` 是团队委派工具。两者都不在内置子代理角色列表内。
 
 [加载器](../../src/agents/loader.rs)读取用户目录 `~/.aleph/data/agents/` 和项目目录 `.aleph/agents/`。[执行入口](../../src/agents/subagent_tool/loop_tool.rs)用 `resolve_spawnable` 解析当前项目可以委派的角色。检查模型可见的候选项时，另看[提示词构建](../../src/orchestrator/harness_bridge/prompt_build.rs)使用的目录。

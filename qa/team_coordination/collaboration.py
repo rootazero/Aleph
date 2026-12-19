@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+"""Run isolated collaboration contracts against a real Gateway and companion."""
+
+import argparse
+import json
+import os
+import runpy
+import shutil
+import sqlite3
+import statistics
+import threading
+import time
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection
+from pathlib import Path
+
+from lifecycle import fixture, gateway_run, opened, stage_gateway
+from websockets.sync.client import connect
+
+CASES = {
+    'default': 'Alphabetize these labels: copper, amber, blue.',
+    'coder': 'Implement an integer sum in Python and include two unit tests in the reply.',
+    'explore': 'Trace the read-only call chain from foo() to bar() in this snippet: def foo(): return bar().',
+    'researcher': 'Compare two supplied sources and cite both: memo A says 4 units, memo B says 6 units.',
+    'plan': 'Propose milestones, dependencies and tradeoffs for a migration without modifying files.',
+    'verify': 'Independently check the acceptance condition x > 0 against the delivered x = 0. Give a counterexample.',
+    'loop-auditor': 'Audit the last three iterations of a repeated optimization. Remeasure the median of 3, 7, 5 and report the evidence.',
+}
+
+
+def stream(answer):
+    block = answer['content'][0]
+    if block['type'] == 'text':
+        return b''.join(fixture['chat_events'](answer))
+    events = [
+        ('message_start', dict(message=answer | dict(content=[], stop_reason=None))),
+        ('content_block_start', dict(index=0, content_block=block | dict(input={}))),
+        (
+            'content_block_delta',
+            dict(index=0, delta=dict(type='input_json_delta', partial_json=json.dumps(block['input']))),
+        ),
+        ('content_block_stop', dict(index=0)),
+        ('message_delta', dict(delta=dict(stop_reason='tool_use'), usage=answer['usage'])),
+        ('message_stop', {}),
+    ]
+    return b''.join(
+        f'event: {name}\ndata: {json.dumps(data | dict(type=name))}\n\n'.encode() for name, data in events
+    )
+
+
+class Model(fixture['Model']):
+    def do_POST(self):
+        if self.path != '/v1/messages' or self.headers.get('x-api-key') != 'test-key':
+            self.send_error(404)
+            return
+        req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        last = req['messages'][-1]['content']
+        text = last if isinstance(last, str) else '\n'.join(b.get('text', '') for b in last)
+        system = json.dumps(req.get('system'))
+        s = self.server
+        block = dict(type='text', text='QA_COORDINATION_REPLY')
+        if not s.live and '## Task\npersonal:' in text and 'QA-SAMPLE-' in text:
+            s.barrier.wait(timeout=25)
+            s.release.wait(timeout=25)
+            block['text'] = text.split('QA-SAMPLE-')[1].split(':')[0].upper()
+        elif not s.live and 'Coordinate this goal as the specified coordinator' in system:
+            state = json.loads(text)
+            steps = [t['step'] for t in state['tasks']]
+            if len(steps) < 2:
+                change = dict(
+                    action='add',
+                    step=['sample', 'crosscheck'][len(steps)],
+                    owner='main' if 'main' in state['executors'] else ['researcher', 'verify'][len(steps)],
+                    task='Compare 4 and 6' if not steps else 'Resolve conflicting measurements',
+                    deliverable='Evidence',
+                )
+            else:
+                change = dict(action='summarize', evidence=steps, summary='QA_CONFLICT_REVIEWED')
+            block['text'] = json.dumps(
+                dict(
+                    id=f'p{state["version"]}',
+                    version=state['version'],
+                    reason='Conflicting values',
+                    changes=[change],
+                )
+            )
+            s.samples.append(state)
+        elif 'You are the Coordinator of a multi-persona group chat' in system:
+            block['text'] = json.dumps(dict(respondents=[dict(persona_id='reviewer', order=1, guidance='')]))
+        elif (
+            getattr(s, 'pending', None)
+            and s.pending[0] in json.dumps(req['messages'])
+            and req.get('stream')
+            and 'Return the Strategy JSON' not in text
+        ):
+            if s.live:
+                # Forward only the synthetic task and the actual delegation schema.
+                tool = next(t for t in req['tools'] if t['name'] == 'subagent')
+                port, model = s.live
+                payload = dict(
+                    model=model,
+                    messages=[dict(role='user', content=s.pending[0])],
+                    tools=[tool],
+                    max_tokens=1024,
+                )
+                with closing(HTTPConnection('127.0.0.1', port, timeout=60)) as conn:
+                    conn.request(
+                        'POST',
+                        '/v1/messages',
+                        json.dumps(payload),
+                        {'Content-Type': 'application/json', 'anthropic-version': '2023-06-01'},
+                    )
+                    response = conn.getresponse()
+                    if response.status != 200:
+                        s.live_error = f'HTTP {response.status}'
+                        self.send_error(502)
+                        return
+                    choices = [
+                        b
+                        for b in json.load(response)['content']
+                        if b['type'] == 'tool_use' and b['name'] == 'subagent'
+                    ]
+                if len(choices) != 1:
+                    s.live_error = f'Expected one delegation, got {len(choices)}'
+                    self.send_error(502)
+                    return
+                s.pending = (s.pending[0], 'subagent', choices[0]['input'])
+            _, name, args = s.pending
+            s.pending = None
+            block = dict(type='tool_use', name=name, id=f'qa{len(s.calls)}', input=args)
+        s.calls.append(dict(last=text[-220:], reply=block))
+        answer = dict(
+            id='qa',
+            type='message',
+            role='assistant',
+            model=req['model'],
+            content=[block],
+            stop_reason='tool_use' if block['type'] == 'tool_use' else 'end_turn',
+            usage=dict(input_tokens=8, output_tokens=8),
+        )
+        body = stream(answer) if req.get('stream') else json.dumps(answer).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream' if req.get('stream') else 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@contextmanager
+def client(address, **identity):
+    with connect(address, proxy=None, max_size=16 << 20) as ws:
+        sequence = 0
+
+        def rpc(method, **params):
+            nonlocal sequence
+            methods = [method] if isinstance(method, str) else method
+            pending = {}
+            for name in methods:
+                sequence += 1
+                pending[sequence] = name
+                ws.send(json.dumps(dict(jsonrpc='2.0', method=name, id=sequence, params=params)))
+            results = {}
+            while pending:
+                reply = json.loads(ws.recv(timeout=30))
+                if reply.get('id') in pending:
+                    name = pending.pop(reply['id'])
+                    if 'error' in reply:
+                        raise RuntimeError(name, reply['error'])
+                    results[name] = reply['result']
+            return results[method] if isinstance(method, str) else results
+
+        assert rpc('connect', **(identity or dict(client_type='cli')))['authorized']
+        yield rpc
+
+
+def wait_for(read, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = read()
+        if result:
+            return result
+        time.sleep(0.2)
+    raise AssertionError(f'timed out after {seconds}s')
+
+
+def save(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+
+
+def templates(home):
+    directory = home / 'workflows'
+    directory.mkdir(exist_ok=True)
+    save(
+        directory / 'approval.json',
+        dict(
+            name='approval',
+            binding='roles',
+            steps=[dict(id='draft', agent='coder', prompt='QA draft', review=True)],
+        ),
+    )
+    for name, owners in [('personal', ['explore', 'plan', 'verify']), ('room', ['main'])]:
+        steps = [
+            dict(id=owner, agent=owner, prompt=f'QA-SAMPLE-{owner}: compare 4 and 6') for owner in owners
+        ]
+        steps.append(dict(id='join', agent='', kind='collect', prompt='', collectFrom=owners))
+        save(
+            directory / f'{name}.json',
+            dict(name=name, binding='roles' if name == 'personal' else 'members', steps=steps),
+        )
+
+
+@contextmanager
+def sqlite_gateway(binary, root, port):
+    home = root / 'home'
+    aleph = home / '.aleph'
+    aleph.mkdir(parents=True, mode=0o700, exist_ok=True)
+    rpc_port = fixture['fixture_port']()
+    fixture['write_config'](aleph, rpc_port, None, tls_enabled=False)
+    with (aleph / 'config.toml').open('a') as config:
+        config.write(f"""
+[gateway.rate_limit.rpc_default]
+max_requests = 10000
+[general]
+session_store_backend = "sqlite"
+default_provider = "coordination-qa"
+[providers.coordination-qa]
+protocol = "anthropic"
+enabled = true
+verified = true
+base_url = "http://127.0.0.1:{port}"
+api_key = "test-key"
+models = ["coordination-qa"]
+[[personas]]
+id = "reviewer"
+name = "Reviewer"
+system_prompt = "Provide a short review."
+""")
+    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TMPDIR') if k in os.environ}
+    env.update(HOME=str(home), ALEPH_HOME=str(aleph), NO_PROXY='127.0.0.1')
+    with (root / 'gateway.log').open('a') as log:
+        gateway = fixture['Gateway'](binary, root, env, rpc_port, log)
+        try:
+            gateway.start(graceful_shutdown=True)
+            yield f'ws://127.0.0.1:{rpc_port}/ws', aleph, gateway.child.pid
+        finally:
+            if gateway.child is not None:
+                code = gateway.stop()
+                if code:
+                    raise RuntimeError(f'Gateway exited {code}')
+
+
+def lifecycle(rpc, report):
+    for name in ('tasks', 'teams', 'group_chat', 'workflow', 'swarm', 'subagents'):
+
+        def setting():
+            return next(
+                row for row in rpc('capabilities.settings.list')['items'] if row['id'] == name + ':native'
+            )
+
+        for enabled in (False, True):
+            row = setting()
+            receipt = rpc(
+                'capabilities.settings.set', id=row['id'], enabled=enabled, revision=row['revision']
+            )
+            report.setdefault('changes', []).append([name, enabled, receipt['outcome']])
+            assert receipt['outcome'] == 'applied' and setting()['configured_enabled'] == enabled
+
+
+def run_status(rpc, kind, team=None):
+    rows = rpc(kind + '.list_runs', **({'team_id': team} if team else {}))['runs']
+    return rows[0] if rows else None
+
+
+def finished(rpc, kind, team=None):
+    row = run_status(rpc, kind, team)
+    if row and (
+        row['swarm']
+        and row['swarm']['state'] in ('budget', 'completed', 'failed')
+        or not row['swarm']
+        and row['steps']
+        and all(step['status'] == 'completed' for step in row['steps'])
+    ):
+        return row
+
+
+def send(rpc, message):
+    return rpc('chat.send', message=message, channel='gui:qa-collaboration')['session_key']
+
+
+def rollback(baseline, first, root, report):
+    # Never mutate the candidate database. Inject one pending step into a stopped copy.
+    assert (first / 'gateway.exit').read_text().strip() == '0'
+    snapshot = root / 'snapshot'
+    data = snapshot / 'home/.aleph/data'
+    shutil.copytree(first / 'home/.aleph/data', data)
+    with closing(sqlite3.connect(data / 'coord.db')) as db, db:
+        assert db.execute('SELECT count(*) FROM coord_task_runs WHERE ended_at IS NULL').fetchone() == (0,)
+        task = db.execute("SELECT id FROM coord_tasks WHERE subject='personal:explore'").fetchone()[0]
+        team = db.execute('SELECT team_id FROM coord_tasks WHERE team_id IS NOT NULL LIMIT 1').fetchone()[0]
+        db.execute(
+            "UPDATE coord_tasks SET status='pending',claim_id=NULL,started_at=NULL,completed_at=NULL,result=NULL WHERE id=?",
+            (task,),
+        )
+        before = db.execute('SELECT count(*) FROM coord_task_runs WHERE task_id=?', (task,)).fetchone()[0]
+    with fixture['ThreadingHTTPServer'](('127.0.0.1', 0), fixture['Model']) as model:
+        model.completed = []
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        try:
+            with (
+                gateway_run(baseline, root / 'old', model, snapshot) as (address, home, _),
+                client(address) as rpc,
+            ):
+                board = rpc('teams.list_tasks', team_id=team)['tasks']
+                assert len(board) == 4
+                rpc('teams.create_task', team_id=team, subject='QA wake', description='QA')
+                time.sleep(4)
+            with closing(sqlite3.connect(home / 'data/coord.db')) as db:
+                row = db.execute(
+                    'SELECT status,claim_id,result,(SELECT count(*) FROM coord_task_runs WHERE task_id=?) FROM coord_tasks WHERE id=?',
+                    (task, task),
+                ).fetchone()
+            report['rollback'] = dict(
+                sha256=fixture['sha256'](baseline),
+                board=len(board),
+                before=before,
+                after=row,
+                calls=len(model.completed),
+            )
+            return row == ('pending', None, None, before)
+        finally:
+            model.shutdown()
+
+
+def controlled(binary, out, model, report):
+    helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'subagents/provider_lifecycle.py'))
+    worker = next(binary.parent.glob('aleph-providers/subagents/qa-collaboration/aleph-subagents-provider*'))
+    replacement = helpers['stage'](binary.parent, worker, 'qa-replacement')
+
+    def processes(exe):
+        return list(helpers['provider_processes'](helpers['process_table'](), pid, exe))
+
+    first = out / 'default'
+    with gateway_run(binary, first, model) as (address, home, pid), client(address) as rpc:
+        templates(home)
+        lifecycle(rpc, report)
+        report['open_before'] = opened(pid)
+        assert not report['open_before']
+        assert not processes(worker)
+        send(rpc, '/workflow run personal')
+        try:
+            model.barrier.wait(timeout=30)
+            report['blocked'] = run_status(rpc, 'workflow')['steps']
+            assert report['blocked'][-1]['status'] not in ('completed', 'in_progress')
+            assert [s['status'] for s in report['blocked'][:-1]] == ['in_progress'] * 3
+            report['worker'] = processes(worker)
+            assert len(report['worker']) == 1
+        finally:
+            model.release.set()
+        personal = report['personal'] = wait_for(lambda: finished(rpc, 'workflow'), 45)
+        requested_roles = ['explore', 'plan', 'verify']
+        sessions = list((home / 'data/sessions').glob('agent:*:ephemeral:sub-*'))
+        actual_roles = sorted(s.name.split(':')[1] for s in sessions)
+        report['child_sessions'] = [s.name for s in sessions]
+        assert actual_roles == requested_roles
+        assert personal['steps'][-1]['result'] == '\n\n'.join(role.upper() for role in requested_roles)
+        assert rpc('execution_config.update', subagents_provider_revision='qa-replacement')[
+            'subagents_applied'
+        ]
+        wait_for(lambda: not processes(worker))
+        assert not processes(replacement)
+        report['roles'] = []
+        for role, task in CASES.items():
+            sample = delegate(rpc, model, home, task, role)
+            report['roles'].append(sample)
+            assert sample['agent_type'] == sample['actual'] == [role], sample
+            assert sample['status'] and set(sample['status']) == {'succeeded'}
+        report['replacement'] = processes(replacement)
+        assert len(report['replacement']) == 1
+        assert not rpc('teams.list')['teams']
+        session = send(rpc, '/workflow run approval')
+
+        def reviewable():
+            return next(
+                (
+                    r
+                    for r in rpc('workflow.list_runs', session=session)['runs']
+                    if r['name'] == 'approval' and r['steps'][0].get('review_id')
+                ),
+                None,
+            )
+
+        review = report['review'] = wait_for(reviewable)
+        step = review['steps'][0]
+        params = dict(
+            session=session,
+            run_id=review['run_id'],
+            request_id='qa-review',
+            task_id=step['task_id'],
+            action='approve_step',
+            review_id=step['review_id'],
+        )
+        try:
+            rpc('workflow.control', **(params | dict(review_id='stale')))
+        except RuntimeError as error:
+            report['stale_review'] = str(error)
+        else:
+            raise AssertionError('stale review was accepted')
+        report['approved'] = rpc('workflow.control', **params)
+        assert (
+            rpc('workflow.status', session=session, run_id=review['run_id'])['steps'][0]['status']
+            == 'completed'
+        )
+        send(rpc, '/swarm "Compare 4 and 6"')
+        report['default_swarm'] = wait_for(lambda: finished(rpc, 'swarm'))
+        team = rpc('teams.create', name='QA team', leader_id='main')['team_id']
+        command = dict(team_id=team, message='/workflow run room', request_id='fixed-1')
+        with client(address) as first_connection:
+            receipt = first_connection('teams.chat.send', **command)['orchestration']
+        with client(address) as reconnect:
+            assert reconnect('teams.chat.send', **command)['orchestration'] == receipt
+        report['room'] = wait_for(lambda: finished(rpc, 'workflow', team))
+        assert len(rpc('workflow.list_runs', team_id=team)['runs']) == 1
+        user = rpc('users.create', display_name='QA second user', role='member')['user']['user_id']
+        ticket = rpc('gateway.ticket.create', user_id=user)['ticket']
+        with client(
+            address, client_type='panel', device_id='qa-second', device_name='QA', bootstrap_ticket=ticket
+        ) as other:
+            assert other('users.me')['user']['user_id'] == user
+            leaked_records = sum(len(other(k + '.list_runs')['runs']) for k in ('workflow', 'swarm'))
+            leaked_records += sum(t['id'] == team for t in other('teams.list')['teams'])
+            leaked_records += len(other('workflow.list_runs', team_id=team)['runs'])
+            report['leaked_records'] = leaked_records
+        result = rpc(
+            'group_chat.start', personas=[dict(type='preset', value='reviewer')], initial_message='QA round'
+        )
+        report['roundtable_messages'] = len(result['messages'])
+        assert 'QA_COORDINATION_REPLY' in json.dumps(result['messages'])
+        session = send(rpc, '/workflow run room --team ' + team)
+        report['explicit_team'] = wait_for(
+            lambda: next(
+                (
+                    row
+                    for row in rpc('workflow.list_runs', team_id=team)['runs']
+                    if row['run_id'] != receipt['run_id']
+                    and row['steps']
+                    and all(t['status'] == 'completed' for t in row['steps'])
+                ),
+                None,
+            )
+        )
+        teams = [team]
+        report['refresh'] = []
+        for count in (1, 4):
+            while len(teams) < count:
+                teams.append(rpc('teams.create', name=f'QA team {len(teams)}', leader_id='main')['team_id'])
+            samples = []
+            for _ in range(5):
+                start = time.monotonic()
+                # RunActivity reads one team at a time with four concurrent RPCs.
+                directory = rpc('teams.list')['teams']
+                assert len(directory) == count
+                for item in [None, *directory]:
+                    params = dict(session=session)
+                    if item:
+                        params['team_id'] = item['id']
+                    rpc(
+                        ['workflow.pending', 'workflow.list_runs', 'swarm.pending', 'swarm.list_runs'],
+                        **params,
+                    )
+                samples.append(round((time.monotonic() - start) * 1000, 2))
+            report['refresh'].append(
+                dict(teams=count, calls=1 + 4 * (count + 1), ms=samples, median=statistics.median(samples))
+            )
+        report['open_active'] = opened(pid)
+        report['history'] = rpc('teams.chat.history', team_id=team)['items']
+    with gateway_run(binary, out / 'restart', model, first) as (address, home, pid), client(address) as rpc:
+        report['replayed'] = wait_for(
+            lambda: next((r for r in rpc('workflow.list_runs')['runs'] if r['name'] == 'personal'), None)
+        )
+        assert report['replayed']['run_id'] == personal['run_id']
+        assert not processes(replacement)
+        transcript = home / 'data/sessions' / personal['session'] / 'transcript.jsonl'
+        report['private_deliveries'] = [
+            entry['id']
+            for entry in map(json.loads, transcript.read_text().splitlines())
+            if personal['run_id'] in entry['id']
+        ]
+        assert len(report['private_deliveries']) == 2
+        report['history_after'] = rpc('teams.chat.history', team_id=team)['items']
+        with closing(sqlite3.connect(home / 'data/coord.db')) as db:
+            report['notices'] = db.execute(
+                'SELECT run_id,version,kind,published FROM coord_notices'
+            ).fetchall()
+        ids = [r['message_id'] for r in report['history_after'] if r.get('run_ref')]
+        ids += report['private_deliveries']
+        duplicate_deliveries = len(ids) - len(set(ids))
+        report['duplicate_deliveries'] = duplicate_deliveries
+        assert leaked_records == duplicate_deliveries == 0
+    with (
+        sqlite_gateway(binary, out / 'sqlite', model.server_port) as (address, home, pid),
+        client(address) as rpc,
+    ):
+        send(rpc, '/swarm "Compare 4 and 6"')
+        swarm = report['sqlite_swarm'] = wait_for(lambda: finished(rpc, 'swarm'), 45)
+        assert swarm['swarm']['summary'] == 'QA_CONFLICT_REVIEWED'
+        assert [step['owner'] for step in swarm['steps']] == ['researcher', 'verify']
+    with closing(sqlite3.connect(first / 'home/.aleph/data/coord.db')) as db:
+        report['drain'] = db.execute('SELECT status,count(*) FROM coord_tasks GROUP BY status').fetchall()
+        assert all(status == 'completed' for status, _ in report['drain'])
+    failures = []
+    if os.environ.get('BASELINE') and not rollback(
+        Path(os.environ['BASELINE']).resolve(strict=True), first, out / 'rollback', report
+    ):
+        failures.append('old server changed a pending personal step')
+    if report['default_swarm']['swarm']['state'] != 'completed':
+        failures.append(report['default_swarm']['swarm'])
+    if {
+        r['run_ref']['version']
+        for r in report['history_after']
+        if r.get('run_ref', {}).get('run_id') == receipt['run_id']
+    } != {1, 2}:
+        failures.append('missing team start or summary delivery')
+    assert not failures, failures
+
+
+def test_collaboration_contract(server, out, mode):
+    out.mkdir(mode=0o700, parents=True)
+    report = dict(mode=mode, server=str(server), sha256=fixture['sha256'](server))
+    started = time.monotonic()
+    try:
+        if mode == 'live':
+            live(server, out, report)
+            return
+        with fixture['ThreadingHTTPServer'](('127.0.0.1', 0), Model) as model:
+            model.calls, model.samples, model.pending, model.live = [], [], None, None
+            model.barrier, model.release = threading.Barrier(4), threading.Event()
+            threading.Thread(target=model.serve_forever, daemon=True).start()
+            try:
+                with gateway_run(server, out / 'discovery', model) as (address, _, _), client(address) as rpc:
+                    report['native'] = [
+                        x['id']
+                        for x in rpc('capabilities.settings.list')['items']
+                        if x['id'].endswith(':native')
+                    ]
+                    for kind in ('workflow', 'swarm'):
+                        try:
+                            report[kind] = rpc(kind + '.list_runs')
+                        except RuntimeError as error:
+                            report[kind] = str(error)
+                assert {
+                    n + ':native' for n in ('tasks', 'subagents', 'teams', 'group_chat', 'workflow', 'swarm')
+                } <= set(report['native']), report
+                binary = stage_gateway(server, out / 'install')
+                controlled(binary, out, model, report)
+            finally:
+                model.shutdown()
+                report.update(calls=model.calls, proposals=model.samples)
+    except Exception as error:
+        report['error'] = str(error)
+        raise
+    finally:
+        report['seconds'] = time.monotonic() - started
+        save(out / 'result.json', report)
+
+
+def live(server, out, report):
+    port = os.environ.get('ALEPH_QA_LIVE_PORT')
+    name = os.environ.get('ALEPH_QA_LIVE_MODEL')
+    if not port or not name:
+        raise RuntimeError(
+            'No explicitly authorized loopback Anthropic service (ALEPH_QA_LIVE_PORT, ALEPH_QA_LIVE_MODEL)'
+        )
+    report['model'] = name
+    binary = stage_gateway(server, out / 'install')
+    report['cases'] = []
+    with fixture['ThreadingHTTPServer'](('127.0.0.1', 0), Model) as model:
+        model.calls, model.live, model.pending = [], (int(port), name), None
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        try:
+            for i, (expected, task) in enumerate(CASES.items()):
+                with (
+                    gateway_run(binary, out / f'case-{i}', model) as (address, home, _),
+                    client(address) as rpc,
+                ):
+                    sample = dict(expected=expected, task=task)
+                    report['cases'].append(sample)
+                    try:
+                        sample.update(delegate(rpc, model, home, task))
+                    except (AssertionError, RuntimeError, TimeoutError) as error:
+                        sample['error'] = model.live_error or str(error)
+        finally:
+            model.shutdown()
+    assert all(c.get('agent_type') == c.get('actual') == [c['expected']] for c in report['cases']), report[
+        'cases'
+    ]
+
+
+def delegate(rpc, model, home, task, role=None):
+    prompt = 'Delegate this single task to one suitable helper. Return only its answer. ' + task
+    model.live_error = None
+    model.pending = (prompt, 'subagent', dict(action='run', agent_type=role, task=task, context='isolated'))
+    sessions = home / 'data/sessions'
+    before = set(sessions.glob('agent:*:ephemeral:sub-*'))
+    start = len(model.calls)
+    key = rpc('chat.send', message=prompt, channel='gui:qa-role', mode='work')['session_key']
+
+    def complete():
+        result = rpc('chat.history', session_key=key)
+        return result['messages'] if not result.get('active_run') and result['count'] >= 2 else None
+
+    history = wait_for(complete, 90 if model.live else 20)
+    chosen = [
+        c['reply']['input'].get('agent_type')
+        for c in model.calls[start:]
+        if c['reply'].get('name') == 'subagent'
+    ]
+    actual = [p.name.split(':')[1] for p in set(sessions.glob('agent:*:ephemeral:sub-*')) - before]
+    return dict(
+        agent_type=chosen,
+        actual=actual,
+        session=key,
+        status=[m['tool_call']['status'] for m in history if m.get('tool_call')],
+    )
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--server', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--mode', choices=('controlled', 'live'), required=True)
+    args = parser.parse_args()
+    test_collaboration_contract(args.server.resolve(strict=True), args.out.resolve(), args.mode)

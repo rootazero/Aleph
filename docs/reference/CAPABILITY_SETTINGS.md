@@ -24,6 +24,7 @@ The Capability framework supplies discovery, admission and activation contracts.
 | Browser and Computer Use | `policies.browser.enabled`, `policies.computer_use.enabled` | Core reports the observed policy and provider state. / Core 报告观测到的策略与 provider 状态。 |
 | A2A and ACP | `a2a.enabled`, `acp.enabled` | Startup mounts the routes. A saved change requires a restart. / 路由在启动时挂载，保存变更后需要重启。 |
 | Subagents and voice / 子代理与语音 | `execution.subagents_enabled`, `voice.enabled` | Runtime handling follows the respective Core owner. / 由各自的 Core owner 应用运行时变更。 |
+| 协作 | `execution.tasks_enabled`、`execution.group_chat_enabled`、`execution.teams_enabled`、`execution.workflow_enabled`、`execution.swarm_enabled` | 与 `execution.subagents_enabled` 分别控制六项来源。通过 `capabilities.settings.list` 读出编号及修订，再用 `capabilities.settings.set` 提交 `id`、`revision`、`enabled`。关闭基础能力会影响依赖它的派发。见[配置](../../src/config/types/execution.rs)与[实测](../superpowers/runs/2026-12-16-workflow-execution.md)。 |
 | Gateway network access / Gateway 网络接入 | `gateway.network_enabled` | Core applies the intent during a managed Desktop IPC run and reports the observed listener state. / 支持桌面 IPC 的常规启动可在当前进程应用意图，Core 报告实际监听状态。 |
 | Gateway channels / Gateway 通道 | `channels.<instance>.enabled` | Feishu and generic Webhook reconcile through the registry. Other channel providers may need a restart to enable. / 飞书和通用 Webhook 由 registry 协调，其他通道启用时可能需要重启。 |
 | Capability groups / 能力组 | `capability_groups.<group>.enabled` | A member needs both its own switch and its group’s switch enabled. / 成员开关与所属组开关均启用时，成员才获准运行。 |

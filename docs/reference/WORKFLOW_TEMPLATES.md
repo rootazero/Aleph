@@ -29,15 +29,15 @@ A template never gets its own scheduler or reasoning. It is pure data that
 ```
 WorkflowDef (template)  ──compile──▶  coord_tasks (blocked_by edges)
                                               │
-                                     TeamDispatcher (R10 dumb loop)
+                                     TaskScheduler
                                               │
-                                     Orchestrator → AgentHarness (one run per step)
+                                     执行者步骤派发，澄清与汇总直接处理
 ```
 
 | Concern              | Reused module                                            |
 |----------------------|----------------------------------------------------------|
-| Step execution       | `orchestrator` → `harness` (one agent run per step)      |
-| Scheduling / concurrency | `teams::dispatcher::TeamDispatcher` (Tokio semaphore) |
+| 执行步骤 | `Agent` 通过执行引擎运行，`Clarify` 与 `Collect` 不派发代理 |
+| 调度与并发 | [共用调度器](../../src/tasks/coordination/scheduler.rs) |
 | Dependency DAG and cycle check / 依赖图与环检测 | [`tasks::coordination`](../../src/tasks/coordination/dag.rs) (`blocked_by`) |
 | Prompt chaining (upstream outputs) | `teams::dispatcher::handoff::build_handoff_context` |
 | Human-in-the-loop control points | `workflow_step_review` tool (approve/reject/retry/skip) |
@@ -69,21 +69,16 @@ An Agent step may set `execution_mode` to `chat`, `work`, `code` or `design`. [C
 
 ## LLM surface (R8 — everything is a tool)
 
-The `workflow` builtin tool (`src/builtin_tools/workflow_tool.rs`) exposes
-`save` / `list` / `describe` / `delete` / `run` / `status` / `runs` /
-`rerun_failed` / `cancel` / `pause` / `resume` / `export` / `import` and the
-proposal family. `run` loads a saved template, materialises it onto a team,
-and signals the dispatcher. Typical flow:
+[工作流工具](../../src/builtin_tools/workflow_tool.rs)提供模板保存、列举、描述、删除、导入导出、提案、启动、状态、运行列表、重试失败步骤、暂停、恢复与取消。运行前须核对绑定类型。下例假设已有角色模板 `report` 和授权团队 `t1`。第二条命令仅在该团队具备所需成员时可用。
 
-```
-team_create(...)                              # host the run
-workflow(action='save', definition={...})     # author once
-workflow(action='run', name='...', team_id='...', input='...', args={...})
+```text
+/workflow run report --input "比较两份材料"
+/workflow run report --team t1 --input "比较两份材料"
 ```
 
 ### 步骤与运行限制
 
-`workflow(action='run', …)` 要求 `team_id`。只保存模板不会启动运行。装配团队存储后，[工作流工具](../../src/builtin_tools/workflow_tool.rs)在写入任务前核对所有 `Agent` 步骤的成员，缺少成员时不会创建任何任务。调度器派发时再次查找名册，决定交给注册 Agent 还是外部执行器。
+只保存模板不会启动运行。`/workflow run report --input "比较甲乙"` 可直接执行角色模板。未指定团队的私聊使用临时子代理，结果回到发起会话。`--team <团队编号>` 指定团队。群聊沿用当前团队。成员模板缺少团队时要求选择，成员预检失败不会写入任务。自然语言提案需原发起人确认。
 
 - 旧文件、旧客户端新建的定义和外部导入缺少 `binding` 时，按 `members` 读取。每个 `agent` 都是成员标识，传入非空 `role_mapping` 会被拒绝。
 - 角色模板显式写 `binding: "roles"`。团队运行时，`role_mapping` 可以把角色映射到成员标识。未映射的角色只匹配同名成员。映射仅对本次运行生效。
@@ -91,13 +86,15 @@ workflow(action='run', name='...', team_id='...', input='...', args={...})
 
 | 步骤 | 模板要求 | 实际执行路径 |
 | --- | --- | --- |
-| `Agent` | 填写 `agent` 和 `prompt` | [调度器](../../src/teams/dispatcher/schedule/mod.rs)按团队成员执行 |
+| `Agent` | 填写 `agent` 和 `prompt` | [个人执行](../../src/tasks/coordination/personal.rs)按固定角色派发，团队使用已核验的成员 |
 | `Clarify` | 在 `prompt` 中填写问题，可省略执行者 | 跳过成员预检，调度器投递问题并等待回答 |
-| `Collect` | `agent` 和 `prompt` 留空，`collect_from` 指定来源 | [调度器](../../src/teams/dispatcher/schedule/mod.rs)直接汇总同一运行中的产出。与澄清步骤一样，无需成员，也不占代理名额 |
+| `Collect` | `agent` 和 `prompt` 留空，`collect_from` 指定来源 | [汇总器](../../src/workflow/collect.rs)按声明顺序汇总，无需执行者。磁盘清单字段为 `collectFrom` |
 
 **汇总顺序**　`collect_from` 与 `depends_on` 一起参与环路检查、拓扑排序和任务依赖。依赖边去重，汇总保留 `collect_from` 的声明顺序和重复项，与来源完成顺序无关。`reduce` 默认为 `concat`，用两个换行符连接原文。`json_array` 返回原文组成的 JSON 字符串数组。`first` 取首个去掉首尾空白后非空的原文，全部为空时返回空字符串。
 
 **失败与恢复**　默认情况下，失败或取消的来源会阻止汇总。汇总步骤设置 `tolerate_failed_deps: true` 后，跳过这些来源。已完成的来源缺少结果时汇总失败，空字符串仍算有效结果。调度器仅在任务仍符合条件时写入终态，重启后不会重复结算。[有序工作流](../../src/looping/workflow.rs)仍通过 `validate_ordered()` 拒绝 `Collect`。
+
+**组合**　[步骤类型](../../src/workflow/def.rs)可声明带轮数和派发上限的 `Swarm`。反向调用保存的工作流须等待原用户批准。[子运行](../../src/tasks/coordination/child_run.rs)记录父运行和父步骤。
 
 **模板往返**　[导出器](../../src/workflow/interop/export.rs)在脚本头部嵌入完整清单。[导入器](../../src/workflow/interop/import/mod.rs)优先读取清单。仅修改脚本正文不会覆盖嵌入的清单。无清单时仅识别受支持的语法，应检查 `dropped` 和重建后的依赖。某个步骤只依赖上一层的部分任务时，只靠正文可能引入额外依赖。
 
@@ -215,4 +212,4 @@ malformed templates before they ever reach disk.
 
 `review: true` 让成功的 Agent 步骤进入 `WaitingReview`，等待审核结论。通过 `workflow_step_review` 或 [Panel 团队工作台](../../interfaces/panel/modules/Teams.tsx)审核。下游依赖继续等待。`Clarify` 和 `Collect` 在模板校验时拒绝该标记。
 
-当前需要先有团队。直接面向模板的 `workflow.{save,list,describe,delete,run}` RPC 和模板编辑器尚未提供。已有的 [Gateway 团队接口](../../src/gateway/handlers/teams/mod.rs)提供任务查看和审核。[群聊输入框](../../interfaces/panel/modules/chat/TeamConversation.tsx)处理外观命令后，将其余文本作为群聊消息发送。
+[群聊输入框](../../interfaces/panel/modules/chat/TeamConversation.tsx)支持完整命令。[运行接口](../../src/gateway/handlers/coordination.rs)提供 `workflow.pending`、`workflow.confirm`、`workflow.list_runs`、`workflow.status` 和 `workflow.control`。模板保存与读取仍通过 `workflow` 工具执行。运行记录、群聊通知与已知限制见[实测](../superpowers/runs/2026-12-16-workflow-execution.md)。

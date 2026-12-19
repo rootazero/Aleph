@@ -27,8 +27,8 @@ def check_workers(home, expected):
     deadline = time.monotonic() + 5
     while True:
         logs = ''.join(path.read_text(errors='replace') for path in (home / 'logs').glob('aleph-server.log*'))
-        started = logs.count('TeamDispatcher loop started')
-        stopped = logs.count('TeamDispatcher loop stopped')
+        started = logs.count('TaskScheduler loop started')
+        stopped = logs.count('TaskScheduler loop stopped')
         if logs and started - stopped == expected:
             print('dispatchers', started, 'started', stopped, 'stopped')
             return
