@@ -37,8 +37,7 @@ pub(crate) async fn launch(
             tasks,
             teams.ok_or_else(|| AlephError::invalid_input("Team unavailable"))?,
             command,
-            false,
-            None,
+            crate::workflow::launch::RoomSubmission::Preview,
         )
         .await?;
         return Ok(json!({"status":"pending"}));

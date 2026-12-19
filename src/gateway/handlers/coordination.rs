@@ -13,7 +13,7 @@ use crate::{
         CoordTaskStatus, CoordTaskStore, ReviewerKind, TaskReviewDecision, TaskReviewVerdict,
     },
     teams::TeamStore,
-    workflow::launch::RoomTurn,
+    workflow::launch::{RoomSubmission, RoomTurn},
 };
 use serde_json::{json, Value};
 
@@ -98,7 +98,8 @@ pub(crate) async fn command(
             let result = execute(method, &params, teams, tasks, sessions, None).await?;
             Ok(json!({"kind":"swarm","run_id":id,"request_id":turn.message,"result":result}))
         } else {
-            turn.submit(tasks, teams, command, true, None).await
+            turn.submit(tasks, teams, command, RoomSubmission::Direct(sessions))
+                .await
         }
     })
     .await?;
@@ -417,7 +418,12 @@ async fn execute(
                 };
                 return admitted(
                     &["teams"],
-                    turn.submit(tasks, teams, command, false, Some(spec)),
+                    turn.submit(
+                        tasks,
+                        teams,
+                        command,
+                        RoomSubmission::Confirm(sessions, spec),
+                    ),
                 )
                 .await;
             }

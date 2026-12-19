@@ -2063,6 +2063,71 @@ pub(crate) mod chat_send_gate_tests {
     }
 
     #[tokio::test]
+    async fn team_swarm_requires_a_durable_origin_before_dispatch() {
+        use crate::gateway::session_store::file_backend::{
+            FileSessionStore, FileSessionStoreConfig,
+        };
+        let (teams, team_id) = team_owned_by("u-bob").await;
+        teams
+            .add_member(NewTeamMember {
+                team_id: team_id.clone(),
+                agent_id: "leader".into(),
+                role: "leader".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let tasks = super::tests::coord_store().await;
+        let dir = tempfile::tempdir().unwrap();
+        let base_dir = dir.path().join("sessions");
+        let sessions = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: base_dir.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = crate::routing::session_key::SessionKey::task(
+            "leader",
+            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+            &team_id,
+        );
+        let request = send_req(&team_id, "/swarm research");
+        let params = serde_json::from_value(request.params.clone().unwrap()).unwrap();
+        let submit = || {
+            CALLER_USER.scope(
+                Some("u-bob".into()),
+                crate::gateway::handlers::coordination::command(
+                    &request,
+                    &params,
+                    teams.as_ref(),
+                    Some(tasks.as_ref()),
+                    &sessions,
+                ),
+            )
+        };
+        std::fs::remove_dir(&base_dir).unwrap();
+        std::fs::write(&base_dir, b"blocked").unwrap();
+        assert!(submit().await.is_err());
+        assert!(tasks
+            .run_records("u-bob", crate::tasks::coordination::run::RunQuery::Runs)
+            .await
+            .unwrap()
+            .is_empty());
+        std::fs::remove_file(&base_dir).unwrap();
+        let receipt = submit().await.unwrap().unwrap();
+        let meta = sessions.get_metadata(&key).await.unwrap().unwrap();
+        assert_eq!(meta.owner_user_id.as_deref(), Some("u-bob"));
+        assert_eq!(meta.total_tokens, 0);
+        let path = crate::gateway::session_store::file_backend::session_dir_for(
+            &base_dir,
+            &key.to_key_string(),
+        )
+        .join("metadata.json");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(submit().await.unwrap().unwrap(), receipt);
+        assert!(!path.exists(), "replay recreated the session");
+    }
+
+    #[tokio::test]
     async fn team_proposal_is_private_to_speaker() {
         use crate::gateway::handlers::coordination::handle;
         use crate::tasks::coordination::launch::RunCommand;
@@ -2093,8 +2158,7 @@ pub(crate) mod chat_send_gate_tests {
                         goal: goal.into(),
                         team: None,
                     },
-                    false,
-                    None,
+                    crate::workflow::launch::RoomSubmission::Preview,
                 ),
             )
         };
@@ -2135,9 +2199,24 @@ pub(crate) mod chat_send_gate_tests {
             .await
             .error
             .is_some());
+        let key = crate::routing::session_key::SessionKey::task(
+            "leader",
+            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+            &team_id,
+        );
+        assert!(ctx
+            .session_store()
+            .get_metadata(&key)
+            .await
+            .unwrap()
+            .is_none());
         let (a, b) = tokio::join!(
             rpc("u-bob", "swarm.confirm", params.clone()),
             rpc("u-bob", "swarm.confirm", params)
+        );
+        assert_eq!(
+            ctx.session_store().get_total_tokens(&key).await.unwrap(),
+            Some(0)
         );
         let id = a.result.unwrap()["run_id"].clone();
         assert!(id.is_string());
@@ -2293,9 +2372,14 @@ pub(crate) mod chat_send_gate_tests {
             args: Default::default(),
             role_mapping: std::collections::HashMap::from([("leader".into(), "chosen".into())]),
         };
-        room.submit(tasks.as_ref(), store.as_ref(), command, false, None)
-            .await
-            .unwrap();
+        room.submit(
+            tasks.as_ref(),
+            store.as_ref(),
+            command,
+            crate::workflow::launch::RoomSubmission::Preview,
+        )
+        .await
+        .unwrap();
         let pending = tasks
             .run_records("u-bob", crate::tasks::coordination::run::RunQuery::Pending)
             .await
@@ -2492,8 +2576,7 @@ pub(crate) mod chat_send_gate_tests {
                     goal: "plan".into(),
                     team: None,
                 },
-                false,
-                None,
+                crate::workflow::launch::RoomSubmission::Preview,
             )
             .await
             .unwrap();

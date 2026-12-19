@@ -984,8 +984,7 @@ impl AlephTool for WorkflowTool {
                             .as_deref()
                             .ok_or_else(|| AlephError::invalid_input("Team unavailable"))?,
                         command,
-                        false,
-                        None,
+                        crate::workflow::launch::RoomSubmission::Preview,
                     )
                     .await?;
                     return Ok(WorkflowToolOutput::msg(

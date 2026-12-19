@@ -1518,6 +1518,39 @@ pub(crate) struct RoomTurn {
     pub message: String,
 }
 
+pub(crate) enum RoomSubmission<'a> {
+    Preview,
+    Direct(&'a dyn crate::gateway::session_store::SessionStore),
+    Confirm(
+        &'a dyn crate::gateway::session_store::SessionStore,
+        &'a RunSpec,
+    ),
+}
+
+async fn ensure_room_origin(
+    sessions: &dyn crate::gateway::session_store::SessionStore,
+    key: &crate::routing::session_key::SessionKey,
+    origin: &RunOrigin,
+) -> Result<()> {
+    use crate::scope::{with_scope, ScopeAttribution, ScopeId};
+    let row = match sessions.get_metadata(key).await.map_err(|_| denied())? {
+        Some(row) => row,
+        None => {
+            let mut attr = ScopeAttribution::personal(&origin.user);
+            if let Some(scope) = origin.project.as_deref() {
+                attr.scope = ScopeId::parse(scope).ok_or_else(denied)?;
+            }
+            with_scope(Some(attr), sessions.get_or_create(key))
+                .await
+                .map_err(|_| denied())?
+        }
+    };
+    if row.key != origin.session || !visibility::session_visible_to(&row, &origin.user) {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 impl RoomTurn {
     pub(crate) fn current() -> Option<Self> {
         PARENT
@@ -1534,9 +1567,13 @@ impl RoomTurn {
         tasks: &dyn CoordTaskStore,
         teams: &dyn TeamStore,
         mut command: RunCommand,
-        direct: bool,
-        expected: Option<&RunSpec>,
+        submission: RoomSubmission<'_>,
     ) -> Result<Value> {
+        let (direct, expected, sessions) = match submission {
+            RoomSubmission::Preview => (false, None, None),
+            RoomSubmission::Direct(store) => (true, None, Some(store)),
+            RoomSubmission::Confirm(store, spec) => (false, Some(spec), Some(store)),
+        };
         // Confirmation already holds the outer RPC lease. Never queue a second
         // read behind a stopping writer while holding the first read.
         let _team_lease = if expected.is_none() {
@@ -1570,15 +1607,14 @@ impl RoomTurn {
         }
         let mut members = teams.get_members(id).await?;
         members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
-        let session = crate::routing::session_key::SessionKey::task(
+        let session_key = crate::routing::session_key::SessionKey::task(
             &team.leader_id,
             crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
             id,
-        )
-        .to_key_string();
+        );
         let origin = RunOrigin {
             user: self.speaker.clone(),
-            session,
+            session: session_key.to_key_string(),
             project: team.scope_id.clone(),
             reply_to: None,
         };
@@ -1635,6 +1671,7 @@ impl RoomTurn {
             };
             r
         } else {
+            ensure_room_origin(sessions.ok_or_else(denied)?, &session_key, &spec.origin).await?;
             tasks.commit_run(&spec, vec![]).await?
         };
         response["run_id"] = json!(receipt.run_id);
