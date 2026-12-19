@@ -377,9 +377,13 @@ impl ThinkingProfile {
                 })
             });
             let native = model.native(level);
-            if let Some(value) = declared
-                .or_else(|| (defaults && model.levels().contains(&native)).then_some(native))
-            {
+            // A custom map can authorize the model's XHigh alias without enabling defaults.
+            let authorized_max = level == XHigh
+                && native == Max
+                && mapped(map, Max).is_some_and(|name| name.eq_ignore_ascii_case("max"));
+            if let Some(value) = declared.or_else(|| {
+                ((defaults || authorized_max) && model.levels().contains(&native)).then_some(native)
+            }) {
                 self.entries.push((level, model.wire(value, anthropic)));
             }
         }

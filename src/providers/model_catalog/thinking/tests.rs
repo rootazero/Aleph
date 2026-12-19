@@ -507,3 +507,74 @@ fn domestic_models_require_matching_endpoint_and_exact_generation() {
         );
     }
 }
+
+fn assert_custom_xhigh(protocol: &str, model: &str, high: ThinkingWire, max: ThinkingWire) {
+    for (map, effective, wire) in [
+        (serde_json::json!({"high":"high", "max":"max"}), Max, max),
+        (
+            serde_json::json!({"high":"high", "xhigh":"high", "max":"max"}),
+            High,
+            high,
+        ),
+        (
+            serde_json::json!({"high":"high", "max":"invalid"}),
+            High,
+            high,
+        ),
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        config.base_url = Some("https://gateway.invalid".into());
+        config.model_defs.push(
+            serde_json::from_value(serde_json::json!({
+                "id": model, "thinking_level_map": map
+            }))
+            .unwrap(),
+        );
+        let profile = ThinkingProfile::for_protocol(protocol, model, &config);
+        let choices: &[ThinkLevel] = if map["max"] == "max" {
+            &[High, Max]
+        } else {
+            &[High]
+        };
+        assert_eq!(profile.choices(32768), choices);
+        assert_eq!(
+            profile.resolve(XHigh, 32768).unwrap(),
+            ResolvedThinking {
+                effective: Some(effective),
+                reason: Some(Adjustment::LevelUnavailable),
+                wire,
+            },
+            "{model} {map}"
+        );
+    }
+}
+
+#[test]
+fn custom_glm_chat_xhigh_inherits_authorized_max() {
+    assert_custom_xhigh(
+        "openai-chat",
+        "glm-5.4",
+        switched(High, true),
+        switched(Max, true),
+    );
+}
+
+#[test]
+fn custom_deepseek_chat_xhigh_inherits_authorized_max() {
+    assert_custom_xhigh(
+        "openai-chat",
+        "deepseek-flash",
+        switched(High, false),
+        switched(Max, false),
+    );
+}
+
+#[test]
+fn custom_kimi_anthropic_xhigh_inherits_authorized_max() {
+    assert_custom_xhigh(
+        "anthropic",
+        "kimi-k3.1-pro",
+        ThinkingWire::AnthropicEffort("high"),
+        ThinkingWire::AnthropicEffort("max"),
+    );
+}
