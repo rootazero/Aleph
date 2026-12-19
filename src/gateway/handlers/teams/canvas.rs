@@ -57,17 +57,47 @@ pub async fn handle_chat_send(
         );
     }
 
-    // Team must exist AND belong to the caller (404 for either — same
-    // response). We don't bind it here: the broadcaster re-reads team + roster
-    // per dispatch round, through the same scoped store.
-    if let Err(resp) = crate::gateway::handlers::teams::visibility::gate_team(
+    let team = match crate::gateway::handlers::teams::visibility::gate_team(
         request.id.clone(),
         &store,
         &params.team_id,
     )
     .await
     {
-        return resp;
+        Ok(team) => team,
+        Err(resp) => return resp,
+    };
+    let raw = request.params.as_ref().unwrap_or(&serde_json::Value::Null);
+    if let Some(tasks) = coord_task_store.as_deref() {
+        let key = crate::routing::session_key::SessionKey::task(
+            &team.leader_id,
+            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+            &params.team_id,
+        );
+        match crate::gateway::handlers::coordination::workflow_answer(
+            raw,
+            &params.message,
+            &key.to_key_string(),
+            Some(&params.team_id),
+            store.as_ref(),
+            tasks,
+            context.session_store().as_ref(),
+        )
+        .await
+        {
+            Ok(Some(answer)) => {
+                return JsonRpcResponse::success(
+                    request.id,
+                    serde_json::json!({"run_id":null,"workflow_answer":answer}),
+                )
+            }
+            Ok(None) => (),
+            Err(error) => {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string())
+            }
+        }
+    } else if raw.get("reply_to_task_id").is_some() {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Workflow unavailable");
     }
 
     match crate::gateway::handlers::coordination::command(

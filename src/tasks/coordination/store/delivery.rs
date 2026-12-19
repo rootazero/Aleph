@@ -389,6 +389,53 @@ mod tests {
     use rusqlite::Connection;
 
     #[tokio::test]
+    async fn workflow_questions_require_a_published_notice_in_the_exact_origin() {
+        use crate::tasks::coordination::ScheduledClaim;
+        let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        db.migrate().await.unwrap();
+        let (spec, mut steps) = request("team", "ask");
+        let mut step = steps.pop().unwrap();
+        step.task.owner = Some(crate::workflow::clarify::CLARIFY_OWNER.into());
+        step.task.metadata =
+            serde_json::json!({"managed_by":"dispatcher", "clarify":{"question":"Which?"}});
+        let receipt = db.commit_run(&spec, vec![step]).await.unwrap();
+        let task = db.get_task(&receipt.task_ids[0]).await.unwrap().unwrap();
+        db.claim_scheduled_task(&task, ScheduledClaim::Clarification)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(db
+            .workflow_questions("user", "session", None)
+            .await
+            .unwrap()
+            .is_empty());
+        let question = db
+            .pending_notices()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.kind == "clarify")
+            .unwrap();
+        db.mark_published(&question).await.unwrap();
+        assert!(db
+            .workflow_questions("other", "session", None)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .workflow_questions("user", "another", None)
+            .await
+            .unwrap()
+            .is_empty());
+        let found = db
+            .workflow_questions("user", "session", None)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.id, task.id);
+    }
+
+    #[tokio::test]
     async fn run_summary_replays_after_publish_loss() {
         use crate::{
             gateway::{

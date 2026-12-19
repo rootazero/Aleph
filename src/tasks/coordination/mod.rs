@@ -864,6 +864,14 @@ pub trait CoordTaskStore: Send + Sync {
         Ok(None)
     }
 
+    /// Published Workflow questions waiting in this origin, plus a matching answer receipt.
+    async fn workflow_questions(
+        &self,
+        user: &str,
+        session: &str,
+        receipt: Option<&str>,
+    ) -> crate::error::Result<Vec<(run::RunSpec, CoordTask)>>;
+
     async fn run_records(
         &self,
         user: &str,

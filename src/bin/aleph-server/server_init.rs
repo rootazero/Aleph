@@ -298,6 +298,10 @@ pub async fn handle_chat_send_with_engine<P, R>(
         Arc<alephcore::gateway::telecom::lifecycle_tools::TelecomLifecycleService>,
     >,
     run_manager: Arc<AgentRunManager>,
+    questions: (
+        Option<Arc<dyn alephcore::teams::TeamStore>>,
+        Arc<dyn alephcore::tasks::coordination::CoordTaskStore>,
+    ),
 ) -> alephcore::gateway::JsonRpcResponse
 where
     P: alephcore::thinker::ProviderRegistry + 'static,
@@ -317,8 +321,9 @@ where
         pub queue_controls: bool,
     }
 
-    let decoded: ChatSendParams = match request.params {
-        Some(Value::Object(map)) => match serde_json::from_value(Value::Object(map)) {
+    let reply = request.params.as_ref().unwrap_or(&Value::Null);
+    let decoded: ChatSendParams = match reply {
+        Value::Object(_) => match serde::Deserialize::deserialize(reply) {
             Ok(p) => p,
             Err(e) => {
                 return alephcore::gateway::JsonRpcResponse::error(
@@ -390,6 +395,48 @@ where
     .await
     {
         return alephcore::gateway::visibility::not_found_response(request.id);
+    }
+
+    if let (Some(teams), None, 0) = (
+        questions.0.as_deref(),
+        queue_mode.as_ref(),
+        attachment_count,
+    ) {
+        match alephcore::gateway::handlers::coordination::workflow_answer(
+            reply,
+            &params.input,
+            &session_key_str,
+            None,
+            teams,
+            questions.1.as_ref(),
+            session_manager.as_ref(),
+        )
+        .await
+        {
+            Ok(Some(answer)) => {
+                return alephcore::gateway::JsonRpcResponse::success(
+                    request.id,
+                    json!({
+                        "session_key": session_key_str, "run_id": answer["run_id"], "streaming": false,
+                        "queue_controls": queue_controls, "workflow_answer": answer,
+                    }),
+                )
+            }
+            Ok(None) => (),
+            Err(error) => {
+                return alephcore::gateway::JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    error.to_string(),
+                )
+            }
+        }
+    } else if reply.get("reply_to_task_id").is_some() {
+        return alephcore::gateway::JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Workflow answer unavailable",
+        );
     }
 
     // Resolve agent from session_key (which now encodes the correct agent_id)

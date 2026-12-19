@@ -613,6 +613,18 @@ macro_rules! task_operations {
     ($($(#[$attr:meta])* $method:ident($($param:ident : $ty:ty),*) -> $result:ty $(=> $wake:ident)?;)*) => {
         #[async_trait::async_trait]
         impl CoordTaskStore for TaskEntry {
+            async fn workflow_questions(&self, user: &str, session: &str, receipt: Option<&str>) -> Result<Vec<(run::RunSpec, CoordTask)>> {
+                if !self.runtime.workflow_available() || !self.runtime.task.source().is_ok_and(|s| s.available()) {
+                    return Ok(Vec::new());
+                }
+                // Ordinary chat must not create a coordination database.
+                if self.runtime.task.value.read().await.is_none() && !self.runtime.teams.directory.clone()
+                    .or_else(aleph_protocol::paths::data_dir).is_some_and(|dir| dir.join("coord.db").is_file()) {
+                    return Ok(Vec::new());
+                }
+                let store = self.runtime.store(self.generation.as_ref()).await?;
+                store.as_ref().expect("initialized").workflow_questions(user, session, receipt).await
+            }
             async fn admit_template(&self) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
                 let lease = self.runtime.admission.clone().read_owned().await;
                 if !self.runtime.teams.db.source()?.available() { return Err(failure("Teams unavailable")); }

@@ -387,6 +387,39 @@ pub(super) fn task_run(conn: &Connection, id: &str) -> Result<Option<RunSpec>> {
         .transpose()
 }
 
+pub(super) async fn workflow_questions(
+    store: &SqliteCoordTaskStore,
+    user: &str,
+    session: &str,
+    receipt: Option<&str>,
+) -> Result<Vec<(RunSpec, crate::tasks::coordination::CoordTask)>> {
+    let db = store.conn.lock().await;
+    let mut stmt = db
+        .prepare(
+            "SELECT r.spec,t.id FROM coord_runs r JOIN coord_run_steps s USING(run_id)
+         JOIN coord_tasks t ON t.id=s.task_id
+         WHERE r.principal=?1 AND r.session=?2 AND json_extract(r.spec,'$.kind')='workflow'
+         AND (t.status='paused' OR json_extract(t.metadata,'$.workflow_answer.request')=?3)
+         AND json_extract(t.metadata,'$.workflow_run_id')=r.run_id
+         AND EXISTS (SELECT 1 FROM coord_notices n WHERE n.run_id=r.run_id AND n.task_id=t.id
+                     AND n.kind='clarify' AND n.published=1)",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![user, session, receipt], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(db_err)?;
+    let mut questions = Vec::new();
+    for row in rows {
+        let (spec, id) = row.map_err(db_err)?;
+        if let Some(task) = load_task(&db, &id).map_err(db_err)? {
+            questions.push((serde_json::from_str(&spec).map_err(db_err)?, task));
+        }
+    }
+    Ok(questions)
+}
+
 pub(super) async fn records(
     store: &SqliteCoordTaskStore,
     user: &str,

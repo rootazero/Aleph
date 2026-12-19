@@ -54,17 +54,7 @@ impl TaskScheduler {
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
         let access = &spec.snapshot["access"];
-        let directory = row.identity_meta.as_ref().map(|meta| {
-            super::launch::digest(json!([
-                meta.custom.get(crate::projects::DIRECTORY_KEY),
-                meta.custom.get("project_root")
-            ]))
-        });
-        if access["directory"] != json!(directory)
-            || access["scope"] != json!(row.scope_id)
-            || access["owner"] != json!(row.owner_user_id)
-            || !crate::gateway::visibility::session_visible_to(&row, &spec.origin.user)
-        {
+        if !crate::workflow::launch::origin_matches_session(spec, &row) {
             return Err(unavailable());
         }
         let subject = FireSubject {

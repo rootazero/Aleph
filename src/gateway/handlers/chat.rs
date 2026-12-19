@@ -640,6 +640,17 @@ pub async fn handle_send(
     request: JsonRpcRequest,
     run_manager: Arc<AgentRunManager>,
 ) -> JsonRpcResponse {
+    if request
+        .params
+        .as_ref()
+        .is_some_and(|p| p.get("reply_to_task_id").is_some())
+    {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Workflow answers require the real execution engine",
+        );
+    }
     let parsed = match request.params.as_ref() {
         // Positional requests use the shared field order and cannot opt in to exact runs.
         Some(params) if params.is_array() => AgentRunParams::deserialize(params.clone())

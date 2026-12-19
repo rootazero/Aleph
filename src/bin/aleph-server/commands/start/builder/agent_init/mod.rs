@@ -1057,6 +1057,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         let pr_chat = topic_provider_registry.clone();
         let sm_chat = session_store.clone();
         let telecom_context_chat = gateway_context_cell.clone();
+        let questions = (team_store.clone(), coord_runtime.entry());
         server.handlers_mut().register("chat.send", move |req| {
             let engine = engine_chat.clone();
             let event_bus = event_bus_chat.clone();
@@ -1068,6 +1069,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             let pr = pr_chat.clone();
             let sm = sm_chat.clone();
             let manager = chat_run_manager.clone();
+            let questions = questions.clone();
             let telecom_service = telecom_context_chat
                 .get()
                 .and_then(|ctx| ctx.telecom_lifecycle())
@@ -1086,6 +1088,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                     sm,
                     telecom_service,
                     manager,
+                    questions,
                 )
                 .await
             }

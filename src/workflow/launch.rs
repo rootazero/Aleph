@@ -84,7 +84,7 @@ pub(crate) fn resolve_definition(
     Ok(def)
 }
 
-fn launch_uses_legacy_authority(subject: FireSubject<'_>) -> Result<bool> {
+pub(crate) fn launch_uses_legacy_authority(subject: FireSubject<'_>) -> Result<bool> {
     match crate::scope::authority::resolve(&subject) {
         FireAuthority::Granted(g) if g.role_ceiling.is_none() => Ok(false),
         FireAuthority::Legacy => Ok(true),
@@ -1759,21 +1759,34 @@ pub(crate) async fn validate_panel_origin(
         .await
         .map_err(|_| denied())?
         .ok_or_else(denied)?;
-    let access = &spec.snapshot["access"];
-    let directory = row.identity_meta.as_ref().map(|meta| {
-        digest(json!([
-            meta.custom.get(crate::projects::DIRECTORY_KEY),
-            meta.custom.get("project_root")
-        ]))
-    });
-    if !visibility::session_visible_to(&row, &spec.origin.user)
-        || access["directory"] != json!(directory)
-        || access["scope"] != json!(row.scope_id)
-        || access["owner"] != json!(row.owner_user_id)
-    {
+    if !origin_matches_session(spec, &row) {
         return Err(denied());
     }
     Ok(())
+}
+
+pub(crate) fn origin_matches_session(
+    spec: &RunSpec,
+    row: &crate::gateway::session_store::types::SessionMetadata,
+) -> bool {
+    let access = &spec.snapshot["access"];
+    let directory = row.identity_meta.as_ref().and_then(|meta| {
+        let directory = meta.custom.get(crate::projects::DIRECTORY_KEY);
+        let root = meta.custom.get("project_root");
+        // A room's first ordinary chat can add a topic without binding a directory.
+        if spec.kind == RunKind::Workflow
+            && spec.snapshot.get("room_command").is_some()
+            && directory.is_none()
+            && root.is_none()
+        {
+            return None;
+        }
+        Some(digest(json!([directory, root])))
+    });
+    visibility::session_visible_to(row, &spec.origin.user)
+        && access["directory"] == json!(directory)
+        && access["scope"] == json!(row.scope_id)
+        && access["owner"] == json!(row.owner_user_id)
 }
 
 pub(crate) async fn confirm_panel(

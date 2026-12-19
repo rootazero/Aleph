@@ -2302,7 +2302,12 @@ pub(crate) mod chat_send_gate_tests {
         }
         let def=serde_json::from_value(json!({"name":"report","steps":[{"id":"one","agent":"leader","prompt":"summarize {input}"}]})).unwrap();
         crate::workflow::store::save(&crate::workflow::WorkflowManifest::from_def(&def)).unwrap();
-        let (store, team_id) = team_owned_by("u-bob").await;
+        // The authenticated gateway creates the team and its room under the same scope.
+        let (store, team_id) = crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("u-bob")),
+            team_owned_by("u-bob"),
+        )
+        .await;
         store
             .add_member(NewTeamMember {
                 team_id: team_id.clone(),
@@ -2361,6 +2366,28 @@ pub(crate) mod chat_send_gate_tests {
             .expect("first workflow must persist its room origin");
         assert_eq!(meta.key, runs[0].spec.origin.session);
         assert_eq!(meta.owner_user_id.as_deref(), Some("u-bob"));
+        assert_eq!(meta.scope_id.as_deref(), Some("personal:u-bob"));
+        assert_eq!(runs[0].spec.snapshot["access"]["scope"], "personal:u-bob");
+        let mut with_topic = meta;
+        with_topic
+            .identity_meta
+            .get_or_insert_with(Default::default)
+            .custom
+            .insert("topic".into(), json!("ordinary chat"));
+        assert!(crate::workflow::launch::origin_matches_session(
+            &runs[0].spec,
+            &with_topic
+        ));
+        with_topic
+            .identity_meta
+            .as_mut()
+            .unwrap()
+            .custom
+            .insert(crate::projects::DIRECTORY_KEY.into(), json!("/other"));
+        assert!(!crate::workflow::launch::origin_matches_session(
+            &runs[0].spec,
+            &with_topic
+        ));
         let mut checks = Vec::new();
         let mapped:crate::workflow::WorkflowDef=serde_json::from_value(json!({"name":"mapped","binding":"roles","steps":[{"id":"one","agent":"leader","prompt":"report"}]})).unwrap();
         crate::workflow::store::save(&crate::workflow::WorkflowManifest::from_def(&mapped))

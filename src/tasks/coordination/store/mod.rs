@@ -373,6 +373,14 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::settle_scheduled_run(self, claim, outcome).await
     }
 
+    async fn workflow_questions(
+        &self,
+        user: &str,
+        session: &str,
+        receipt: Option<&str>,
+    ) -> crate::error::Result<Vec<(super::run::RunSpec, CoordTask)>> {
+        runs_graph::workflow_questions(self, user, session, receipt).await
+    }
     async fn run_records(
         &self,
         user: &str,

@@ -552,6 +552,30 @@ pub(super) async fn update_task(
             }
         }
 
+        // A concurrent retry can target a different question. Check the receipt inside
+        // the same immediate transaction that writes the answer and releases Collect.
+        if let Some(request) = update
+            .metadata
+            .as_ref()
+            .and_then(|patch| patch.0["workflow_answer"]["request"].as_str())
+        {
+            let used: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coord_runs r JOIN coord_run_steps s USING(run_id)
+                 JOIN coord_tasks t ON t.id=s.task_id WHERE r.principal=?1 AND r.session=?2
+                 AND json_extract(t.metadata,'$.workflow_answer.request')=?3)",
+                    rusqlite::params![
+                        previous.metadata["author_user_id"].as_str(),
+                        previous.metadata["origin_session"].as_str(),
+                        request
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if used {
+                return Ok(None);
+            }
+        }
         if retry && previous.status == CoordTaskStatus::InProgress {
             return Err(AlephError::invalid_input(
                 "Cannot retry an in-progress task",

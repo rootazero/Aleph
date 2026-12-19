@@ -393,6 +393,70 @@ def room_notices(history, run_id, second):
     return rows
 
 
+def parallel_questions(address, rpc, report):
+    team = rpc('teams.create', name='QA parallel questions', leader_id='main')['team_id']
+    send = 'teams.chat.send'
+    def launch(request_id):
+        return rpc(send, team_id=team, message='/workflow run askteam', request_id=request_id)['orchestration']['run_id']
+
+    runs = [launch('q-1'), launch('q-2')]
+
+    def questions():
+        refs = [r['run_ref'] for r in rpc('teams.chat.history', team_id=team)['items'] if r.get('run_ref')]
+        ids = {ref['run_id']: ref['task_id'] for ref in refs if ref.get('task_id')}
+        if set(ids) == set(runs):
+            return ids
+
+    ids = wait_for(questions)
+    first, second = runs
+    target = dict(team_id=team, message='4', reply_to_task_id=ids[first], request_id='direct-answer')
+
+    def rejected(call, params):
+        try:
+            call(send, **params)
+        except RuntimeError as error:
+            assert error.args[0] == send
+            return
+        raise AssertionError('unauthorized or conflicting answer was accepted')
+
+    user = rpc('users.create', display_name='QA unauthorized', role='member')['user']['user_id']
+    ticket = rpc('gateway.ticket.create', user_id=user)['ticket']
+    with client(address, client_type='panel', device_id='qa-other', device_name='QA', bootstrap_ticket=ticket) as other:
+        assert other('users.me')['user']['user_id'] == user
+        rejected(other, target)
+    rejected(rpc, target | dict(reply_to_task_id='unknown'))
+    for text in ['4', '6']:
+        ordinary = rpc(send, team_id=team, message=text)
+        assert ordinary.get('message_id') and 'workflow_answer' not in ordinary
+
+    def states():
+        return {row['run_id']: row['steps'][0] for row in rpc('workflow.list_runs', team_id=team)['runs']}
+
+    assert all(step['status'] == 'paused' for step in states().values())
+    receipt = rpc(send, **target)
+    assert receipt['workflow_answer'] == dict(task_id=ids[first], run_id=first)
+    assert rpc(send, **target) == receipt
+    rejected(rpc, target | dict(message='6'))
+    rejected(rpc, target | dict(reply_to_task_id=ids[second]))
+    report['parallel_answers'] = states()
+    assert report['parallel_answers'][first]['result'] == '4'
+    assert report['parallel_answers'][second]['status'] == 'paused'
+    for text in ['@main 6', 'QA-UNRELATED']:
+        assert rpc(send, team_id=team, message=text).get('message_id')
+    assert states()[second]['status'] == 'paused'
+    reply = dict(team_id=team, message='6', request_id='second-answer')
+    second_receipt = rpc(send, **reply)
+    assert states()[second]['result'] == '6'
+    third = launch('q-3')
+    runs.append(third)
+    ids = wait_for(questions)
+    assert rpc(send, **reply) == second_receipt
+    assert states()[third]['status'] == 'paused'
+    legacy = rpc(send, team_id=team, message='4')
+    assert legacy['workflow_answer']['task_id'] == ids[third]
+    assert states()[third]['result'] == '4'
+
+
 def clarification(binary, root, model, report):
     with gateway_run(binary, root, model) as (address, home, _), client(address) as rpc:
         directory = home / 'workflows'
@@ -436,25 +500,65 @@ def clarification(binary, root, model, report):
         assert report['askteam']['run_id'] == run_id
         before = room_notices(report['question_history'], run_id, question)
         assert before[1]['run_ref']['task_id'] == report['askteam']['steps'][0]['task_id']
+        reply = dict(team_id=team, message='4', request_id='answer-1')
+        personal = dict(session_key=session, message='2', request_id='answer-1')
+        try:
+            rpc('chat.send', **personal, reply_to_task_id=before[1]['run_ref']['task_id'])
+        except RuntimeError as error:
+            assert error.args[0] == 'chat.send'
+        else:
+            raise AssertionError('room question accepted in a private conversation')
         with client(address) as reconnect:
             assert reconnect('teams.chat.send', **command)['orchestration'] == receipt
-            report['answer'] = reconnect('teams.chat.send', team_id=team, message='4')
-        try:
-            result = wait_for(lambda: finished(rpc, 'workflow', team), 5)
-        except AssertionError:
-            result = run_status(rpc, 'workflow', team)
-        report['answer_status'] = result
-        assert result['run_id'] == run_id
-        report['answered_history'] = rpc('teams.chat.history', team_id=team)['items']
-    with gateway_run(binary, root.parent / 'questions-restart', model, root) as (address, _, _), client(address) as rpc:
+            report['answer'] = reconnect('teams.chat.send', **reply)
+            report['personal_answer'] = reconnect('chat.send', **personal)
+        for key, target in [('answer_status', team), ('personal_status', None)]:
+            try:
+                result = wait_for(lambda: finished(rpc, 'workflow', target), 10)
+            except AssertionError:
+                result = run_status(rpc, 'workflow', target)
+            report[key] = result
+            assert result['run_id'] == (run_id if target else report['question']['run_id'])
+        if any([step['status'] for step in report[k]['steps']] != ['completed', 'completed']
+               for k in ('answer_status', 'personal_status')):
+            return False
+        assert [step['result'] for step in report['answer_status']['steps']] == ['4', '4']
+        assert [step['result'] for step in report['personal_status']['steps']] == ['6', '6']
+
+        def personal_history(home):
+            transcript = home / 'data/sessions' / session / 'transcript.jsonl'
+            run_id = report['question']['run_id']
+            return [entry for entry in map(json.loads, transcript.read_text().splitlines()) if run_id in entry['id']]
+
+        wait_for(lambda: 'join completed 6' in json.dumps(rpc('chat.history', session_key=session)['messages']))
+        report['personal_notice_ids'] = [row['id'] for row in personal_history(home)]
+        assert len(set(report['personal_notice_ids'])) == len(report['personal_notice_ids']) == 3
+        for key, status in [('answer', 'answer_status'), ('personal_answer', 'personal_status')]:
+            assert report[key]['workflow_answer'] == dict(
+                task_id=report[status]['steps'][0]['task_id'], run_id=report[status]['run_id']
+            )
+
+        def history():
+            rows = rpc('teams.chat.history', team_id=team)['items']
+            if any('join completed 4' in r['content'] for r in rows):
+                return rows
+
+        report['answered_history'] = wait_for(history)
+        assert len(report['answered_history']) == 3
+        assert rpc('teams.chat.send', **reply) == report['answer']
+        assert rpc('chat.send', **personal) == report['personal_answer']
+        parallel_questions(address, rpc, report)
+    with gateway_run(binary, root.parent / 'questions-restart', model, root) as (address, restarted, _), client(address) as rpc:
+        assert rpc('teams.chat.send', **reply) == report['answer']
+        assert rpc('chat.send', **personal) == report['personal_answer']
         report['question_history_after'] = rpc('teams.chat.history', team_id=team)['items']
-    for history in (report['answered_history'], report['question_history_after']):
-        rows = [r for r in history if r.get('run_ref', {}).get('run_id') == run_id]
+        assert [row['id'] for row in personal_history(restarted)] == report['personal_notice_ids']
+    for history_rows in (report['answered_history'], report['question_history_after']):
+        rows = [r for r in history_rows if r.get('run_ref', {}).get('run_id') == run_id]
         rows.sort(key=lambda r: r['run_ref']['version'])
-        assert rows[:2] == before and len(rows) == len({r['run_ref']['version'] for r in rows})
-    if [step['status'] for step in result['steps']] != ['completed', 'completed']:
-        return False
-    assert [step['result'] for step in result['steps']] == ['4', '4']
+        assert rows[:2] == before and [r['run_ref']['version'] for r in rows] == [1, 2, 3]
+        assert len(history_rows) == len({r['message_id'] for r in rows}) == 3
+        assert 'join completed 4' in rows[2]['content']
     return True
 
 
