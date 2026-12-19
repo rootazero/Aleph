@@ -17437,8 +17437,8 @@ for (const room of [false, true]) {
   });
 }
 
-for (const room of [false, true]) {
-  test(`TeamsRunActivity WorkflowAnswer binds numeric choice and recovers lost snapshot in ${room ? "team" : "private"} chat`, async () => {
+for (const room of [false, true]) for (const code of [-32090, -32603]) {
+  test(`TeamsRunActivity WorkflowAnswer binds numeric choice and recovers lost snapshot (${code}) in ${room ? "team" : "private"} chat`, async () => {
     const method = room ? "teams.chat.send" : "chat.send";
     const scope = room ? { team_id: "blue" } : { session_key: "s-1" };
     let read = "available";
@@ -17446,7 +17446,7 @@ for (const room of [false, true]) {
     const { handlers } = chatGateway({
       "teams.list": () => ({ teams: room ? [{ id: "blue", name: "Blue team" }] : [] }),
       "teams.chat.history": () => ({ items: [] }),
-      "workflow.list_runs": () => read === "offline" ? new FixtureRefusal("Timeout", -32090)
+      "workflow.list_runs": () => read === "offline" ? new FixtureRefusal("Read failed", code)
         : read === "revoked" ? new FixtureRefusal("Access denied", -32008)
         : { runs: read === "empty" ? [] : [{ kind: "workflow", name: "Numbers", run_id: "one",
           session: room ? "agent:main:team_chat:blue" : "s-1", team_id: room ? "blue" : undefined,
@@ -17475,6 +17475,7 @@ for (const room of [false, true]) {
     await app.press("Retry answer");
     await app.waitFor("Which number?", { state: "gone" });
     const calls = rpcParams(app, method);
+    expect(Boolean(calls[0].request_id)).toBe(true);
     const expected = { ...scope, request_id: calls[0].request_id, reply_to_task_id: "num", message: "2", reply_choice_index: 0 };
     expect(calls).toEqual([expected, expected]);
     for (const state of ["empty", "revoked"]) {
@@ -17491,5 +17492,13 @@ for (const room of [false, true]) {
       await app.waitFor(choice);
       expect(app.shows("Retry answer")).toBe(false);
     }
+    await app.press(choice);
+    await app.waitFor("Some runs could not be loaded");
+    read = "available";
+    await app.press("Refresh progress");
+    await app.waitFor("Retry answer");
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "other-user" });
+    await app.waitFor("Retry answer", { state: "gone" });
+    expect(rpcCalls(app, method)).toBe(5);
   });
 }

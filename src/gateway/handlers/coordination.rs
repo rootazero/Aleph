@@ -5,7 +5,7 @@ pub use answer::{workflow_answer, ChatOrigin};
 use crate::{
     error::{AlephError, Result},
     gateway::{
-        protocol::{JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS},
+        protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS},
         visibility,
     },
     sync_primitives::Arc,
@@ -128,6 +128,10 @@ pub async fn handle(
     .await
     {
         Ok(result) => JsonRpcResponse::success(request.id, result),
+        // A failed snapshot read cannot establish that a pending answer was revoked.
+        Err(AlephError::ConfigError { .. }) if request.method == "workflow.list_runs" => {
+            JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Workflow snapshot unavailable")
+        }
         Err(error) => JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string()),
     }
 }
@@ -542,6 +546,55 @@ mod tests {
     use crate::tasks::coordination::store::SqliteCoordTaskStore;
     use crate::teams::store::SqliteTeamStore;
     use crate::workflow::launch::{self, PARENT};
+
+    #[tokio::test]
+    async fn workflow_list_runs_distinguishes_storage_failure_from_denial() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: tmp.path().to_owned(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let teams = Arc::new(SqliteTeamStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        // Without migrations the actual run_records query cannot prepare its SELECT.
+        let tasks = Arc::new(SqliteCoordTaskStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        let rpc = |method: &str| {
+            handle(
+                JsonRpcRequest::new(method, None, Some(json!(1))),
+                teams.clone(),
+                tasks.clone(),
+                sessions.clone(),
+                Arc::new(None),
+            )
+        };
+        CALLER_USER
+            .scope(Some(visibility::owner_or_legacy(None).to_owned()), async {
+                assert_eq!(
+                    rpc("workflow.list_runs").await.error.unwrap().code,
+                    INTERNAL_ERROR
+                );
+                assert_eq!(
+                    rpc("workflow.control").await.error.unwrap().code,
+                    INVALID_PARAMS
+                );
+                tasks.migrate().await.unwrap();
+                assert_eq!(
+                    rpc("workflow.list_runs").await.result.unwrap(),
+                    json!({"runs":[]})
+                );
+                assert_eq!(
+                    rpc("workflow.control").await.error.unwrap().code,
+                    INVALID_PARAMS
+                );
+            })
+            .await;
+    }
 
     #[tokio::test]
     async fn private_swarm_reconnect_confirm_and_budget_receipt() {
