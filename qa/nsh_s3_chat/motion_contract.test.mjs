@@ -19,6 +19,27 @@ test('layout compensation during or after an upward drag cannot authorize follow
   }
 });
 
+test('a small reversal while dragging up is not a return to the tail', () => {
+  const f = createTranscriptFollow(() => assert.fail('unexpected automatic scroll'));
+  f.resume(200);
+  f.interrupt();
+  for (const [y, end] of [[180, 200], [190, 200], [290, 300]]) {
+    f.observe({ offset: { y }, contentSize: { height: 500 + end }, size: { height: 500 } }, false);
+  }
+  assert.equal(f.endDrag(200), false);
+  assert.equal(f.following(), false);
+});
+
+for (const wheel of [true, false]) test(`return while growing via ${wheel ? 'wheel' : 'drag'}`, () => {
+  const f = createTranscriptFollow(() => {});
+  f.resume(200);
+  f.interrupt();
+  f.observe({ offset: { y: 120 }, contentSize: { height: 700 }, size: { height: 500 } }, false);
+  f.observe({ offset: { y: 240 }, contentSize: { height: 760 }, size: { height: 500 } }, wheel);
+  if (!wheel) f.endDrag(120);
+  assert.equal(f.following(), true);
+});
+
 test('split surrogate never exposes half an emoji', () => {
   const r = createLiveTextReveal(() => 100);
   r.update('a\ud83d', 'live', 0);

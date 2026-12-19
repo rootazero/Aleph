@@ -10,11 +10,13 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
   let target = 0;
   let previousFrame: number | undefined;
   let lastWrite: number | undefined;
-  let movingDown = false;
+  let startEnd = 0;
+  let movedDown = false;
 
   function interrupt() {
     following = false;
-    movingDown = false;
+    startEnd = target;
+    movedDown = false;
     previousFrame = undefined;
     lastWrite = undefined;
   }
@@ -36,8 +38,10 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       return target !== (lastWrite ?? offset);
     },
     endDrag(start: number) {
-      const towardEnd = movingDown && offset > start;
-      if (towardEnd && target - offset <= TAIL_DISTANCE) following = true;
+      const gap = target - offset;
+      const startGap = startEnd - start;
+      const towardEnd = offset > start && (gap < startGap || (gap === startGap && movedDown));
+      if (towardEnd && gap <= TAIL_DISTANCE) following = true;
       return towardEnd;
     },
     observe(event: ScrollEvent, mayResume: boolean) {
@@ -48,10 +52,10 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       const wentUp = next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON &&
         Math.abs(end - target) <= POSITION_EPSILON;
       if (following && wentUp && lastWrite === undefined) interrupt();
-      // Anchor compensation changes the offset without indicating user intent.
-      if (!following && end === target && next !== offset) {
-        movingDown = next > offset;
-        if (mayResume && movingDown && end - next <= TAIL_DISTANCE) following = true;
+      // A growing list can move the anchor without closing the distance to the end.
+      if (!following && next > offset && end - next < target - offset) {
+        movedDown = true;
+        if (mayResume && end - next <= TAIL_DISTANCE) following = true;
       }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
       offset = next;
