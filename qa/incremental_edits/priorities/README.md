@@ -15,7 +15,7 @@
     bash qa/nsh_s2_shell/test_nsh_dev_fast.sh
     git diff --check
 
-[设计](../../../docs/superpowers/specs/2026-12-18-incremental-edit-priorities-design.md) 在首次排名前冻结。详见 [报告第 14 节](../../../report.md#14-增量编辑优先级)。
+[设计](../../../docs/superpowers/specs/2026-12-18-incremental-edit-priorities-design.md) 在首次排名前冻结。详见 [报告第 14 节](../../../docs/reports/incremental-compilation-audit-2026-12-17.md#14-增量编辑优先级)。
 
 ## 读取证据
 
