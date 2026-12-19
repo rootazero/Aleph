@@ -578,3 +578,35 @@ fn custom_kimi_anthropic_xhigh_inherits_authorized_max() {
         ThinkingWire::AnthropicEffort("max"),
     );
 }
+
+fn assert_custom_minimax_xhigh(protocol: &str) {
+    let model = "MiniMax-M4";
+    let mut config = ProviderConfig::test_config(model);
+    config.base_url = Some("https://gateway.invalid".into());
+    config.model_defs.push(
+        serde_json::from_value(serde_json::json!({
+            "id": model, "thinking_level_map": {"high":"high", "max":"max"}
+        }))
+        .unwrap(),
+    );
+    let profile = ThinkingProfile::for_protocol(protocol, model, &config);
+    assert_eq!(profile.choices(32768), [High, Max]);
+    assert_eq!(
+        profile.resolve(XHigh, 32768).unwrap(),
+        ResolvedThinking {
+            effective: Some(High),
+            reason: Some(Adjustment::LevelUnavailable),
+            wire: ThinkingWire::OpenAiEffort("high"),
+        }
+    );
+}
+
+#[test]
+fn custom_minimax_chat_xhigh_inherits_high() {
+    assert_custom_minimax_xhigh("openai-chat");
+}
+
+#[test]
+fn custom_minimax_responses_xhigh_inherits_high() {
+    assert_custom_minimax_xhigh("openai-responses");
+}

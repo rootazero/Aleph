@@ -270,6 +270,17 @@ impl ThinkingProfile {
                     explicit || known,
                     ThinkingWire::OpenAiEffort,
                 );
+                // Only Kimi Code treats a missing XHigh as an alias for Max.
+                if kimi_code && !profile.entries.iter().any(|(level, _)| *level == XHigh) {
+                    let max = ThinkingWire::OpenAiEffort("max");
+                    if let Some(index) = profile
+                        .entries
+                        .iter()
+                        .position(|entry| *entry == (Max, max))
+                    {
+                        profile.entries.insert(index, (XHigh, max));
+                    }
+                }
             }
             "anthropic" => {
                 let policy = build_anthropic_policy(base_url);
@@ -511,17 +522,6 @@ impl ThinkingProfile {
                 });
             }
         }
-        // Kimi's historical xhigh spelling denotes max. Its menu only exposes max.
-        let target = if requested == XHigh
-            && self
-                .entries
-                .contains(&(Max, ThinkingWire::OpenAiEffort("max")))
-            && !self.entries.iter().any(|(l, _)| *l == XHigh)
-        {
-            Max
-        } else {
-            requested
-        };
         let candidates = self
             .entries
             .iter()
@@ -529,7 +529,7 @@ impl ThinkingProfile {
         let selected = candidates
             .clone()
             .rev()
-            .find(|(level, _)| *level as u8 <= target as u8)
+            .find(|(level, _)| *level as u8 <= requested as u8)
             .or_else(|| candidates.clone().next());
         let Some(&(selected, raw)) = selected else {
             return Ok(ResolvedThinking {
