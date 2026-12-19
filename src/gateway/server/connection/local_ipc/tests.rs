@@ -563,6 +563,75 @@ async fn desktop_ipc_leaves_occupied_and_published_entries_untouched() {
     assert_eq!(std::fs::read_to_string(&endpoint).unwrap(), "replacement");
 }
 
+#[tokio::test]
+async fn desktop_long_history_requires_negotiation_and_preserves_connection() {
+    let (_root, endpoint) = fixture();
+    let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
+    gateway
+        .handlers_mut()
+        .register("health", crate::gateway::handlers::health::handle);
+    gateway
+        .handlers_mut()
+        .register("chat.history", |req| async move {
+            let bytes = 512 * 1024 + usize::from(req.id == Some(json!(3)));
+            crate::gateway::protocol::JsonRpcResponse::success(
+                req.id,
+                json!({"messages":[{"content":"x".repeat(bytes)}]}),
+            )
+        });
+    let (stop, shutdown) = oneshot::channel();
+    let path = endpoint.clone();
+    let task =
+        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    timeout(Duration::from_secs(10), async {
+        for supported in [false, true] {
+            let mut stream = connect(&endpoint).await;
+            let mut request = hello(1, 1);
+            if supported {
+                request["params"]["features"] = json!(["desktop_long_history"]);
+            }
+            send(&mut stream, request).await;
+            let grant = receive(&mut stream).await;
+            assert_eq!(
+                grant["result"]["features"],
+                if supported {
+                    json!(["desktop_long_history"])
+                } else {
+                    json!([])
+                }
+            );
+            for id in [2, 3, 4] {
+                let method = if id == 4 { "health" } else { "chat.history" };
+                send(
+                    &mut stream,
+                    json!({"jsonrpc":"2.0","method":method,"id":id,"params":{}}),
+                )
+                .await;
+                let response = receive(&mut stream).await;
+                assert_eq!(response["id"], id);
+                if id == 4 {
+                    assert!(response.get("result").is_some(), "{response}");
+                } else if supported && id == 2 {
+                    assert_eq!(
+                        response["result"]["messages"][0]["content"]
+                            .as_str()
+                            .unwrap()
+                            .len(),
+                        512 * 1024
+                    );
+                } else {
+                    assert_eq!(response["error"]["code"], INTERNAL_ERROR);
+                }
+            }
+        }
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
 /// S3: the chat trio is mounted on Desktop IPC, and a retried `chat.send`
 /// with the same idempotency key is answered from the cache instead of
 /// starting a second run — v1 no longer strips the cache key.

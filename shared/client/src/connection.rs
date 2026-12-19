@@ -660,7 +660,7 @@ impl AlephClient {
                 .features
                 .iter()
                 .all(|feature| {
-                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray)
+                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray | Feature::DesktopLongHistory)
                         && hello.features.contains(feature)
                 })
             || result.limits.max_message_bytes != u64::from(local_ipc::MAX_FRAME_BYTES)

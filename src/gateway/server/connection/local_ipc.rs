@@ -171,7 +171,7 @@ async fn serve_peer(
                 max_inflight_requests: MAX_INFLIGHT,
             },
             system_hello::subject_for(&store, OWNER_USER_ID),
-            super::V1_FEATURES,
+            &[super::V1_FEATURES, &[Feature::DesktopLongHistory]].concat(),
         )
     } else {
         (
@@ -263,7 +263,8 @@ async fn serve_peer(
             tokio::select! {
                 biased;
                 result = writer => result,
-                result = serve_requests(&mut read, &writes, &executor, &peer, &ctx, &mut events) => result,
+                result = serve_requests(&mut read, &writes, &executor, &peer, &ctx, &mut events,
+                    granted.contains(&Feature::DesktopLongHistory)) => result,
             }
         } => result,
     };
@@ -333,6 +334,7 @@ async fn serve_requests(
     peer: &DispatchPeer,
     ctx: &ConnectionContext,
     events: &mut Option<V1EventFeed>,
+    long_history: bool,
 ) -> io::Result<()> {
     let mut jobs = FuturesUnordered::new();
     let budget = std::sync::Arc::new(Semaphore::new(WIRE_BUDGET));
@@ -498,7 +500,10 @@ async fn serve_requests(
             (
                 id,
                 result,
-                DesktopReply::for_method(&request.method),
+                match DesktopReply::for_method(&request.method) {
+                    DesktopReply::ChatHistory if !long_history => DesktopReply::Ordinary,
+                    reply => reply,
+                },
                 transcript_read,
                 permit,
             )

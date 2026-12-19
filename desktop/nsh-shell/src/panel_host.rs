@@ -1163,6 +1163,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::LiveEvents,
             Feature::ChatTranscript,
             Feature::WorkspaceTray,
+            Feature::DesktopLongHistory,
         ],
     }
 }
