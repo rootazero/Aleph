@@ -494,11 +494,17 @@ impl SqliteCoordTaskStore {
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?
         };
         for (task, run, safe) in active {
-            let changed=tx.prepare_cached(
+            // Standalone tasks expose the stop reason in their result. Run-owned
+            // steps keep their output and store the reason with the pause instead.
+            let changed = tx.prepare_cached(
                 "UPDATE coord_tasks SET status='paused',locked_by=NULL,locked_at=NULL,
-                    result=CASE WHEN ?3 THEN result ELSE ?2||' disabled; verify dispatch '||coalesce(claim_id,'(unknown)')||' before resuming' END
-                 WHERE id=?1 AND status IN ('pending','in_progress')").map_err(db_err)?
-                .execute(params![task,source,safe]).map_err(db_err)?;
+                    result=CASE WHEN ?3 AND ?4 THEN result
+                        WHEN ?3 THEN ?2||' disabled; verify any previous attempt before resuming'
+                        ELSE ?2||' disabled; verify dispatch '||coalesce(claim_id,'(unknown)')||' before resuming' END
+                 WHERE id=?1 AND status IN ('pending','in_progress')",
+            ).map_err(db_err)?
+                .execute(params![task, source, safe, run.is_some()])
+                .map_err(db_err)?;
             if safe && changed == 1 {
                 if let Some(run) = run {
                     tx.prepare_cached("INSERT OR IGNORE INTO coord_run_pauses(run_id,task_id,prior,source) VALUES(?1,?2,'pending',?3)").map_err(db_err)?
