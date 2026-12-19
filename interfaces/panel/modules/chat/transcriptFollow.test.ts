@@ -1,0 +1,126 @@
+import { expect, test } from "nsh/test";
+import { createTranscriptFollow } from "./transcriptFollow";
+
+const scroll = (y: number, end: number) => ({
+  offset: { x: 0, y }, contentSize: { width: 400, height: end + 300 },
+  size: { width: 400, height: 300 }, zoomScale: 1,
+});
+
+test("tool after text moves partway on the first frame and settles without a scroll event", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.observe(scroll(80, 80), false);
+  follow.layout(580, 300);
+  expect(follow.frame(0)).toBe(true);
+  expect(writes[0] > 80 && writes[0] < 280).toBe(true);
+  for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
+  expect(Math.abs(writes.at(-1)! - 280) <= 1).toBe(true);
+  const count = writes.length;
+  expect(follow.frame(1000)).toBe(false);
+  expect(writes.length).toBe(count);
+});
+
+test("a shrinking tool clamps an unacknowledged write to the new bottom", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.layout(500, 300);
+  follow.frame(0);
+  follow.layout(310, 300);
+  expect(follow.frame(16)).toBe(false);
+  expect(writes.at(-1)).toBe(10);
+  follow.observe(scroll(10, 10), false);
+  expect(follow.following()).toBe(true);
+});
+
+test("an interrupted measurement cannot restart motion after resume or reset", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.layout(500, 300);
+  follow.interrupt();
+  follow.layout(700, 300);
+  follow.resume();
+  expect(follow.frame(16)).toBe(false);
+  follow.layout(500, 300);
+  follow.reset();
+  expect(follow.frame(32)).toBe(false);
+  expect(writes).toEqual([]);
+});
+
+test("an unchanged offset near the bottom cannot resume after an upward gesture", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.observe(scroll(200, 200), false);
+  follow.interrupt();
+  follow.observe(scroll(170, 200), true);
+  follow.observe(scroll(170, 200), true);
+  expect(follow.following()).toBe(false);
+  follow.observe(scroll(180, 200), true);
+  expect(follow.following()).toBe(true);
+});
+
+test("content size includes earlier rows and the footer and stays idle off bottom", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  expect(follow.layout(200, 300)).toBe(false);
+  follow.observe(scroll(100, 100), false);
+  expect(follow.layout(600, 300)).toBe(true);
+  follow.frame(0);
+  expect(writes[0] > 100 && writes[0] < 300).toBe(true);
+  follow.interrupt();
+  expect(follow.layout(800, 200)).toBe(false);
+  expect(follow.frame(16)).toBe(false);
+  expect(writes.length).toBe(1);
+});
+
+test("resuming after a pause only spends a normal frame of motion", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.layout(500, 300);
+  follow.frame(0);
+  follow.pause();
+  follow.frame(10000);
+  expect(writes[1] > writes[0] && writes[1] - writes[0] < writes[0]).toBe(true);
+});
+
+test("native snapshot positioning hands off at the bottom before the first scroll report", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(1000);
+  expect(follow.layout(1300, 300)).toBe(false);
+  follow.layout(1500, 300);
+  follow.frame(0);
+  expect(writes[0] > 1000 && writes[0] < 1200).toBe(true);
+});
+
+test("a native correction preserving the gap is not a gesture toward the bottom", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.observe(scroll(100, 100), false);
+  follow.interrupt();
+  follow.observe(scroll(80, 100), true);
+  follow.observe(scroll(180, 200), true);
+  expect(follow.following()).toBe(false);
+});
+
+test("downward dragging can finish near the bottom without a later scroll report", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.observe(scroll(0, 200), false);
+  follow.interrupt();
+  follow.observe(scroll(175, 200), false);
+  expect(follow.following()).toBe(false);
+  follow.endDrag(0);
+  expect(follow.following()).toBe(true);
+  follow.interrupt();
+  follow.observe(scroll(160, 200), false);
+  follow.endDrag(175);
+  expect(follow.following()).toBe(false);
+});
+
+test("a delayed scroll report cannot replace a newer layout target", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.layout(400, 300);
+  follow.frame(0);
+  follow.layout(600, 300);
+  follow.observe(scroll(writes[0], 100), false);
+  for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(300);
+});

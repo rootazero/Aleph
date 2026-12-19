@@ -1,4 +1,4 @@
-import { Canvas, cleanup, effect, openUrl, Scroll, signal, Text, token, untracked, View } from "nsh";
+import { Canvas, cleanup, effect, lifecycle, openUrl, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { createLiveTextReveal, type RevealPhase } from "./liveTextReveal";
 import { TextView, type TextViewCustomNode } from "nsh/base";
 
@@ -60,30 +60,43 @@ export function MessageBody(props: {
   layout: (source: string) => Diagram;
 }) {
   const reveal = createLiveTextReveal(props.typingSpeed);
-  const visible = signal({ text: props.text, pending: false });
+  const visible = signal({ text: "", pending: false });
   let pendingFrame: number | undefined;
+  const cancel = () => {
+    if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
+    pendingFrame = undefined;
+  };
   let pending = false;
+  const reportPending = (next: boolean) => {
+    if (pending === next) return;
+    pending = next;
+    untracked(() => props.onRevealPending(next));
+  };
   const draw = () => {
     const view = reveal.frame(performance.now());
-    visible.set(view);
-    if (view.pending !== pending) {
-      pending = view.pending;
-      untracked(() => props.onRevealPending(pending));
-    }
-    if (view.pending && pendingFrame === undefined) {
-      pendingFrame = requestAnimationFrame(() => {
+    const previous = untracked(visible);
+    if (view.pending !== previous.pending || view.text !== previous.text) visible.set(view);
+    reportPending(view.pending);
+    if (!view.pending) return cancel();
+    if (pendingFrame === undefined) {
+      const id = requestAnimationFrame(() => {
+        if (id !== pendingFrame) return;
         pendingFrame = undefined;
         draw();
       });
+      pendingFrame = id;
     }
   };
   effect(() => {
-    reveal.update(props.text, props.reveal, performance.now());
-    draw();
+    const remaining = reveal.update(props.text, props.reveal, performance.now());
+    if (props.reveal !== "immediate" && lifecycle() === "background") {
+      cancel();
+      reportPending(remaining);
+    } else draw();
   });
   cleanup(() => {
-    if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
-    if (pending) props.onRevealPending(false);
+    cancel();
+    reportPending(false);
   });
   const streaming = () => props.streaming || visible().pending;
   const renderDiagram = (node: TextViewCustomNode) => {

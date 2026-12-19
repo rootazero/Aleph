@@ -17,28 +17,42 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     lastWrite = undefined;
   }
 
+  function resume(end = offset) {
+    following = true;
+    offset = target = Math.max(0, end);
+    previousFrame = lastWrite = undefined;
+  }
+
   return {
     following: () => following,
     interrupt,
-    resume() { following = true; },
-    measure(gap: number) {
-      target = Math.max(0, offset + gap);
+    resume,
+    pause() { previousFrame = undefined; },
+    layout(contentHeight: number, viewportHeight: number) {
+      if (!following) return false;
+      target = Math.max(0, contentHeight - viewportHeight);
+      return target !== (lastWrite ?? offset);
+    },
+    endDrag(start: number) {
+      if (offset > start && target - offset <= TAIL_DISTANCE) following = true;
     },
     observe(event: ScrollEvent, mayResume: boolean) {
       const next = event.offset.y;
       const end = Math.max(0, event.contentSize.height - event.size.height);
       // Virtual rows can change their estimates as they mount. A height
       // correction and its offset correction describe the same viewport.
-      const wentUp = next < offset - POSITION_EPSILON && Math.abs(end - target) <= POSITION_EPSILON;
+      const wentUp = next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON &&
+        Math.abs(end - target) <= POSITION_EPSILON;
       if (following && wentUp && lastWrite === undefined) interrupt();
-      if (!following && mayResume && end - next <= TAIL_DISTANCE && next >= offset) following = true;
+      if (!following && mayResume && end - next <= TAIL_DISTANCE && next > offset &&
+          end - next < target - offset) following = true;
+      if (!following || (lastWrite === undefined && target === offset)) target = end;
       offset = next;
-      target = end;
-      lastWrite = undefined;
+      if (lastWrite !== undefined && next >= lastWrite - POSITION_EPSILON) lastWrite = undefined;
     },
     frame(nowMs: number) {
       const remaining = target - (lastWrite ?? offset);
-      if (!following || remaining <= 0) {
+      if (!following || remaining === 0) {
         previousFrame = undefined;
         return false;
       }
@@ -51,12 +65,6 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       if (next === target) previousFrame = undefined;
       return next < target;
     },
-    reset() {
-      following = true;
-      offset = 0;
-      target = 0;
-      previousFrame = undefined;
-      lastWrite = undefined;
-    },
+    reset() { resume(0); },
   };
 }

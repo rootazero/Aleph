@@ -54,14 +54,20 @@ for (const speed of [50, 100, 400]) {
   });
 }
 
+// Baseline versions expose relative gaps instead of content dimensions.
+function size(follow, end) {
+  if (follow.layout) follow.layout(500 + end, 500);
+  else follow.measure(end);
+}
+
 test('a delayed programmatic acknowledgement cannot reclaim a detached viewport', () => {
   const writes = [];
   const f = createTranscriptFollow(y => writes.push(y));
-  f.measure(100);
+  size(f, 100);
   f.frame(0);
   f.interrupt();
   f.observe({ offset: { y: writes[0] }, contentSize: { height: 500 + writes[0] }, size: { height: 500 } }, false);
-  f.measure(180);
+  size(f, 180);
   assert.equal(f.following(), false);
   assert.equal(f.frame(100), false);
   assert.equal(writes.length, 1);
@@ -70,7 +76,7 @@ test('a delayed programmatic acknowledgement cannot reclaim a detached viewport'
 test('interruption and reset discard unacknowledged targets', () => {
   const writes = [];
   const f = createTranscriptFollow(y => writes.push(y));
-  f.measure(200);
+  size(f, 200);
   assert.ok(f.frame(0));
   assert.ok(writes[0] > 0 && writes[0] < 200);
   f.interrupt();
@@ -83,7 +89,7 @@ test('interruption and reset discard unacknowledged targets', () => {
 test('the last submitted position survives a quiet frame before the scroll event', () => {
   const writes = [];
   const f = createTranscriptFollow(y => writes.push(y));
-  f.measure(100);
+  size(f, 100);
   for (let t = 0; t < 1000 && f.frame(t); t += 16) {}
   assert.equal(writes.at(-1), 100);
   assert.equal(f.frame(1100), false);

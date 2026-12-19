@@ -43,8 +43,19 @@ export function createLiveTextReveal(readSpeed: () => number) {
 
   return {
     update(text: string, phase: RevealPhase, nowMs: number) {
+      if (phase === "immediate") {
+        // Snapshots do not need a per-grapheme index. Rebuild only on reattachment.
+        source = text.replace(/[\ud800-\udbff]$/, "");
+        ends.length = visible = speed = 0;
+        previousMs = nowMs;
+        return false;
+      }
+      if (!speed && source) {
+        for (const end of graphemeEnds(source)) ends.push(end);
+        visible = ends.length;
+      }
       advance(nowMs, speed);
-      speed = phase === "immediate" ? 0 : readSpeed();
+      speed = readSpeed();
       if (text !== source) {
         const edited = !text.startsWith(source);
         const previous = ends.length;
@@ -61,11 +72,11 @@ export function createLiveTextReveal(readSpeed: () => number) {
                  ends[previous - 1] === source.length - 1 && ends.length > previous) visible++;
         source = text;
       }
-      if (phase === "immediate") visible = ends.length;
       return visible < ends.length;
     },
     frame(nowMs: number) {
-      if (speed) speed = readSpeed();
+      if (!speed) return { text: source, pending: false };
+      speed = readSpeed();
       advance(nowMs, speed);
       return { text: source.slice(0, ends[Math.floor(visible) - 1] ?? 0), pending: visible < ends.length };
     },

@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
+import { cleanup, Clipboard, effect, keymap, lifecycle, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
 import { defaultKey } from "../../shell/commands";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
@@ -119,6 +119,8 @@ export function TranscriptList(props: {
   groupAnchor: (key: string) => string;
   liveArrivals: () => number;
   followRequest: () => number;
+  recovering: () => boolean;
+  liveTimeline: () => boolean;
   canJump: () => boolean;
   row: (key: string) => Signal<ChatRow> | undefined;
   session: () => string | null;
@@ -177,12 +179,18 @@ export function TranscriptList(props: {
   let measureVersion = 0;
   const measureOutcome = () => {
     ++measureVersion;
+    if (lifecycle() === "background") {
+      if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
+      measureFrame = undefined;
+      return;
+    }
     if (measureFrame !== undefined || !props.outcome() || !props.canViewOutcome()) return;
-    measureFrame = requestAnimationFrame(() => {
+    const id = requestAnimationFrame(() => {
+      if (measureFrame !== id) return;
       measureFrame = undefined;
       const key = props.session();
       const outcome = props.outcome();
-      if (!list || !key || !outcome || !props.canViewOutcome()) return;
+      if (lifecycle() === "background" || !list || !key || !outcome || !props.canViewOutcome()) return;
       const node = outcome.row === null ? notice : bodies.get(outcome.row);
       if (!node) return;
       const version = measureVersion;
@@ -196,6 +204,7 @@ export function TranscriptList(props: {
         }
       });
     });
+    measureFrame = id;
   };
   const layoutBody = (key: string) => { if (props.outcome()?.row === key) measureOutcome(); };
   const bindBody = (key: string, node?: ViewRef) => {
@@ -207,73 +216,90 @@ export function TranscriptList(props: {
   cleanup(() => {
     ++measureVersion;
     if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
+    measureFrame = undefined;
   });
   let restoreFocus: string | null = null;
   let frame: number | undefined;
-  let layoutFrame: number | undefined;
-  let pendingTailLayout: { key: string; ref: ViewRef } | undefined;
-  let layoutGeneration = 0;
+  let contentHeight: number | undefined;
+  let viewportHeight = 0;
+  let initialLayout = true;
   let allowResume = false;
+  let dragStart: number | undefined;
+  let jumpPending = false;
   const follow = createTranscriptFollow((offset) => list?.scrollToOffset({ offset, animated: false }));
   const tail = () => props.keys().at(-1);
+  const paused = () => lifecycle() === "background" || !!props.fullscreen() || props.recovering();
   const animate = () => {
-    if (frame !== undefined || !follow.following()) return;
-    frame = requestAnimationFrame((now) => {
+    if (frame !== undefined || !follow.following() || paused()) return;
+    const id = requestAnimationFrame((now) => {
+      if (frame !== id) return;
       frame = undefined;
       if (follow.frame(now)) animate();
     });
+    frame = id;
   };
   const stop = () => {
     if (frame !== undefined) cancelAnimationFrame(frame);
-    if (layoutFrame !== undefined) cancelAnimationFrame(layoutFrame);
-    frame = layoutFrame = undefined;
-    pendingTailLayout = undefined;
-    ++layoutGeneration;
+    frame = undefined;
+    follow.pause();
   };
   const interrupt = () => {
-    allowResume = false;
+    dragStart = undefined;
+    allowResume = jumpPending = false;
     follow.interrupt();
     following.set(false);
     stop();
   };
   const jump = () => {
     stop();
-    follow.resume();
+    follow.resume((contentHeight ?? 0) - viewportHeight);
     following.set(true);
     newRows.set(0);
+    jumpPending = paused();
+    if (jumpPending) return;
     list?.scrollToEnd({ animated: false });
     measureOutcome();
   };
-  const observe = (event: ScrollEvent) => {
-    measureOutcome();
-    follow.observe(event, allowResume);
+  const syncFollow = () => {
+    const wasFollowing = following();
     following.set(follow.following());
     if (follow.following()) {
       allowResume = false;
       newRows.set(0);
+      if (!wasFollowing) layout();
     } else stop();
   };
-  const tailLayout = (key: string, ref: ViewRef | undefined) => {
-    if (key !== tail() || !ref || !list || !follow.following() || props.fullscreen()) return;
-    pendingTailLayout = { key, ref };
-    if (layoutFrame !== undefined) return;
-    layoutFrame = requestAnimationFrame(() => {
-      layoutFrame = undefined;
-      const layout = pendingTailLayout;
-      pendingTailLayout = undefined;
-      if (!layout || layout.key !== tail() || !list || !follow.following() || props.fullscreen()) return;
-      if (reduceMotion() || props.revealPhase(layout.key) === "immediate") {
-        jump();
-        return;
-      }
-      const generation = ++layoutGeneration;
-      void Promise.all([list.measure(), layout.ref.measure()]).then(([viewport, bottom]) => {
-        if (generation !== layoutGeneration || layout.key !== tail() || !follow.following() || !viewport || !bottom) return;
-        follow.measure(bottom.pagePosition.y + bottom.bounds.size.height - viewport.pagePosition.y - viewport.bounds.size.height);
-        animate();
-      });
-    });
+  const layout = () => {
+    if (!list || !viewportHeight || contentHeight === undefined || paused()) return;
+    if (initialLayout) {
+      initialLayout = false;
+      if (follow.following()) follow.resume(contentHeight - viewportHeight);
+      return;
+    }
+    if (!follow.following()) return;
+    // History replaces live keys and invalidates the virtual list's height estimates.
+    // Keep the native end anchor until the new rows have been measured.
+    if (!props.liveTimeline() || reduceMotion()) {
+      jump();
+      return;
+    }
+    if (!follow.layout(contentHeight, viewportHeight)) return;
+    animate();
   };
+  let suspended = false;
+  effect(() => {
+    if (paused()) {
+      if (props.recovering() && follow.following()) jumpPending = true;
+      suspended = true;
+      stop();
+    } else if (suspended) {
+      suspended = false;
+      untracked(() => {
+        if (jumpPending) jump();
+        else layout();
+      });
+    }
+  });
   effect(() => {
     if (reduceMotion()) untracked(() => { if (frame !== undefined) jump(); });
   });
@@ -291,7 +317,10 @@ export function TranscriptList(props: {
         expanded.set(new Map());
         following.set(true);
         newRows.set(0);
-        allowResume = false;
+        dragStart = undefined;
+        allowResume = jumpPending = false;
+        initialLayout = true;
+        contentHeight = undefined;
       } else if (requested !== seenFollowRequest) {
         jump();
       } else if (!follow.following() && arrivals > seenArrivals) {
@@ -440,7 +469,12 @@ export function TranscriptList(props: {
           is enabled. Keep network reads explicit: only the button fetches. */}
       <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
         empty={<PanelEmpty text="No messages yet" />}
-        onLayout={measureOutcome}
+        onLayout={({ bounds }) => {
+          measureOutcome();
+          viewportHeight = bounds.size.height;
+          layout();
+        }}
+        onContentSizeChange={({ size }) => { contentHeight = size.height; layout(); }}
         footer={() => <If when={props.outcome()?.row === null}>
           <View ref={(node) => { notice = node; }} onLayout={measureOutcome} testID={`chat-outcome-${props.outcome()?.kind}`}>
             <If when={props.outcome()?.kind === "failed"} else={<PanelStatus message={props.chinese() ? "本轮已完成。" : "This turn completed."} />}>
@@ -450,17 +484,26 @@ export function TranscriptList(props: {
         </If>}
         onLoadMoreAtStart={() => undefined}
         initialScrollAtEnd maintainVisibleContentPosition={{}}
-        onScroll={observe}
+        onScroll={(event: ScrollEvent) => {
+          measureOutcome();
+          follow.observe(event, allowResume);
+          syncFollow();
+        }}
         onWheel={({ delta }) => {
           if (delta.y < 0) interrupt();
           else if (delta.y > 0) allowResume = true;
         }}
-        onScrollDragStart={interrupt}
-        onScrollDragEnd={() => { allowResume = true; }}
+        onScrollDragStart={({ offset }) => { interrupt(); dragStart = offset.y; }}
+        onScrollDragEnd={() => {
+          if (dragStart === undefined) return;
+          follow.endDrag(dragStart);
+          dragStart = undefined;
+          allowResume = true;
+          syncFollow();
+        }}
         class="flex-1">
         {(item) => {
-          let ref: ViewRef | undefined;
-          return <View ref={(node) => { ref = node; }} onLayout={() => tailLayout(item(), ref)}>
+          return <View>
             <If when={props.group(item())} else={renderItem(item)}>
               {(members) => <View class="gap-1 py-1">
                 <PanelAction tone="quiet" ref={(node) => bindLauncher(`group/${item()}`, node)}

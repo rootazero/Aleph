@@ -31,6 +31,16 @@ test("immediate messages show all text on the first frame", () => {
   expect(reveal.frame(0)).toEqual({ text, pending: false });
 });
 
+test("returning from immediate display only paces newly arrived text", () => {
+  const reveal = createLiveTextReveal(() => 100);
+  const text = "文".repeat(10000) + "👩";
+  reveal.update(text, "immediate", 0);
+  expect(reveal.frame(0).text).toBe(text);
+  reveal.update(text + "🏽结束", "live", 2000);
+  expect(reveal.frame(2000).text).toBe(text + "🏽");
+  expect(reveal.frame(2020).text).toBe(text + "🏽结束");
+});
+
 test("split graphemes and Markdown survive reveal", () => {
   const reveal = createLiveTextReveal(() => 100);
   const prefix = "中e";

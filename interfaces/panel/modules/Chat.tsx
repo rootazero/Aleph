@@ -2814,7 +2814,8 @@ export function Chat(props: {
             else={<TranscriptList keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
-            liveArrivals={liveArrivals} followRequest={followRequest}
+            liveArrivals={liveArrivals} followRequest={followRequest} recovering={recovering}
+            liveTimeline={() => !!activeRun() || !!settling() || sending()}
             outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {

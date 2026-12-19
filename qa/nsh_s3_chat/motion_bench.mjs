@@ -33,7 +33,8 @@ function replay(size, batch, speed) {
     const end = Math.floor(previous / 36) * 21;
     if (end !== height) {
       height = end;
-      scroll.measure(height - y);
+      if (scroll.layout) scroll.layout(height + 500, 500);
+      else scroll.measure(height - y);
     }
     const old = y;
     scroll.frame(now);
