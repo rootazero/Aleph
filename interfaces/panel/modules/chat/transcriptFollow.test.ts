@@ -46,6 +46,20 @@ test("an interrupted measurement cannot restart motion after resume or reset", (
   expect(writes).toEqual([]);
 });
 
+test("a reflow cannot turn an upward drag into consent to follow", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(200);
+  follow.interrupt();
+  follow.observe(scroll(180, 200), false);
+  follow.observe(scroll(280, 300), false);
+  const inertia = follow.endDrag(200);
+  follow.observe(scroll(380, 390), inertia);
+  expect(follow.following()).toBe(false);
+  expect(follow.frame(16)).toBe(false);
+  expect(writes).toEqual([]);
+});
+
 test("an unchanged offset near the bottom cannot resume after an upward gesture", () => {
   const follow = createTranscriptFollow(() => {});
   follow.observe(scroll(200, 200), false);
