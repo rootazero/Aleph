@@ -109,11 +109,13 @@ pub(crate) fn reserves_run_fields(metadata: &serde_json::Value) -> bool {
     })
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum RunQuery {
     Runs,
+    Run(String),
+    Request(String),
     Pending,
-    Confirmation,
+    Confirmation(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

@@ -516,16 +516,43 @@ pub(super) async fn records(
     query: RunQuery,
 ) -> Result<Vec<RunRecord>> {
     let db = store.conn.lock().await;
-    let mut stmt=db.prepare(match query {
-        RunQuery::Pending=>
-        "SELECT NULL,preview FROM coord_launch_requests WHERE principal=?1 AND state='pending' AND confirmed_at IS NULL AND expires_at>unixepoch() AND preview IS NOT NULL ORDER BY rowid DESC"
-        ,RunQuery::Confirmation=>"SELECT r.run_id,l.preview FROM coord_launch_requests l LEFT JOIN coord_runs r USING(principal,session,request_id)
-            WHERE l.principal=?1 AND l.preview IS NOT NULL AND (l.state IN ('consumed','declined') OR (l.state='pending' AND l.expires_at>unixepoch()))",
-        RunQuery::Runs=>"SELECT run_id,spec FROM coord_runs WHERE principal=?1 ORDER BY rowid DESC"
-    }).map_err(db_err)?;
+    // A scoped read still needs every ancestor for origin and grant checks.
+    let mut args = vec![user];
+    let sql = match &query {
+        RunQuery::Pending => {
+            "SELECT NULL,preview FROM coord_launch_requests WHERE principal=?1
+            AND state='pending' AND confirmed_at IS NULL AND expires_at>unixepoch()
+            AND preview IS NOT NULL ORDER BY rowid DESC"
+        }
+        RunQuery::Confirmation(digest) => {
+            args.push(digest);
+            "SELECT r.run_id,l.preview FROM coord_launch_requests l LEFT JOIN coord_runs r
+                USING(principal,session,request_id) WHERE l.principal=?1 AND l.authorization_digest=?2
+                AND l.preview IS NOT NULL AND (l.state IN ('consumed','declined')
+                    OR (l.state='pending' AND l.expires_at>unixepoch()))"
+        }
+        RunQuery::Runs => {
+            "SELECT run_id,spec FROM coord_runs WHERE principal=?1 ORDER BY rowid DESC"
+        }
+        RunQuery::Run(key) | RunQuery::Request(key) => {
+            args.push(key);
+            args.push(if matches!(&query, RunQuery::Run(_)) {
+                "run"
+            } else {
+                "request"
+            });
+            "WITH RECURSIVE selected(run_id,spec,position) AS (
+                SELECT run_id,spec,rowid FROM coord_runs WHERE ?3='run' AND run_id=?2 AND principal=?1
+                UNION SELECT run_id,spec,rowid FROM coord_runs WHERE ?3='request' AND request_id=?2 AND principal=?1
+                UNION SELECT r.run_id,r.spec,r.rowid FROM coord_runs r JOIN selected s
+                    ON r.run_id=json_extract(s.spec,'$.parent_run') WHERE r.principal=?1
+             ) SELECT run_id,spec FROM selected ORDER BY position DESC"
+        }
+    };
+    let mut stmt = db.prepare(sql).map_err(db_err)?;
     let mut records = Vec::new();
     let rows = stmt
-        .query_map([user], |r| {
+        .query_map(rusqlite::params_from_iter(args), |r| {
             Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(db_err)?;
@@ -710,6 +737,43 @@ mod task14_round1 {
         let id = db.commit_run(&spec, vec![]).await.unwrap().run_id;
         (spec, id)
     }
+    #[tokio::test]
+    async fn run_lookup_reads_only_the_principals_matching_chain() {
+        let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        db.migrate().await.unwrap();
+        let (spec, id) = start(&db, "alice").await;
+        let (_, other) = start(&db, "bob").await;
+        db.connection_handle()
+            .lock()
+            .await
+            .execute(
+                "UPDATE coord_launch_requests SET preview=?1 WHERE principal='alice'",
+                [json!(spec).to_string()],
+            )
+            .unwrap();
+        let mut unrelated = spec.clone();
+        unrelated.request_id = "unrelated".into();
+        unrelated.authorization_digest = "other".into();
+        db.record_launch(&unrelated, LaunchAction::Prepare)
+            .await
+            .unwrap();
+        db.commit_run(&unrelated, vec![]).await.unwrap();
+        for query in [
+            RunQuery::Run(id.clone()),
+            RunQuery::Request(spec.request_id.clone()),
+            RunQuery::Confirmation(spec.authorization_digest),
+        ] {
+            let rows = db.run_records("alice", query).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].run_id.as_ref(), Some(&id));
+        }
+        assert!(db
+            .run_records("alice", RunQuery::Run(other))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
     #[tokio::test]
     async fn legacy_same_key_control_receipts_survive_migration_and_replay() {
         let dir = tempfile::tempdir().unwrap();

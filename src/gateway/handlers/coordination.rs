@@ -305,7 +305,11 @@ async fn execute(
     };
     let query = match op {
         "pending" => RunQuery::Pending,
-        "confirm" => RunQuery::Confirmation,
+        "confirm" => RunQuery::Confirmation(p["pending_id"].as_str().ok_or_else(denied)?.into()),
+        "status" if p["run_id"].is_null() => {
+            RunQuery::Request(p["request_id"].as_str().ok_or_else(denied)?.into())
+        }
+        "status" | "control" => RunQuery::Run(p["run_id"].as_str().ok_or_else(denied)?.into()),
         _ => RunQuery::Runs,
     };
     let records = tasks.run_records(&user, query).await?;
