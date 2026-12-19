@@ -59,6 +59,10 @@ class Model(fixture['Model']):
         system = json.dumps(req.get('system'))
         s = self.server
         block = dict(type='text', text='QA_COORDINATION_REPLY')
+        if getattr(s, 'chat_gate', None) and 'QA-ORDINARY' in json.dumps(req['messages']):
+            entered, release = s.chat_gate
+            entered.set()
+            release.wait(timeout=20)
         if not s.live and '## Task\npersonal:' in text and 'QA-SAMPLE-' in text:
             s.barrier.wait(timeout=25)
             s.release.wait(timeout=25)
@@ -331,6 +335,94 @@ def rollback(baseline, first, root, report):
             model.shutdown()
 
 
+def concurrent_room(binary, root, model, report):
+    with gateway_run(binary, root, model) as (address, home, _), client(address) as rpc:
+        directory = home / 'workflows'
+        directory.mkdir(exist_ok=True)
+        save(
+            directory / 'pair.json',
+            dict(
+                name='pair',
+                binding='members',
+                steps=[dict(id='draft', agent='main', prompt='QA-DRAFT', review=True)],
+            ),
+        )
+        team = rpc('teams.create', name='QA pair', leader_id='main')['team_id']
+        entered, release = model.chat_gate = threading.Event(), threading.Event()
+        try:
+            chat = rpc('teams.chat.send', team_id=team, message='@main QA-ORDINARY')['run_id']
+            assert entered.wait(10)
+            first, second = [
+                rpc('teams.chat.send', team_id=team, message='/workflow run pair', request_id=f'pair-{i}')[
+                    'orchestration'
+                ]['run_id']
+                for i in range(2)
+            ]
+            assert first != second
+            stop = rpc('teams.chat.cancel', run_id=chat)
+            assert stop['cancelled'] and stop['run_id'] == chat
+        finally:
+            release.set()
+            model.chat_gate = None
+
+        def steps():
+            return {r['run_id']: r['steps'][0] for r in rpc('workflow.list_runs', team_id=team)['runs']}
+
+        def reviewable():
+            rows = steps()
+            if len(rows) == 2 and all(t['status'] == 'waiting_review' for t in rows.values()):
+                return rows
+
+        pair = wait_for(reviewable)
+        rpc('workflow.control', team_id=team, run_id=first, request_id='drop-one', action='cancel')
+        rpc('teams.workflow.approve_step', task_id=pair[second]['task_id'])
+        final = steps()
+        report['pair'] = dict(
+            stop=stop, initial=pair, final=final, history=rpc('teams.chat.history', team_id=team)['items']
+        )
+        assert [final[i]['status'] for i in (first, second)] == ['cancelled', 'completed']
+
+
+def clarification(binary, root, model, report):
+    with gateway_run(binary, root, model) as (address, home, _), client(address) as rpc:
+        directory = home / 'workflows'
+        directory.mkdir(exist_ok=True)
+        question = 'Which number? 4 or 6?'
+        for name, binding in [('question', 'roles'), ('askteam', 'members')]:
+            save(
+                directory / f'{name}.json',
+                dict(
+                    name=name,
+                    binding=binding,
+                    steps=[
+                        dict(id='ask', kind='clarify', prompt=question, agent='', choices=['4', '6']),
+                        dict(id='join', kind='collect', agent='', prompt='', collectFrom=['ask']),
+                    ],
+                ),
+            )
+        session = send(rpc, '/workflow run question')
+        team = rpc('teams.create', name='QA question', leader_id='main')['team_id']
+        rpc('teams.chat.send', team_id=team, message='/workflow run askteam', request_id='qa-ask')
+        for key, target in [('question', None), ('askteam', team)]:
+
+            def paused():
+                row = run_status(rpc, 'workflow', target)
+                if row and [s['status'] for s in row['steps']] == ['paused', 'pending']:
+                    return row
+
+            report[key] = wait_for(paused)
+        wait_for(lambda: question in json.dumps(rpc('chat.history', session_key=session)['messages']))
+
+        def delivered():
+            report['question_history'] = rpc('teams.chat.history', team_id=team)['items']
+            return question in json.dumps(report['question_history'])
+
+        try:
+            return wait_for(delivered, 5)
+        except AssertionError:
+            return False
+
+
 def controlled(binary, out, model, report):
     helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'subagents/provider_lifecycle.py'))
     worker = next(binary.parent.glob('aleph-providers/subagents/qa-collaboration/aleph-subagents-provider*'))
@@ -520,6 +612,9 @@ def controlled(binary, out, model, report):
         if r.get('run_ref', {}).get('run_id') == receipt['run_id']
     } != {1, 2}:
         failures.append('missing team start or summary delivery')
+    concurrent_room(binary, out / 'pair', model, report)
+    if not clarification(binary, out / 'questions', model, report):
+        failures.append('missing team question delivery')
     assert not failures, failures
 
 

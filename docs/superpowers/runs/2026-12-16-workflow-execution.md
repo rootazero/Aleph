@@ -54,10 +54,10 @@ git diff --check 687f4b1e72
 | 私聊、预览和命令 | 直接命令返回真实运行。`private_swarm_reconnect_confirm_and_budget_receipt`、`personal_preview_rejects_role_replacement_and_cancelled_parent` 通过。重连以同一请求编号重发群聊命令只建一张图。未以真实模型触发预览。 |
 | 角色发现和选择 | 受控模型逐个调用 `subagent`，`default`、`coder`、`explore`、`researcher`、`plan`、`verify`、`loop-auditor` 的 `agent_type` 均与子会话身份相同，工具状态成功。混合批次和项目覆盖由 `role_boundaries_survive_batch`、`role_catalog_matches_dispatch_in_project_errors_and_schema` 验证。真实模型入口因没有明确授权的服务端口与模型名退出，七题实测 0，不能评价自主选择。 |
 | 三路并行与汇总 | 真实伴随进程并发执行 `explore`、`plan`、`verify`。响应屏障处三项均为 `in_progress`，汇总为 `pending`。释放后按声明顺序连接三段结果，团队目录仍为空。私聊 `3a6bb558-82b3-4037-a464-32ce653bfc4c` 重启后有启动和摘要各一条。全量中的并发超时见下。 |
-| 无代理步骤 | 个人、群聊、指定团队的 `Collect` 均在真实入口完成。`collect_edges_are_real_dependencies_cycle`、`collect_preserves_source_order_repetitions_and_empty_text` 通过。澄清、失败来源和归约规则主要靠库测试，未以两种身份真实回答澄清问题。 |
+| 无代理步骤 | 个人、群聊、指定团队的 `Collect` 均在真实入口完成。`collect_edges_are_real_dependencies_cycle`、`collect_preserves_source_order_repetitions_and_empty_text` 通过。另从个人及新团队入口启动 `Clarify` 后接 `Collect`，两边均显示前者暂停、后者等待。个人历史出现问题，群聊在五秒内没有问题记录，两个群聊通知均未发布。未完成真实回答。失败来源和归约规则由库测试验证。 |
 | 成员绑定与兼容 | 未指定绑定的旧文件按成员处理。指定团队的 `main` 与汇总完成。`launch_round1_confirmed_loop_survives_pause_and_restart`、`legacy_materialization_keeps_one_settlement_path` 通过。旧版两个运行查询均返回 `-32601`。旧库正向读取成功，反向见问题三。 |
 | 群聊窗口 | 1100 和 390 两个宽度均通过选择提及、发送、实时事件、持久化重读、焦点恢复、取消动态运行、审核、断线、撤权和拒绝后清理。浏览器夹具模拟身份并注入待审核产出，未完成真实端到端投递。真实双用户由另一个服务样本覆盖。 |
-| 回复与同时运行 | 两次同名 `room` 分别来自群聊和指定团队私聊，运行编号不同。通过实际审核入口拒绝过期尝试，再批准个人 `approval:draft`。未在同一真实窗口同时完成两次同名启动、普通回复、分别取消与审核。 |
+| 回复与同时运行 | 两次同名 `room` 分别来自群聊和指定团队私聊，运行编号不同。通过实际审核入口拒绝过期尝试，再批准个人 `approval:draft`。补充网关样本在同一团队阻塞普通回复，发送两次 `/workflow run pair`，按聊天编号取消回复，待两份草稿进入审核后按运行编号取消第一份、按任务编号批准第二份，终态为 `cancelled` 和 `completed`。未以浏览器同时操作该组合，窗口交互另测。 |
 | 恢复与权限 | `restart_does_not_replay_unknown_effects_at_claim_and_result_boundaries`、`task10_round2_settles_once_after_delayed_member_stamp`、`run_summary_replays_after_publish_loss` 通过。真实重启使用停服副本。未逐阶段强杀服务，未接外部 ACP，断线重发不等价于外部执行中断。 |
 | 既有功能 | 群聊 52 项、面板团队 36 项、命令行设置 2 项通过。角色圆桌返回一条受控回复。旧版和候选版未配置模型时均有六个圆桌方法不可用。 |
 
@@ -71,7 +71,7 @@ git diff --check 687f4b1e72
 | 看板读取 | 4.32 | 6.06 | 4.84 | 8.05 |
 | 群聊回复 | 41.47 | 46.26 | 47.47 | 54.67 |
 
-旧版和候选版五组总请求数分别为 1,011 和 1,011，各有 111 次模型响应、50 条成员回复、零个比较脚本错误。候选版重开旧库样本读到 128 行、10 条成员回复及三条圆桌回复。受控协作样本耗时 17.32 秒，共 53 次本地模型请求，含辅助请求。11 条通知中 9 条标记为已发布。核对到的个人与群聊历史中重复投递为 0。按[运行活动面板](../../../interfaces/panel/modules/chat/RunActivity.tsx)的私聊读取顺序，在一个连接上先列团队，再逐目标并发读取四个接口，含个人目标。每种规模五次，一个团队每次九次调用，中位 4.09 毫秒，四个团队每次二十一次调用，中位 9.02 毫秒。未计入渲染、跨网络延迟和多窗口竞争。
+旧版和候选版五组总请求数分别为 1,011 和 1,011，各有 111 次模型响应、50 条成员回复、零个比较脚本错误。候选版重开旧库样本读到 128 行、10 条成员回复及三条圆桌回复。首轮完整受控样本耗时 17.32 秒，共 53 次本地模型请求，含辅助请求。加入同名运行与澄清样本后再跑，耗时 23.62 秒，共 59 次请求，原三项问题仍可复现，并额外检出群聊澄清问题未发布。以下通知数与刷新时间取首轮样本。11 条通知中 9 条标记为已发布。核对到的个人与群聊历史中重复投递为 0。按[运行活动面板](../../../interfaces/panel/modules/chat/RunActivity.tsx)的私聊读取顺序，在一个连接上先列团队，再逐目标并发读取四个接口，含个人目标。每种规模五次，一个团队每次九次调用，中位 4.09 毫秒，四个团队每次二十一次调用，中位 9.02 毫秒。未计入渲染、跨网络延迟和多窗口竞争。
 
 ## 回归结论
 
