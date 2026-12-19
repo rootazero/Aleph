@@ -1,7 +1,7 @@
 # 国内四家模型思考档位与现役目录更新设计
 
 - 日期：2026-12-19
-- 状态：待批准
+- 状态：已批准（2026-12-19）
 - 范围：DeepSeek、Kimi / Moonshot、MiniMax、GLM / Z.AI
 - 前置契约：[思考档位与双端动作](../../reference/THINKING_LEVELS.md)、[模型目录](../../reference/MODEL_CATALOG.md)
 - 参考实现：`/Volumes/TBU4/Github/Pi` 的 `thinkingFormat`、每模型 `thinkingLevelMap`、OpenAI / Anthropic 请求序列化
