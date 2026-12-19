@@ -1612,7 +1612,7 @@ Desktop IPC 与 Web 的 Protocol v1 方法表向 operator 开放 `trace.list` �
 
 ### Teams workspace / 团队工作台
 
-`teams.chat.send` 通过来源与访问校验后，收到完整的 `/workflow run report` 或 `/swarm "核对冲突"` 时返回 `orchestration`，其中包含 `kind`、`request_id` 和 `run_id`。断线重试应复用原 `request_id`。普通回复使用 `teams.chat.cancel`。
+`teams.chat.send` 通过来源与访问校验后，收到完整的 `/workflow run report` 或 `/swarm "核对冲突"` 时返回 `orchestration`，其中包含 `kind`、`request_id` 和 `run_id`。断线重试应复用原 `request_id`。普通回复使用 `teams.chat.cancel`。[群聊入口](../../src/gateway/handlers/teams/canvas.rs)与[普通广播](../../src/teams/broadcast/mod.rs)共用[项目会话选择](../../src/teams/room_session.rs)，项目归属与本次发言人分别核验。旧个人记录保持私有。
 
 [运行处理器](../../src/gateway/handlers/coordination.rs)为 `workflow`、`swarm` 分别提供 `pending`、`confirm`、`list_runs`、`status` 和 `control`。团队请求携带 `team_id`。个人审核需匹配来源会话、任务和尝试，不能用团队操作替代。`chat.send` 与 `teams.chat.send` 通过[澄清处理器](../../src/gateway/handlers/coordination/answer.rs)核对已发布的问题。定向回答携带 `reply_to_task_id`，选择已有选项时还带 `reply_choice_index`，重试复用 `request_id` 和原回答。客户端校验 `workflow_answer` 中的运行和任务编号。命令受理、任务完成、通知发布应分别核验，见[运行记录](../superpowers/runs/2026-12-16-workflow-execution.md)。
 

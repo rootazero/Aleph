@@ -48,6 +48,53 @@ def stream(answer):
     )
 
 
+def propose(state):
+    results = {task['step']: task['result'] for task in state['tasks'] if task['status'] == 'completed'}
+    team = 'main' in state['executors']
+    if not results:
+        reason = 'Request measurements'
+        change = dict(action='add', step='sample', owner='main' if team else 'researcher',
+                      task=state['goal'], deliverable='Evidence')
+    else:
+        first, second = results['sample'].split(',')
+        if first != second and 'crosscheck' not in results:
+            reason = 'Conflicting measurements require verification'
+            change = dict(action='add', step='crosscheck', owner='main' if team else 'verify',
+                          task='Resolve conflicting measurements', deliverable='Evidence')
+        else:
+            reason = 'Verification complete' if first != second else 'Measurements agree'
+            change = dict(action='summarize', evidence=list(results),
+                          summary=results.get('crosscheck', 'QA_AGREEMENT'))
+    return dict(id=f'p{state["version"]}', version=state['version'], reason=reason, changes=[change])
+
+
+def check_swarm_feedback(rpc, model, report, backend):
+    for measurements, suffix, owners, summary in [
+        ('4,6', '', ['researcher', 'verify'], 'QA_CONFLICT_REVIEWED'),
+        ('4,4', '_agreement', ['researcher'], 'QA_AGREEMENT'),
+    ]:
+        model.measurements = measurements
+        start = len(model.samples)
+        session = send(rpc, '/swarm "Compare the two measurements"')
+
+        def settled():
+            return next((row for row in rpc('swarm.list_runs', session=session)['runs']
+                         if row['swarm']['state'] in ('budget', 'completed', 'failed')), None)
+
+        swarm = report[backend + '_swarm' + suffix] = wait_for(settled, 45)
+        assert swarm['swarm']['state'] == 'completed' and swarm['swarm']['summary'] == summary, swarm
+        assert [step['owner'] for step in swarm['steps']] == owners, swarm
+        assert swarm['steps'][0]['result'] == measurements, swarm
+        feedback = model.samples[start:]
+        assert len(feedback) == len(owners) + 1 and feedback[1]['tasks'][0]['result'] == measurements, feedback
+
+
+def check_notices(notices, deliveries):
+    expected = [(run, version) for run, version, _, published in notices if published == 1]
+    assert expected and len(expected) == len(notices) == len(set(expected)), notices
+    assert sorted(expected) == sorted(deliveries), (expected, deliveries)
+
+
 class Model(fixture['Model']):
     def do_POST(self):
         if self.path != '/v1/messages' or self.headers.get('x-api-key') != 'test-key':
@@ -69,26 +116,12 @@ class Model(fixture['Model']):
             block['text'] = text.split('QA-SAMPLE-')[1].split(':')[0].upper()
         elif not s.live and 'Coordinate this goal as the specified coordinator' in system:
             state = json.loads(text)
-            steps = [t['step'] for t in state['tasks']]
-            if len(steps) < 2:
-                change = dict(
-                    action='add',
-                    step=['sample', 'crosscheck'][len(steps)],
-                    owner='main' if 'main' in state['executors'] else ['researcher', 'verify'][len(steps)],
-                    task='Compare 4 and 6' if not steps else 'Resolve conflicting measurements',
-                    deliverable='Evidence',
-                )
-            else:
-                change = dict(action='summarize', evidence=steps, summary='QA_CONFLICT_REVIEWED')
-            block['text'] = json.dumps(
-                dict(
-                    id=f'p{state["version"]}',
-                    version=state['version'],
-                    reason='Conflicting values',
-                    changes=[change],
-                )
-            )
+            block['text'] = json.dumps(propose(state))
             s.samples.append(state)
+        elif not s.live and '## Task\nCompare the two measurements\nEvidence' in text:
+            block['text'] = s.measurements
+        elif not s.live and '## Task\nResolve conflicting measurements\nEvidence' in text:
+            block['text'] = 'QA_CONFLICT_REVIEWED'
         elif 'You are the Coordinator of a multi-persona group chat' in system:
             block['text'] = json.dumps(dict(respondents=[dict(persona_id='reviewer', order=1, guidance='')]))
         elif (
@@ -754,10 +787,10 @@ def controlled(binary, out, model, report):
         assert not processes(replacement)
         report['roles'] = []
         for role, task in CASES.items():
-            sample = delegate(rpc, model, home, task, role)
+            sample = dict(expected=role, **delegate(rpc, model, home, task, role))
+            score_role(sample)
             report['roles'].append(sample)
-            assert sample['agent_type'] == sample['actual'] == [role], sample
-            assert sample['status'] and set(sample['status']) == {'succeeded'}
+            check_roles([sample])
         report['replacement'] = processes(replacement)
         assert len(report['replacement']) == 1
         assert not rpc('teams.list')['teams']
@@ -794,8 +827,7 @@ def controlled(binary, out, model, report):
             rpc('workflow.status', session=session, run_id=review['run_id'])['steps'][0]['status']
             == 'completed'
         )
-        send(rpc, '/swarm "Compare 4 and 6"')
-        report['default_swarm'] = wait_for(lambda: finished(rpc, 'swarm'))
+        check_swarm_feedback(rpc, model, report, 'default')
         team = rpc('teams.create', name='QA team', leader_id='main')['team_id']
         command = dict(team_id=team, message='/workflow run room', request_id='fixed-1')
         with client(address) as first_connection:
@@ -876,19 +908,28 @@ def controlled(binary, out, model, report):
             report['notices'] = db.execute(
                 'SELECT run_id,version,kind,published FROM coord_notices'
             ).fetchall()
-        ids = [r['message_id'] for r in report['history_after'] if r.get('run_ref')]
-        ids += report['private_deliveries']
-        duplicate_deliveries = len(ids) - len(set(ids))
+        refs = [r['run_ref'] for r in report['history_after'] if r.get('run_ref')]
+        for path in (home / 'data/sessions').glob('*/transcript.jsonl'):
+            for entry in map(json.loads, path.read_text().splitlines()):
+                if entry['id'].startswith('coord:'):
+                    _, ref = json.loads(entry['id'].removeprefix('coord:'))
+                    refs.append(ref)
+        deliveries = [(ref['run_id'], ref['version']) for ref in refs]
+        report['delivered_versions'] = deliveries
+        duplicate_deliveries = len(deliveries) - len(set(deliveries))
         report['duplicate_deliveries'] = duplicate_deliveries
+        check_notices(report['notices'], deliveries)
+        expected = []
+        for key in ('personal', 'review', 'default_swarm', 'default_swarm_agreement', 'room', 'explicit_team'):
+            kinds = ['started', 'waiting_review', 'summary'] if key == 'review' else ['started', 'summary']
+            expected.extend((report[key]['run_id'], i, kind, 1) for i, kind in enumerate(kinds, 1))
+        assert sorted(report['notices']) == sorted(expected), report['notices']
         assert leaked_records == duplicate_deliveries == 0
     with (
         sqlite_gateway(binary, out / 'sqlite', model.server_port) as (address, home, pid),
         client(address) as rpc,
     ):
-        send(rpc, '/swarm "Compare 4 and 6"')
-        swarm = report['sqlite_swarm'] = wait_for(lambda: finished(rpc, 'swarm'), 45)
-        assert swarm['swarm']['summary'] == 'QA_CONFLICT_REVIEWED'
-        assert [step['owner'] for step in swarm['steps']] == ['researcher', 'verify']
+        check_swarm_feedback(rpc, model, report, 'sqlite')
     with closing(sqlite3.connect(first / 'home/.aleph/data/coord.db')) as db:
         report['drain'] = db.execute('SELECT status,count(*) FROM coord_tasks GROUP BY status').fetchall()
         assert all(status == 'completed' for status, _ in report['drain'])
@@ -982,11 +1023,19 @@ def live(server, out, report):
                         sample.update(delegate(rpc, model, home, task))
                     except (AssertionError, RuntimeError, TimeoutError) as error:
                         sample['error'] = model.live_error or str(error)
+                    score_role(sample)
         finally:
             model.shutdown()
-    assert all(c.get('agent_type') == c.get('actual') == [c['expected']] for c in report['cases']), report[
-        'cases'
-    ]
+    check_roles(report['cases'])
+
+
+def score_role(case):
+    case['role_correct'] = case.get('agent_type') == case.get('actual') == [case['expected']]
+    case['execution_succeeded'] = bool(case.get('status')) and set(case['status']) == {'succeeded'}
+
+
+def check_roles(cases):
+    assert cases and all(c['role_correct'] and c['execution_succeeded'] for c in cases), cases
 
 
 def delegate(rpc, model, home, task, role=None):

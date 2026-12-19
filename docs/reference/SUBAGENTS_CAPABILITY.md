@@ -39,7 +39,7 @@ The parent Run owns foreground children. The root Session owns background childr
 
 ## 角色与执行结果
 
-[个人编排](../../src/tasks/coordination/personal.rs)从模板步骤或 Swarm 派发的所有者取得启动时固定的角色，以隔离上下文运行。`workflow_role_pin` 随请求交给[执行引擎](../../src/gateway/execution_engine/run_loop/inner.rs)。团队成员和 Persona 圆桌各自保留身份。受控样本核对请求角色与子会话身份。真实模型自主选角另需授权的本地端口和模型名，缺少配置时没有选角样本，见[验收入口](../../qa/team_coordination/collaboration.py)。
+[个人编排](../../src/tasks/coordination/personal.rs)从模板步骤或 Swarm 派发的所有者取得启动时固定的角色，以隔离上下文运行。`workflow_role_pin` 随请求交给[执行引擎](../../src/gateway/execution_engine/run_loop/inner.rs)。团队成员和 Persona 圆桌各自保留身份。受控与真实模式分别记录选角和执行结果。请求角色、预期角色、子会话身份须一致，工具状态须非空且全部成功。真实模型自主选角另需授权的本地端口和模型名，缺少配置时没有选角样本，见[验收入口](../../qa/team_coordination/collaboration.py)。
 
 [角色注册表](../../src/agents/registry.rs)内置 `default`（通用）、`coder`（编程）、`explore`（探索）、`researcher`（调研）、`plan`（规划）、`verify`（验证）和 `loop-auditor`（独立测量）。`main` 是主代理。`team_delegate` 是团队委派工具。两者都不在内置子代理角色列表内。
 
