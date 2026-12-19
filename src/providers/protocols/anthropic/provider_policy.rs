@@ -282,7 +282,11 @@ pub fn resolve_anthropic_capabilities(
                 supports_cache_control: false,
                 supports_service_tier: false,
                 supports_metadata_user_id: false,
-                supports_output_config_effort: false,
+                supports_output_config_effort: matches!(
+                    host.as_str(),
+                    "api.moonshot.ai" | "api.moonshot.cn" | "api.minimax.io" | "api.minimaxi.com"
+                ) && (path == "/anthropic"
+                    || path.starts_with("/anthropic/")),
                 supports_top_k: true,
                 supports_top_p: true,
                 supports_stop_sequences: true,
@@ -841,6 +845,28 @@ mod tests {
             body.get("metadata").is_none(),
             "metadata object should be removed when only field (user_id) is stripped"
         );
+    }
+
+    #[test]
+    fn output_effort_is_limited_to_verified_anthropic_routes() {
+        for (url, expected) in [
+            ("https://api.moonshot.cn/anthropic", true),
+            ("https://api.moonshot.ai/anthropic/v1", true),
+            ("https://api.minimaxi.com/anthropic", true),
+            ("https://api.minimax.io/anthropic/", true),
+            ("https://api.kimi.com/coding", false),
+            ("https://api.minimax.io/anthropic-fake", false),
+            ("https://api.moonshot.ai/v1", false),
+            ("https://api.moonshot.ai.invalid/anthropic", false),
+        ] {
+            let mut body = body_with_all_anthropic_fields();
+            build_anthropic_policy(Some(url)).apply(&mut body);
+            assert_eq!(
+                body["output_config"]["effort"].as_str(),
+                expected.then_some("high"),
+                "{url}"
+            );
+        }
     }
 
     #[test]

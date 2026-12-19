@@ -2,7 +2,10 @@
 
 use crate::agents::thinking::ThinkLevel;
 use crate::config::ProviderConfig;
-use crate::providers::model_catalog::{thinking::effort_name, ThinkingProfile, ThinkingWire};
+use crate::providers::model_catalog::{
+    thinking::{effort_name, is_kimi_open_model},
+    ThinkingProfile, ThinkingWire,
+};
 
 /// Both OpenAI APIs must use the final endpoint, model and per-model override.
 pub(crate) fn request_effort(
@@ -71,13 +74,6 @@ fn strip_routing_prefix(id: &str) -> &str {
     }
 }
 
-/// True for the Kimi K3 generation under either of its two id spellings: the
-/// open platform serves `kimi-k3`, the Kimi Code subscription endpoint serves
-/// bare `k3` / `k3-256k`.
-fn is_kimi_k3(id: &str) -> bool {
-    id == "k3" || id.starts_with("k3-") || id.starts_with("kimi-k3")
-}
-
 /// True for any other Moonshot / Kimi id. Used to keep the vendor **fail-closed**:
 /// an id this table has never heard of (a future `kimi-k4`) sends no effort at
 /// all rather than inheriting the generic ladder and 400ing.
@@ -136,7 +132,7 @@ pub fn supported_efforts(model: &str) -> &'static [&'static str] {
     // open for this vendor (the endpoint *does* understand the field), so this
     // table is the only thing standing between a K2.6 request and a 400.
     let bare = strip_routing_prefix(&id);
-    if is_kimi_k3(bare) {
+    if matches!(bare, "k3" | "k3-256k") || is_kimi_open_model(bare) {
         return KIMI_K3;
     }
     if is_other_moonshot(bare) {
@@ -278,9 +274,8 @@ mod tests {
             );
             assert_eq!(clamp_effort(id, "high").as_deref(), Some("high"));
             assert_eq!(clamp_effort(id, "low").as_deref(), Some("low"));
-            // `medium` is not published on the open platform; ties break to
-            // the cheaper rung.
-            assert_eq!(clamp_effort(id, "medium").as_deref(), Some("low"));
+            let medium = if id.starts_with("k3") { "low" } else { "high" };
+            assert_eq!(clamp_effort(id, "medium").as_deref(), Some(medium));
             assert_eq!(clamp_effort(id, "minimal").as_deref(), Some("low"));
         }
     }

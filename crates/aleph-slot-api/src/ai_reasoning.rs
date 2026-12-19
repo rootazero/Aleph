@@ -423,6 +423,10 @@ pub enum EndpointClass {
     AnthropicPublic,
     /// `DeepSeek` native API (api.deepseek.com)
     DeepSeekNative,
+    /// `MiniMax` native API (global and China).
+    MiniMaxNative,
+    /// Z.AI and Zhipu native API.
+    ZaiNative,
     /// Groq native API (api.groq.com)
     GroqNative,
     /// Mistral public API (api.mistral.ai)
@@ -460,6 +464,8 @@ pub fn detect_endpoint_class(base_url: Option<&str>) -> EndpointClass {
         "chatgpt.com" => EndpointClass::OpenAiCodex,
         "api.anthropic.com" => EndpointClass::AnthropicPublic,
         "api.deepseek.com" => EndpointClass::DeepSeekNative,
+        "api.minimax.io" | "api.minimaxi.com" => EndpointClass::MiniMaxNative,
+        "api.z.ai" | "open.bigmodel.cn" => EndpointClass::ZaiNative,
         "api.groq.com" => EndpointClass::GroqNative,
         "api.mistral.ai" => EndpointClass::MistralPublic,
         "api.moonshot.ai" | "api.moonshot.cn" | "api.kimi.com" => EndpointClass::MoonshotNative,

@@ -236,9 +236,13 @@ pub const fn resolve_capabilities(class: EndpointClass) -> ProviderCapabilities 
             requires_derefed_refs: false,
             context_window: Some(200_000),
         },
+        EndpointClass::MiniMaxNative | EndpointClass::ZaiNative => ProviderCapabilities {
+            supports_reasoning_effort: true,
+            ..resolve_capabilities(EndpointClass::Custom)
+        },
         EndpointClass::DeepSeekNative => ProviderCapabilities {
             supports_responses_store: false,
-            supports_reasoning_effort: false,
+            supports_reasoning_effort: true,
             supports_prompt_cache: false,
             supports_service_tier: false,
             supports_strict_schema: false,
@@ -289,7 +293,7 @@ pub const fn resolve_capabilities(class: EndpointClass) -> ProviderCapabilities 
         // request ran the vendor default.
         //
         // Which *models* accept it is a separate, finer question, answered by
-        // `reasoning_effort::supported_efforts` — which returns an empty set
+        // `ThinkingProfile` — which returns an empty set
         // for every non-K3 Kimi id (including ids it has never seen), so the
         // field is still never sent to a model that would 400 on it.
         EndpointClass::MoonshotNative => ProviderCapabilities {
@@ -419,7 +423,14 @@ pub fn build_payload_policy_for_model(
         (None, true)
     };
 
-    let strip_reasoning = !capabilities.supports_reasoning_effort;
+    let strip_reasoning = !capabilities.supports_reasoning_effort
+        || (is_responses_api
+            && matches!(
+                class,
+                EndpointClass::DeepSeekNative
+                    | EndpointClass::MoonshotNative
+                    | EndpointClass::ZaiNative
+            ));
     let strip_prompt_cache = !capabilities.supports_prompt_cache;
 
     let compaction_threshold = if capabilities.supports_server_compaction {
@@ -486,7 +497,7 @@ mod tests {
     fn test_deepseek_capabilities() {
         let caps = resolve_capabilities(EndpointClass::DeepSeekNative);
         assert!(!caps.supports_responses_store);
-        assert!(!caps.supports_reasoning_effort);
+        assert!(caps.supports_reasoning_effort);
         assert!(!caps.supports_strict_schema);
         assert!(!caps.supports_server_compaction);
         // Current deepseek-chat/reasoner (→ deepseek-v4-flash) advertise a 1M
@@ -514,8 +525,36 @@ mod tests {
     }
 
     #[test]
+    fn domestic_chat_hosts_keep_effort() {
+        for (url, class) in [
+            ("https://api.deepseek.com", EndpointClass::DeepSeekNative),
+            ("https://api.minimax.io/v1", EndpointClass::MiniMaxNative),
+            ("https://api.minimaxi.com", EndpointClass::MiniMaxNative),
+            ("https://api.z.ai", EndpointClass::ZaiNative),
+            (
+                "https://open.bigmodel.cn/api/paas/v4",
+                EndpointClass::ZaiNative,
+            ),
+        ] {
+            let policy = build_payload_policy(Some(url), "openai-chat", None);
+            assert_eq!(policy.endpoint_class, class);
+            assert!(!policy.strip_reasoning);
+            assert!(!policy.capabilities.supports_responses_store);
+            let responses = build_payload_policy(Some(url), "openai-responses", None);
+            assert_eq!(
+                responses.strip_reasoning,
+                class != EndpointClass::MiniMaxNative
+            );
+        }
+    }
+
+    #[test]
     fn test_apply_policy_strips_fields() {
-        let policy = build_payload_policy(Some("https://api.deepseek.com"), "openai-chat", None);
+        let policy = build_payload_policy(
+            Some("https://api.deepseek.com.invalid"),
+            "openai-chat",
+            None,
+        );
         let mut payload = serde_json::Map::new();
         payload.insert("store".into(), serde_json::Value::Bool(true));
         payload.insert("reasoning".into(), serde_json::json!({"effort": "high"}));
@@ -555,7 +594,7 @@ mod tests {
 
     /// The endpoint understands `reasoning_effort` since K3, so the blanket
     /// strip must be off — it was silently discarding the one control K3
-    /// exposes. Per-model admission is `reasoning_effort::supported_efforts`.
+    /// exposes. Per-model admission is handled by `ThinkingProfile`.
     #[test]
     fn kimi_endpoint_no_longer_strips_reasoning_effort() {
         let policy =

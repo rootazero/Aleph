@@ -8,7 +8,10 @@ use crate::providers::protocols::{
     anthropic::provider_policy::build_anthropic_policy,
     openai_common::{
         model_id::normalize_openai_model_id,
-        provider_policy::{build_payload_policy_for_model, resolve_capabilities, EndpointClass},
+        provider_policy::{
+            build_payload_policy_for_model, detect_endpoint_class, resolve_capabilities,
+            EndpointClass,
+        },
         reasoning_effort::supported_efforts,
     },
     AnthropicProtocol, GeminiProtocol,
@@ -16,9 +19,25 @@ use crate::providers::protocols::{
 use ThinkLevel::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenAiThinkingState {
+    Enabled,
+    Disabled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenAiThinking {
+    pub effort: Option<&'static str>,
+    pub state: OpenAiThinkingState,
+    pub clear_thinking: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThinkingWire {
     Omit,
     OpenAiEffort(&'static str),
+    OpenAiThinking(OpenAiThinking),
+    AnthropicEffort(&'static str),
+    AnthropicAdaptiveEffort(&'static str),
     ClaudeDisabled,
     ClaudeAdaptive(&'static str),
     ClaudeBudget(u32),
@@ -91,6 +110,83 @@ impl ThinkingTarget {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DomesticModel {
+    DeepSeek,
+    Kimi,
+    MiniMax,
+    MiniMaxM3,
+    Glm,
+    Glm52,
+}
+
+pub(crate) fn is_kimi_open_model(id: &str) -> bool {
+    matches!(id, "kimi-k3" | "kimi-k3.1-pro" | "kimi-k3.1-pro-highspeed")
+}
+
+impl DomesticModel {
+    fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "deepseek-flash" | "deepseek-v4-pro" => Self::DeepSeek,
+            _ if is_kimi_open_model(id) => Self::Kimi,
+            "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash" => Self::MiniMax,
+            "minimax-m3" => Self::MiniMaxM3,
+            "glm-5.4" | "glm-5.3" | "glm-5.3-flash" => Self::Glm,
+            "glm-5.2" => Self::Glm52,
+            _ => return None,
+        })
+    }
+
+    fn endpoint(self) -> EndpointClass {
+        match self {
+            Self::DeepSeek => EndpointClass::DeepSeekNative,
+            Self::Kimi => EndpointClass::MoonshotNative,
+            Self::MiniMax | Self::MiniMaxM3 => EndpointClass::MiniMaxNative,
+            Self::Glm | Self::Glm52 => EndpointClass::ZaiNative,
+        }
+    }
+
+    fn levels(self) -> &'static [ThinkLevel] {
+        match self {
+            Self::DeepSeek => &[Off, Low, High, Max],
+            Self::Kimi | Self::Glm => &[Low, High, Max],
+            Self::MiniMax => &[Low, Medium, High, XHigh, Max],
+            Self::MiniMaxM3 => &[Off],
+            Self::Glm52 => &[Off, High, Max],
+        }
+    }
+
+    fn native(self, level: ThinkLevel) -> ThinkLevel {
+        match (self, level) {
+            (Self::Glm52, Minimal) => Off,
+            (Self::Glm52, Low) => High,
+            (Self::DeepSeek | Self::Kimi | Self::Glm | Self::Glm52, Medium) => High,
+            (Self::DeepSeek | Self::Kimi | Self::Glm | Self::Glm52, XHigh) => Max,
+            _ => level,
+        }
+    }
+
+    fn wire(self, level: ThinkLevel, anthropic: bool) -> ThinkingWire {
+        let effort = effort_name(level);
+        match self {
+            Self::Kimi if anthropic => ThinkingWire::AnthropicEffort(effort),
+            Self::MiniMax if anthropic => ThinkingWire::AnthropicAdaptiveEffort(effort),
+            Self::MiniMaxM3 if anthropic => ThinkingWire::ClaudeDisabled,
+            Self::Kimi | Self::MiniMax => ThinkingWire::OpenAiEffort(effort),
+            _ => ThinkingWire::OpenAiThinking(OpenAiThinking {
+                effort: (level != Off || self != Self::DeepSeek).then_some(effort),
+                state: if level == Off {
+                    OpenAiThinkingState::Disabled
+                } else {
+                    OpenAiThinkingState::Enabled
+                },
+                clear_thinking: (level != Off && matches!(self, Self::Glm | Self::Glm52))
+                    .then_some(false),
+            }),
+        }
+    }
+}
+
 impl ThinkingProfile {
     /// Use the selected adapter and actual target, never the originally preferred model.
     pub fn for_protocol(protocol: &str, model: &str, config: &ProviderConfig) -> Self {
@@ -126,6 +222,37 @@ impl ThinkingProfile {
             | "chatgpt" => {
                 let compat = def.and_then(|d| d.compat.as_ref());
                 let policy = build_payload_policy_for_model(base_url, protocol, None, compat);
+                let class = policy.endpoint_class;
+                let chat = matches!(protocol, "openai" | "openai-chat");
+                if let Some(model) = DomesticModel::from_id(&id) {
+                    if (!chat
+                        && (protocol != "openai-responses" || model != DomesticModel::MiniMax))
+                        || compat.and_then(|c| c.supports_reasoning_effort) == Some(false)
+                    {
+                        return profile;
+                    }
+                    // Preserve the endpoint-free K3 compatibility lookup.
+                    let native = (class == model.endpoint()
+                        && (model != DomesticModel::Kimi
+                            || base_url.and_then(super::endpoint::extract_host).as_deref()
+                                != Some("api.kimi.com")))
+                        || (base_url.is_none() && id == "kimi-k3");
+                    if native || class == EndpointClass::Custom {
+                        profile.domestic(model, map, native, false);
+                    }
+                    return profile;
+                }
+                let kimi_code = matches!(id.as_str(), "k3" | "k3-256k");
+                if matches!(
+                    class,
+                    EndpointClass::DeepSeekNative
+                        | EndpointClass::ZaiNative
+                        | EndpointClass::MiniMaxNative
+                ) || (class == EndpointClass::MoonshotNative && !kimi_code)
+                    || (kimi_code && !chat)
+                {
+                    return profile;
+                }
                 // A custom host may opt in. A known host's negative policy is a hard limit.
                 if policy.strip_reasoning
                     || (policy.endpoint_class != EndpointClass::Custom
@@ -135,10 +262,8 @@ impl ThinkingProfile {
                 }
                 let explicit = reasoning == Some(true)
                     || compat.and_then(|c| c.supports_reasoning_effort) == Some(true);
-                let known = super::capabilities_for(&id).is_some_and(|c| c.supports_reasoning)
-                    || id == "k3"
-                    || id.starts_with("k3-")
-                    || id.starts_with("kimi-k3");
+                let known =
+                    super::capabilities_for(&id).is_some_and(|c| c.supports_reasoning) || kimi_code;
                 profile.efforts(
                     supported_efforts(&id),
                     map,
@@ -148,6 +273,26 @@ impl ThinkingProfile {
             }
             "anthropic" => {
                 let policy = build_anthropic_policy(base_url);
+                let class = detect_endpoint_class(base_url);
+                if let Some(model) = DomesticModel::from_id(&id) {
+                    if matches!(
+                        model,
+                        DomesticModel::Kimi | DomesticModel::MiniMax | DomesticModel::MiniMaxM3
+                    ) {
+                        let native = class == model.endpoint()
+                            && policy.capabilities.supports_output_config_effort;
+                        if native || class == EndpointClass::Custom {
+                            profile.domestic(model, map, native, true);
+                        }
+                    }
+                    return profile;
+                }
+                if matches!(
+                    class,
+                    EndpointClass::MoonshotNative | EndpointClass::MiniMaxNative
+                ) {
+                    return profile;
+                }
                 let native =
                     policy.capabilities.supports_output_config_effort || reasoning == Some(true);
                 if AnthropicProtocol::supports_adaptive_thinking(&id) {
@@ -216,6 +361,28 @@ impl ThinkingProfile {
             _ => {}
         }
         profile
+    }
+
+    fn domestic(
+        &mut self,
+        model: DomesticModel,
+        map: Option<&ThinkingLevelMap>,
+        defaults: bool,
+        anthropic: bool,
+    ) {
+        for level in ThinkLevel::ALL {
+            let declared = mapped(map, level).and_then(|name| {
+                model.levels().iter().copied().find(|&v| {
+                    (v == Off) == (level == Off) && name.eq_ignore_ascii_case(effort_name(v))
+                })
+            });
+            let native = model.native(level);
+            if let Some(value) = declared
+                .or_else(|| (defaults && model.levels().contains(&native)).then_some(native))
+            {
+                self.entries.push((level, model.wire(value, anthropic)));
+            }
+        }
     }
 
     fn efforts(
@@ -296,6 +463,11 @@ impl ThinkingProfile {
             if let Some(index) = result.iter().position(|&(_, w)| w == wire) {
                 let native = match wire {
                     ThinkingWire::OpenAiEffort(v)
+                    | ThinkingWire::OpenAiThinking(OpenAiThinking {
+                        effort: Some(v), ..
+                    })
+                    | ThinkingWire::AnthropicEffort(v)
+                    | ThinkingWire::AnthropicAdaptiveEffort(v)
                     | ThinkingWire::ClaudeAdaptive(v)
                     | ThinkingWire::GeminiLevel(v) => v.eq_ignore_ascii_case(effort_name(level)),
                     ThinkingWire::ClaudeBudget(v) | ThinkingWire::GeminiBudget(v) => {

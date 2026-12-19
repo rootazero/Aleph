@@ -263,3 +263,247 @@ fn thinking_wire_matrix_declared_budget_limits() {
     assert!(!p.choices(32768).contains(&Low));
     assert_eq!(p.resolve(Low, 32768).unwrap().effective, Some(Medium));
 }
+
+fn profile_at(protocol: &str, model: &str, base_url: &str) -> ThinkingProfile {
+    let mut config = ProviderConfig::test_config(model);
+    config.base_url = Some(base_url.into());
+    ThinkingProfile::for_protocol(protocol, model, &config)
+}
+
+const KIMI: [&str; 3] = ["kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"];
+const MINIMAX: [&str; 3] = ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash"];
+const THREE: [ThinkLevel; 7] = [Low, Low, Low, High, High, Max, Max];
+const FIVE: [ThinkLevel; 7] = [Low, Low, Low, Medium, High, XHigh, Max];
+
+fn assert_matrix(
+    p: ThinkingProfile,
+    choices: &[ThinkLevel],
+    expected: [ThinkLevel; 7],
+    wire: impl Fn(ThinkLevel) -> ThinkingWire,
+) {
+    assert_eq!(p.choices(32768), choices, "{p:?}");
+    for (level, effective) in ThinkLevel::ALL.into_iter().zip(expected) {
+        assert_eq!(
+            p.resolve(level, 32768).unwrap(),
+            ResolvedThinking {
+                effective: Some(effective),
+                reason: (level != effective).then_some(Adjustment::LevelUnavailable),
+                wire: wire(effective)
+            },
+            "{level:?} {p:?}"
+        );
+    }
+}
+
+fn switched(level: ThinkLevel, glm: bool) -> ThinkingWire {
+    ThinkingWire::OpenAiThinking(OpenAiThinking {
+        effort: match level {
+            Off if glm => Some("none"),
+            Off => None,
+            _ => Some(level.id()),
+        },
+        state: if level == Off {
+            OpenAiThinkingState::Disabled
+        } else {
+            OpenAiThinkingState::Enabled
+        },
+        clear_thinking: (glm && level != Off).then_some(false),
+    })
+}
+
+#[test]
+fn deepseek_flash_chat_matrix() {
+    for model in ["deepseek-flash", "deepseek-v4-pro"] {
+        assert_matrix(
+            profile_at("openai-chat", model, "https://api.deepseek.com/v1"),
+            &[Off, Low, High, Max],
+            [Off, Low, Low, High, High, Max, Max],
+            |l| switched(l, false),
+        );
+    }
+}
+
+#[test]
+fn kimi_k31_chat_matrix() {
+    for model in KIMI {
+        assert_matrix(
+            profile_at("openai", model, "https://api.moonshot.cn/v1"),
+            &[Low, High, Max],
+            THREE,
+            |l| ThinkingWire::OpenAiEffort(l.id()),
+        );
+    }
+}
+
+fn assert_m3(p: ThinkingProfile, disabled: ThinkingWire) {
+    assert_eq!(p.choices(32768), [Off]);
+    assert_eq!(p.resolve(Off, 32768).unwrap().wire, disabled);
+    for level in ThinkLevel::ALL.into_iter().skip(1) {
+        assert_eq!(
+            p.resolve(level, 32768).unwrap(),
+            ResolvedThinking {
+                effective: None,
+                reason: Some(Adjustment::Unsupported),
+                wire: ThinkingWire::Omit
+            }
+        );
+    }
+}
+
+#[test]
+fn minimax_openai_matrix() {
+    for model in MINIMAX {
+        assert_matrix(
+            profile_at("openai", model, "https://api.minimax.io/v1"),
+            &[Low, Medium, High, XHigh, Max],
+            FIVE,
+            |l| ThinkingWire::OpenAiEffort(l.id()),
+        );
+    }
+    assert_m3(
+        profile_at("openai", "MiniMax-M3", "https://api.minimaxi.com/v1"),
+        switched(Off, true),
+    );
+}
+
+#[test]
+fn glm_chat_matrix() {
+    for model in ["glm-5.4", "GLM-5.3", "glm-5.3-flash"] {
+        assert_matrix(
+            profile_at("openai", model, "https://api.z.ai/api/paas/v4"),
+            &[Low, High, Max],
+            THREE,
+            |l| switched(l, true),
+        );
+    }
+    assert_matrix(
+        profile_at("openai", "GLM-5.2", "https://open.bigmodel.cn/api/paas/v4"),
+        &[Off, High, Max],
+        [Off, Off, High, High, High, Max, Max],
+        |l| switched(l, true),
+    );
+}
+
+#[test]
+fn anthropic_kimi_minimax_matrix() {
+    for model in KIMI {
+        assert_matrix(
+            profile_at("anthropic", model, "https://api.moonshot.ai/anthropic"),
+            &[Low, High, Max],
+            THREE,
+            |l| ThinkingWire::AnthropicEffort(l.id()),
+        );
+    }
+    for model in MINIMAX {
+        assert_matrix(
+            profile_at("anthropic", model, "https://api.minimaxi.com/anthropic"),
+            &[Low, Medium, High, XHigh, Max],
+            FIVE,
+            |l| ThinkingWire::AnthropicAdaptiveEffort(l.id()),
+        );
+    }
+    assert_m3(
+        profile_at(
+            "anthropic",
+            "MiniMax-M3",
+            "https://api.minimax.io/anthropic",
+        ),
+        ThinkingWire::ClaudeDisabled,
+    );
+}
+
+#[test]
+fn forced_thinking_models_adjust_off_to_low() {
+    for (model, base) in [
+        (KIMI[1], "https://api.moonshot.ai"),
+        (MINIMAX[0], "https://api.minimax.io"),
+        (MINIMAX[2], "https://api.minimaxi.com"),
+        ("glm-5.4", "https://api.z.ai"),
+    ] {
+        let r = profile_at("openai", model, base)
+            .resolve(Off, 32768)
+            .unwrap();
+        assert_eq!(r.effective, Some(Low));
+        assert_eq!(r.reason, Some(Adjustment::LevelUnavailable));
+        assert!(matches!(
+            r.wire,
+            ThinkingWire::OpenAiEffort("low")
+                | ThinkingWire::OpenAiThinking(OpenAiThinking {
+                    state: OpenAiThinkingState::Enabled,
+                    effort: Some("low"),
+                    ..
+                })
+        ));
+    }
+}
+
+#[test]
+fn responses_matrix_is_narrower_than_chat() {
+    for model in MINIMAX {
+        assert_matrix(
+            profile_at("openai-responses", model, "https://api.minimax.io/v1"),
+            &[Low, Medium, High, XHigh, Max],
+            FIVE,
+            |l| ThinkingWire::OpenAiEffort(l.id()),
+        );
+    }
+    for (model, base) in [
+        (KIMI[1], "https://api.moonshot.ai"),
+        ("deepseek-flash", "https://api.deepseek.com"),
+        ("glm-5.4", "https://api.z.ai"),
+        ("MiniMax-M3", "https://api.minimax.io"),
+    ] {
+        assert!(profile_at("openai-responses", model, base)
+            .choices(32768)
+            .is_empty());
+    }
+}
+
+#[test]
+fn unknown_endpoint_requires_explicit_map_but_map_grants_full_wire() {
+    for (protocol, model, wire) in [
+        ("openai", "glm-5.4", switched(High, true)),
+        ("anthropic", KIMI[1], ThinkingWire::AnthropicEffort("high")),
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        config.base_url = Some("https://gateway.invalid".into());
+        assert!(ThinkingProfile::for_protocol(protocol, model, &config)
+            .choices(32768)
+            .is_empty());
+        config.model_defs.push(
+            serde_json::from_value(serde_json::json!({
+                "id": model,
+                "thinking_level_map": {"high":"high","medium":"invalid","off":"none"}
+            }))
+            .unwrap(),
+        );
+        let p = ThinkingProfile::for_protocol(protocol, model, &config);
+        assert_eq!(p.choices(32768), [High]);
+        assert_eq!(p.resolve(High, 32768).unwrap().wire, wire);
+        assert!(
+            ThinkingProfile::for_protocol("openai-responses", model, &config)
+                .choices(32768)
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn domestic_models_require_matching_endpoint_and_exact_generation() {
+    for (protocol, model, base) in [
+        ("openai", "glm-5.4-test", "https://api.z.ai"),
+        ("openai", "deepseek-v4-flash", "https://api.deepseek.com"),
+        ("openai", "MiniMax-M4-preview", "https://api.minimax.io"),
+        ("openai", "kimi-k3.1-pro-fake", "https://api.moonshot.cn"),
+        ("openai", KIMI[1], "https://api.kimi.com/coding/v1"),
+        ("anthropic", KIMI[1], "https://api.kimi.com/coding"),
+        ("anthropic", KIMI[1], "https://api.minimax.io/anthropic"),
+        ("anthropic", MINIMAX[0], "https://api.moonshot.cn/anthropic"),
+        ("openai", MINIMAX[0], "https://api.z.ai"),
+    ] {
+        assert!(
+            profile_at(protocol, model, base).choices(32768).is_empty(),
+            "{model} {base}"
+        );
+    }
+}
