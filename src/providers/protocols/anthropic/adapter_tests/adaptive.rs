@@ -386,6 +386,21 @@ fn build_request_omits_thinking_on_legacy_model_when_off() {
 }
 
 #[test]
+fn claude_37_explicit_off_omits_thinking_and_output_config() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::providers::message::UnifiedMessage;
+    let msgs = [UnifiedMessage::user("Hi")];
+    let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Off));
+    let mut config = ProviderConfig::test_config("claude-3-7-sonnet");
+    config.base_url = Some("https://api.anthropic.com".into());
+    config.api_key = Some("sk-ant-api-test".into());
+
+    let body = build_body(&payload, &config);
+    assert!(body.get("thinking").is_none());
+    assert!(body.get("output_config").is_none());
+}
+
+#[test]
 fn thinking_wire_matrix_claude_request_guards() {
     use crate::agents::thinking::ThinkLevel;
     use crate::providers::message::UnifiedMessage;

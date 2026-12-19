@@ -309,8 +309,8 @@ impl ProtocolAdapter for AnthropicProtocol {
             let resolved = profile
                 .resolve(level, max_tokens)
                 .map_err(|error| AlephError::invalid_config(error.to_string()))?;
-            // Empty profiles omit controls. An Off-only profile rejects positive levels.
-            if resolved.wire == ThinkingWire::Omit && !profile.choices(max_tokens).is_empty() {
+            // Budget-based Claude models resolve Off successfully without a wire field.
+            if resolved.effective.is_none() && !profile.choices(max_tokens).is_empty() {
                 return Err(AlephError::provider(format!(
                     "Requested thinking level is unsupported for {actual_model}"
                 )));
