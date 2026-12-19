@@ -34,7 +34,8 @@ def cases() -> dict[str, list[tuple[int, str, str]]]:
         'thinking': [(0, 'thinking', 'Settled reasoning fixture.'), *rows],
         'tools': [(i * 300, 'file_write', f'motion-{i:02d}.txt') for i in range(50)],
         'cancel': [(0, 'text', 'Motion started'), (600, 'action', 'cancel')],
-        'interaction': [*rows, (1500, 'action', 'scroll'), (2500, 'action', 'input'), (3500, 'action', 'jump')],
+        # At the default reveal speed, wait until the transcript exceeds one viewport.
+        'interaction': [*rows, (6000, 'action', 'scroll'), (7400, 'action', 'input'), (9300, 'action', 'jump')],
         'history': [(0, 'history', '1000'), *rows],
         'reconnect': [*rows, (1400, 'after_settle', 'reconnect')],
     }
@@ -99,7 +100,7 @@ class Replay:
         (out / 'input.json').write_text(workload, encoding='utf-8')
         self.details = {'version': args.version, 'scenario': args.motion, 'input_sha256': digest(workload),
                         'expected_sha256': digest(self.expected), 'capture_fps_limit': self.fps,
-                        'marker': self.marker, 'complete': False}
+                        'marker': self.marker, 'complete': False, 'tail_seconds': args.tail}
 
     def event(self, kind, **fields):
         with self.lock, (self.out / 'events.jsonl').open('a', encoding='utf-8') as log:
@@ -203,6 +204,9 @@ class Replay:
             labels = [label for row in rows if row['role'] not in ('AXTextField', 'AXTextArea') for label in row['labels']]
             if self.args.motion == 'thinking' and any('Settled reasoning fixture.' in label for label in labels):
                 self.details['thinking_observed_ax'] = True
+            if self.args.motion == 'thinking' and not self.details.get('thinking_observed_ax'):
+                time.sleep(0.4)
+                continue
             if any(self.marker in label for label in labels):
                 self.event('marker', source='accessibility', text=self.marker)
                 return
@@ -227,7 +231,7 @@ class Replay:
                 native_control(desktop, pid, 'replace-text', 'Message', '消息',
                                roles={'AXTextField', 'AXTextArea'}, value='MotionDraft')
             elif action == 'jump':
-                native_press(desktop, pid, 'Jump to bottom', '跳到底部')
+                native_press(desktop, pid, 'Jump to bottom ⌃↘', 'Jump to bottom', '跳到底部')
             self.event('action_end', action=action)
 
     def seed_history(self, desktop, gateway, key, first):
@@ -279,6 +283,9 @@ class Replay:
             if self.args.motion == 'history':
                 native_press(desktop, pid, 'Open chat Motion history')
             focus_composer(desktop, pid)
+            if self.args.motion == 'thinking':
+                send_accessible(desktop, pid, '/verbose')
+                focus_composer(desktop, pid)
             window = desktop.main_window(pid)
             s2.require(window and window['onscreen'], 'Missing owned Aleph window')
             with self.sampling(pid, gateway.child.pid, window) as sampler:

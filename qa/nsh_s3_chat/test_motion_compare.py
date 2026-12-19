@@ -23,6 +23,21 @@ class CompareTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(rows)
 
+    def test_different_tail_cannot_be_paired(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'V0-rows-first-01'
+            path.mkdir()
+            report = dict(complete=True, scenario='rows', version='V0', input_sha256='input',
+                          expected_sha256='abc', reply_sha256='abc', capture_fps_limit=0)
+            (path / 'resources.jsonl').write_text('')
+            def capture(tail):
+                (path / 'report.json').write_text(json.dumps(dict(report, tail_seconds=tail)))
+                (path / 'events.jsonl').write_text('\n'.join(json.dumps(dict(event=event, ms=ms)) for
+                    event, ms in [('tail_start', 0), ('tail_end', tail * 1000)]))
+                return read_run(path)
+            with self.assertRaises(ValueError):
+                compare([capture(3), capture(15)])
+
     def test_incomplete_capture(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'V0-rows-first-01'

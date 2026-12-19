@@ -37,14 +37,22 @@ def summarize(samples, refresh_ms):
             'unknown': sum(s.get('dy') is None and 'phase' not in s for s in samples)}
 
 
-def resources(samples):
+def resources(samples, restarted_cores=()):
     result = {}
     for role in sorted({s['role'] for s in samples}):
         rows = [s for s in samples if s['role'] == role]
-        first, last = rows[0], rows[-1]
-        elapsed = last['ms'] - first['ms']
-        cpu = (last['cpu_ns'] - first['cpu_ns']) / 1e6
-        if elapsed <= 0 or cpu < 0 or len({s.get('pid') for s in rows}) != 1:
+        last = rows[-1]
+        elapsed = cpu = 0
+        restarts = []
+        for a, b in zip(rows, rows[1:]):
+            if a.get('pid') != b.get('pid'):
+                restarts.append(b['pid'])
+                continue
+            if b['ms'] <= a['ms'] or b['cpu_ns'] < a['cpu_ns']:
+                raise ValueError('invalid sampling window')
+            elapsed += b['ms'] - a['ms']
+            cpu += (b['cpu_ns'] - a['cpu_ns']) / 1e6
+        if not elapsed or restarts != (list(restarted_cores) if role == 'core' else []):
             raise ValueError('invalid sampling window')
         result[role] = {'elapsed_ms': elapsed, 'cpu_ms': cpu, 'cpu_percent': 100 * cpu / elapsed,
                         'peak_bytes': max(s['rss_bytes'] for s in rows), 'end_bytes': last['rss_bytes']}

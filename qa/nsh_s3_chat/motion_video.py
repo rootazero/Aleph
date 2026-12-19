@@ -24,16 +24,34 @@ def track(a, b, limit=120):
     return i - n
 
 
+def capture_gaps(log, timestamps):
+    gaps = set()
+    index = 0
+    for row in log:
+        if 'dropped' in row:
+            gaps.add(index)
+        elif 'frame' in row:
+            if index >= len(timestamps) or row['frame'] != index or abs(timestamps[index] - row['video_ms']) > 2:
+                raise ValueError('capture log does not match movie')
+            index += 1
+    if index != len(timestamps):
+        raise ValueError('missing capture frames')
+    return gaps
+
+
 def analyze(video, crop):
     w, h, x, y = crop
     timestamps = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
         '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', video])
     frames = json.loads(timestamps)['frames']
+    log = Path(video).with_name('frames.jsonl')
+    gaps = capture_gaps(map(json.loads, log.read_text().splitlines()),
+                        [float(f['best_effort_timestamp_time']) * 1000 for f in frames]) if log.exists() else set()
     cmd = ['ffmpeg', '-loglevel', 'error', '-i', video, '-vf', f'crop={w}:{h}:{x}:{y},format=gray',
            '-fps_mode', 'passthrough', '-f', 'rawvideo', '-']
     last = None
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
-        for frame in frames:
+        for index, frame in enumerate(frames):
             pixels = np.frombuffer(proc.stdout.read(w*h), np.uint8).reshape(h, w)
             # Narrow crops preserve the individual strokes of numbered motion rows.
             if w <= 32:
@@ -42,7 +60,8 @@ def analyze(video, crop):
             else:
                 profile = pixels.mean(axis=1)
             yield {'ms': float(frame['best_effort_timestamp_time']) * 1000,
-                   'dy': None if last is None else track(last, profile),
+                   'dropped': index in gaps,
+                   'dy': None if last is None or index in gaps else track(last, profile),
                    'contrast': float(pixels[-60:].std())}
             last = profile
         if proc.wait():

@@ -2,10 +2,16 @@ import unittest
 
 import numpy as np
 
-from motion_video import track
+from motion_video import track, capture_gaps
 
 
 class VideoTest(unittest.TestCase):
+    def test_encoder_gap(self):
+        log = [{'frame': 0, 'video_ms': 0}, {'dropped': 'encoder_busy'}, {'frame': 1, 'video_ms': 40}]
+        self.assertEqual(capture_gaps(log, [0, 40]), {1})
+        with self.assertRaises(ValueError):
+            capture_gaps(log, [0, 44])
+
     def test_displacement(self):
         rows = np.random.default_rng(0).normal(100, 10, 500)
         for shift in (-45, 0, 12, 78):

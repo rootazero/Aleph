@@ -19,9 +19,16 @@ def read_run(path):
         raise ValueError(f'Incomplete or mislabeled capture {path}')
     if scenario != 'cancel' and report['reply_sha256'] != report['expected_sha256']:
         raise ValueError(f'Wrong reply {path}')
-    digest = (report['input_sha256'], report['reply_sha256'], report['capture_fps_limit'])
+    events = [json.loads(line) for line in (path / 'events.jsonl').read_text().splitlines()]
+    times = {e['event']: e['ms'] for e in events}
+    duration = (times['tail_end'] - times['tail_start']) / 1000
+    tail = report.get('tail_seconds', round(duration))
+    if abs(duration - tail) > 0.1:
+        raise ValueError(f'Unexpected sampling tail {path}')
+    restarts = [e['core_pid'] for e in events if e['event'] == 'restart']
+    digest = (report['input_sha256'], report['reply_sha256'], report['capture_fps_limit'], tail)
     samples = [json.loads(line) for line in (path / 'resources.jsonl').read_text().splitlines()]
-    metrics = {f'{role}.{key}': value for role, values in resources(samples).items() for key, value in values.items()}
+    metrics = {f'{role}.{key}': value for role, values in resources(samples, restarts).items() for key, value in values.items()}
     return dict(version=version, scenario=scenario, group=group, pair=int(pair), digest=digest, metrics=metrics)
 
 

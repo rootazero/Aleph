@@ -100,6 +100,37 @@ NO_AT_BRIDGE=0 dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
 
 ## Streaming motion / 流式出字与跟随
 
+### macOS 原生窗口
+
+在仓库根目录运行。需要允许终端使用辅助功能，录制窗口还需要屏幕录制权限。回放操作独立测试窗口并写入临时数据，输出目录必须不存在。每次重新构建 Panel 后再构建桌面壳，确保二进制嵌入当前版本。
+
+```sh
+qa=qa/nsh_s3_chat
+just panel-tsx-bundle
+cargo build --locked --release -p alephcore --bin aleph-server
+cargo build --locked --release -p aleph-nsh-shell --features tsx-panel
+out=$(mktemp -d /tmp/aleph-motion.XXXXXX)
+python3 "$qa/motion_native_macos.py" capture Final "$out/Final-rows-video" --motion rows \
+  --shell "$PWD/target/release/aleph-nsh-shell" --server "$PWD/target/release/aleph-server"
+python3 "$qa/motion_video.py" "$out/Final-rows-video/window.mov" "$out/frames.json" --crop 16 418 322 98
+python3 "$qa/motion_score.py" "$out/frames.json" --refresh-ms 8.3333
+```
+
+示例裁剪对应 1180 × 800 窗口的两位行号。先确认实际位置与刷新率。窄区域保留数字笔画，宽区域按行取平均亮度。检查 `frames.jsonl` 的采集缺口，抽帧核对末行、反向和大位移。`events.jsonl` 的可访问性标记可能先于绘制，不能直接当作画面到位。只分析持续运动区间，单列换行、历史替换和主动滚动。`--motion interaction` 会在正文超出视口后上翻、输入并返回底部。`--help` 列出其他夹具。
+
+资源实验单独加 `--no-record`，所有版本使用同样的 `--tail`。同场景在一个目录下先运行 `V0-rows-noise-01-a` 和 `V0-rows-noise-01-b`，再交错运行 `V0-rows-first-01` 和 `Final-rows-first-01`，交换顺序复测 `repeat`。每组编号 01 至 05，使用对应版本二进制和 `capture` 标签。用 `python3 "$qa/motion_compare.py" compare "$out"` 对照同一回复摘要的配对差。异常轮保留原始记录，分析时说明是否剔除及理由。
+
+```sh
+python3 -m unittest discover -s "$qa" -p 'test_motion*.py'
+node --test "$qa/motion_contract.test.mjs"
+hyperfine --warmup 3 --runs 10 --export-json "$out/bench.json" \
+  "node $qa/motion_bench.mjs /path/to/baseline" "node $qa/motion_bench.mjs $PWD"
+```
+
+Node 需支持直接加载 TypeScript。对比前分别执行回放并检查 `delivered`、`frames` 与 `sha256`。这里只测控制器计算，无法据此推断桌面帧率或 Markdown 排版耗时。
+
+### Web Panel
+
 Build the Web Panel with `just panel-tsx-web`. The isolated fixture serves the same six bursts and 48 numbered rows to the Panel and TUI. Start a separate fixture for each surface when comparing traces. / 使用 `just panel-tsx-web` 构建 Web Panel。隔离夹具给 Panel 和 TUI 发送相同的六批、共 48 个编号段落。对比回放时，每端启动独立夹具。
 
 ```sh
