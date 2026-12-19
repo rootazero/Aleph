@@ -27,7 +27,9 @@ Panel 和 TUI 在聊天区输入 `/thinking` 打开浮动列表。输入 `/think
 
 ## 协议映射
 
-[模型解析器](../../src/providers/model_catalog/thinking.rs)按 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 排序。只有明确支持且实际效果不同的档位可选。继承正档时先在正档中向下找最近可用值，找不到时取最低可用正档。仅支持 `off` 时，正档请求得到 `unsupported`。OpenAI 兼容端点提供原生 `max` 且没有 `xhigh` 时，继承的 `xhigh` 映射为 `max`，包括 Kimi K3。列表勾选保留原意图或跟随默认，降档后实际使用的行另标「生效」。端点禁用优先于模型名，未知兼容端点需有效声明。未指定、关闭和不支持分别处理。
+[模型解析器](../../src/providers/model_catalog/thinking.rs)按实际协议、端点和归一后的型号生成 `ThinkingProfile`。`choices` 按 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 排序，合并线上效果相同的条目。Panel 和 TUI 共用 Core 返回的菜单。勾选保留原意图或跟随默认，调整后的行另标「生效」。
+
+显式请求、默认继承和故障转移都先查目标型号的映射，有效的 `ThinkingLevelMap` 声明优先于内置映射。正档缺少对应条目时才向下找最近的正档，找不到就取最低正档。强制思考的型号不展示 `off`，旧会话等带来的 `off` 调到最低可用正档，返回 `level_unavailable`。只有 `off` 可用时，正档得到 `unsupported`。协议层没有收到档位时省略思考字段，保留厂商默认行为。
 
 | 协议 | 实际字段和限制 |
 |---|---|
@@ -36,6 +38,33 @@ Panel 和 TUI 在聊天区输入 `/thinking` 打开浮动列表。输入 `/think
 | Claude 预算 | 使用 `thinking.budget_tokens`，可关闭时省略 `thinking`。原生 `minimal`、`low`、`medium`、`high` 分别为 1024、2048、8192、16384。请求输出上限可进一步收紧预算。 |
 | Gemini 档位 | `generationConfig.thinkingConfig.thinkingLevel`。例如 3 Pro 支持 `LOW`、`HIGH`，3.1 Pro 还支持 `MEDIUM`。 |
 | Gemini 预算 | `generationConfig.thinkingConfig.thinkingBudget` 与 `thinkingLevel` 互斥。2.5 Pro 最低 128、最高 32768，不能关闭。2.5 Flash 和 Flash Lite 可用 0 关闭，最高 24576。声明预算超过型号上限时，即使输出余量充足、有效档位未变，仍返回 `output_limit`。 |
+
+### 国内型号的有效菜单
+
+下表列出匹配官方端点、未自定义映射时的结果。表中未列出的同名可选档保持原值。
+
+| 型号 | 去重后的菜单 | 其他意图的生效档位 |
+|---|---|---|
+| `deepseek-flash`、`deepseek-v4-pro` | Off、Low、High、Max | Minimal → Low，Medium → High，XHigh → Max |
+| `kimi-k3`、`kimi-k3.1-pro`、`kimi-k3.1-pro-highspeed` | Low、High、Max | Off、Minimal → Low，Medium → High，XHigh → Max |
+| `MiniMax-M4`、`MiniMax-M4-Highspeed`、`MiniMax-M3.1-Flash` | Low、Medium、High、XHigh、Max | Off、Minimal → Low |
+| `MiniMax-M3` | Off | 正档不支持，Chat 和 Anthropic 在发送前拒绝 |
+| `GLM-5.4`、`GLM-5.3`、`GLM-5.3-Flash` | Low、High、Max | Off、Minimal → Low，Medium → High，XHigh → Max |
+| `GLM-5.2` | Off、High、Max | Minimal → Off，Low、Medium → High，XHigh → Max |
+
+### 国内型号的请求字段
+
+下表中 Chat 指 OpenAI Chat Completions，effort 值使用生效档的小写拼写。横线表示该组合没有国内型号模板。
+
+| 型号组 | Chat | OpenAI Responses | Anthropic Messages |
+|---|---|---|---|
+| DeepSeek | 正档发 `thinking.type=enabled` 和 `reasoning_effort`，Off 只发 `thinking.type=disabled` | — | — |
+| Kimi K3 / K3.1 | 只发 `reasoning_effort` | — | 只发 `output_config.effort` |
+| MiniMax M4 系列、M3.1 Flash | 只发 `reasoning_effort` | 只发 `reasoning.effort` | `thinking.type=adaptive` 和 `output_config.effort` |
+| MiniMax M3 | Off 发 `thinking.type=disabled` 和 `reasoning_effort=none` | — | Off 只发 `thinking.type=disabled` |
+| GLM | 正档发 `thinking.type=enabled`、`thinking.clear_thinking=false` 和 `reasoning_effort`。仅 5.2 关闭时发 `thinking.type=disabled` 和 `reasoning_effort=none` | — | — |
+
+已知端点须与型号和协议匹配。未知自定义端点默认无选项并省略字段；有效 `ThinkingLevelMap` 仅授权对应组合的合法值及配套字段。例如授权 GLM 的 `high` 会一起发送 `clear_thinking=false`。支持 XHigh → Max 的型号在显式授权 `max` 后可沿用该别名。映射不能添加任意字段或将 Chat 模板带到 Responses。Kimi Code 订阅端点独立于 Moonshot 开放平台，详见[目录与预设](MODEL_CATALOG.md#54-国内厂商预设与计价)。
 
 ## 动作与快捷键冲突
 

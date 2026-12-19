@@ -215,22 +215,36 @@ Kimi 是目前唯一一个把**同一个模型**放在两套 id 命名空间下�
 
 **推论**：往任何"单一 id 端点"加第二个 id 之前，先看它的归一/翻译函数是不是写成了折叠式。
 
-### 5.3 ⚠️ `reasoning_effort` 有两层闸，写错层会静默吞掉一个旋钮
+### 5.3 端点授权与型号档位
 
-"这个字段能不能发"在两个地方回答，**问的不是同一个问题**：
+端点策略确认协议字段是否可用，[ThinkingProfile](../../src/providers/model_catalog/thinking.rs) 按实际目标的协议、端点和归一后的完整型号选择档位与请求字段。仅端点支持 effort 不足以让新型号继承旧型号的菜单。故障转移时按新目标重算，客户端沿用 Core 给出的去重选项。
 
-| 层 | 位置 | 问的是 |
+例如 Moonshot 开放平台的 K3 / K3.1 支持 Low、High、Max，Off 调到 Low。Chat 发 `reasoning_effort`，Anthropic 发 `output_config.effort`，Responses 不套用这两种模板。未知兼容端点默认不发；有效 `ThinkingLevelMap` 可授权对应型号和协议的合法值及配套字段。详见[逐型号菜单和协议字段](THINKING_LEVELS.md#国内型号的有效菜单)。
+
+### 5.4 国内厂商预设与计价
+
+[预设表](../../src/providers/presets/registry.rs)的回退列表首项就是默认型号。下表完整列出顺序。更新预设不迁移已有配置，上一代型号是否退役依厂商公告判定。
+
+| 预设 | 默认及后续回退顺序 | 辅助型号 |
 |---|---|---|
-| 端点闸 | `openai_common/provider_policy.rs::ProviderCapabilities::supports_reasoning_effort` → `PayloadPolicy::strip_reasoning` | **这个端点认不认识这个字段** |
-| 模型矩阵 | `openai_common/reasoning_effort.rs::supported_efforts` → `clamp_effort` | **这个模型接受它，且接受哪几个值** |
+| `deepseek` | `deepseek-flash` → `deepseek-v4-pro` | `deepseek-flash` |
+| `moonshot`、`moonshot-openai`、`moonshot-cn` | `kimi-k3.1-pro` → `kimi-k3.1-pro-highspeed` → `kimi-k3` → `kimi-k2.7-code` → `kimi-k2.6` → `kimi-latest` → `moonshot-v1-128k` → `moonshot-v1-32k` → `moonshot-v1-8k` | `kimi-k2.6` |
+| `minimax`、`minimax-openai` | `MiniMax-M4` → `MiniMax-M4-Highspeed` → `MiniMax-M3.1-Flash` → `MiniMax-M3` → `MiniMax-M2.7` → `MiniMax-M2.7-highspeed` | `MiniMax-M3.1-Flash` |
+| `zhipu` | `GLM-5.4` → `GLM-5.3-Flash` → `GLM-5.2` → `GLM-4.7` | `GLM-5.3-Flash` |
+| `zai` | `glm-5.4` → `glm-5.3-flash` → `glm-5.2` → `glm-4.7` | `glm-5.3-flash` |
 
-Moonshot 的闸曾经写 `false`——那在只有 K2.x 的时代是对的，K3 之后就变成**在最后一步把已经算好的 `reasoning_effort` 删掉**：`map_think_level` 发了、`clamp_effort` 夹了、`PayloadPolicy::apply` 一句 `payload.remove` 全丢。用户设的 think level 无声消失，每次请求都跑厂商默认档，**没有报错也没有日志**。
+Kimi Code 订阅预设 `kimi-for-coding` 保留默认 `k3` 和首个回退 `k3-256k`，沿用独立命名和套餐配额。开放平台的 K3.1 映射不授予订阅端点相同能力。
 
-现在闸开在端点（端点确实认识这个字段），约束落在模型家族：`supported_efforts` 对 K3 返回 `["low","high","max"]`，对**其它任何 kimi/moonshot id 返回空集**（空集 ⇒ `clamp_effort` 返 `None` ⇒ 不发这个字段）。空集分支是 fail-closed 的兜底——将来的 `kimi-k4` 也走它，不会继承通用阶梯去撞 400。
+下列型号在目录中都支持视觉、工具和推理。表中输出为最大 token 数，厂商请求默认值可能更低。GLM-5.3 普通版有能力记录，预设回退使用 Flash 版。
 
-两条配套：
-- [思考档位](THINKING_LEVELS.md)中的 `xhigh` 与 `max` 各自独立。对 K3 这类支持 `max` 但不支持 `xhigh` 的 OpenAI 兼容模型，解析器将旧 `xhigh` 意图映射到 `max`，菜单只展示实际支持的档位。
-- **K3 的支持表刻意不含 `none`**。在 Kimi 上"关闭 thinking"不是一个档位而是**换模型**——厂商文档明说关掉 thinking 的请求会被路由到 K2.6。所以 `ThinkLevel::Off` 向上夹到 `low`（thinking 开着、最便宜的一档、仍然是 K3），而不是发 `none` 让用户在毫不知情的情况下拿到另一个模型的回答。
+| 型号 | 上下文 | 最大输出 |
+|---|---:|---:|
+| Kimi K3.1 Pro、K3.1 Pro Highspeed | 1,048,576 | 1,048,576 |
+| MiniMax M4、M4 Highspeed | 1,000,000 | 256,000 |
+| MiniMax M3.1 Flash | 1,000,000 | 512,000 |
+| GLM-5.4、5.3、5.3 Flash | 1,000,000 | 128,000 |
+
+这八个型号缺少已核实的在线单价。[计价入口](../../src/pricing.rs)对直连及带厂商前缀的路由查询均保持未定价（`rate_card` 和 `ModelRecord.cost` 均为 `None`）。`Unknown` 表示费用未知，不能按免费、上一代价格或普通版价格估算。K3、M3、GLM-5.2 的已有价格继续有效。[漂移测试](../../src/providers/model_catalog/drift_tests.rs)固定预设顺序、能力与未定价例外，新增变体须单独核实。
 
 ---
 
