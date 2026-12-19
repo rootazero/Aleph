@@ -43,8 +43,7 @@ WorkflowDef (template)  ──compile──▶  coord_tasks (blocked_by edges)
 | Human-in-the-loop control points | `workflow_step_review` tool (approve/reject/retry/skip) |
 | Visualisation        | `team_workflow_canvas` (Obsidian JSON Canvas)            |
 
-This keeps the new code to a schema + a file store + a deterministic compiler
-(R10 thin-harness / R7 LLM-sovereignty safe).
+[启动服务](../../src/workflow/launch.rs)核对请求来源、模板与执行者。运行归属、步骤和依赖由[协调任务库](../../src/tasks/coordination/store/runs_graph.rs)持久化。
 
 ## Module layout (`src/workflow/`)
 
@@ -54,12 +53,7 @@ This keeps the new code to a schema + a file store + a deterministic compiler
 - `store.rs` — atomic file persistence under `$ALEPH_HOME/workflows/*.json`
   (temp-file + rename), reusing `canvas_io::sanitise_name` for traversal-safe
   filenames.
-- `compile.rs` — `materialize(def, &RunInputs, team_id, &CoordTaskStore, …)`:
-  creates one `coord_task` per step in topological order, mapping
-  `depends_on` → `blocked_by`, tagging `{"managed_by": "dispatcher"}` so the
-  autonomous loop picks them up, and stamping the per-step pins
-  (`StepPins` — model / effort / phase / output contract) plus the
-  `tolerate_failed_deps` flag when a step sets it.
+- [编译器](../../src/workflow/compile.rs)的 `materialize` 保留旧团队入口。新运行由 `materialize_bound` 接收已授权的运行规格，按拓扑序生成步骤、依赖、`StepPins` 与失败容忍标记，交给 `commit_run` 原子提交。团队步骤写入 `dispatcher`，个人步骤写入 `personal_dispatcher`。
 
 ## Agent 步骤的执行模式 / Agent step execution mode
 
@@ -212,4 +206,4 @@ malformed templates before they ever reach disk.
 
 `review: true` 让成功的 Agent 步骤进入 `WaitingReview`，等待审核结论。通过 `workflow_step_review` 或 [Panel 团队工作台](../../interfaces/panel/modules/Teams.tsx)审核。下游依赖继续等待。`Clarify` 和 `Collect` 在模板校验时拒绝该标记。
 
-[群聊输入框](../../interfaces/panel/modules/chat/TeamConversation.tsx)支持完整命令。[运行接口](../../src/gateway/handlers/coordination.rs)提供 `workflow.pending`、`workflow.confirm`、`workflow.list_runs`、`workflow.status` 和 `workflow.control`。模板保存与读取仍通过 `workflow` 工具执行。运行记录、群聊通知与已知限制见[实测](../superpowers/runs/2026-12-16-workflow-execution.md)。
+[群聊输入框](../../interfaces/panel/modules/chat/TeamConversation.tsx)支持完整命令。[运行接口](../../src/gateway/handlers/coordination.rs)提供 `workflow.pending`、`workflow.confirm`、`workflow.list_runs`、`workflow.status` 和 `workflow.control`。模板保存与读取仍通过 `workflow` 工具执行。`Clarify` 暂停后，发起人可在原私聊或群聊的[运行活动](../../interfaces/panel/modules/chat/RunActivity.tsx)中选择选项或输入回答。回答成功后下游步骤继续按依赖调度。运行记录、群聊通知与已知限制见[实测](../superpowers/runs/2026-12-16-workflow-execution.md)。

@@ -73,7 +73,7 @@ Graph RAG/多跳图检索（记忆检索议题）；Neo4j 等图数据库（红�
 
 **改 `src/workflow/` 或本层前先看这张表，不必重做对比。**
 
-本层记录改进环之间的监督关系。单次执行的控制流由[固定模板编译](../../src/workflow/compile.rs)或[动态提案](../../src/swarm/proposal.rs)产生。[协调任务库](../../src/tasks/coordination/store/mod.rs)维护运行、依赖和尝试，[共用调度器](../../src/tasks/coordination/scheduler.rs)负责认领与结算。以下对照中的任务图指单次执行图。
+本层记录改进环之间的监督关系。单次执行的控制流由[固定模板编译](../../src/workflow/compile.rs)或[动态提案](../../src/swarm/proposal.rs)产生。[协调任务库](../../src/tasks/coordination/store/mod.rs)维护运行、依赖和尝试，[共用调度器](../../src/tasks/coordination/scheduler.rs)负责认领与结算。个人步骤在库内使用 `personal_dispatcher`，避免旧调度器认领。[迁移](../../src/tasks/coordination/store/schema.rs)与[读取](../../src/tasks/coordination/store/row_decode.rs)均核对运行与步骤的关联。以下对照中的任务图指单次执行图。
 
 | LangGraph 机制 | Aleph 对应 | 处置 |
 |---|---|---|
