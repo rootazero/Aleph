@@ -4060,7 +4060,29 @@ mod tests {
     /// 2026-12-14: 141 -> 140. project_manage now has an unconditional schema.
     #[test]
     fn tools_without_an_unconditional_schema_are_pinned() {
-        let map = unconditional_registry_map();
+        use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
+        use crate::tasks::coordination::store::SqliteCoordTaskStore;
+        let mut map = unconditional_registry_map();
+        // Measure the production Tasks-dependent schema separately from the unconditional budget.
+        let mut config = BuiltinToolConfig::default();
+        let mut tools = std::collections::HashMap::new();
+        BuiltinToolRegistry::build_coord_team_tools(&config, &mut tools, "main");
+        assert!(!tools.contains_key("swarm"));
+        config.coord_task_store = Some(std::sync::Arc::new(SqliteCoordTaskStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        )));
+        BuiltinToolRegistry::build_coord_team_tools(&config, &mut tools, "main");
+        let swarm = tools.remove("swarm").expect("Tasks registers Swarm");
+        assert_eq!(
+            swarm.parameters_schema.as_ref().unwrap(),
+            &serde_json::json!({
+                "type": "object",
+                "properties": {"goal": {"type": "string"}, "team_id": {"type": "string"}},
+                "required": ["goal"],
+                "additionalProperties": false
+            })
+        );
+        assert!(map.insert("swarm".into(), swarm).is_none());
         let mut missing: Vec<&str> = BUILTIN_TOOL_DEFINITIONS
             .iter()
             .map(|def| def.name)

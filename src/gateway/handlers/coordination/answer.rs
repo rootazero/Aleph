@@ -130,7 +130,7 @@ impl ChatOrigin<'_> {
         else {
             return send(false).await;
         };
-        let Some(user) = visibility::ambient_actor() else {
+        let Some(user) = visibility::ambient_principal() else {
             return send(false).await;
         };
         let key = digest(json!([user, session, team, request]));
@@ -209,7 +209,7 @@ pub async fn workflow_answer(
     {
         return unmatched();
     }
-    let Some(user) = visibility::ambient_actor() else {
+    let Some(user) = visibility::ambient_principal() else {
         return unmatched();
     };
     let request = params

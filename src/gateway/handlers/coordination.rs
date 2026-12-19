@@ -70,7 +70,7 @@ pub(crate) async fn command(
         .ok_or_else(denied)?;
     let turn = RoomTurn {
         team: params.team_id.clone(),
-        speaker: visibility::ambient_actor().ok_or_else(denied)?,
+        speaker: visibility::ambient_principal().ok_or_else(denied)?,
         message,
     };
     let tasks = tasks.ok_or_else(denied)?;
@@ -291,7 +291,7 @@ async fn execute(
         "swarm" => RunKind::Swarm,
         _ => return Err(denied()),
     };
-    let user = visibility::ambient_actor().ok_or_else(denied)?;
+    let user = visibility::ambient_principal().ok_or_else(denied)?;
     let team = p["team_id"].as_str();
     let _team_lease = if team.is_some() {
         tasks.admit_template().await?
@@ -546,6 +546,60 @@ mod tests {
     use crate::tasks::coordination::store::SqliteCoordTaskStore;
     use crate::teams::store::SqliteTeamStore;
     use crate::workflow::launch::{self, PARENT};
+
+    #[tokio::test]
+    async fn coordination_cannot_use_a_turn_agent_as_a_person() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: tmp.path().to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        let teams = SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        let tasks = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        tasks.migrate().await.unwrap();
+        let (turn, _) = launch::tests::parent("list", false);
+        crate::tools::turn_context::TURN_CONTEXT
+            .scope(turn, async {
+                assert!(visibility::ambient_principal().is_none());
+                assert!(execute(
+                    "workflow.list_runs",
+                    &json!({}),
+                    &teams,
+                    &tasks,
+                    &sessions,
+                    None
+                )
+                .await
+                .is_err());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn only_unaddressed_chat_can_fall_through_when_no_question_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: tmp.path().to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        let teams = SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        let tasks = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        tasks.migrate().await.unwrap();
+        CALLER_USER
+            .scope(Some("u-test".into()), async {
+                for text in ["/swarm compare", "keep going"] {
+                    let send = async |params: Value| {
+                        workflow_answer(false, &params, text, "s1", None, &teams, &tasks, &sessions)
+                            .await
+                    };
+                    assert!(send(json!({})).await.unwrap().is_none());
+                    assert!(send(json!({"reply_to_task_id":"missing"})).await.is_err());
+                }
+            })
+            .await;
+    }
 
     #[tokio::test]
     async fn workflow_list_runs_distinguishes_storage_failure_from_denial() {

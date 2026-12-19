@@ -446,6 +446,7 @@ mod tests {
         }
     }
     #[tokio::test]
+    #[serial_test::serial(subagent_concurrency_cap)]
     async fn personal_diamond_uses_real_children() {
         tokio::time::timeout(Duration::from_secs(20), run_workflow(Case::Diamond))
             .await
@@ -500,8 +501,10 @@ mod tests {
         } else {
             "/workflow run report"
         };
-        let (turn, mut origin) = parent(text, true);
-        let key = turn.session_key.clone();
+        // Subagent permits are shared across all tools with the same parent session.
+        let key = SessionKey::peer("main", uuid::Uuid::new_v4().to_string());
+        let (turn, mut origin) =
+            crate::workflow::launch::tests::parent_in_session(text, true, key.clone());
         sessions.get_or_create(&key).await.unwrap();
         origin.sessions = Some(sessions.clone());
         crate::workflow::launch::tests::read_only_workspace(&mut origin, dir);
@@ -597,7 +600,8 @@ mod tests {
             (&*spec.origin.user, "status", true),
             ("different-user", "cancel", false),
         ] {
-            let (turn, _) = parent(text, true);
+            let (turn, _) =
+                crate::workflow::launch::tests::parent_in_session(text, true, key.clone());
             let result = crate::scope::with_scope(
                 Some(crate::scope::ScopeAttribution::personal(actor)),
                 crate::tools::turn_context::TURN_CONTEXT.scope(turn, tool.call(control(action))),
@@ -869,7 +873,8 @@ mod tests {
                 .unwrap()
                 .tasks;
             panic!(
-                "children did not enter: {:?}",
+                "children did not enter: active={} {:?}",
+                model.active.load(Ordering::SeqCst),
                 rows.iter()
                     .map(|t| (&t.status, &t.result))
                     .collect::<Vec<_>>()

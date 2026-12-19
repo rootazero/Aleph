@@ -1040,8 +1040,15 @@ pub(crate) mod tests {
         parent.model = json!({"provider":provider,"model":model});
     }
     pub(crate) fn parent(text: &str, slash: bool) -> (TurnContext, ParentTurn) {
+        parent_in_session(text, slash, SessionKey::main("main"))
+    }
+    pub(crate) fn parent_in_session(
+        text: &str,
+        slash: bool,
+        session_key: SessionKey,
+    ) -> (TurnContext, ParentTurn) {
         let turn = TurnContext {
-            session_key: SessionKey::main("main"),
+            session_key,
             run_id: Uuid::new_v4().to_string(),
             channel_id: String::new(),
             conversation_id: String::new(),
@@ -1109,6 +1116,17 @@ pub(crate) mod tests {
         slash: bool,
         invoke: impl std::future::Future<Output = T>,
     ) -> T {
+        let (mut turn, parent) = parent(text, slash);
+        turn.channel_id = "telegram".into();
+        turn.conversation_id = "test".into();
+        with_parent_session(turn, parent, invoke).await
+    }
+
+    async fn with_parent_session<T>(
+        turn: TurnContext,
+        mut parent: ParentTurn,
+        invoke: impl std::future::Future<Output = T>,
+    ) -> T {
         use crate::gateway::session_store::{
             file_backend::{FileSessionStore, FileSessionStoreConfig},
             SessionStore,
@@ -1121,9 +1139,6 @@ pub(crate) mod tests {
             })
             .unwrap(),
         );
-        let (mut turn, mut parent) = parent(text, slash);
-        turn.channel_id = "telegram".into();
-        turn.conversation_id = "test".into();
         sessions.get_or_create(&turn.session_key).await.unwrap();
         parent.sessions = Some(sessions);
         crate::tools::turn_context::TURN_CONTEXT
@@ -1151,6 +1166,93 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .id
+    }
+    #[tokio::test]
+    async fn swarm_tool_binds_control_to_the_original_command_and_session() {
+        use crate::builtin_tools::swarm::launch;
+        let tasks = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        tasks.migrate().await.unwrap();
+        let receipt = human_turn(
+            "/swarm compare",
+            true,
+            launch(&tasks, None, json!({"goal":"compare"})),
+        )
+        .await
+        .unwrap();
+        let command = format!(
+            "/swarm --control {} status",
+            receipt["run_id"].as_str().unwrap()
+        );
+        let args = parse_run_command(&command)
+            .unwrap()
+            .unwrap()
+            .arguments()
+            .unwrap();
+        assert!(
+            human_turn(&command, true, launch(&tasks, None, args.clone()))
+                .await
+                .is_ok()
+        );
+        let cancel = command.replace(" status", " cancel");
+        assert!(
+            human_turn(&cancel, true, launch(&tasks, None, args.clone()))
+                .await
+                .is_err()
+        );
+        let (turn, origin) = parent_in_session(&command, true, SessionKey::peer("main", "other"));
+        let error = with_parent_session(turn, origin, launch(&tasks, None, args))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("Only the original requester"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn swarm_tool_checks_team_selection_in_room_and_panel_previews() {
+        use crate::builtin_tools::swarm::launch;
+        let tasks = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        tasks.migrate().await.unwrap();
+        let teams = crate::teams::SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let team = create_team(&teams, "alpha").await;
+        let other = create_team(&teams, "beta").await;
+        let foreign = crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("u-other")),
+            create_team(&teams, "foreign"),
+        )
+        .await;
+        for id in [&team, &other, &foreign] {
+            teams
+                .add_member(crate::teams::types::NewTeamMember::for_agent(
+                    id.clone(),
+                    "worker",
+                    "writer",
+                ))
+                .await
+                .unwrap();
+        }
+        let (turn, mut origin) = parent("please compare", false);
+        let propose =
+            |id: &str| launch(&tasks, Some(&teams), json!({"goal":"compare","team_id":id}));
+        with_parent_session(turn, origin.clone(), async {
+            assert!(propose(&foreign).await.is_err());
+            assert_eq!(propose(&team).await.unwrap()["status"], "pending");
+        })
+        .await;
+        origin.room = Some(RoomTurn {
+            team: team.clone(),
+            speaker: origin.principal.clone(),
+            message: Uuid::new_v4().to_string(),
+        });
+        PARENT
+            .scope(Some(origin), async {
+                assert!(propose(&other).await.is_err());
+                assert_eq!(propose(&team).await.unwrap()["status"], "pending");
+            })
+            .await;
+        assert!(tasks.next_decision().await.unwrap().is_none());
     }
     #[tokio::test]
     async fn launch_requires_original_human() {

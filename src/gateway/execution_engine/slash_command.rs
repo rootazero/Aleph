@@ -1629,6 +1629,16 @@ mod arg_mapping_tests {
         }
 
         impl<'ast> Visit<'ast> for QueueStarts<'ast> {
+            fn visit_block(&mut self, block: &'ast syn::Block) {
+                // A stamp dominates later statements only within its own block.
+                let inherited = self.stamped.len();
+                for stmt in &block.stmts {
+                    self.visit_stmt(stmt);
+                    self.stamped.extend(stamped_request(stmt));
+                }
+                self.stamped.truncate(inherited);
+            }
+
             fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
                 const ENTRY_POINTS: [&str; 4] = [
                     "spawn_queued_run",
@@ -1659,10 +1669,7 @@ mod arg_mapping_tests {
         for item in file.items {
             let Item::Fn(function) = item else { continue };
             let mut queued = QueueStarts::default();
-            for stmt in &function.block.stmts {
-                queued.visit_stmt(stmt);
-                queued.stamped.extend(stamped_request(stmt));
-            }
+            queued.visit_block(&function.block);
             checked += usize::from(queued.count > 0);
             if queued.unstamped {
                 offenders.push(function.sig.ident.to_string());
@@ -1683,6 +1690,27 @@ mod arg_mapping_tests {
             }
         "#;
         assert_eq!(unstamped_run_start_handlers(source), (1, vec![]));
+        let nested = |body: &str| {
+            format!("async fn chat() {{ let send = |reply| async move {{ if reply {{ return; }} {body} }}; }}")
+        };
+        let body = source
+            .split_once("start() {")
+            .unwrap()
+            .1
+            .rsplit_once('}')
+            .unwrap()
+            .0;
+        assert_eq!(unstamped_run_start_handlers(&nested(body)), (1, vec![]));
+        for invalid in [
+            "spawn_queued_run(engine, request);".to_owned(),
+            format!("spawn_queued_run(engine, request); {body}"),
+            format!("if draft {{ {body} }} spawn_queued_run(engine, request);"),
+        ] {
+            assert_eq!(
+                unstamped_run_start_handlers(&nested(&invalid)),
+                (1, vec!["chat".into()])
+            );
+        }
         for metadata in ["request.metadata.clone()", "other_request.metadata"] {
             let detached = source.replace("request.metadata", metadata);
             assert_eq!(

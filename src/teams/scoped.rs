@@ -620,6 +620,10 @@ mod tests {
             "same: reads the team through the decorated store first",
         ),
         (
+            "src/builtin_tools/swarm.rs",
+            "no bare task operations: ParentTurn::verify and RoomTurn::submit check the live team and speaker for launches/previews; control_swarm binds the exact human command and verified origin to the stored run",
+        ),
+        (
             "src/builtin_tools/workflow_tool.rs",
             "holds an Option<Arc<dyn TeamStore>> and gates through it directly",
         ),
