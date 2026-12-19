@@ -2627,8 +2627,11 @@ pub(crate) mod chat_send_gate_tests {
             .await
             .error
             .is_some());
+        let connection = uuid::Uuid::new_v4();
         for _ in 0..2 {
-            let response = send("u-bob", &increase).await;
+            let response = crate::gateway::caller_identity::ROOM_REQUEST_SCOPE
+                .scope(connection, send("u-bob", &increase))
+                .await;
             assert!(response.error.is_none(), "{:?}", response.error);
         }
         let snapshot = db.swarm_snapshot(&child.run_id).await.unwrap();

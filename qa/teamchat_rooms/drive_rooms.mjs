@@ -763,6 +763,9 @@ async function main() {
     const id = result.orchestration?.run_id;
     check(Boolean(id) && !legacyRuns.has(id), "new connection starts a distinct legacy run", JSON.stringify(result));
     legacyRuns.add(id);
+    legacy.nextId = 1;
+    const retry = await legacy.ok("teams.chat.send", { team_id: team.id, message });
+    check(retry.orchestration?.run_id === id, "same connection replays its legacy receipt", JSON.stringify(retry));
     legacy.close();
   }
   const other = await conns.alice.ok("swarm.list_runs", { team_id: team.id });
