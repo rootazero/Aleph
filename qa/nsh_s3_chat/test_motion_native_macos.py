@@ -16,6 +16,23 @@ import motion_native_macos as motion
 import run
 
 
+class RestartTests(unittest.TestCase):
+    def test_restart_removes_only_the_stopped_fixture_socket(self):
+        import socket
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            gateway = Mock(root=Path(directory), endpoint=Path(directory) / 'gw-1.sock')
+            gateway.child.poll.return_value = 0
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(gateway.endpoint))
+            motion.restart_gateway(gateway)
+            self.assertFalse(gateway.endpoint.exists())
+            gateway.start.assert_called_once_with('gw-1.sock')
+            gateway.endpoint.touch()
+            with self.assertRaises(RuntimeError):
+                motion.restart_gateway(gateway)
+            self.assertTrue(gateway.endpoint.is_file())
+
+
 def replay_args(*args):
     parser = argparse.ArgumentParser()
     motion.add_options(parser)

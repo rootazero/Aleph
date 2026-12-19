@@ -83,6 +83,18 @@ def verify_history(messages, expected, cancelled=False):
     return digest(answers[-1] if answers else '')
 
 
+def restart_gateway(gateway):
+    # A terminated fixture may leave its Unix socket in the private run directory.
+    endpoint = gateway.endpoint
+    if gateway.child.poll() is None or endpoint.parent != gateway.root:
+        raise RuntimeError('Expected stopped isolated Gateway')
+    if endpoint.exists():
+        if endpoint.is_symlink() or not endpoint.is_socket():
+            raise RuntimeError('Unexpected fixture endpoint')
+        endpoint.unlink()
+    gateway.start(endpoint.name)
+
+
 class Replay:
     def __init__(self, args, out):
         self.args = args
@@ -249,7 +261,7 @@ class Replay:
             call('sessions.set_topic', {'session_key': session, 'topic': 'Motion history'})
         s2.require(gateway.stop() == 0, 'Gateway did not stop before history seed')
         seed_history(Path(gateway.env['ALEPH_HOME']), session_key=session, total=1000)
-        gateway.start(gateway.endpoint.name)
+        restart_gateway(gateway)
         desktop.write_layout(key, {**first, 'active': s2.tabs('sessions')[0]})
         self.details['seed_session'] = session
 
@@ -265,7 +277,7 @@ class Replay:
         self.event('disconnect')
         sample_core(0)
         s2.require(gateway.stop() == 0, 'Gateway did not stop for reconnect')
-        gateway.start(gateway.endpoint.name)
+        restart_gateway(gateway)
         sample_core(gateway.child.pid)
         self.event('restart', core_pid=gateway.child.pid)
         native_press(desktop, pid, 'Reconnect', '重新连接')
@@ -281,6 +293,7 @@ class Replay:
 
         def action(pid):
             if self.args.motion == 'history':
+                native_press(desktop, pid, 'Sessions', '会话')
                 native_press(desktop, pid, 'Open chat Motion history')
             focus_composer(desktop, pid)
             if self.args.motion == 'thinking':
