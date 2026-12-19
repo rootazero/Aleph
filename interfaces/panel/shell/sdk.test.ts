@@ -2,7 +2,7 @@
 import { expect, test } from "nsh/test";
 import { connectionChanged, createPanelRpc, type PanelRpcEnvelope, readConnection } from "./panelRpc";
 import { createGatewayPluginSettings } from "./gatewayPluginSettings";
-import { type CommandSpec, type ConnectionState, createChatSends, createSdk, type PanelEvent, type ShellAccess } from "./sdk";
+import { HOST_UNAVAILABLE, RpcError, type CommandSpec, type ConnectionState, createChatSends, createSdk, type PanelEvent, type ShellAccess } from "./sdk";
 import { createReembedJob } from "./reembedJob";
 import { capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting, type CapabilitySetting } from "./capabilitySettings";
 
@@ -29,6 +29,34 @@ test("Plugin Settings catalog discards older queries and invalidated connections
   expect(settings.catalog.data()).toEqual(current);
   expect(await settings.write({ kind: "install", source: "fixture" })).toEqual({ kind: "ignored" });
   expect(host.calls.length).toBe(3);
+});
+
+test("Chat admission retries only refused reads within the same connection", async () => {
+  const busy = new RpcError(HOST_UNAVAILABLE, "the ordinary RPC queue is full");
+  for (const method of ["chat.history", "clarification.pending", "sessions.list", "chat.send", "chat.abort"]) {
+    const host = standIn();
+    let calls = 0;
+    host.shell.rpc = async () => {
+      if (++calls === 1) throw busy;
+      return "restored";
+    };
+    const result = await createSdk("aleph:chat", 1, host.shell).invoke(method).catch(error => error);
+    expect(result).toBe(["chat.send", "chat.abort"].includes(method) ? busy : "restored");
+  }
+  for (const end of ["generation", "dispose", "persistent", "unavailable"]) {
+    const host = standIn();
+    const sdk = createSdk("aleph:chat", 1, host.shell);
+    let calls = 0;
+    host.shell.rpc = async () => {
+      ++calls;
+      if (end === "generation") host.reconnect();
+      if (end === "dispose") sdk.dispose();
+      throw end === "unavailable" ? new RpcError(HOST_UNAVAILABLE, "connection lost") : busy;
+    };
+    const result = await sdk.invoke("chat.history").catch(error => error);
+    expect(result instanceof Error).toBe(true);
+    expect(calls).toBe(end === "persistent" ? 3 : 1);
+  }
 });
 
 function standIn() {

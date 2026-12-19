@@ -102,6 +102,12 @@ export type ConnectionState = {
 export const HOST_UNAVAILABLE = -32090;
 export const RESOURCE_NOT_FOUND = -32009;
 export const SESSION_BUSY = -32032;
+// These reads race each other when the desktop remounts Chat after reconnect.
+const chatRestoreReads = new Set([
+  "chat.history", "clarification.pending", "sessions.list", "thinking.get", "config.get_tool_permissions",
+  "agents.list", "agents.teams", "teams.list", "chat.transcript_details",
+]);
+
 const CHAT_TAB = "aleph:chat";
 const TEAMS_TAB = "aleph:teams";
 
@@ -398,11 +404,19 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     } : undefined,
     connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {
-      if (!current()) throw new Error("disposed");
-      try {
-        return await shell.rpc(method, params);
-      } finally {
+      for (let attempt = 0; ; attempt++) {
         if (!current()) throw new Error("disposed");
+        try {
+          return await shell.rpc(method, params);
+        } catch (error) {
+          // Only the host's pre-dispatch refusal is safe to replay. Never retry an ambiguous failure.
+          if (attempt >= 2 || !ownsChat() || !chatRestoreReads.has(method) ||
+              !(error instanceof RpcError) || error.code !== HOST_UNAVAILABLE ||
+              error.message !== "the ordinary RPC queue is full") throw error;
+        } finally {
+          if (!current()) throw new Error("disposed");
+        }
+        await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 16 : 64));
       }
     },
     async invokeOnConnection(method, params = {}) {
