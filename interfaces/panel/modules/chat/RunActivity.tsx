@@ -1,11 +1,12 @@
 import { cleanup, effect, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { PanelAction, PanelInput, PanelSelect, PanelStatus, touchLayout } from "../../ui";
-import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
+import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { taskStatusLabel } from "../teamTasks";
 
 type Kind = "workflow" | "swarm";
 type Question = { question: string; choices: string[]; room: boolean };
+type AnswerPayload = { message: string; request_id: string; reply_choice_index?: number };
 type Step = { clarification?: Question; step_id: string; task_id: string; subject: string; owner?: string; status: string; result?: string; review_id?: string; require_grounding?: boolean };
 type Activity = {
   kind: Kind; session: string; parent_run?: string; team_id?: string; pending_id?: string; run_id?: string; request_id: string;
@@ -31,6 +32,12 @@ export function RunActivity(props: {
   const failure = signal("");
   const unavailable = signal(false);
   const cancel = signal("");
+  // A failed read unmounts the form. Keep only unconfirmed answers until an authoritative read.
+  const retries = new Map<string, { team?: string; payload: AnswerPayload }>();
+  const answerKey = (row: Activity, task: string) => JSON.stringify([row.session, row.team_id, row.run_id, task]);
+  const accessLost = (error: RpcError) => [-32000, -32008, RESOURCE_NOT_FOUND].includes(error.code);
+  const transient = (error: unknown) => !(error instanceof RpcError) ||
+    (!accessLost(error) && error.code !== -32601 && error.code !== -32602);
   let targets: Target[] = [];
   let uncertain: { run: string; request: string; action: string } | undefined;
   let epoch = 0;
@@ -45,9 +52,13 @@ export function RunActivity(props: {
     try {
       let teams = props.team ? [props.team] : [];
       let failed = false;
+      let teamsUnknown = false;
+      const unread = new Set<string | undefined>();
       if (!props.team) {
-        try { teams = (await sdk.invokeOnConnection("teams.list") as { teams: Target[] })?.teams ?? []; }
-        catch { failed = true; }
+        try {
+          teams = (await sdk.invokeOnConnection("teams.list") as { teams: Target[] }).teams;
+          if (!Array.isArray(teams)) throw new Error("Missing team snapshot");
+        } catch (error) { teams = []; failed = true; teamsUnknown = transient(error); }
       }
       if (!current()) return;
       const groups = props.team ? [props.team.id] : [undefined, ...teams.map(team => team.id)];
@@ -59,11 +70,13 @@ export function RunActivity(props: {
           try {
             const result = await sdk.invokeOnConnection(`${kind}.${op}`, address(id)) as { pending?: Activity[]; runs?: Activity[] };
             const items = op === "pending" ? result.pending : result.runs;
+            if (!Array.isArray(items)) throw new Error("Missing activity snapshot");
             // Core normalizes the session key segments. The original team ID is a separate field.
-            return (items ?? []).filter(row => row.kind === kind && (row.team_id ?? undefined) === id &&
+            return items.filter(row => row.kind === kind && (row.team_id ?? undefined) === id &&
               (props.team ? /^agent:[^:]+:team_chat:[^:]+$/.test(row.session) : row.session === props.session) &&
               (op === "pending" ? !!row.pending_id : !!row.run_id));
           } catch (error) {
+            if (kind === "workflow" && op === "list_runs" && transient(error)) unread.add(id);
             // A host without this capability has no activity surface for it.
             if (!(error instanceof RpcError && error.code === -32601)) failed = true;
             return [];
@@ -73,6 +86,11 @@ export function RunActivity(props: {
       if (!current()) return;
       targets = teams;
       const next = snapshots.flat();
+      for (const [key, { team }] of retries) {
+        if (unread.has(team) || (team && teamsUnknown)) continue;
+        if (!next.some(row => row.kind === "workflow" && row.steps.some(step => step.status === "paused" &&
+          step.clarification?.room === !!props.team && answerKey(row, step.task_id) === key))) retries.delete(key);
+      }
       const index = props.receipt ? next.findIndex(row => (row.run_id ?? row.pending_id) === props.receipt) : -1;
       if (index > 0) next.unshift(...next.splice(index, 1));
       if (uncertain && next.some(row => row.run_id === uncertain?.run && row.controls?.some(control => control.request_id === uncertain?.request))) {
@@ -89,6 +107,7 @@ export function RunActivity(props: {
     props.session; props.projectId; props.team?.id; sdk.connectionScope(); sdk.connection().state; sdk.connection().subject;
     untracked(() => {
       ++epoch;
+      retries.clear();
       ++read;
       uncertain = undefined;
       rows.set([]);
@@ -116,13 +135,15 @@ export function RunActivity(props: {
   });
   cleanup(() => { disposed = true; off(); stream(); connection(); });
 
-  function answerForm(question: () => Question, run: string, task: string) {
+  function answerForm(question: () => Question, row: Activity, task: string) {
+    const run = row.run_id!;
+    const key = answerKey(row, task);
     const draft = signal("");
     const composing = signal(false);
     const sending = signal(false);
     const answered = signal(false);
     const error = signal("");
-    const retry = signal<{ message: string; request_id: string } | null>(null);
+    const retry = signal<AnswerPayload | null>(retries.get(key)?.payload ?? null);
     const label = (text: string) => `${text} ${run} ${task}`;
     const source = props.team ? { team_id: props.team.id } : {
       session_key: props.session, ...(props.projectId ? { project_id: props.projectId } : {}),
@@ -133,9 +154,13 @@ export function RunActivity(props: {
     let mounted = true;
     cleanup(() => { mounted = false; });
     const current = () => mounted && !disposed && generation === epoch && sdk.active() && sdk.connectionScope() === scope;
-    async function submit(text: string) {
+    async function submit(text: string, choice?: number) {
       if (!current() || sending() || answered() || composing() || !text.trim()) return;
-      const payload = retry() ?? { message: text.trim(), request_id: newIdempotencyKey() };
+      const payload = retry() ?? {
+        request_id: newIdempotencyKey(),
+        ...(choice === undefined ? { message: text.trim() } : { message: text, reply_choice_index: choice }),
+      };
+      retries.set(key, { team: row.team_id ?? undefined, payload });
       sending.set(true);
       error.set("");
       try {
@@ -144,6 +169,7 @@ export function RunActivity(props: {
         }) as { workflow_answer?: { run_id: string; task_id: string } };
         if (result.workflow_answer?.run_id !== run || result.workflow_answer.task_id !== task) throw new Error("Missing answer receipt");
         if (!current()) return;
+        retries.delete(key);
         answered.set(true);
         props.onAnswered();
         void refresh();
@@ -152,11 +178,13 @@ export function RunActivity(props: {
         // Core may return INVALID_PARAMS while a previous delivery is still unconfirmed.
         if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE &&
           !/Chat delivery pending|Cannot verify chat delivery/.test(failure.message)) {
+          retries.delete(key);
           retry.set(null);
+          if (accessLost(failure)) rows.set([]);
+          else if (payload.reply_choice_index === undefined) draft.set(payload.message);
           error.set(t("Answer declined. Check the question and try again.", "回答未被接受，请核对问题后重试。"));
         } else {
           retry.set(payload);
-          error.set(t("Answer unconfirmed. Check progress or retry the same answer.", "回答尚未确认，请刷新进度或重试原回答。"));
         }
         void refresh();
       } finally {
@@ -174,10 +202,11 @@ export function RunActivity(props: {
         <PanelAction class="self-start" disabled={sending() || composing() || !draft().trim()} label={t("Send answer", "提交回答")}
           accessibilityLabel={label(t("Send answer", "提交回答"))} onPress={() => void submit(draft())} />
       </View>}>
-        <View class="flex-row flex-wrap gap-1"><Each of={question().choices}>{choice =>
-          <PanelAction disabled={sending()} accessibilityLabel={label(choice())} label={choice()} onPress={() => void submit(choice())} />
+        <View class="flex-row flex-wrap gap-1"><Each of={question().choices}>{(choice, index) =>
+          <PanelAction disabled={sending()} accessibilityLabel={label(choice())} label={choice()} onPress={() => void submit(choice(), index())} />
         }</Each></View>
       </If>}>{pending => <View class="gap-1">
+        <PanelStatus error message={t("Answer unconfirmed. Check progress or retry the same answer.", "回答尚未确认，请刷新进度或重试原回答。")} />
         <Text>{pending().message}</Text>
         <PanelAction class="self-start" disabled={sending()} label={t("Retry answer", "重试回答")} onPress={() => void submit(pending().message)} />
       </View>}</If>
@@ -284,7 +313,7 @@ export function RunActivity(props: {
               return <View class="gap-1">
                 <Text class="text-sm text-foreground">{step().step_id} · {step().subject} · {step().owner || t("Unassigned", "待分配")} · {taskStatusLabel(step().status, props.chinese())}</Text>
                 <If when={row().kind === "workflow" && row().run_id && !row().parent_run && step().status === "paused" &&
-                  step().owner === "__clarify__" && step().clarification?.room === !!props.team ? step().clarification : null}>{question => answerForm(question, row().run_id!, step().task_id)}</If>
+                  step().owner === "__clarify__" && step().clarification?.room === !!props.team ? step().clarification : null}>{question => answerForm(question, row(), step().task_id)}</If>
                 <If when={step().result}>{(result) => <Text class="text-sm text-foreground">{result()}</Text>}</If>
                 <If when={!row().team_id && step().status === "waiting_review" && step().review_id}>
                   <If when={step().require_grounding}>

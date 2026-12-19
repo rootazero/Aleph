@@ -16,7 +16,16 @@ use crate::{
 };
 use serde_json::{json, Value};
 
-fn answer(meta: &ClarifyTaskMeta, text: &str, explicit: bool) -> Option<String> {
+fn answer(
+    meta: &ClarifyTaskMeta,
+    text: &str,
+    explicit: bool,
+    choice: Option<usize>,
+) -> Option<String> {
+    if let Some(index) = choice {
+        let label = meta.choices.get(index)?;
+        return (explicit && label == text).then(|| label.clone());
+    }
     let request = meta.build_request();
     let interpreted = crate::clarification::session::interpret_reply(request.first()?, text);
     if meta.choices.is_empty() {
@@ -176,6 +185,16 @@ pub async fn workflow_answer(
                 .ok_or_else(denied)
         })
         .transpose()?;
+    // A zero-based index is meaningful only with the task that supplied the choices.
+    let choice = params
+        .get("reply_choice_index")
+        .map(|v| {
+            target.ok_or_else(denied)?;
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(denied)
+        })
+        .transpose()?;
     let unmatched = || {
         if target.is_some() || replay_answer {
             Err(denied())
@@ -204,7 +223,10 @@ pub async fn workflow_answer(
     if questions.is_empty() {
         return unmatched();
     }
-    let payload = digest(json!([text, target]));
+    let payload = match choice {
+        Some(index) => digest(json!([text, target, index])),
+        None => digest(json!([text, target])),
+    };
     let mut candidates = Vec::new();
     for (spec, task) in questions {
         if spec.origin.user != user
@@ -237,7 +259,12 @@ pub async fn workflow_answer(
         return unmatched();
     }
     let (spec, task, meta) = candidates.pop().ok_or_else(denied)?;
-    let Some(value) = answer(&meta, message, target.is_some()) else {
+    let Some(value) = answer(
+        &meta,
+        if choice.is_some() { text } else { message },
+        target.is_some(),
+        choice,
+    ) else {
         return unmatched();
     };
     let sources: &[&str] = if task.team_id.is_some() {
@@ -294,16 +321,23 @@ mod tests {
             channel_id: String::new(),
             conversation_id: String::new(),
         };
-        assert_eq!(answer(&meta, "4", false).as_deref(), Some("4"));
-        assert_eq!(answer(&meta, "2", false).as_deref(), Some("6"));
-        assert_eq!(answer(&meta, "unrelated", false), None);
-        assert_eq!(answer(&meta, "3", true), None);
+        assert_eq!(answer(&meta, "4", false, None).as_deref(), Some("4"));
+        assert_eq!(answer(&meta, "2", false, None).as_deref(), Some("6"));
+        assert_eq!(answer(&meta, "unrelated", false, None), None);
+        assert_eq!(answer(&meta, "3", true, None), None);
         meta.choices[0] = "2".into();
-        assert_eq!(answer(&meta, "2", true), None);
+        assert_eq!(answer(&meta, "2", true, None), None);
+        assert_eq!(answer(&meta, "2", false, None), None);
+        assert_eq!(answer(&meta, "2", true, Some(0)).as_deref(), Some("2"));
+        assert_eq!(answer(&meta, "6", true, Some(1)).as_deref(), Some("6"));
+        assert_eq!(answer(&meta, "2", true, Some(1)), None);
+        assert_eq!(answer(&meta, "2", true, Some(2)), None);
+        assert_eq!(answer(&meta, "2", false, Some(0)), None);
         meta.choices.clear();
-        assert_eq!(answer(&meta, "unrelated", false), None);
+        assert_eq!(answer(&meta, "2", true, Some(0)), None);
+        assert_eq!(answer(&meta, "unrelated", false, None), None);
         assert_eq!(
-            answer(&meta, "targeted text", true).as_deref(),
+            answer(&meta, "targeted text", true, None).as_deref(),
             Some("targeted text")
         );
     }

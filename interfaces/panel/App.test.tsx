@@ -17342,10 +17342,11 @@ for (const room of [false, true]) {
     const scope = room ? { team_id: "blue" } : { session_key: "s-1" };
     const answered = new Set<string>();
     let attempt = 0;
+    let offline = false;
     const { handlers } = chatGateway({
       "teams.list": () => ({ teams: room ? [{ id: "blue", name: "Blue team" }] : [] }),
       "teams.chat.history": () => ({ items: [] }),
-      "workflow.list_runs": () => ({ runs: ["one", "two", "three", "four"].map(id => ({
+      "workflow.list_runs": () => offline ? new FixtureRefusal("Read timeout", -32090) : ({ runs: ["one", "two", "three", "four"].map(id => ({
         kind: "workflow", name: "Report", run_id: id, session: room ? "agent:main:team_chat:blue" : "s-1",
         team_id: room ? "blue" : undefined, steps: [{ step_id: "ask", task_id: `ask-${id}`, subject: "Report",
           owner: "__clarify__", status: answered.has(id) ? "completed" : "paused",
@@ -17353,7 +17354,10 @@ for (const room of [false, true]) {
       })) }), "workflow.pending": () => ({ pending: [] }),
       "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
       [method]: params => {
-        if (++attempt === 1) return new FixtureRefusal("Reply lost", -32090);
+        if (++attempt === 1) {
+          offline = true;
+          return new FixtureRefusal("Reply lost", -32090);
+        }
         const task_id = (params as { reply_to_task_id: string }).reply_to_task_id;
         if (attempt === 4) return new FixtureRefusal("Answer denied", -32602);
         const run_id = task_id.slice(4);
@@ -17374,7 +17378,11 @@ for (const room of [false, true]) {
     await app.compose(input, "");
     const reads = rpcCalls(app, history);
     await app.press("label:Send answer two ask-two");
+    await app.waitFor("Some runs could not be loaded");
+    offline = false;
+    await app.press("Refresh progress");
     await app.waitFor("Retry answer");
+    await app.waitFor("Rome");
     await app.press("Retry answer");
     await app.waitFor(input, { state: "gone" });
     const calls = rpcParams(app, method);
@@ -17387,6 +17395,7 @@ for (const room of [false, true]) {
     await app.waitFor("label:Paris one ask-one", { state: "gone" });
     expect(rpcParams(app, method)[2].reply_to_task_id).toBe("ask-one");
     expect(rpcParams(app, method)[2].message).toBe("Paris");
+    expect(rpcParams(app, method)[2].reply_choice_index).toBe(1);
     expect(app.value(composer)).toBe("@main draft");
     const remaining = "label:Answer four ask-four";
     await app.type(remaining, "private answer");
@@ -17425,5 +17434,62 @@ for (const room of [false, true]) {
     expect(app.value(composer)).toBe("");
     expect(app.shows(room ? "Stop team reply" : "label:Stop")).toBe(false);
     expect(rpcCalls(app, method)).toBe(1);
+  });
+}
+
+for (const room of [false, true]) {
+  test(`TeamsRunActivity WorkflowAnswer binds numeric choice and recovers lost snapshot in ${room ? "team" : "private"} chat`, async () => {
+    const method = room ? "teams.chat.send" : "chat.send";
+    const scope = room ? { team_id: "blue" } : { session_key: "s-1" };
+    let read = "available";
+    let sends = 0;
+    const { handlers } = chatGateway({
+      "teams.list": () => ({ teams: room ? [{ id: "blue", name: "Blue team" }] : [] }),
+      "teams.chat.history": () => ({ items: [] }),
+      "workflow.list_runs": () => read === "offline" ? new FixtureRefusal("Timeout", -32090)
+        : read === "revoked" ? new FixtureRefusal("Access denied", -32008)
+        : { runs: read === "empty" ? [] : [{ kind: "workflow", name: "Numbers", run_id: "one",
+          session: room ? "agent:main:team_chat:blue" : "s-1", team_id: room ? "blue" : undefined,
+          steps: [{ step_id: "ask", task_id: "num", subject: "Pick", owner: "__clarify__", status: "paused",
+            clarification: { question: "Which number?", choices: ["2", "6"], room } }] }] },
+      "workflow.pending": () => ({ pending: [] }), "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+      [method]: () => {
+        if (++sends === 2) {
+          read = "empty";
+          return { ...scope, workflow_answer: { run_id: "one", task_id: "num" } };
+        }
+        read = "offline";
+        return new FixtureRefusal("Lost response", -32090);
+      },
+    });
+    const app = room ? await openPanel({ storage: {}, host: { handlers } }) : await openChat(handlers);
+    if (room) { await app.waitFor("label:Blue team"); await app.press("label:Blue team"); }
+    const choice = "label:2 one num";
+    await app.waitFor(choice);
+    await app.press(choice);
+    await app.waitFor("Some runs could not be loaded");
+    read = "available";
+    await app.press("Refresh progress");
+    await app.waitFor("Some runs could not be loaded", { state: "gone" });
+    await app.waitFor("Retry answer");
+    await app.press("Retry answer");
+    await app.waitFor("Which number?", { state: "gone" });
+    const calls = rpcParams(app, method);
+    const expected = { ...scope, request_id: calls[0].request_id, reply_to_task_id: "num", message: "2", reply_choice_index: 0 };
+    expect(calls).toEqual([expected, expected]);
+    for (const state of ["empty", "revoked"]) {
+      read = "available";
+      await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "blue" } });
+      await app.waitFor(choice);
+      await app.press(choice);
+      await app.waitFor("Some runs could not be loaded");
+      read = state;
+      await app.press("Refresh progress");
+      await app.waitFor("Which number?", { state: "gone" });
+      read = "available";
+      await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "blue" } });
+      await app.waitFor(choice);
+      expect(app.shows("Retry answer")).toBe(false);
+    }
   });
 }
