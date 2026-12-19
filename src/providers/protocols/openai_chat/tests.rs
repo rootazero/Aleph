@@ -2251,3 +2251,133 @@ fn identical_magnitudes_occupy_differently_per_protocol() {
     assert_eq!(gemini_usage.context_occupancy_tokens(), 1200);
     assert_eq!(chat_usage.context_occupancy_tokens(), 1120);
 }
+
+mod domestic_thinking {
+    use super::*;
+    use crate::agents::thinking::ThinkLevel::{self, *};
+    use serde_json::{json, Value};
+
+    const DEEPSEEK: &str = "https://api.deepseek.com/v1";
+    const GLM: &str = "https://api.z.ai/api/paas/v4";
+    const MINIMAX: &str = "https://api.minimax.io/v1";
+    const KIMI: &str = "https://api.moonshot.cn/v1";
+
+    fn config(model: &str, endpoint: &str) -> ProviderConfig {
+        let mut config = ProviderConfig::test_config(model);
+        config.base_url = Some(endpoint.into());
+        config
+    }
+
+    fn fields(config: &ProviderConfig, level: Option<ThinkLevel>) -> crate::error::Result<Value> {
+        let messages = [UnifiedMessage::user("hi")];
+        let payload = RequestPayload::new(&messages).with_think_level(level);
+        let request = OpenAiProtocol::new(Client::new())
+            .build_request(&payload, config)?
+            .build()
+            .unwrap();
+        let mut body: Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        body.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "thinking" | "clear_thinking" | "reasoning_effort" | "reasoning"
+            )
+        });
+        Ok(body)
+    }
+
+    #[test]
+    fn chat_serializes_effective_thinking_fields() {
+        for (model, endpoint, level, expected) in [
+            (
+                "deepseek-flash",
+                DEEPSEEK,
+                Off,
+                json!({"thinking":{"type":"disabled"}}),
+            ),
+            (
+                "deepseek-flash",
+                DEEPSEEK,
+                Low,
+                json!({"thinking":{"type":"enabled"},"reasoning_effort":"low"}),
+            ),
+            (
+                "deepseek-flash",
+                DEEPSEEK,
+                Medium,
+                json!({"thinking":{"type":"enabled"},"reasoning_effort":"high"}),
+            ),
+            (
+                "glm-5.4",
+                GLM,
+                High,
+                json!({"thinking":{"type":"enabled","clear_thinking":false},"reasoning_effort":"high"}),
+            ),
+            (
+                "kimi-k3.1-pro",
+                KIMI,
+                High,
+                json!({"reasoning_effort":"high"}),
+            ),
+            (
+                "MiniMax-M4",
+                MINIMAX,
+                XHigh,
+                json!({"reasoning_effort":"xhigh"}),
+            ),
+            (
+                "MiniMax-M4",
+                MINIMAX,
+                Off,
+                json!({"reasoning_effort":"low"}),
+            ),
+            (
+                "MiniMax-M3",
+                MINIMAX,
+                Off,
+                json!({"thinking":{"type":"disabled"},"reasoning_effort":"none"}),
+            ),
+            (
+                "glm-5.2",
+                GLM,
+                Off,
+                json!({"thinking":{"type":"disabled"},"reasoning_effort":"none"}),
+            ),
+        ] {
+            let config = config(model, endpoint);
+            assert_eq!(
+                fields(&config, Some(level)).unwrap(),
+                expected,
+                "{model} {level:?}"
+            );
+            assert_eq!(fields(&config, None).unwrap(), json!({}), "{model}");
+        }
+    }
+
+    #[test]
+    fn minimax_m3_rejects_positive_levels_before_sending() {
+        let config = config("MiniMax-M3", MINIMAX);
+        for level in ThinkLevel::ALL.into_iter().filter(|level| *level != Off) {
+            let error = fields(&config, Some(level)).unwrap_err();
+            assert!(error.to_string().contains("MiniMax-M3"), "{error}");
+        }
+    }
+
+    #[test]
+    fn custom_endpoint_requires_a_map_for_glm_thinking() {
+        let mut config = config("glm-5.4", "https://gateway.invalid/v1");
+        assert_eq!(fields(&config, Some(High)).unwrap(), json!({}));
+        config.model_defs.push(
+            serde_json::from_value(json!({
+                "id":"glm-5.4", "thinking_level_map":{"high":"high"}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            fields(&config, Some(High)).unwrap(),
+            json!({
+                "thinking":{"type":"enabled","clear_thinking":false},"reasoning_effort":"high"
+            })
+        );
+    }
+}

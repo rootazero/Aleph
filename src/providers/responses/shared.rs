@@ -590,6 +590,42 @@ mod tests {
     }
 
     #[test]
+    fn domestic_responses_only_serializes_supported_effort() {
+        use crate::providers::adapter::RequestPayload;
+        use crate::providers::protocols::openai_responses::{
+            OpenAiResponsesProtocol, ResponsesVariant,
+        };
+        use serde_json::json;
+
+        let messages = [UnifiedMessage::user("hi")];
+        let payload = RequestPayload::new(&messages).with_think_level(Some(ThinkLevel::Max));
+        for (model, endpoint, expected) in [
+            (
+                "MiniMax-M4",
+                "https://api.minimax.io/v1",
+                Some(json!({"effort":"max","summary":"auto"})),
+            ),
+            ("deepseek-flash", "https://api.deepseek.com/v1", None),
+            ("glm-5.4", "https://api.z.ai/api/paas/v4", None),
+            ("kimi-k3.1-pro", "https://api.moonshot.cn/v1", None),
+        ] {
+            let mut config = crate::config::ProviderConfig::test_config(model);
+            config.base_url = Some(endpoint.into());
+            let request = OpenAiResponsesProtocol::build_responses_request(
+                &payload,
+                model,
+                &ResponsesVariant::default(),
+                &config,
+            );
+            let body = serde_json::to_value(request).unwrap();
+            assert_eq!(body.get("reasoning"), expected.as_ref(), "{model}");
+            for key in ["thinking", "clear_thinking", "reasoning_effort"] {
+                assert!(body.get(key).is_none(), "{model} {key}");
+            }
+        }
+    }
+
+    #[test]
     fn test_build_reasoning_levels() {
         // gpt-5 supports minimal/low/medium/high, so low/medium/high pass through.
         let low = build_reasoning(Some(ThinkLevel::Low), "gpt-5");

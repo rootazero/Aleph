@@ -4,7 +4,9 @@ use crate::config::ProviderConfig;
 use crate::error::{AlephError, Result};
 use crate::providers::adapter::{ProtocolAdapter, RequestPayload, ToolChoice};
 use crate::providers::delta::ProviderDelta;
+use crate::providers::model_catalog::{thinking::OpenAiThinkingState, ThinkingWire};
 use crate::providers::openai::{OpenAiFunction, OpenAiTool};
+use crate::providers::protocols::openai_common::reasoning_effort::request_wire;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use futures::StreamExt as _;
@@ -228,13 +230,28 @@ impl ProtocolAdapter for OpenAiProtocol {
 
         policy.apply(body_obj);
         // The catalog already checks endpoint policy, including canonical model aliases.
-        if let Some(effort) =
-            crate::providers::protocols::openai_common::reasoning_effort::request_effort(
-                config,
-                &model_name,
-                payload.think_level,
-            )
-        {
+        let effort = match request_wire("openai-chat", config, &model_name, payload.think_level) {
+            Some(ThinkingWire::OpenAiEffort(value)) => Some(value),
+            Some(ThinkingWire::OpenAiThinking(thinking)) => {
+                let state = match thinking.state {
+                    OpenAiThinkingState::Enabled => "enabled",
+                    OpenAiThinkingState::Disabled => "disabled",
+                };
+                let mut object = json!({"type": state});
+                if let Some(clear) = thinking.clear_thinking {
+                    object["clear_thinking"] = json!(clear);
+                }
+                body_obj.insert("thinking".to_string(), object);
+                thinking.effort
+            }
+            Some(ThinkingWire::Omit) => {
+                return Err(AlephError::provider(format!(
+                    "Requested thinking level is unsupported for {model_name}"
+                )));
+            }
+            _ => None,
+        };
+        if let Some(effort) = effort {
             body_obj.insert("reasoning_effort".to_string(), json!(effort));
         }
 

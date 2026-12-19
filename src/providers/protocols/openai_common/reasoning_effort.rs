@@ -7,15 +7,29 @@ use crate::providers::model_catalog::{
     ThinkingProfile, ThinkingWire,
 };
 
-/// Both OpenAI APIs must use the final endpoint, model and per-model override.
+/// An empty profile omits controls. An explicit `Omit` from a nonempty
+/// profile signals an unsupported request (e.g. a positive level on M3).
+pub(crate) fn request_wire(
+    protocol: &str,
+    config: &ProviderConfig,
+    model: &str,
+    level: Option<ThinkLevel>,
+) -> Option<ThinkingWire> {
+    let requested = level?;
+    let profile = ThinkingProfile::for_protocol(protocol, model, config);
+    let wire = profile.resolve(requested, u32::MAX).ok()?.wire;
+    if wire == ThinkingWire::Omit && profile.choices(u32::MAX).is_empty() {
+        return None;
+    }
+    Some(wire)
+}
+
 pub(crate) fn request_effort(
     config: &ProviderConfig,
     model: &str,
     level: Option<ThinkLevel>,
 ) -> Option<&'static str> {
-    let requested = level?;
-    let profile = ThinkingProfile::for_protocol("openai", model, config);
-    match profile.resolve(requested, u32::MAX).ok()?.wire {
+    match request_wire("openai-responses", config, model, level)? {
         ThinkingWire::OpenAiEffort(value) => Some(value),
         _ => None,
     }
