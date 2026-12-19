@@ -419,7 +419,7 @@ pub(super) async fn records(
         };
         let steps=values("SELECT json_object('step_id',s.step_id,'task_id',s.task_id,'status',t.status,'owner',t.owner,'subject',t.subject,'result',t.result) FROM coord_run_steps s JOIN coord_tasks t ON t.id=s.task_id WHERE s.run_id=?1 ORDER BY s.position")?;
         let swarm=values("SELECT json_object('state',state,'version',version,'rounds_left',rounds-rounds_used,'dispatches_left',dispatches-dispatches_used,'summary',summary,'feedback',feedback,'reason',(SELECT reason FROM coord_swarm_proposals WHERE run_id=?1 ORDER BY version DESC LIMIT 1)) FROM coord_swarm WHERE run_id=?1")?.pop();
-        let controls=values("SELECT json_object('request_id',request_id,'action',json(action)) FROM coord_run_controls WHERE run_id=?1")?;
+        let controls=values("SELECT json_object('request_id',request_id,'action',json(action)) FROM coord_control_receipts WHERE run_id=?1")?;
         records.push(RunRecord {
             run_id,
             spec,
@@ -539,6 +539,110 @@ mod task14_round1 {
         let id = db.commit_run(&spec, vec![]).await.unwrap().run_id;
         (spec, id)
     }
+    #[tokio::test]
+    async fn legacy_same_key_control_receipts_survive_migration_and_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("legacy.sqlite");
+        let open = || SqliteCoordTaskStore::new(Connection::open(&file).unwrap());
+        let increase = |rounds| {
+            RunControl::Budget(BudgetDecision::Increase {
+                rounds,
+                dispatches: 0,
+            })
+        };
+        let db = open();
+        db.migrate().await.unwrap();
+        let (_, id) = start(&db, "alice").await;
+        let (_, other) = start(&db, "bob").await;
+        db.wait_for_budget(&id, None).await.unwrap();
+        db.control_run("alice", &id, "shared", increase(1))
+            .await
+            .unwrap();
+        let budget = db.swarm_snapshot(&id).await.unwrap().budget.rounds;
+        db.wait_for_budget(&other, None).await.unwrap();
+        db.control_run("bob", &other, "legacy", increase(1))
+            .await
+            .unwrap();
+        // Recreate the old split schema with the actual serialized budget receipt.
+        {
+            let conn = db.conn.lock().await;
+            conn.execute_batch("DROP VIEW IF EXISTS coord_control_receipts;
+                DROP TABLE coord_swarm_controls;
+                CREATE TABLE coord_swarm_controls(request TEXT PRIMARY KEY,run_id TEXT NOT NULL,body TEXT NOT NULL);
+                INSERT INTO coord_swarm_controls SELECT request_id,run_id,action FROM coord_run_controls;
+                DELETE FROM coord_run_controls;").unwrap();
+        }
+        db.control_run("alice", &id, "shared", RunControl::Pause)
+            .await
+            .unwrap();
+        drop(db);
+        for previous_migration in [false, true] {
+            if previous_migration {
+                // Reopen a database whose previous migration copied only non-conflicting rows.
+                let conn = Connection::open(&file).unwrap();
+                conn.execute_batch("DROP VIEW IF EXISTS coord_control_receipts;
+                    INSERT OR IGNORE INTO coord_run_controls(run_id,request_id,action)
+                    SELECT s.run_id,s.request,s.body FROM coord_swarm_controls s JOIN coord_runs USING(run_id);").unwrap();
+            }
+            let db = open();
+            db.migrate().await.unwrap();
+            let records = db.run_records("alice", RunQuery::Runs).await.unwrap();
+            let receipts = &records[0].controls;
+            let ordinary = json!({"request_id":"shared","action":"pause"});
+            let original = json!({"request_id":"shared","action":Control::Budget(BudgetDecision::Increase { rounds:1,dispatches:0 })});
+            db.control_run("alice", &id, "shared", RunControl::Pause)
+                .await
+                .unwrap();
+            let replay = db.control_run("alice", &id, "shared", increase(1)).await;
+            assert!(
+                receipts.len() == 2
+                    && receipts.contains(&ordinary)
+                    && receipts.contains(&original)
+                    && replay.is_ok(),
+                "receipts={receipts:?}, replay={replay:?}"
+            );
+            assert!(db
+                .control_run("alice", &id, "shared", increase(2))
+                .await
+                .is_err());
+            assert!(db
+                .control_run("alice", &id, "shared", RunControl::Resume)
+                .await
+                .is_err());
+            let snapshot = db.swarm_snapshot(&id).await.unwrap();
+            assert_eq!(snapshot.state, "paused");
+            assert_eq!(snapshot.budget.rounds, budget);
+        }
+        let db = open();
+        db.migrate().await.unwrap();
+        db.wait_for_budget(&other, None).await.unwrap();
+        let before = db.swarm_snapshot(&other).await.unwrap().budget.rounds;
+        db.control_run("bob", &other, "shared", increase(1))
+            .await
+            .unwrap();
+        assert_eq!(
+            db.swarm_snapshot(&other).await.unwrap().budget.rounds,
+            before + 1
+        );
+        assert!(db
+            .control_run("bob", &other, "shared", RunControl::Pause)
+            .await
+            .is_err());
+        db.control_run("bob", &other, "new", RunControl::Pause)
+            .await
+            .unwrap();
+        assert!(db
+            .control_run("bob", &other, "new", increase(1))
+            .await
+            .is_err());
+        assert_eq!(
+            db.run_records("bob", RunQuery::Runs).await.unwrap()[0]
+                .controls
+                .len(),
+            3
+        );
+    }
+
     #[tokio::test]
     async fn budget_request_is_per_user_run() {
         let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());

@@ -42,6 +42,14 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS coord_swarm_controls(request TEXT PRIMARY KEY, run_id TEXT NOT NULL, body TEXT NOT NULL);
  INSERT OR IGNORE INTO coord_run_controls(run_id,request_id,action)
  SELECT s.run_id,s.request,s.body FROM coord_swarm_controls s JOIN coord_runs USING(run_id);
+ -- Old databases allowed two different actions under the same key. Keep the
+ -- unified write constraint and expose only the legacy receipt lost on copy.
+ CREATE VIEW IF NOT EXISTS coord_control_receipts AS
+ SELECT run_id,request_id,action FROM coord_run_controls
+ UNION ALL
+ SELECT c.run_id,c.request_id,s.body FROM coord_run_controls c
+ JOIN coord_swarm_controls s ON s.request=c.request_id AND s.run_id=c.run_id
+ WHERE s.body<>c.action;
  CREATE VIEW IF NOT EXISTS coord_child_tree AS
  WITH RECURSIVE tree(task_id,run_id) AS (
    SELECT s.task_id,c.child FROM coord_children c JOIN coord_run_steps s ON s.run_id=c.parent AND s.step_id=c.step WHERE c.state='running'
@@ -965,7 +973,8 @@ impl SqliteCoordTaskStore {
             if fresh == 0 {
                 let same: bool = tx
                     .query_row(
-                        "SELECT action=?3 FROM coord_run_controls WHERE request_id=?1 AND run_id=?2",
+                        "SELECT EXISTS(SELECT 1 FROM coord_control_receipts
+                            WHERE request_id=?1 AND run_id=?2 AND action=?3)",
                         params![c.request, id, body],
                         |r| r.get(0),
                     )
