@@ -4,7 +4,7 @@ use crate::capability::{
 };
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
 pub(crate) fn owns(method: &str) -> bool {
-    method == "swarm.preview"
+    method.starts_with("swarm.")
 }
 pub(crate) fn registration(provider: ProviderHandle) -> ProviderRegistration {
     source_registration("swarm", provider, owns, "swarm_change", &["tasks"])

@@ -937,6 +937,16 @@ mod tests {
             "heartbeat.get",
             "heartbeat.runs",
             "teams.list",
+            "workflow.list_runs",
+            "workflow.status",
+            "workflow.pending",
+            "workflow.confirm",
+            "workflow.control",
+            "swarm.list_runs",
+            "swarm.status",
+            "swarm.pending",
+            "swarm.confirm",
+            "swarm.control",
             // `workspace.list` was here until 2026-08-08. It moved into the
             // admin table above with the rest of its family — it had no member
             // consumer to keep open (the Panel's `workspace.list` call was

@@ -858,6 +858,19 @@ pub trait CoordTaskStore: Send + Sync {
         Ok(None)
     }
 
+    async fn run_records(
+        &self,
+        user: &str,
+        pending: bool,
+    ) -> crate::error::Result<Vec<run::RunRecord>>;
+    async fn control_run(
+        &self,
+        user: &str,
+        id: &str,
+        request: &str,
+        action: run::RunControl,
+    ) -> crate::error::Result<()>;
+
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;

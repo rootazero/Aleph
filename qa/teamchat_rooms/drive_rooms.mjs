@@ -736,6 +736,23 @@ async function main() {
     );
   }
 
+  // A retried command uses a new RPC id and the original request id.
+  const command = { team_id: team.id, request_id: "room-command-1", message: "/swarm research" };
+  const first = await conns.bob.ok("teams.chat.send", command);
+  const replay = await conns.bob.ok("teams.chat.send", command);
+  const runId = first.orchestration?.run_id;
+  check(first.run_id === null && replay.run_id === null && Boolean(runId) &&
+    runId === replay.orchestration?.run_id, "one Swarm run and zero chat fanouts on retry", JSON.stringify([first, replay]));
+  const lookup = { team_id: team.id, request_id: command.request_id };
+  const readBack = await conns.bob.ok("swarm.status", lookup);
+  check(readBack.run_id === runId, "the original speaker recovers the receipt", JSON.stringify(readBack));
+  const other = await conns.alice.ok("swarm.list_runs", { team_id: team.id });
+  check(!other.runs.some((r) => r.run_id === runId), "another speaker cannot recover a private receipt", JSON.stringify(other));
+  for (const source of ["workflow", "swarm"]) {
+    const result = await conns.alice.ok(`${source}.pending`, { team_id: team.id });
+    check(Array.isArray(result.pending), `${source} pending is available to a room member`, JSON.stringify(result));
+  }
+
   for (const c of [op, conns.alice, conns.bob]) c.close();
   return report();
 }

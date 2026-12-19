@@ -890,7 +890,10 @@ impl AlephTool for WorkflowTool {
                 args,
                 role_mapping,
             } => {
-                let team_id = team_id.unwrap_or_default();
+                let room = workflow::launch::RoomTurn::current();
+                let team_id = team_id
+                    .or_else(|| room.as_ref().map(|r| r.team.clone()))
+                    .unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: run");
                 // Load the full manifest: the executable core (`to_def`) drives
                 // materialisation, while the per-step pins the lean
@@ -1011,6 +1014,22 @@ impl AlephTool for WorkflowTool {
                 // not need the run_id (minted inside materialize). Fail-soft.
                 def.validate()?;
                 use workflow::launch::{LaunchDecision, LaunchService};
+                if let Some(room) = room {
+                    room.submit(
+                        self.coord_store.as_ref(),
+                        self.team_store
+                            .as_deref()
+                            .ok_or_else(|| AlephError::invalid_input("Team unavailable"))?,
+                        command,
+                        false,
+                        None,
+                    )
+                    .await?;
+                    return Ok(WorkflowToolOutput::msg(
+                        "run",
+                        "Pending confirmation by the speaker",
+                    ));
+                }
                 let mut service = LaunchService::new(
                     self.coord_store.as_ref(),
                     self.team_store.as_deref(),
@@ -1018,6 +1037,17 @@ impl AlephTool for WorkflowTool {
                     &def,
                 );
                 service.planner = self.planner_provider.as_ref();
+                if workflow::launch::panel_preview() {
+                    let receipt = service.panel_preview(&command).await?;
+                    return Ok(WorkflowToolOutput {
+                        request_id: receipt["request_id"].as_str().map(String::from),
+                        run_id: receipt["run_id"].as_str().map(String::from),
+                        ..WorkflowToolOutput::msg(
+                            "run",
+                            "Check workflow.pending or workflow.status for this request",
+                        )
+                    });
+                }
                 let mat = match service.launch(command).await? {
                     LaunchDecision::Started(receipt) => receipt,
                     LaunchDecision::Declined(reason) => {
@@ -1042,6 +1072,7 @@ impl AlephTool for WorkflowTool {
                 Ok(WorkflowToolOutput {
                     task_ids: Some(mat.task_ids),
                     run_id: Some(mat.run_id),
+                    request_id: Some(mat.request_id),
                     pins: pin_rows,
                     ..WorkflowToolOutput::msg("run", message)
                 })

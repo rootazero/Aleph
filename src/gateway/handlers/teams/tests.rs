@@ -30,7 +30,7 @@ mod tests {
     use crate::tasks::coordination::store::SqliteCoordTaskStore;
     use std::collections::HashMap;
 
-    async fn coord_store() -> Arc<dyn CoordTaskStore> {
+    pub(super) async fn coord_store() -> Arc<dyn CoordTaskStore> {
         let conn = rusqlite::Connection::open_in_memory().expect("open in-memory db");
         let store = SqliteCoordTaskStore::new(conn);
         store.migrate().await.expect("migrate");
@@ -2013,6 +2013,236 @@ pub(crate) mod chat_send_gate_tests {
     /// Two distinct humans have spoken (alice earlier, bob now) and bob's
     /// message @-names nobody — spec §6.2's observe mode: persisted +
     /// broadcast, but no run minted.
+    #[tokio::test]
+    async fn team_command_does_not_fan_out() {
+        let (store, team_id) = team_owned_by("u-bob").await;
+        let messages = message_store().await;
+        seed_human_message(&messages, &team_id, "u-alice").await;
+        seed_human_message(&messages, &team_id, "u-bob").await;
+        let (_scratch, ctx) = gateway_context();
+        let tasks = super::tests::coord_store().await;
+        store
+            .add_member(NewTeamMember {
+                team_id: team_id.clone(),
+                agent_id: "leader".into(),
+                role: "leader".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut fanouts = 0;
+        for _ in 0..2 {
+            let resp = CALLER_USER
+                .scope(
+                    Some("u-bob".into()),
+                    handle_chat_send(
+                        send_req(&team_id, "/swarm research"),
+                        store.clone(),
+                        Some(messages.clone()),
+                        ctx.clone(),
+                        None,
+                        None,
+                        None,
+                        Some(tasks.clone()),
+                        Default::default(),
+                        Arc::new(SecurityStore::in_memory().unwrap()),
+                    ),
+                )
+                .await;
+            assert!(resp.error.is_none(), "{:?}", resp.error);
+            let value = resp.result.unwrap();
+            fanouts += usize::from(!value["run_id"].is_null());
+            assert!(value["orchestration"]["run_id"].is_string(), "{value}");
+        }
+        let runs = tasks.run_records("u-bob", false).await.unwrap().len();
+        assert_eq!((runs, fanouts), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn team_proposal_is_private_to_speaker() {
+        use crate::gateway::handlers::coordination::handle;
+        use crate::tasks::coordination::launch::RunCommand;
+        use crate::workflow::launch::RoomTurn;
+        let (store, team_id) = team_owned_by("u-bob").await;
+        store
+            .add_member(NewTeamMember {
+                team_id: team_id.clone(),
+                agent_id: "leader".into(),
+                role: "leader".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let tasks = super::tests::coord_store().await;
+        let turn = RoomTurn {
+            team: team_id.clone(),
+            speaker: "u-bob".into(),
+            message: "human-message-1".into(),
+        };
+        let propose = |goal: &str| {
+            CALLER_USER.scope(
+                Some("u-bob".into()),
+                turn.submit(
+                    tasks.as_ref(),
+                    store.as_ref(),
+                    RunCommand::Swarm {
+                        goal: goal.into(),
+                        team: None,
+                    },
+                    false,
+                    None,
+                ),
+            )
+        };
+        let (one, two) = tokio::join!(propose("research"), propose("another"));
+        assert!(one.is_ok() || two.is_ok());
+        let (_scratch, ctx) = gateway_context();
+        let rpc = |user: &str, method: &str, mut params: serde_json::Value| {
+            params["team_id"] = json!(team_id);
+            let mut req = send_req(&team_id, "unused");
+            req.method = method.into();
+            req.params = Some(params);
+            CALLER_USER.scope(
+                Some(user.into()),
+                handle(
+                    req,
+                    store.clone(),
+                    tasks.clone(),
+                    ctx.session_store().clone(),
+                ),
+            )
+        };
+        let visible = rpc("u-bob", "swarm.pending", json!({}))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(visible["pending"].as_array().unwrap().len(), 1);
+        assert_eq!(visible["pending"][0]["request_id"], "human-message-1");
+        assert_eq!(
+            rpc("u-alice", "swarm.pending", json!({}))
+                .await
+                .result
+                .unwrap()["pending"],
+            json!([])
+        );
+        let params = json!({"pending_id":visible["pending"][0]["pending_id"],"accepted":true});
+        assert!(rpc("u-alice", "swarm.confirm", params.clone())
+            .await
+            .error
+            .is_some());
+        let (a, b) = tokio::join!(
+            rpc("u-bob", "swarm.confirm", params.clone()),
+            rpc("u-bob", "swarm.confirm", params)
+        );
+        let id = a.result.unwrap()["run_id"].clone();
+        assert!(id.is_string());
+        assert_eq!(b.result.unwrap()["run_id"], id);
+        assert_eq!(tasks.run_records("u-bob", false).await.unwrap().len(), 1);
+        for (action, state) in [
+            ("pause", "paused"),
+            ("resume", "ready"),
+            ("cancel", "cancelled"),
+        ] {
+            for _ in 0..2 {
+                let response = rpc(
+                    "u-bob",
+                    "swarm.control",
+                    json!({"run_id":id,"request_id":action,"action":action}),
+                )
+                .await;
+                assert!(response.error.is_none(), "{:?}", response.error);
+            }
+            let result = rpc("u-bob", "swarm.status", json!({"run_id":id}))
+                .await
+                .result
+                .unwrap();
+            assert_eq!(result["swarm"]["state"], state);
+        }
+    }
+
+    #[tokio::test]
+    async fn team_workflow_replays_one_graph() {
+        // Isolate the actual workflow catalog without changing other tests' home.
+        if std::env::var_os("ALEPH_TEST_ROOM_WORKFLOW").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("ALEPH_HOME", home.path())
+                .env("ALEPH_TEST_ROOM_WORKFLOW", "1")
+                .arg("team_workflow_replays_one_graph")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let def=serde_json::from_value(json!({"name":"report","steps":[{"id":"one","agent":"leader","prompt":"summarize {input}"}]})).unwrap();
+        crate::workflow::store::save(&crate::workflow::WorkflowManifest::from_def(&def)).unwrap();
+        let (store, team_id) = team_owned_by("u-bob").await;
+        store
+            .add_member(NewTeamMember {
+                team_id: team_id.clone(),
+                agent_id: "leader".into(),
+                role: "leader".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let tasks = super::tests::coord_store().await;
+        let (_scratch, ctx) = gateway_context();
+        let mut ids = Vec::new();
+        for i in 1..=2 {
+            let mut request = send_req(&team_id, "/workflow run report --input hello");
+            request.id = Some(json!(i));
+            request.params.as_mut().unwrap()["request_id"] = json!("stable");
+            let response = CALLER_USER
+                .scope(
+                    Some("u-bob".into()),
+                    handle_chat_send(
+                        request,
+                        store.clone(),
+                        Some(message_store().await),
+                        ctx.clone(),
+                        None,
+                        None,
+                        None,
+                        Some(tasks.clone()),
+                        Default::default(),
+                        Arc::new(SecurityStore::in_memory().unwrap()),
+                    ),
+                )
+                .await;
+            assert!(response.error.is_none(), "{:?}", response.error);
+            ids.push(response.result.unwrap()["orchestration"]["run_id"].clone());
+        }
+        assert_eq!(ids[0], ids[1]);
+        let runs = tasks.run_records("u-bob", false).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].steps.len(), 1);
+        assert_eq!(runs[0].spec.request_id, "stable");
+    }
+
+    #[tokio::test]
+    async fn team_command_rejects_other_team() {
+        let (store, team_id) = team_owned_by("u-bob").await;
+        let messages = message_store().await;
+        seed_human_message(&messages, &team_id, "u-alice").await;
+        let (_scratch, ctx) = gateway_context();
+        let resp = send_as(
+            "u-bob",
+            store,
+            messages,
+            ctx,
+            &team_id,
+            "/swarm research --team other",
+        )
+        .await;
+        assert!(resp.error.is_some());
+    }
+
     #[tokio::test]
     async fn multi_human_without_mention_observes_instead_of_dispatching() {
         let (store, team_id) = team_owned_by("u-bob").await;

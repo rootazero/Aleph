@@ -278,6 +278,7 @@ impl FanoutTeamIndex {
 /// per-run CancellationToken path. Pure scaffolding — no reasoning (keeps R10).
 #[derive(Clone)]
 struct FanoutTree {
+    origin: Option<crate::workflow::launch::RoomTurn>,
     run_id: Arc<str>,
     cancel: CancellationToken,
 }
@@ -291,6 +292,11 @@ struct FanoutTree {
 pub struct RegisteredFanout {
     tree: FanoutTree,
     _tree_reg: RunningRegistration,
+}
+impl RegisteredFanout {
+    pub(crate) fn set_origin(&mut self, origin: crate::workflow::launch::RoomTurn) {
+        self.tree.origin = Some(origin);
+    }
 }
 
 /// Group-chat broadcast orchestrator. Stateless: each dispatch fetches team/roster/transcript
@@ -411,6 +417,7 @@ impl GroupChatBroadcaster {
     ) -> RegisteredFanout {
         fanout_teams.record(tree_run_id.clone(), team_id.to_string());
         let tree = FanoutTree {
+            origin: None,
             run_id: Arc::from(tree_run_id.as_str()),
             cancel: CancellationToken::new(),
         };
@@ -789,7 +796,17 @@ impl GroupChatBroadcaster {
             "activity",
             serde_json::json!({ "run_id": run_id, "agent_id": agent_id, "status": "working" }),
         );
-        let metadata = member_run_metadata(&team_id, chain_depth);
+        let mut metadata = member_run_metadata(&team_id, chain_depth);
+        if let Some(origin) = &tree.origin {
+            metadata.insert(
+                crate::gateway::execution_engine::AUTHOR_USER_KEY.to_string(),
+                origin.speaker.clone(),
+            );
+            metadata.insert(
+                "team_room_origin".into(),
+                serde_json::json!(origin).to_string(),
+            );
+        }
         let req = RunRequest {
             run_id,
             input,

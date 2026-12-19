@@ -82,6 +82,9 @@ impl Lane {
     fn override_for(method: &str) -> Option<Self> {
         use aleph_protocol::desktop_capability as desktop;
         match method {
+            "workflow.list_runs" | "workflow.pending" | "swarm.list_runs" | "swarm.pending" => {
+                Some(Self::Query)
+            }
             // Desktop sessions and action receipts have their own idempotency authority.
             desktop::STATUS
             | desktop::SESSION_OPEN

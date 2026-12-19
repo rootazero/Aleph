@@ -217,6 +217,16 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // probe then reported "has locked_by" on every later boot and never
     // added the missing half. Checking each column independently makes the
     // next boot self-heal whatever the previous one left behind.
+    add_column_if_missing(conn, "coord_launch_requests", "preview", "TEXT")?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS coord_run_controls(
+        run_id TEXT NOT NULL REFERENCES coord_runs(run_id), request_id TEXT NOT NULL,
+        action TEXT NOT NULL, PRIMARY KEY(run_id,request_id));
+        CREATE TABLE IF NOT EXISTS coord_run_pauses(
+        run_id TEXT NOT NULL REFERENCES coord_runs(run_id), task_id TEXT NOT NULL,
+        prior TEXT NOT NULL, PRIMARY KEY(run_id,task_id));",
+    )
+    .map_err(db_err)?;
     add_column_if_missing(conn, "coord_launch_requests", "confirmed_at", "INTEGER")?;
     add_column_if_missing(conn, "coord_tasks", "locked_by", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "locked_at", "INTEGER")?;

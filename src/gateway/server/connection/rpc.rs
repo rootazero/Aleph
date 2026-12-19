@@ -99,7 +99,12 @@ pub(super) fn prepare(
     // Caching a pending receipt at the transport would hide later settlement.
     let uses_desktop_receipt = matches!(
         req.method.as_str(),
-        DESKTOP_ACT_METHOD | DESKTOP_BATCH_METHOD
+        DESKTOP_ACT_METHOD
+            | DESKTOP_BATCH_METHOD
+            | "workflow.confirm"
+            | "workflow.control"
+            | "swarm.confirm"
+            | "swarm.control"
     );
     let raw_key = req
         .params

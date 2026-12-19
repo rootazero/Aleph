@@ -373,6 +373,22 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::settle_scheduled_run(self, claim, outcome).await
     }
 
+    async fn run_records(
+        &self,
+        user: &str,
+        pending: bool,
+    ) -> crate::error::Result<Vec<super::run::RunRecord>> {
+        runs_graph::records(self, user, pending).await
+    }
+    async fn control_run(
+        &self,
+        user: &str,
+        id: &str,
+        request: &str,
+        action: super::run::RunControl,
+    ) -> crate::error::Result<()> {
+        runs_graph::control(self, user, id, request, action).await
+    }
     async fn team_run_refs(&self, team: &str) -> crate::error::Result<Vec<delivery::RunRef>> {
         let db = self.conn.lock().await;
         let mut stmt=db.prepare("SELECT s.run_id,coalesce((SELECT max(version) FROM coord_notices n WHERE n.run_id=s.run_id),0),s.step_id,s.task_id FROM coord_run_steps s JOIN coord_tasks t ON t.id=s.task_id WHERE t.team_id=?1").map_err(helpers::db_err)?;

@@ -22,6 +22,7 @@ use crate::gateway::protocol::{
 pub struct ChatSendParams {
     pub team_id: String,
     pub message: String,
+    pub request_id: Option<String>,
 }
 
 /// teams.chat.send — equal-broadcast group chat (telegram-style multiagent).
@@ -67,6 +68,19 @@ pub async fn handle_chat_send(
     .await
     {
         return resp;
+    }
+
+    match crate::gateway::handlers::coordination::command(
+        &request,
+        &params,
+        store.as_ref(),
+        coord_task_store.as_deref(),
+    )
+    .await
+    {
+        Ok(Some(result)) => return JsonRpcResponse::success(request.id, result),
+        Err(error) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string()),
+        Ok(None) => (),
     }
 
     // Group-chat broadcast needs the message store for the shared transcript.
@@ -246,12 +260,19 @@ pub async fn handle_chat_send(
     // the Panel receives is cancellable the instant it is visible —
     // `teams.chat.cancel` can never race the registration into NOT_FOUND.
     let run_id = uuid::Uuid::new_v4().to_string();
-    let fanout = crate::teams::broadcast::GroupChatBroadcaster::register_fanout(
+    let mut fanout = crate::teams::broadcast::GroupChatBroadcaster::register_fanout(
         context.fanout_teams(),
         context.subagents().tracker().clone(),
         run_id.clone(),
         &params.team_id,
     );
+    if let (Some(speaker), Some(message)) = (author.clone(), persisted_id.clone()) {
+        fanout.set_origin(crate::workflow::launch::RoomTurn {
+            team: params.team_id.clone(),
+            speaker,
+            message,
+        });
+    }
     let team_id = params.team_id.clone();
     let message = params.message.clone();
     // `teams.` is member-reachable, and this spawn happens inside a gateway

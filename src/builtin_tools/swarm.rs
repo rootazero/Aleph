@@ -32,8 +32,22 @@ pub(crate) async fn launch(
         goal,
         team: team_id,
     };
+    if let Some(room) = crate::workflow::launch::RoomTurn::current() {
+        room.submit(
+            tasks,
+            teams.ok_or_else(|| AlephError::invalid_input("Team unavailable"))?,
+            command,
+            false,
+            None,
+        )
+        .await?;
+        return Ok(json!({"status":"pending"}));
+    }
+    if crate::workflow::launch::panel_preview() {
+        return crate::workflow::launch::preview_swarm(tasks, teams, &command).await;
+    }
     let receipt = crate::workflow::launch::launch_swarm(tasks, teams, command).await?;
-    Ok(json!({"run_id":receipt.run_id,"status":"started"}))
+    Ok(json!({"request_id":receipt.request_id,"run_id":receipt.run_id,"status":"started"}))
 }
 pub(crate) struct SwarmTool {
     pub tasks: std::sync::Arc<dyn CoordTaskStore>,

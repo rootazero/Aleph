@@ -55,14 +55,18 @@ pub(super) async fn record_launch(
             }
             tx.execute(
                 "INSERT OR IGNORE INTO coord_launch_requests
-                 (principal, session, request_id, authorization_digest, expires_at, state)
-                 VALUES (?1,?2,?3,?4,?5,'pending')",
+                 (principal, session, request_id, authorization_digest, expires_at, state, preview)
+                 VALUES (?1,?2,?3,?4,?5,'pending',?6)",
                 params![
                     spec.origin.user,
                     spec.origin.session,
                     spec.request_id,
                     spec.authorization_digest,
-                    expires
+                    expires,
+                    spec.snapshot
+                        .get("room_command")
+                        .or_else(|| spec.snapshot.get("panel_command"))
+                        .map(|_| json!(spec).to_string())
                 ],
             )
             .map_err(db_err)?;
@@ -118,7 +122,11 @@ pub(super) async fn record_launch(
                     return Err(db_err("Launch receipt refers to a deleted task"));
                 }
             }
-            Some(RunReceipt { run_id, task_ids })
+            Some(RunReceipt {
+                request_id: spec.request_id.clone(),
+                run_id,
+                task_ids,
+            })
         }
         _ => {
             return Err(AlephError::invalid_input(
@@ -256,7 +264,14 @@ pub(super) async fn commit_run(
         }
         drop(lookup);
         tx.commit().map_err(db_err)?;
-        (RunReceipt { run_id, task_ids }, created)
+        (
+            RunReceipt {
+                request_id: spec.request_id.clone(),
+                run_id,
+                task_ids,
+            },
+            created,
+        )
     };
     for task in created {
         store.emit_task_topic(&task, None, "created").await;
@@ -366,4 +381,91 @@ pub(super) fn task_run(conn: &Connection, id: &str) -> Result<Option<RunSpec>> {
         [id], |row| row.get(0)).optional().map_err(db_err)?;
     spec.map(|json| serde_json::from_str(&json).map_err(db_err))
         .transpose()
+}
+
+pub(super) async fn records(
+    store: &SqliteCoordTaskStore,
+    user: &str,
+    pending: bool,
+) -> Result<Vec<RunRecord>> {
+    let db = store.conn.lock().await;
+    let mut stmt=db.prepare(if pending {
+        "SELECT NULL,preview FROM coord_launch_requests WHERE principal=?1 AND state='pending' AND confirmed_at IS NULL AND expires_at>unixepoch() AND preview IS NOT NULL ORDER BY rowid DESC"
+    } else {
+        "SELECT run_id,spec FROM coord_runs WHERE principal=?1 ORDER BY rowid DESC"
+    }).map_err(db_err)?;
+    let mut records = Vec::new();
+    let rows = stmt
+        .query_map([user], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(db_err)?;
+    for row in rows {
+        let (run_id, raw) = row.map_err(db_err)?;
+        let spec: RunSpec = serde_json::from_str(&raw).map_err(db_err)?;
+        let values = |sql: &str| -> Result<Vec<serde_json::Value>> {
+            let mut q = db.prepare(sql).map_err(db_err)?;
+            let rows = q
+                .query_map([&run_id], |r| r.get::<_, String>(0))
+                .map_err(db_err)?;
+            rows.map(|r| serde_json::from_str(&r.map_err(db_err)?).map_err(db_err))
+                .collect()
+        };
+        let steps=values("SELECT json_object('step_id',s.step_id,'task_id',s.task_id,'status',t.status,'owner',t.owner,'subject',t.subject,'result',t.result) FROM coord_run_steps s JOIN coord_tasks t ON t.id=s.task_id WHERE s.run_id=?1 ORDER BY s.position")?;
+        let swarm=values("SELECT json_object('state',state,'version',version,'rounds_left',rounds-rounds_used,'dispatches_left',dispatches-dispatches_used,'summary',summary,'feedback',feedback,'reason',(SELECT reason FROM coord_swarm_proposals WHERE run_id=?1 ORDER BY version DESC LIMIT 1)) FROM coord_swarm WHERE run_id=?1")?.pop();
+        let controls=values("SELECT json_object('request_id',request_id,'action',json(action)) FROM coord_run_controls WHERE run_id=?1 UNION ALL SELECT json_object('request_id',request,'action',json(body)) FROM coord_swarm_controls WHERE run_id=?1")?;
+        records.push(RunRecord {
+            run_id,
+            spec,
+            steps,
+            swarm,
+            controls,
+        });
+    }
+    Ok(records)
+}
+
+pub(super) async fn control(
+    store: &SqliteCoordTaskStore,
+    user: &str,
+    id: &str,
+    request: &str,
+    action: RunControl,
+) -> Result<()> {
+    let invalid = || AlephError::invalid_input("Invalid or stale run control");
+    if request.trim().is_empty() {
+        return Err(invalid());
+    }
+    let mut db = store.conn.lock().await;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    let body = json!(action).to_string();
+    let key = params![id, request, body, user];
+    if tx.execute("INSERT OR IGNORE INTO coord_run_controls SELECT ?1,?2,?3 FROM coord_runs WHERE run_id=?1 AND principal=?4",key).map_err(db_err)?==0 {
+        let same:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_run_controls JOIN coord_runs USING(run_id) WHERE run_id=?1 AND coord_run_controls.request_id=?2 AND action=?3 AND principal=?4)",key,|r|r.get(0)).map_err(db_err)?;
+        return if same{Ok(())}else{Err(invalid())};
+    }
+    let exec = |sql: &str| tx.execute(sql, [id]).map_err(db_err);
+    let changed=match action {
+        RunControl::Pause=>{
+            exec("INSERT OR IGNORE INTO coord_run_pauses SELECT run_id,'',state FROM coord_swarm WHERE run_id=?1 AND state IN ('ready','waiting','deciding','budget')")?;
+            exec("INSERT OR IGNORE INTO coord_run_pauses SELECT ?1,id,status FROM coord_tasks WHERE id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1) AND status='pending'")?;
+            exec("UPDATE coord_swarm SET state='paused',version=version+1 WHERE run_id=?1 AND state IN ('ready','waiting','deciding','budget')")? + exec("UPDATE coord_tasks SET status='paused' WHERE status='pending' AND id IN (SELECT task_id FROM coord_run_pauses WHERE run_id=?1)")?
+        }
+        RunControl::Resume=>{
+            exec("UPDATE coord_tasks SET status='pending' WHERE status='paused' AND id IN (SELECT task_id FROM coord_run_pauses WHERE run_id=?1)")?;
+            exec("UPDATE coord_swarm SET state=CASE WHEN (SELECT prior FROM coord_run_pauses WHERE run_id=?1 AND task_id='')='budget' THEN 'budget' ELSE 'ready' END,version=version+1 WHERE run_id=?1 AND state='paused'")?;
+            exec("DELETE FROM coord_run_pauses WHERE run_id=?1")?
+        }
+        RunControl::Cancel=>{
+            exec("DELETE FROM coord_run_pauses WHERE run_id=?1")?;
+            exec("UPDATE coord_swarm SET state='cancelled',version=version+1 WHERE run_id=?1 AND state NOT IN ('failed','completed','partial','cancelled')")?+exec("UPDATE coord_tasks SET status='cancelled',claim_id=NULL,locked_by=NULL,locked_at=NULL WHERE status IN ('pending','paused','waiting_review','in_progress') AND id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1)")?
+        }
+        RunControl::RetryFailed=>exec("UPDATE coord_tasks SET status='pending',result=NULL,claim_id=NULL,locked_by=NULL,locked_at=NULL WHERE status='failed' AND id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1) AND NOT EXISTS(SELECT 1 FROM coord_run_pauses WHERE run_id=?1)")?,
+    };
+    if changed == 0 {
+        return Err(invalid());
+    }
+    tx.commit().map_err(db_err)
 }

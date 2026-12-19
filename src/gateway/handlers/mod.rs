@@ -122,6 +122,7 @@ pub mod security_config;
 pub mod services;
 pub mod session;
 
+pub mod coordination;
 pub mod dreaming;
 pub mod extensions;
 pub mod security_audit;

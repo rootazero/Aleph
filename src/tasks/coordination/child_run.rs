@@ -279,6 +279,7 @@ impl SqliteCoordTaskStore {
         )
         .await?;
         Ok(LaunchDecision::Started(RunReceipt {
+            request_id: spec.request_id.clone(),
             run_id: mat.run_id,
             task_ids: mat.task_ids,
         }))

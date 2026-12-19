@@ -58,6 +58,7 @@ pub enum LaunchAction {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunReceipt {
+    pub request_id: String,
     pub run_id: String,
     /// In draft order, independent of insertion order.
     pub task_ids: Vec<CoordTaskId>,
@@ -105,4 +106,21 @@ pub(crate) fn reserves_run_fields(metadata: &serde_json::Value) -> bool {
                 || key.starts_with("swarm_")
         })
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunControl {
+    Pause,
+    Resume,
+    Cancel,
+    RetryFailed,
+}
+
+pub struct RunRecord {
+    pub run_id: Option<String>,
+    pub spec: RunSpec,
+    pub steps: Vec<serde_json::Value>,
+    pub swarm: Option<serde_json::Value>,
+    pub controls: Vec<serde_json::Value>,
 }

@@ -52,6 +52,7 @@ pub(crate) struct ParentTurn {
     run_id: String,
     text: std::sync::Arc<str>,
     principal: String,
+    room: Option<RoomTurn>,
     room_author: Option<String>,
     slash: bool,
     cancel: CancellationToken,
@@ -74,10 +75,10 @@ impl ParentTurn {
             return Err(denied());
         };
         let (origin, proof) = self.verify(teams, team.as_deref(), command, false).await?;
-        self.swarm_binding(teams, team, goal, origin, proof).await
+        Self::swarm_binding(Some(self), teams, team, goal, origin, proof).await
     }
     async fn swarm_binding(
-        &self,
+        parent: Option<&Self>,
         teams: Option<&dyn TeamStore>,
         team: &Option<String>,
         goal: &str,
@@ -108,16 +109,17 @@ impl ParentTurn {
                 members,
             }
         } else {
+            let parent = parent.ok_or_else(denied)?;
             let agent = current_turn_context()
                 .ok_or_else(denied)?
                 .session_key
                 .agent_id()
                 .to_string();
-            let roles = self
+            let roles = parent
                 .registry
                 .as_ref()
                 .ok_or_else(denied)?
-                .spawnable_roles(self.workspace["path"].as_str().map(std::path::Path::new))
+                .spawnable_roles(parent.workspace["path"].as_str().map(std::path::Path::new))
                 .into_iter()
                 .map(|r| (r.id.clone(), crate::agents::RolePin::new(&r)))
                 .collect::<std::collections::BTreeMap<_, _>>();
@@ -125,14 +127,14 @@ impl ParentTurn {
                 return Err(denied());
             }
             snapshot["roles"] = json!(roles);
-            snapshot["workspace"] = self.workspace.clone();
+            snapshot["workspace"] = parent.workspace.clone();
             snapshot["coordinator"] = json!(agent);
-            snapshot["model"] = if self.model.is_null() {
-                crate::providers::session_model_handle::get_session_model(&self.session)
+            snapshot["model"] = if parent.model.is_null() {
+                crate::providers::session_model_handle::get_session_model(&parent.session)
                     .map(|p| json!({"provider":p.provider,"model":p.model}))
                     .unwrap_or_default()
             } else {
-                self.model.clone()
+                parent.model.clone()
             };
             RunTarget::Personal {
                 parent_agent: agent,
@@ -198,6 +200,11 @@ pub(crate) async fn launch_swarm(
         .ok()
         .flatten()
         .ok_or_else(denied)?;
+    let _team_lease = if matches!(command, RunCommand::Swarm { team: Some(_), .. }) {
+        tasks.admit_template().await?
+    } else {
+        None
+    };
     let spec = parent.swarm_spec(teams, &command).await?;
     if let Some(receipt) = tasks.record_launch(&spec, LaunchAction::Prepare).await? {
         return Ok(receipt);
@@ -264,7 +271,8 @@ impl ParentTurn {
         service: crate::sync_primitives::Arc<dyn crate::session::service::SessionService>,
         registry: Option<Arc<crate::agents::AgentRegistry>>,
     ) -> Option<Self> {
-        if !is_human_turn(request) || request.run_id != run_id {
+        let room=request.metadata.get("team_room_origin").and_then(|v|serde_json::from_str::<RoomTurn>(v).ok()).filter(|room|matches!(&request.session_key,crate::routing::session_key::SessionKey::Task{task_type,task_id,..} if task_type==crate::teams::run_mode::TEAM_CHAT_TASK_TYPE && task_id==&room.team));
+        if (!is_human_turn(request) && room.is_none()) || request.run_id != run_id {
             return None;
         }
         let principal = request
@@ -287,6 +295,7 @@ impl ParentTurn {
             run_id: run_id.into(),
             text: request.input.as_str().into(),
             principal,
+            room,
             room_author: crate::scope::room_author_from_metadata(&request.metadata),
             slash,
             cancel,
@@ -702,10 +711,16 @@ impl<'a> LaunchService<'a> {
             let RunCommand::Workflow { team, .. } = request else {
                 return Err(denied());
             };
-            let binding = self
-                .parent()?
-                .swarm_binding(self.teams, team, "", origin.clone(), proof.clone())
-                .await?;
+            let parent = self.parent().ok();
+            let binding = ParentTurn::swarm_binding(
+                parent.as_ref(),
+                self.teams,
+                team,
+                "",
+                origin.clone(),
+                proof.clone(),
+            )
+            .await?;
             spec.snapshot["swarm_target"] = json!(binding.target);
             spec.snapshot["swarm_binding"] = binding.snapshot;
             spec.authorization_digest = digest(json!([spec.authorization_digest, spec.snapshot]));
@@ -794,6 +809,11 @@ impl<'a> LaunchService<'a> {
                 .await?;
             return self.commit(&command, spec, None).await;
         }
+        let _team_lease = if matches!(command, RunCommand::Workflow { team: Some(_), .. }) {
+            self.store.admit_template().await?
+        } else {
+            None
+        };
         let (origin, proof) = self.attest(&command).await?;
         let request_id = proof.message.to_string();
         let decision = self.prepare(&origin, command, proof).await?;
@@ -896,6 +916,7 @@ impl<'a> LaunchService<'a> {
                 conversation_id: t.conversation_id,
                 session_key: origin_session.clone(),
             });
+        let request_id = spec.request_id.clone();
         let mat = super::compile::materialize_bound(
             self.definition,
             &inputs,
@@ -909,6 +930,7 @@ impl<'a> LaunchService<'a> {
         )
         .await?;
         Ok(LaunchDecision::Started(RunReceipt {
+            request_id,
             run_id: mat.run_id,
             task_ids: mat.task_ids,
         }))
@@ -1008,6 +1030,7 @@ pub(crate) mod tests {
             run_id: turn.run_id.clone(),
             text: text.into(),
             principal: visibility::owner_or_legacy(None).into(),
+            room: None,
             room_author: None,
             slash,
             cancel: CancellationToken::new(),
@@ -1384,4 +1407,270 @@ pub(crate) mod tests {
         })
         .await;
     }
+}
+
+// The room transport pins the authenticated speaker and message before fan-out.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RoomTurn {
+    pub team: String,
+    pub speaker: String,
+    pub message: String,
+}
+
+impl RoomTurn {
+    pub(crate) fn current() -> Option<Self> {
+        PARENT
+            .try_with(|p| {
+                p.as_ref()
+                    .filter(|p| !p.cancel.is_cancelled())
+                    .and_then(|p| p.room.clone())
+            })
+            .ok()
+            .flatten()
+    }
+    pub(crate) async fn submit(
+        &self,
+        tasks: &dyn CoordTaskStore,
+        teams: &dyn TeamStore,
+        mut command: RunCommand,
+        direct: bool,
+        expected: Option<&RunSpec>,
+    ) -> Result<Value> {
+        let _team_lease = tasks.admit_template().await?;
+        let id = &self.team;
+        let selected = match &mut command {
+            RunCommand::Swarm { team, .. } | RunCommand::Workflow { team, .. } => team,
+            _ => return Err(denied()),
+        };
+        if selected.as_ref().is_some_and(|t| t != id)
+            || self.message.trim().is_empty()
+            || self.speaker.trim().is_empty()
+        {
+            return Err(denied());
+        }
+        *selected = Some(id.clone());
+        let team = teams
+            .get_team(id)
+            .await?
+            .filter(|t| t.status == crate::teams::TeamStatus::Active)
+            .ok_or_else(denied)?;
+        if !visibility::owner_and_scope_visible_to(
+            team.owner_user_id.as_deref(),
+            team.scope_id.as_deref(),
+            &self.speaker,
+        ) {
+            return Err(denied());
+        }
+        let mut members = teams.get_members(id).await?;
+        members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+        let session = crate::routing::session_key::SessionKey::task(
+            &team.leader_id,
+            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+            id,
+        )
+        .to_key_string();
+        let origin = RunOrigin {
+            user: self.speaker.clone(),
+            session,
+            project: team.scope_id.clone(),
+            reply_to: None,
+        };
+        let access = json!({"owner":team.owner_user_id,"scope":team.scope_id,"roster":digest(json!([team,members])),"role":crate::gateway::caller_identity::current_caller_role()});
+        let key = digest(json!(["room", id, self.speaker, self.message]));
+        let message = Uuid::parse_str(&key[..32]).map_err(|_| denied())?;
+        let proof = LaunchProof {
+            message,
+            direct,
+            access,
+        };
+        let manifest = match &command {
+            RunCommand::Workflow { name, .. } => Some(super::store::load(name)?),
+            _ => None,
+        };
+        let definition = manifest.as_ref().map(|m| m.to_def());
+        let service = manifest
+            .as_ref()
+            .zip(definition.as_ref())
+            .map(|(m, d)| LaunchService::new(tasks, Some(teams), m, d));
+        let mut spec = match (&command, &service) {
+            (RunCommand::Swarm { goal, team }, _) => {
+                ParentTurn::swarm_binding(None, Some(teams), team, goal, origin, proof).await?
+            }
+            (RunCommand::Workflow { .. }, Some(s)) => {
+                s.definition.validate()?;
+                if s.definition.steps.iter().any(|step| {
+                    step.kind.is_agent() && !members.iter().any(|m| m.agent_id == step.agent)
+                }) {
+                    return Err(denied());
+                }
+                s.pinned_specification(&origin, &command, &proof).await?
+            }
+            _ => return Err(denied()),
+        };
+        spec.request_id = self.message.clone();
+        spec.snapshot["room_command"] = json!(command);
+        spec.authorization_digest = digest(json!([spec.authorization_digest, spec.snapshot]));
+        if expected.is_some_and(|old| old != &spec) {
+            return Err(denied());
+        }
+        let mut response = json!({"kind":spec.kind,"request_id":self.message});
+        let receipt = if let Some(r) = tasks.record_launch(&spec, LaunchAction::Prepare).await? {
+            r
+        } else if !direct && expected.is_none() {
+            response["pending_id"] = json!(spec.authorization_digest);
+            return Ok(response);
+        } else if let Some(s) = service {
+            let LaunchDecision::Started(r) = s.commit(&command, spec, None).await? else {
+                return Err(denied());
+            };
+            r
+        } else {
+            tasks.commit_run(&spec, vec![]).await?
+        };
+        response["run_id"] = json!(receipt.run_id);
+        Ok(response)
+    }
+}
+
+// Panel turns have no routable channel. Persist only attested interactive requests.
+pub(crate) fn panel_preview() -> bool {
+    PARENT
+        .try_with(|p| p.as_ref().is_some_and(|p| !p.slash && p.room.is_none()))
+        .unwrap_or(false)
+        && current_turn_context().is_some_and(|t| !t.is_channel_routable())
+}
+
+pub(crate) async fn preview_swarm(
+    tasks: &dyn CoordTaskStore,
+    teams: Option<&dyn TeamStore>,
+    command: &RunCommand,
+) -> Result<Value> {
+    let parent = PARENT
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .ok_or_else(denied)?;
+    let mut spec = parent.swarm_spec(teams, command).await?;
+    save_preview(tasks, &mut spec, command).await
+}
+impl LaunchService<'_> {
+    pub(crate) async fn panel_preview(&self, command: &RunCommand) -> Result<Value> {
+        let (origin, proof) = self.attest(command).await?;
+        let mut spec = self.pinned_specification(&origin, command, &proof).await?;
+        save_preview(self.store, &mut spec, command).await
+    }
+}
+async fn save_preview(
+    tasks: &dyn CoordTaskStore,
+    spec: &mut RunSpec,
+    command: &RunCommand,
+) -> Result<Value> {
+    let _team_lease = if matches!(spec.target, RunTarget::Team { .. }) {
+        tasks.admit_template().await?
+    } else {
+        None
+    };
+    if spec.snapshot["direct"] != false {
+        return Err(denied());
+    }
+    spec.snapshot["panel_command"] = json!(command);
+    spec.authorization_digest = digest(json!([spec.authorization_digest, spec.snapshot]));
+    if let Some(r) = tasks.record_launch(spec, LaunchAction::Prepare).await? {
+        return Ok(json!({"run_id":r.run_id,"request_id":spec.request_id}));
+    }
+    Ok(json!({"status":"pending","request_id":spec.request_id}))
+}
+
+pub(crate) async fn validate_panel_origin(
+    spec: &RunSpec,
+    sessions: &dyn crate::gateway::session_store::SessionStore,
+) -> Result<()> {
+    let key = crate::routing::session_key::SessionKey::from_key_string(&spec.origin.session)
+        .ok_or_else(denied)?;
+    let row = sessions
+        .get_metadata(&key)
+        .await
+        .map_err(|_| denied())?
+        .ok_or_else(denied)?;
+    let access = &spec.snapshot["access"];
+    let directory = row.identity_meta.as_ref().map(|meta| {
+        digest(json!([
+            meta.custom.get(crate::projects::DIRECTORY_KEY),
+            meta.custom.get("project_root")
+        ]))
+    });
+    if !visibility::session_visible_to(&row, &spec.origin.user)
+        || access["directory"] != json!(directory)
+        || access["scope"] != json!(row.scope_id)
+        || access["owner"] != json!(row.owner_user_id)
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+pub(crate) async fn confirm_panel(
+    tasks: &dyn CoordTaskStore,
+    teams: &dyn TeamStore,
+    spec: &RunSpec,
+) -> Result<Value> {
+    let command: RunCommand =
+        serde_json::from_value(spec.snapshot["panel_command"].clone()).map_err(|_| denied())?;
+    if spec.snapshot["direct"] != false
+        || spec.snapshot["access"]["role"]
+            != json!(crate::gateway::caller_identity::current_caller_role())
+    {
+        return Err(denied());
+    }
+    match &spec.target {
+        RunTarget::Team { team_id, .. } => {
+            let team = teams
+                .get_team(team_id)
+                .await?
+                .filter(|t| t.status == crate::teams::TeamStatus::Active)
+                .ok_or_else(denied)?;
+            let mut members = teams.get_members(team_id).await?;
+            members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+            if spec.snapshot["access"]["roster"] != digest(json!([team, members])) {
+                return Err(denied());
+            }
+        }
+        RunTarget::Personal { .. } => {
+            let registry = crate::agents::AgentRegistry::with_builtins();
+            for snapshot in [&spec.snapshot, &spec.snapshot["swarm_binding"]] {
+                if snapshot.is_null() {
+                    continue;
+                }
+                let root = snapshot["workspace"]["path"]
+                    .as_str()
+                    .map(std::path::Path::new);
+                for role in snapshot["roles"].as_object().ok_or_else(denied)?.values() {
+                    let current = registry
+                        .resolve_spawnable(role["id"].as_str().ok_or_else(denied)?, root)
+                        .ok_or_else(denied)?;
+                    if json!(crate::agents::RolePin::new(&current)) != *role {
+                        return Err(denied());
+                    }
+                }
+            }
+        }
+    }
+    let receipt = match &command {
+        RunCommand::Workflow { name, .. } => {
+            let manifest = super::store::load(name)?;
+            if manifest_revision(&manifest)? != spec.snapshot["revision"] {
+                return Err(denied());
+            }
+            let def = manifest.to_def();
+            let service = LaunchService::new(tasks, Some(teams), &manifest, &def);
+            let LaunchDecision::Started(r) = service.commit(&command, spec.clone(), None).await?
+            else {
+                return Err(denied());
+            };
+            r
+        }
+        RunCommand::Swarm { .. } => tasks.commit_run(spec, vec![]).await?,
+        _ => return Err(denied()),
+    };
+    Ok(json!({"kind":spec.kind,"request_id":spec.request_id,"run_id":receipt.run_id}))
 }

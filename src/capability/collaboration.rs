@@ -37,6 +37,7 @@ pub(crate) struct Operation {
 impl Operation {
     fn dependencies(&self, contract: &Contract) -> &'static [&'static str] {
         match self.method.as_str() {
+            method if method.starts_with("workflow.") => &["tasks"],
             "teams.delete" | "teams.get" => &["tasks"],
             _ => contract.dependencies,
         }

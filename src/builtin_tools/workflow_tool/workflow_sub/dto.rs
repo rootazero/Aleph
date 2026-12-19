@@ -347,6 +347,8 @@ pub struct WorkflowToolOutput {
     /// the materialised tasks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     /// Populated by `status` — one row per step in creation (topological)
     /// order.
     #[serde(skip_serializing_if = "Option::is_none")]
