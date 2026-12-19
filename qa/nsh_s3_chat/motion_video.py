@@ -18,6 +18,9 @@ def track(a, b, limit=120):
     i = int(errors.argmin())
     if errors[i] > np.std(match) * 0.45 or abs(i - n) == n:
         return None
+    # Repeated line patterns can have several equally good offsets.
+    if np.count_nonzero(errors <= errors[i] * 1.01) > 1:
+        return None
     return i - n
 
 
