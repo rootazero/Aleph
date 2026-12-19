@@ -13,6 +13,7 @@ type Activity = {
   preview?: { destination: string; completion: string; actors: string[]; reviews: string[]; composition: string[] };
   proposal?: { step: string; name: string; input: string; token: string; budget?: { rounds: number; dispatches: number } };
   controls?: { request_id: string }[];
+  can_pause?: boolean; can_resume?: boolean;
   name?: string; goal?: string; request?: { input?: string; args?: Record<string, string>; role_mapping?: Record<string, string> }; steps: Step[];
   budget?: [string, number, number][] | { rounds: number; dispatches: number };
   swarm?: { state: string; reason?: string; feedback?: string; summary?: string; rounds_left: number; dispatches_left: number };
@@ -275,7 +276,7 @@ export function RunActivity(props: {
         <Each of={rows()} key={row => JSON.stringify([row.kind, row.session, row.team_id, row.pending_id ?? row.run_id])}>{(row) => {
           const target = () => targets.find(team => team.id === row().team_id);
           const kind = () => row().kind === "workflow" ? t("Workflow", "工作流") : t("Swarm", "动态协作");
-          const paused = () => row().swarm?.state === "paused" || row().steps.some(step => step.status === "paused");
+          const paused = () => row().can_resume === true;
           const failed = () => row().swarm?.state === "failed" || row().steps.some(step => step.status === "failed");
           const finished = () => row().swarm ? ["completed", "partial", "cancelled"].includes(row().swarm!.state) : row().steps.length > 0 && row().steps.every(step => ["completed", "cancelled", "skipped"].includes(step.status));
           return <View class="gap-1 border-b border-border py-2">
@@ -350,8 +351,10 @@ export function RunActivity(props: {
                   <PanelAction disabled={busy()} label={t("Finish", "结束并汇总")} onPress={() => void write(row(), "budget", { decision: "Finish" })} />
                 </If>
                 <If when={!row().parent_run}>
-                  <PanelAction disabled={busy()} label={paused() ? t("Resume", "恢复") : failed() ? t("Retry failed", "重试失败步骤") : t("Pause", "暂停")}
-                    onPress={() => void write(row(), paused() ? "resume" : failed() ? "retry_failed" : "pause")} />
+                  <If when={paused() || failed() || row().can_pause}>
+                    <PanelAction disabled={busy()} label={paused() ? t("Resume", "恢复") : failed() ? t("Retry failed", "重试失败步骤") : t("Pause", "暂停")}
+                      onPress={() => void write(row(), paused() ? "resume" : failed() ? "retry_failed" : "pause")} />
+                  </If>
                   <PanelAction disabled={busy()} label={cancel() === row().run_id ? t(`Confirm cancel ${row().run_id}`, `确认取消 ${row().run_id}`) : t(`Cancel ${kind()}`, `取消${kind()}`)}
                     onPress={() => cancel() === row().run_id ? void write(row(), "cancel") : cancel.set(row().run_id!)} />
                 </If>

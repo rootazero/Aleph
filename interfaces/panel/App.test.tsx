@@ -17206,10 +17206,30 @@ test("TeamsRunActivity keeps reply control on metadata edits and clears it on re
   await app.waitFor("Stop team reply", { state: "gone" });
 });
 
+test("TeamsRunActivity keeps clarification separate from run pause ownership", async () => {
+  const actions: string[] = [];
+  const { handlers } = chatGateway({
+    "workflow.list_runs": () => ({ runs: [{ kind: "workflow", session: "s-1", run_id: "flow", name: "Report",
+      can_pause: actions.length !== 1, can_resume: actions.length === 1, steps: [
+        { step_id: "ask", task_id: "question", owner: "__clarify__", status: "paused", clarification: { question: "Which city?", choices: [], room: false } },
+        { step_id: "draft", task_id: "write", status: actions.length === 1 ? "paused" : "pending" },
+      ] }] }),
+    "workflow.control": params => { actions.push((params as { action: string }).action); return {}; },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Which city?");
+  expect(app.shows("Resume")).toBe(false);
+  await app.press("Pause");
+  await app.waitFor("Resume");
+  await app.press("Resume");
+  await app.waitFor("Pause");
+  expect(actions).toEqual(["pause", "resume"]);
+});
+
 test("TeamsRunActivity resumes mixed failure before retry and reviews personal output with Core credentials", async () => {
   const actions: string[] = [];
   const { handlers } = chatGateway({
-    "workflow.list_runs": () => ({ runs: [{ kind: "workflow", session: "s-1", run_id: "flow", name: "Report", steps: [
+    "workflow.list_runs": () => ({ runs: [{ kind: "workflow", session: "s-1", run_id: "flow", name: "Report", can_resume: !actions.length, steps: [
       { step_id: "draft", task_id: "write", status: actions.length ? "pending" : "paused" },
       { step_id: "check", task_id: "read", status: actions.length > 1 ? "completed" : "failed" },
       { step_id: "review", task_id: "review", status: "waiting_review", result: "Private result", review_id: "core-attempt" },

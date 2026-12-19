@@ -357,7 +357,7 @@ async fn execute(
         {
             continue;
         }
-        let mut row = json!({"kind":kind,"parent_run":spec.parent_run,"parent_step":spec.parent_step,"run_id":r.run_id,"request_id":spec.request_id,"team_id":team,"session":spec.origin.session,"steps":r.steps,"swarm":r.swarm,"controls":r.controls,"name":spec.snapshot["definition"]["name"],"goal":spec.snapshot["goal"]});
+        let mut row = json!({"kind":kind,"can_pause":r.can_pause,"can_resume":r.can_resume,"parent_run":spec.parent_run,"parent_step":spec.parent_step,"run_id":r.run_id,"request_id":spec.request_id,"team_id":team,"session":spec.origin.session,"steps":r.steps,"swarm":r.swarm,"controls":r.controls,"name":spec.snapshot["definition"]["name"],"goal":spec.snapshot["goal"]});
         // A control receipt identifies the decision, never its authorization material.
         if let Some(controls) = row["controls"].as_array_mut() {
             for receipt in controls {

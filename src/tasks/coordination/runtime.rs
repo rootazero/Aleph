@@ -509,65 +509,11 @@ impl CoordRuntime {
         let pause = async {
             let slot = self.task.value.read().await;
             if let Some(store) = slot.as_ref() {
-                for task in store.list_tasks(Default::default()).await? {
-                    let nested = matches!(name, "swarm" | "workflow")
-                        && store
-                            .task_run(&task.id)
-                            .await?
-                            .is_some_and(|spec| spec.parent_run.is_some());
-                    if !nested && name == "swarm" && task.metadata.get("swarm_run_id").is_none() {
-                        continue;
-                    }
-                    if !nested
-                        && name == "workflow"
-                        && task.metadata.get("workflow_run_id").is_none()
-                    {
-                        continue;
-                    }
-                    if name == "teams" && task.team_id.is_none() {
-                        continue;
-                    }
-                    if !matches!(
-                        task.status,
-                        CoordTaskStatus::Pending
-                            | CoordTaskStatus::InProgress
-                            | CoordTaskStatus::Blocked
-                    ) {
-                        continue;
-                    }
-                    let update = CoordTaskUpdate {
-                        status: Some(CoordTaskStatus::Paused),
-                        result: Some(match task.claim_id.as_ref() {
-                            Some(id) => format!(
-                                "{name} disabled; verify dispatch {} before resuming",
-                                id.as_str()
-                            ),
-                            None => format!(
-                                "{name} disabled; verify any previous attempt before resuming"
-                            ),
-                        }),
-                        ..Default::default()
-                    };
-                    #[cfg(test)]
-                    if PAUSE_CUT.try_with(|_| ()).is_ok() {
-                        tokio::task::yield_now().await;
-                    }
-                    if store.update_task_if_current(&task, update).await?.is_none()
-                        && store.get_task(&task.id).await?.is_some_and(|current| {
-                            matches!(
-                                current.status,
-                                CoordTaskStatus::Pending
-                                    | CoordTaskStatus::InProgress
-                                    | CoordTaskStatus::Blocked
-                            )
-                        })
-                    {
-                        return Err(failure(format!(
-                            "Task {} changed during pause; retry stop",
-                            task.id
-                        )));
-                    }
+                #[cfg(test)]
+                if PAUSE_CUT.try_with(|_| ()).is_ok() {
+                    tokio::task::yield_now().await;
                 }
+                store.pause_source(name).await?;
             }
             Ok::<_, AlephError>(())
         };
@@ -585,11 +531,6 @@ impl CoordRuntime {
         let drain_result = drain.await;
         loop_result?;
         drain_result?;
-        if matches!(name, "tasks" | "swarm" | "teams") {
-            if let Some(store) = self.task.value.read().await.as_ref() {
-                store.interrupt_decisions(name == "teams").await?;
-            }
-        }
         pause_result?;
         match name {
             "tasks" => self.release().await?,
@@ -1071,3 +1012,7 @@ async fn collaboration_round2_teams_cancel_settles() {
 async fn collaboration_round2_pause_failure_cancel_settles() {
     cancellation_settlement("workflow", true).await;
 }
+
+#[cfg(test)]
+#[path = "runtime_stop_tests.rs"]
+mod runtime_stop_tests;

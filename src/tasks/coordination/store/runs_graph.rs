@@ -443,6 +443,73 @@ pub(super) async fn workflow_questions(
     Ok(questions)
 }
 
+impl SqliteCoordTaskStore {
+    /// Capture the same resumable steps as run control, before draining executors.
+    /// A process restart may retry a decision. A source stop requires explicit consent.
+    pub(crate) async fn pause_source(&self, source: &str) -> Result<()> {
+        let mut db = self.conn.lock().await;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        // Child runs are controlled through their parent task and coord_child_control.
+        tx.execute(
+            "INSERT OR IGNORE INTO coord_run_pauses(run_id,task_id,prior,source)
+             SELECT run_id,'',state,?1 FROM coord_swarm JOIN coord_runs USING(run_id)
+             WHERE state IN ('ready','deciding','waiting','budget')
+               AND json_extract(spec,'$.parent_run') IS NULL
+               AND (?1 IN ('tasks','swarm') OR (?1='teams' AND json_type(spec,'$.target.team')='object')
+                 OR (?1='workflow' AND EXISTS (SELECT 1 FROM coord_children c
+                     WHERE c.parent=coord_runs.run_id AND c.state='running')))", [source]).map_err(db_err)?;
+        tx.execute(
+            "UPDATE coord_swarm SET state='paused',version=version+1
+             WHERE state IN ('ready','deciding','waiting','budget') AND run_id IN
+             (SELECT run_id FROM coord_run_pauses WHERE task_id='' AND source=?1)",
+            [source],
+        )
+        .map_err(db_err)?;
+        // Process unknown attempts before a parent pause can put them into its resume set.
+        // Blocked steps are stored as pending. Dependencies remain authoritative on read.
+        let active = {
+            let mut query=tx.prepare(
+                "SELECT t.id,s.run_id,t.status='pending' AND t.claim_id IS NULL AS safe
+                 FROM coord_tasks t LEFT JOIN coord_run_steps s ON s.task_id=t.id
+                 LEFT JOIN coord_runs r ON r.run_id=s.run_id
+                 WHERE t.status IN ('pending','in_progress') AND (
+                   ?1='tasks' OR (?1='teams' AND t.team_id IS NOT NULL)
+                   OR (?1 IN ('workflow','swarm') AND (
+                     json_extract(r.spec,'$.kind')=?1 OR json_extract(r.spec,'$.parent_run') IS NOT NULL
+                     OR t.id IN (SELECT task_id FROM coord_child_tree)
+                     OR (s.run_id IS NULL AND CASE WHEN json_valid(t.metadata)
+                         THEN json_type(t.metadata,'$.'||?1||'_run_id') IS NOT NULL ELSE 0 END))))
+                 ORDER BY safe, json_extract(r.spec,'$.parent_run') IS NOT NULL").map_err(db_err)?;
+            let rows = query
+                .query_map([source], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                })
+                .map_err(db_err)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?
+        };
+        for (task, run, safe) in active {
+            let changed=tx.prepare_cached(
+                "UPDATE coord_tasks SET status='paused',locked_by=NULL,locked_at=NULL,
+                    result=CASE WHEN ?3 THEN result ELSE ?2||' disabled; verify dispatch '||coalesce(claim_id,'(unknown)')||' before resuming' END
+                 WHERE id=?1 AND status IN ('pending','in_progress')").map_err(db_err)?
+                .execute(params![task,source,safe]).map_err(db_err)?;
+            if safe && changed == 1 {
+                if let Some(run) = run {
+                    tx.prepare_cached("INSERT OR IGNORE INTO coord_run_pauses(run_id,task_id,prior,source) VALUES(?1,?2,'pending',?3)").map_err(db_err)?
+                        .execute(params![run,task,source]).map_err(db_err)?;
+                }
+            }
+        }
+        tx.commit().map_err(db_err)
+    }
+}
+
 pub(super) async fn records(
     store: &SqliteCoordTaskStore,
     user: &str,
@@ -496,7 +563,23 @@ pub(super) async fn records(
             }
         }
         let controls=values("SELECT json_object('request_id',request_id,'action',json(action)) FROM coord_control_receipts WHERE run_id=?1")?;
+        let root = run_id.is_some() && spec.parent_run.is_none();
+        let can_resume = root && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM coord_run_pauses p WHERE p.run_id=?1 AND (
+                (p.task_id='' AND EXISTS(SELECT 1 FROM coord_swarm WHERE run_id=?1 AND state='paused'))
+                OR (p.prior='pending' AND EXISTS(SELECT 1 FROM coord_tasks t WHERE t.id=p.task_id
+                    AND t.status='paused' AND t.claim_id IS NULL))))", [&run_id], |row| row.get::<_,bool>(0)
+        ).map_err(db_err)?;
+        let can_pause = root
+            && !can_resume
+            && (steps.iter().any(|step| step["status"] == "pending")
+                || matches!(
+                    swarm.as_ref().and_then(|s| s["state"].as_str()),
+                    Some("ready" | "waiting" | "deciding" | "budget")
+                ));
         records.push(RunRecord {
+            can_pause,
+            can_resume,
             run_id,
             spec,
             steps,
@@ -551,14 +634,26 @@ pub(super) async fn control(
     let exec = |sql: &str| tx.execute(sql, [id]).map_err(db_err);
     let changed = match action {
         RunControl::Pause => {
-            exec("INSERT OR IGNORE INTO coord_run_pauses SELECT run_id,'',state FROM coord_swarm WHERE run_id=?1 AND state IN ('ready','waiting','deciding','budget')")?;
-            exec("INSERT OR IGNORE INTO coord_run_pauses SELECT ?1,id,status FROM coord_tasks WHERE id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1) AND status='pending'")?;
+            exec("INSERT OR IGNORE INTO coord_run_pauses(run_id,task_id,prior) SELECT run_id,'',state FROM coord_swarm WHERE run_id=?1 AND state IN ('ready','waiting','deciding','budget')")?;
+            exec("INSERT OR IGNORE INTO coord_run_pauses(run_id,task_id,prior) SELECT ?1,id,status FROM coord_tasks WHERE id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1) AND status='pending'")?;
             exec("UPDATE coord_swarm SET state='paused',version=version+1 WHERE run_id=?1 AND state IN ('ready','waiting','deciding','budget')")? + exec("UPDATE coord_tasks SET status='paused' WHERE status='pending' AND id IN (SELECT task_id FROM coord_run_pauses WHERE run_id=?1)")?
         }
         RunControl::Resume => {
-            exec("UPDATE coord_tasks SET status='pending' WHERE status='paused' AND id IN (SELECT task_id FROM coord_run_pauses WHERE run_id=?1)")?;
-            exec("UPDATE coord_swarm SET state=CASE WHEN (SELECT prior FROM coord_run_pauses WHERE run_id=?1 AND task_id='')='budget' THEN 'budget' ELSE 'ready' END,version=version+1 WHERE run_id=?1 AND state='paused'")?;
-            exec("DELETE FROM coord_run_pauses WHERE run_id=?1")?
+            let tasks = exec(
+                "UPDATE coord_tasks SET status='pending' WHERE status='paused'
+                AND claim_id IS NULL AND id IN (SELECT task_id FROM coord_run_pauses
+                WHERE run_id=?1 AND prior='pending')",
+            )?;
+            let decisions = exec("UPDATE coord_swarm SET state=CASE
+                WHEN rounds_used>=rounds OR p.prior='budget' THEN 'budget'
+                WHEN p.prior='waiting' AND EXISTS (SELECT 1 FROM coord_run_steps s
+                     JOIN coord_tasks t ON t.id=s.task_id WHERE s.run_id=?1
+                     AND t.status IN ('pending','in_progress','waiting_review','paused')) THEN 'waiting'
+                ELSE 'ready' END, version=version+1
+                FROM coord_run_pauses p WHERE p.run_id=?1 AND p.task_id=''
+                AND coord_swarm.run_id=?1 AND state='paused'")?;
+            exec("DELETE FROM coord_run_pauses WHERE run_id=?1")?;
+            tasks + decisions
         }
         RunControl::Cancel => {
             exec("DELETE FROM coord_run_pauses WHERE run_id=?1")?;

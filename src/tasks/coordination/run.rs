@@ -127,6 +127,8 @@ pub enum RunControl {
 }
 
 pub struct RunRecord {
+    pub can_pause: bool,
+    pub can_resume: bool,
     pub run_id: Option<String>,
     pub spec: RunSpec,
     pub steps: Vec<serde_json::Value>,

@@ -230,7 +230,15 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     add_column_if_missing(conn, "coord_launch_requests", "confirmed_at", "INTEGER")?;
     add_column_if_missing(conn, "coord_tasks", "locked_by", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "locked_at", "INTEGER")?;
+    add_column_if_missing(conn, "coord_run_pauses", "source", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "claim_id", "TEXT")?;
+    // A later task-level pause must not inherit an earlier run pause.
+    conn.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS coord_release_run_pause
+        AFTER UPDATE OF status ON coord_tasks WHEN OLD.status='paused' AND NEW.status!='paused'
+        BEGIN DELETE FROM coord_run_pauses WHERE task_id=NEW.id; END;",
+    )
+    .map_err(db_err)?;
 
     // --- Per-attempt run history (additive) ---
     // Captures each dispatcher claim so the panel drawer can show what
