@@ -425,9 +425,11 @@ def parallel_questions(address, rpc, report):
         assert other('users.me')['user']['user_id'] == user
         rejected(other, target)
     rejected(rpc, target | dict(reply_to_task_id='unknown'))
-    for text in ['4', '6']:
-        ordinary = rpc(send, team_id=team, message=text)
-        assert ordinary.get('message_id') and 'workflow_answer' not in ordinary
+    ambiguous = dict(team_id=team, message='4', request_id='ambiguous')
+    original = rpc(send, **ambiguous)
+    assert original.get('message_id')
+    ordinary = rpc(send, team_id=team, message='6')
+    assert ordinary.get('message_id') and 'workflow_answer' not in ordinary
 
     def states():
         return {row['run_id']: row['steps'][0] for row in rpc('workflow.list_runs', team_id=team)['runs']}
@@ -436,6 +438,8 @@ def parallel_questions(address, rpc, report):
     receipt = rpc(send, **target)
     assert receipt['workflow_answer'] == dict(task_id=ids[first], run_id=first)
     assert rpc(send, **target) == receipt
+    assert rpc(send, **ambiguous) == original
+    rejected(rpc, ambiguous | dict(message='6'))
     rejected(rpc, target | dict(message='6'))
     rejected(rpc, target | dict(reply_to_task_id=ids[second]))
     report['parallel_answers'] = states()
@@ -455,6 +459,118 @@ def parallel_questions(address, rpc, report):
     legacy = rpc(send, team_id=team, message='4')
     assert legacy['workflow_answer']['task_id'] == ids[third]
     assert states()[third]['result'] == '4'
+    return ambiguous, original
+
+
+def replay_and_project(binary, root, model, report):
+    with gateway_run(binary, root, model) as (address, home, _), client(address) as rpc:
+        private = dict(session_key='agent:main:main:s1', channel='gui:qa-replay', message='4', request_id='before-question')
+        private_result = rpc('chat.send', **private)
+        session = private_result['session_key']
+        wait_for(lambda: 'QA_COORDINATION_REPLY' in json.dumps(rpc('chat.history', session_key=session)))
+        assert not (home / 'data/coord.db').exists()
+        team = rpc('teams.create', name='QA replay', leader_id='main')['team_id']
+        room = dict(team_id=team, message='4', request_id='before-question')
+        room_result = rpc('teams.chat.send', **room)
+        assert room_result['message_id']
+        project = rpc('projects.create', name='QA project')['project']['id']
+        user = rpc('users.create', display_name='QA project member', role='member')['user']['user_id']
+        rpc('projects.member.add', id=project, user_id=user)
+        shared = rpc('teams.create', name='QA shared', leader_id='main')['team_id']
+    # teams.create has no project argument. Seed only the stopped, disposable fixture.
+    with closing(sqlite3.connect(home / 'data/teams.db')) as db, db:
+        assert db.execute('UPDATE teams SET scope_id=? WHERE id=?', ('project:' + project, shared)).rowcount == 1
+        db.execute("""CREATE TRIGGER qa_refuse_chat BEFORE INSERT ON team_messages
+                      WHEN NEW.content='QA-RETRY' BEGIN SELECT RAISE(ABORT,'qa send failed'); END""")
+    retry = dict(team_id=team, request_id='failed-send', message='QA-RETRY')
+    with gateway_run(binary, root.parent / 'replay-restart', model, root) as (address, home, _), client(address) as rpc:
+        try:
+            rpc('teams.chat.send', **retry)
+        except RuntimeError as error:
+            assert 'qa send failed' in str(error)
+        else:
+            raise AssertionError('failed ordinary send was acknowledged')
+        (home / 'workflows').mkdir(exist_ok=True)
+        for name in ('question', 'askteam'):
+            shutil.copy(root.parent / 'questions/home/.aleph/workflows' / f'{name}.json', home / 'workflows')
+        rpc('chat.send', session_key=session, channel=private['channel'], message='/workflow run question')
+        rpc('teams.chat.send', team_id=team, message='/workflow run askteam', request_id='room-question')
+        wait_for(lambda: 'Which number?' in json.dumps(rpc('chat.history', session_key=session)))
+        wait_for(lambda: 'Which number?' in json.dumps(rpc('teams.chat.history', team_id=team)))
+        for method, params, result, target in [('chat.send', private, private_result, None),
+                                               ('teams.chat.send', room, room_result, team)]:
+            assert rpc(method, **params) == result
+            try:
+                rpc(method, **(params | dict(message='6')))
+            except RuntimeError as error:
+                assert error.args[0] == method
+            else:
+                raise AssertionError('ordinary request payload conflict was not rejected')
+            assert run_status(rpc, 'workflow', target)['steps'][0]['status'] == 'paused'
+        assert len([r for r in rpc('teams.chat.history', team_id=team)['items'] if r['content'] == '4']) == 1
+        report['ordinary_replay'] = [private_result, room_result]
+        # Leave one question waiting in each chat across a second process restart.
+        for method, params, target in [('chat.send', private, None), ('teams.chat.send', room, team)]:
+            launch = '/workflow run askteam' if target else '/workflow run question'
+            rpc(method, **(params | dict(message=launch, request_id='parallel-question')))
+
+            def count_questions():
+                if target:
+                    return json.dumps(rpc('teams.chat.history', team_id=target)['items']).count('Which number?')
+                return json.dumps(rpc('chat.history', session_key=session)['messages']).count('Which number?')
+
+            wait_for(lambda: count_questions() == 2)
+            ambiguous = params | dict(request_id='parallel-message')
+            result = rpc(method, **ambiguous)
+            assert 'workflow_answer' not in result
+            row = run_status(rpc, 'workflow', target)
+            selected = row['steps'][0]['task_id']
+            answer = rpc(method, **(params | dict(request_id='choose-one', reply_to_task_id=selected)))
+            assert answer['workflow_answer']['task_id'] == selected
+            assert rpc(method, **ambiguous) == result
+            report.setdefault('parallel_replay', []).append([method, ambiguous, result, target])
+        ticket = rpc('gateway.ticket.create', user_id=user)['ticket']
+        with client(address, client_type='panel', device_id='qa-project', device_name='QA', bootstrap_ticket=ticket) as member:
+            report['shared_origin'] = []
+            for i, speaker in enumerate([member, rpc]):
+                command = dict(team_id=shared, message='/workflow run askteam', request_id=f'shared-{i}')
+                receipt = speaker('teams.chat.send', **command)['orchestration']
+                run = receipt['run_id']
+                def notices():
+                    return [r for r in speaker('teams.chat.history', team_id=shared)['items']
+                            if r.get('run_ref', {}).get('run_id') == run]
+                wait_for(lambda: len(notices()) == 2)
+                assert speaker('teams.chat.send', **command)['orchestration'] == receipt
+                answer = speaker('teams.chat.send', team_id=shared, message='4', request_id=f'answer-{i}')
+                assert answer['workflow_answer']['run_id'] == run
+                wait_for(lambda: len(notices()) == 3)
+                assert 'join completed 4' in json.dumps(notices())
+                meta = json.loads((home / f'data/sessions/agent:main:team_chat:{shared}/metadata.json').read_text())
+                assert meta['owner_user_id'] == user and meta['scope_id'] == 'project:' + project
+                report['shared_origin'].append([run, meta['owner_user_id'], meta['scope_id']])
+
+    with closing(sqlite3.connect(home / 'data/teams.db')) as db, db:
+        db.execute('DROP TRIGGER qa_refuse_chat')
+    with gateway_run(binary, root.parent / 'again', model, root.parent / 'replay-restart') as (address, _, _), client(address) as rpc:
+        report['retried_send'] = rpc('teams.chat.send', **retry)
+        assert rpc('teams.chat.send', **retry) == report['retried_send']
+        assert len([r for r in rpc('teams.chat.history', team_id=team)['items'] if r['content'] == 'QA-RETRY']) == 1
+        for method, params, result, target in report['parallel_replay']:
+            query = dict(team_id=target) if target else dict(session=session)
+            def waiting():
+                return [r['run_id'] for r in rpc('workflow.list_runs', **query)['runs']
+                        if r['steps'][0]['status'] == 'paused']
+            before = waiting()
+            assert len(before) == 1
+            assert rpc(method, **params) == result
+            assert waiting() == before
+            try:
+                rpc(method, **(params | dict(message='6')))
+            except RuntimeError as error:
+                assert error.args[0] == method
+            else:
+                raise AssertionError('ambiguous payload conflict accepted')
+            assert waiting() == before
 
 
 def clarification(binary, root, model, report):
@@ -547,10 +663,11 @@ def clarification(binary, root, model, report):
         assert len(report['answered_history']) == 3
         assert rpc('teams.chat.send', **reply) == report['answer']
         assert rpc('chat.send', **personal) == report['personal_answer']
-        parallel_questions(address, rpc, report)
+        ambiguous, original = parallel_questions(address, rpc, report)
     with gateway_run(binary, root.parent / 'questions-restart', model, root) as (address, restarted, _), client(address) as rpc:
         assert rpc('teams.chat.send', **reply) == report['answer']
         assert rpc('chat.send', **personal) == report['personal_answer']
+        assert rpc('teams.chat.send', **ambiguous) == original
         report['question_history_after'] = rpc('teams.chat.history', team_id=team)['items']
         assert [row['id'] for row in personal_history(restarted)] == report['personal_notice_ids']
     for history_rows in (report['answered_history'], report['question_history_after']):
@@ -760,6 +877,7 @@ def controlled(binary, out, model, report):
     concurrent_room(binary, out / 'pair', model, report)
     if not clarification(binary, out / 'questions', model, report):
         failures.append('team answer did not resume workflow' if 'answer' in report else 'missing team question delivery')
+    replay_and_project(binary, out / 'replay', model, report)
     assert not failures, failures
 
 

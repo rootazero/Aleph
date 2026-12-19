@@ -1,6 +1,6 @@
 //! Scope run discovery and decisions to the authenticated originator.
 mod answer;
-pub use answer::workflow_answer;
+pub use answer::{workflow_answer, ChatOrigin};
 
 use crate::{
     error::{AlephError, Result},

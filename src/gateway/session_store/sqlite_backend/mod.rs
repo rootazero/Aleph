@@ -92,6 +92,15 @@ fn search_result_to_hit(r: crate::gateway::session_manager::SessionSearchResult)
 
 #[async_trait]
 impl SessionStore for SessionManager {
+    async fn chat_route(
+        &self,
+        _session: &str,
+        change: super::chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<super::chat_route::ChatRoute> {
+        let mut db = self.conn.lock().map_err(super::chat_route::route_error)?;
+        change.sqlite(&mut db)
+    }
+
     /// Messages live in rows, not a file — there is nothing a hook could open.
     /// A `transcript.jsonl` left by an earlier file-backend install is not
     /// this session's transcript, so it is not an answer.

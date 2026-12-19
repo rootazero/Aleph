@@ -3,6 +3,8 @@ use super::{
     admitted, denied, visibility, CoordTaskStatus, CoordTaskStore, Result, RunSpec, RunTarget,
     TeamStore,
 };
+use crate::gateway::protocol::{JsonRpcResponse, INVALID_PARAMS};
+use crate::gateway::session_store::chat_route::{ChatRoute, RouteChange};
 use crate::{
     gateway::session_store::SessionStore,
     tasks::coordination::{
@@ -39,10 +41,11 @@ async fn authorized(
 ) -> Result<()> {
     crate::workflow::launch::validate_panel_origin(spec, sessions).await?;
     let access = &spec.snapshot["access"];
+    let source = spec.snapshot.get("room_origin").unwrap_or(access);
     let legacy = crate::workflow::launch::launch_uses_legacy_authority(
         crate::scope::authority::FireSubject {
-            owner: access["owner"].as_str(),
-            scope: access["scope"].as_str(),
+            owner: source["owner"].as_str(),
+            scope: source["scope"].as_str(),
             author: Some(&spec.origin.user),
             carried_role: access["role"].as_str(),
         },
@@ -78,8 +81,67 @@ async fn authorized(
     }
 }
 
+pub enum ChatOrigin<'a> {
+    Room(&'a dyn crate::teams::messages::MessageStore),
+    Personal(&'a dyn SessionStore),
+}
+
+impl ChatOrigin<'_> {
+    /// Serialize only stable chat requests. Keep accepted answers behind the live authority check.
+    pub async fn dispatch<F: std::future::Future<Output = JsonRpcResponse>>(
+        self,
+        id: Option<Value>,
+        params: &Value,
+        session: &str,
+        team: Option<&str>,
+        send: impl FnOnce(bool) -> F,
+    ) -> JsonRpcResponse {
+        let Some(request) = params
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return send(false).await;
+        };
+        let Some(user) = visibility::ambient_actor() else {
+            return send(false).await;
+        };
+        let key = digest(json!([user, session, team, request]));
+        let payload = digest(params.clone());
+        let change = |finish| RouteChange {
+            key: &key,
+            payload: &payload,
+            finish,
+        };
+        let apply = async |finish| match &self {
+            Self::Room(store) => store.chat_route(change(finish)).await,
+            Self::Personal(store) => store.chat_route(session, change(finish)).await,
+        };
+        let error = |e: crate::error::AlephError| {
+            JsonRpcResponse::error(id.clone(), INVALID_PARAMS, e.to_string())
+        };
+        match apply(None).await {
+            Ok(ChatRoute::Ordinary(result)) => return JsonRpcResponse::success(id, result),
+            Ok(ChatRoute::Answer) => return send(true).await,
+            Ok(_) => (),
+            Err(e) => return error(e),
+        }
+        let response = send(false).await;
+        let state = match &response.result {
+            Some(value) if value.get("workflow_answer").is_some() => ChatRoute::Answer,
+            Some(value) => ChatRoute::Ordinary(value.clone()),
+            None => ChatRoute::Failed,
+        };
+        if let Err(e) = apply(Some(state)).await {
+            return error(e);
+        }
+        response
+    }
+}
+
 /// `None` leaves an ordinary message with its original chat handler.
 pub async fn workflow_answer(
+    replay_answer: bool,
     params: &Value,
     text: &str,
     session: &str,
@@ -97,7 +159,7 @@ pub async fn workflow_answer(
         })
         .transpose()?;
     let unmatched = || {
-        if target.is_some() {
+        if target.is_some() || replay_answer {
             Err(denied())
         } else {
             Ok(None)
@@ -156,7 +218,10 @@ pub async fn workflow_answer(
             candidates.push((spec, task, meta));
             break;
         }
-        if task.status == CoordTaskStatus::Paused && target.is_none_or(|id| id == task.id) {
+        if !replay_answer
+            && task.status == CoordTaskStatus::Paused
+            && target.is_none_or(|id| id == task.id)
+        {
             candidates.push((spec, task, meta));
         }
     }

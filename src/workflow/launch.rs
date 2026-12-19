@@ -1534,7 +1534,7 @@ async fn ensure_room_origin(
     sessions: &dyn crate::gateway::session_store::SessionStore,
     key: &crate::routing::session_key::SessionKey,
     origin: &RunOrigin,
-) -> Result<()> {
+) -> Result<crate::gateway::session_store::types::SessionMetadata> {
     use crate::scope::{with_scope, ScopeAttribution, ScopeId};
     let row = match sessions.get_metadata(key).await.map_err(|_| denied())? {
         Some(row) => row,
@@ -1551,7 +1551,7 @@ async fn ensure_room_origin(
     if row.key != origin.session || !visibility::session_visible_to(&row, &origin.user) {
         return Err(denied());
     }
-    Ok(())
+    Ok(row)
 }
 
 impl RoomTurn {
@@ -1684,8 +1684,37 @@ impl RoomTurn {
             return Ok(response);
         } else {
             // Notice delivery rechecks the room session as soon as the run is committed.
-            ensure_room_origin(sessions.ok_or_else(denied)?, &session_key, &spec.origin).await?;
+            let row = ensure_room_origin(sessions.ok_or_else(denied)?, &session_key, &spec.origin)
+                .await?;
             if let Some(s) = service {
+                // The confirmed command pins the team. Bind the server-owned delivery
+                // address separately, only on first materialization, never on replay.
+                let expected_scope = spec.origin.project.clone().unwrap_or_else(|| {
+                    crate::scope::ScopeAttribution::personal(&spec.origin.user)
+                        .scope
+                        .render()
+                });
+                if row.scope_id.as_deref() != Some(&expected_scope)
+                    && !(spec.origin.project.is_none() && row.scope_id.is_none())
+                {
+                    return Err(denied());
+                }
+                let access = &spec.snapshot["access"];
+                let legacy = launch_uses_legacy_authority(FireSubject {
+                    owner: row.owner_user_id.as_deref(),
+                    scope: row.scope_id.as_deref(),
+                    author: Some(&spec.origin.user),
+                    carried_role: access["role"].as_str(),
+                })?;
+                if access["legacy"] != legacy {
+                    return Err(denied());
+                }
+                spec.snapshot["room_origin"] =
+                    json!({"owner":row.owner_user_id,"scope":row.scope_id});
+                if !origin_matches_session(&spec, &row) {
+                    return Err(denied());
+                }
+
                 let LaunchDecision::Started(r) = s.commit(&command, spec, None).await? else {
                     return Err(denied());
                 };
@@ -1783,10 +1812,11 @@ pub(crate) fn origin_matches_session(
         }
         Some(digest(json!([directory, root])))
     });
+    let source = spec.snapshot.get("room_origin").unwrap_or(access);
     visibility::session_visible_to(row, &spec.origin.user)
         && access["directory"] == json!(directory)
-        && access["scope"] == json!(row.scope_id)
-        && access["owner"] == json!(row.owner_user_id)
+        && source["scope"] == json!(row.scope_id)
+        && source["owner"] == json!(row.owner_user_id)
 }
 
 pub(crate) async fn confirm_panel(

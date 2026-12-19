@@ -3,6 +3,7 @@
 //! `MessageProjector` from `session_events`. No dual-read branch is needed —
 //! both classes read the same `messages` table.
 
+pub mod chat_route;
 pub mod error;
 pub mod file_backend;
 pub mod hook_transcripts;
@@ -75,6 +76,16 @@ fn late_run_cost(existing: &serde_json::Value, bill: Option<&RunBill>) -> Option
 
 #[async_trait]
 pub trait SessionStore: Send + Sync {
+    async fn chat_route(
+        &self,
+        _session: &str,
+        _change: chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<chat_route::ChatRoute> {
+        Err(crate::error::AlephError::invalid_input(
+            "Chat routing unavailable",
+        ))
+    }
+
     #[doc(hidden)]
     fn supports_shell_session_guard(&self) -> bool {
         false

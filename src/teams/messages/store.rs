@@ -62,6 +62,11 @@ fn default_ttl(msg_type: &MessageType, recipients: &[Recipient]) -> Duration {
 /// Async persistence interface for team messages.
 #[async_trait]
 pub trait MessageStore: Send + Sync {
+    async fn chat_route(
+        &self,
+        change: crate::gateway::session_store::chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<crate::gateway::session_store::chat_route::ChatRoute>;
+
     /// Send a message with default TTL based on recipient roles.
     async fn send_message(&self, input: NewMessage) -> crate::error::Result<TeamMessage>;
 
@@ -601,6 +606,14 @@ struct RawMessage {
 
 #[async_trait]
 impl MessageStore for SqliteMessageStore {
+    async fn chat_route(
+        &self,
+        change: crate::gateway::session_store::chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<crate::gateway::session_store::chat_route::ChatRoute> {
+        let mut db = self.conn.lock().await?;
+        change.sqlite(&mut db)
+    }
+
     async fn send_message(&self, input: NewMessage) -> crate::error::Result<TeamMessage> {
         let ttl = default_ttl(&input.msg_type, &input.recipients);
         self.send_impl(input, ttl).await

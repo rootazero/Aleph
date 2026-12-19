@@ -2626,6 +2626,163 @@ pub(crate) mod chat_send_gate_tests {
     }
 
     #[tokio::test]
+    async fn project_workflow_pins_room_owner_independently_of_team_creator() {
+        use crate::scope::{with_scope, ScopeAttribution, ScopeId};
+        use crate::workflow::launch::{RoomSubmission, RoomTurn};
+        if std::env::var_os("ALEPH_TEST_PROJECT_WORKFLOW").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("ALEPH_HOME", home.path())
+                .env("ALEPH_TEST_PROJECT_WORKFLOW", "1")
+                .arg("project_workflow_pins_room_owner_independently_of_team_creator")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        crate::projects::roster::publish(crate::projects::roster::RosterSnapshot::from_pairs(
+            ["creator", "speaker", "prior"].map(|user| ("p-room".into(), user.into())),
+        ));
+        let scope = |user: &str| {
+            Some(ScopeAttribution {
+                owner_user_id: user.into(),
+                scope: ScopeId::Project("p-room".into()),
+            })
+        };
+        let def = serde_json::from_value(
+            json!({"name":"project","steps":[{"id":"one","agent":"leader","prompt":"hello"}]}),
+        )
+        .unwrap();
+        crate::workflow::store::save(&crate::workflow::WorkflowManifest::from_def(&def)).unwrap();
+        let (teams, id) = with_scope(scope("creator"), team_owned_by("creator")).await;
+        teams
+            .add_member(NewTeamMember {
+                team_id: id.clone(),
+                agent_id: "leader".into(),
+                role: "leader".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let key = crate::routing::session_key::SessionKey::task(
+            "leader",
+            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+            &id,
+        );
+        for existing in [false, true] {
+            for confirm in [false, true] {
+                let (_dir, ctx) = gateway_context();
+                let sessions = ctx.session_store().as_ref();
+                if existing {
+                    with_scope(scope("prior"), sessions.get_or_create(&key))
+                        .await
+                        .unwrap();
+                }
+                let before = sessions.get_metadata(&key).await.unwrap();
+                let tasks = super::tests::coord_store().await;
+                let turn = RoomTurn {
+                    team: id.clone(),
+                    speaker: "speaker".into(),
+                    message: "stable".into(),
+                };
+                let command =
+                    crate::tasks::coordination::launch::parse_run_command("/workflow run project")
+                        .unwrap()
+                        .unwrap();
+                let pending = if confirm {
+                    turn.submit(
+                        tasks.as_ref(),
+                        teams.as_ref(),
+                        command.clone(),
+                        RoomSubmission::Preview,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(
+                        sessions.get_metadata(&key).await.unwrap().is_some(),
+                        existing
+                    );
+                    Some(
+                        tasks
+                            .run_records(
+                                "speaker",
+                                crate::tasks::coordination::run::RunQuery::Pending,
+                            )
+                            .await
+                            .unwrap()
+                            .remove(0)
+                            .spec,
+                    )
+                } else {
+                    None
+                };
+                let submission = || match &pending {
+                    Some(spec) => RoomSubmission::Confirm(sessions, spec),
+                    None => RoomSubmission::Direct(sessions),
+                };
+                if confirm {
+                    let edited = crate::tasks::coordination::launch::parse_run_command(
+                        "/workflow run project --input changed",
+                    )
+                    .unwrap()
+                    .unwrap();
+                    assert!(turn
+                        .submit(tasks.as_ref(), teams.as_ref(), edited, submission())
+                        .await
+                        .is_err());
+                    assert_eq!(
+                        json!(sessions.get_metadata(&key).await.unwrap()),
+                        json!(before)
+                    );
+                }
+                let receipt = turn
+                    .submit(
+                        tasks.as_ref(),
+                        teams.as_ref(),
+                        command.clone(),
+                        submission(),
+                    )
+                    .await
+                    .unwrap();
+                let row = sessions.get_metadata(&key).await.unwrap().unwrap();
+                let spec = tasks
+                    .run_records("speaker", crate::tasks::coordination::run::RunQuery::Runs)
+                    .await
+                    .unwrap()
+                    .remove(0)
+                    .spec;
+                assert_eq!(spec.snapshot["access"]["owner"], "creator");
+                if existing {
+                    assert_eq!(json!(Some(&row)), json!(before));
+                }
+                assert_eq!(
+                    row.owner_user_id.as_deref(),
+                    Some(if existing { "prior" } else { "speaker" })
+                );
+                assert!(
+                    crate::workflow::launch::origin_matches_session(&spec, &row),
+                    "project room origin mismatch existing={existing} confirm={confirm}"
+                );
+                assert_eq!(
+                    turn.submit(tasks.as_ref(), teams.as_ref(), command, submission())
+                        .await
+                        .unwrap(),
+                    receipt
+                );
+                assert_eq!(
+                    json!(sessions.get_metadata(&key).await.unwrap()),
+                    json!(Some(&row))
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn task14_round1_confirmation_does_not_reenter_queued_stop() {
         use crate::tasks::coordination::runtime::{CoordRuntime, Source};
         let dir = tempfile::tempdir().unwrap();

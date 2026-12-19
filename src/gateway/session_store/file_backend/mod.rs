@@ -709,6 +709,37 @@ tokio::task_local! {
 
 #[async_trait]
 impl SessionStore for FileSessionStore {
+    async fn chat_route(
+        &self,
+        session: &str,
+        change: super::chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<super::chat_route::ChatRoute> {
+        use super::chat_route::route_error;
+        let guard = self.lock_metadata(session).await.map_err(route_error)?;
+        let path = self
+            .session_dir(session)
+            .join("workflow_routes")
+            .join(change.key);
+        let saved = match tokio::fs::read_to_string(&path).await {
+            Ok(value) => Some(value),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(route_error(e)),
+        };
+        let (state, write) = change.apply(saved.as_deref())?;
+        if let Some(value) = write {
+            tokio::fs::create_dir_all(path.parent().expect("route directory"))
+                .await
+                .map_err(route_error)?;
+            crate::utils::atomic_write::atomic_write_bytes_with_rename_guard(
+                &path,
+                value.as_bytes(),
+                guard,
+            )
+            .await?;
+        }
+        Ok(state)
+    }
+
     async fn capture_channel_shell_session(
         &self,
         key: &SessionKey,
@@ -2589,6 +2620,33 @@ mod default_backend_parity_guards {
         record.id = crate::session::projection::row_id(key_str, 2);
         store.append_message(&key, record).await.unwrap();
         (store, dir, key)
+    }
+
+    #[tokio::test]
+    async fn personal_chat_route_serializes_replays_without_creating_session_metadata() {
+        use crate::gateway::session_store::chat_route::{ChatRoute, RouteChange};
+        let (store, dir) = temp_store();
+        let session = "agent:main:main:s1";
+        let change = |finish| RouteChange {
+            key: "stable",
+            payload: "4",
+            finish,
+        };
+        let (a, b) = tokio::join!(
+            store.chat_route(session, change(None)),
+            store.chat_route(session, change(None))
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        let result = serde_json::json!({"run_id":"ordinary"});
+        store
+            .chat_route(session, change(Some(ChatRoute::Ordinary(result.clone()))))
+            .await
+            .unwrap();
+        assert!(
+            matches!(store.chat_route(session,change(None)).await.unwrap(), ChatRoute::Ordinary(v) if v==result)
+        );
+        assert!(!store.metadata_path(session).exists());
+        assert!(!dir.path().join("coord.db").exists());
     }
 
     #[tokio::test]
