@@ -1,0 +1,55 @@
+"""Measure vertical motion of a fixed-width transcript crop in an existing recording."""
+import argparse
+import json
+import subprocess
+from pathlib import Path
+
+import numpy as np
+
+
+def track(a, b, limit=120):
+    # Compare the same interior rows, independent of the moving bottom edge.
+    n = min(limit, len(a) // 5)
+    windows = np.lib.stride_tricks.sliding_window_view(a, len(a) - 2*n)
+    match = b[n:-n]
+    if np.std(match) < 1:
+        return None
+    errors = np.mean(np.abs(windows - match), axis=1)
+    i = int(errors.argmin())
+    if errors[i] > np.std(match) * 0.45 or abs(i - n) == n:
+        return None
+    return i - n
+
+
+def analyze(video, crop):
+    w, h, x, y = crop
+    timestamps = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
+        '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', video])
+    frames = json.loads(timestamps)['frames']
+    cmd = ['ffmpeg', '-loglevel', 'error', '-i', video, '-vf', f'crop={w}:{h}:{x}:{y},format=gray',
+           '-fps_mode', 'passthrough', '-f', 'rawvideo', '-']
+    last = None
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+        for frame in frames:
+            pixels = np.frombuffer(proc.stdout.read(w*h), np.uint8).reshape(h, w)
+            profile = pixels.mean(axis=1)
+            yield {'ms': float(frame['best_effort_timestamp_time']) * 1000,
+                   'dy': None if last is None else track(last, profile),
+                   'contrast': float(pixels[-60:].std())}
+            last = profile
+        if proc.wait():
+            raise RuntimeError('video decode failed')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('video', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--crop', nargs=4, type=int, required=True, metavar=('W', 'H', 'X', 'Y'))
+    args = parser.parse_args()
+    samples = list(analyze(args.video, args.crop))
+    args.output.write_text(json.dumps(samples))
+    pos = [s['dy'] for s in samples if s['dy'] and s['dy'] > 0]
+    print(json.dumps({'frames': len(samples), 'unknown': sum(s['dy'] is None for s in samples),
+                      'up': len(pos), 'down': sum((s['dy'] or 0) < 0 for s in samples),
+                      'up_px_p50_p95_max': np.percentile(pos, [50, 95, 100]).tolist() if pos else []}))
