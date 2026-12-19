@@ -16,6 +16,7 @@ import threading
 qa = Path(__file__).resolve().parents[1]
 sys.path.extend([str(qa / 'nsh_voice'), str(qa)])
 from fixture import Provider
+from desktop_ipc import desktop_rpc
 from run import Gateway, fixture_port, pairing_ticket, start_reverse_proxy, stop, write_config
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -42,6 +43,7 @@ with tempfile.TemporaryDirectory(prefix='aleph-nsh-team-chat-') as temporary:
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         config.write_text(config.read_text() + f'''
 [general]
+language = "en"
 default_provider = "phase9-qa"
 [providers.phase9-qa]
 enabled = true
@@ -55,8 +57,11 @@ timeout_seconds = 20
         gateway = Gateway(server, root, env, port, log)
         proxy = None
         try:
-            gateway.start(graceful_shutdown=True)
-            browser = {'origin': f'http://127.0.0.1:{port}', 'width': args.width}
+            gateway.start('fixture.sock', graceful_shutdown=True)
+            # The team store opens lazily on the first authorized access.
+            with desktop_rpc(gateway.endpoint, name='team-fixture') as call:
+                call('teams.list', {})
+            browser = {'origin': f'http://127.0.0.1:{port}', 'width': args.width, 'evidence': str(evidence)}
             if args.transport != 'loopback':
                 if args.transport == 'proxy':
                     with (evidence / 'proxy.log').open('w') as proxy_log:

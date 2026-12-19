@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, keymap, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
+import { RunActivity } from "./RunActivity";
 import { Teams } from "../Teams";
 import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
 import { claimBandWorkspace, PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../../ui";
@@ -124,6 +125,7 @@ export function TeamConversationView(props: {
   onWorkspaceWidth: (width: number | null) => void;
   unreadRevision?: (id: string) => number;
   onHistoryRead?: (id: string, revision: number) => void;
+  initialTask?: { runId: string; id: string };
   close(): void;
 }) {
   const { sdk } = props;
@@ -131,15 +133,25 @@ export function TeamConversationView(props: {
   const workspace = signal<"tasks" | "deliverables" | null>(null);
   const tasks = signal<TeamTask[] | null>(null);
   const salientTask = computed(() => mostSalientTask(tasks() ?? []));
-  const taskRequest = signal<{ id: string } | null>(null);
+  const taskRequest = signal<{ id: string; runId?: string } | null>(null);
+  const revision = signal(0);
+  const orchestration = signal<string | undefined>(undefined);
+  let taskTrigger: ViewRef | undefined;
+  function openTask(runId: string, id: string, _team?: TeamConversation, trigger?: ViewRef) {
+    taskTrigger = trigger;
+    taskRequest.set({ id, runId });
+    workspace.set("tasks");
+  }
   let workspaceButton: ViewRef | undefined;
   let summaryButton: ViewRef | undefined;
   function closeWorkspace() {
+    const trigger = taskTrigger;
+    taskTrigger = undefined;
     const fromSummary = taskRequest() !== null;
     workspace.set(null);
     taskRequest.set(null);
     requestAnimationFrame(() => {
-      if (active && !workspace()) (fromSummary && salientTask() ? summaryButton ?? workspaceButton : workspaceButton)?.focus();
+      if (active && !workspace()) (trigger ?? (fromSummary && salientTask() ? summaryButton ?? workspaceButton : workspaceButton))?.focus();
     });
   }
   const draft = signal("");
@@ -186,37 +198,47 @@ export function TeamConversationView(props: {
   const notice = signal<string | null>(null);
   const unknown = signal(false);
   let teamId = "";
+  let generation = 0;
+  let unknownRequest = "";
+  const unknownCommand = signal("");
+  let identity: string | undefined;
+  let historyTicket = 0;
   let active = true;
-  let reading = false;
-  let refreshQueued = false;
   const settled = new Set<string>();
   const current = (id: string) => active && sdk.active() && teamId === id;
 
   async function load() {
-    if (reading) { refreshQueued = true; return; }
+    const ticket = ++historyTicket;
     const id = teamId;
     if (!id || !current(id)) return;
-    reading = true;
+
     const revision = props.unreadRevision?.(id) ?? 0;
     try {
-      const reply = await sdk.invoke("teams.chat.history", { team_id: id }) as { items: Message[] };
-      if (current(id)) {
+      const reply = await sdk.invokeOnConnection("teams.chat.history", { team_id: id }) as { items: Message[] };
+      if (ticket === historyTicket && current(id)) {
         if (!Array.isArray(reply?.items)) throw new Error("Invalid team history.");
         messages.set(reply.items);
         historyError.set(null);
         props.onHistoryRead?.(id, revision);
       }
     } catch (error) {
-      if (current(id)) historyError.set((error as Error).message);
-    } finally {
-      reading = false;
-      if (refreshQueued) { refreshQueued = false; void load(); }
+      if (ticket === historyTicket && current(id)) {
+        messages.set(null);
+        historyError.set((error as Error).message);
+      }
     }
   }
 
   effect(() => {
     const id = props.team().id;
-    if (id === teamId) return;
+    const connection = sdk.connection();
+    const key = `${id}:${connection.subject}:${connection.state}`;
+    if (identity === key) return;
+    identity = key;
+    ++generation;
+    ++historyTicket;
+    pending.set(false);
+    taskTrigger = undefined;
     teamId = id;
     workspace.set(null);
     taskRequest.set(null);
@@ -228,32 +250,70 @@ export function TeamConversationView(props: {
     historyError.set(null);
     notice.set(null);
     unknown.set(false);
-    void load();
+    orchestration.set(undefined);
+    unknownRequest = "";
+    unknownCommand.set("");
+    if (connection.state === "connected") {
+      if (props.initialTask) openTask(props.initialTask.runId, props.initialTask.id);
+      void load();
+    }
   });
   const off = sdk.on("team.", ({ topic, data }) => {
     if (!current(teamId)) return;
     const prefix = `team.${teamId}.`;
-    if (topic === `${prefix}message` || topic === `${prefix}system`) {
+    if (topic === "team.changed" && (data as { team_id?: string })?.team_id === teamId) {
+      ++generation;
+      orchestration.set(undefined);
+      notice.set(null);
+      pending.set(false);
+      messages.set(null);
+      workspace.set(null);
+      taskRequest.set(null);
+      tasks.set(null);
+      run.set(null);
+      void load();
+    } else if (topic === `${prefix}message` || topic === `${prefix}system`) {
       void load();
     } else if (topic === `${prefix}fanout`) {
       const row = data as { run_id?: string; status?: string } | null;
       if (!row?.run_id || row.status !== "settled") return;
+      revision.update(n => n + 1);
       if (pending()) settled.add(row.run_id);
       if (run() === row.run_id) run.set(null);
       void load();
     }
   });
-  cleanup(() => { active = false; off(); });
+  const offConnection = sdk.on("connection.", ({ topic }) => {
+    if (topic === "connection.warning" || topic === "connection.stale") void load();
+  });
+  cleanup(() => { active = false; off(); offConnection(); });
 
+  async function checkReceipt(request: string, body: string, version: number) {
+    const kind = /^\/(workflow|swarm)\b/.exec(body)?.[1];
+    if (!kind) return false;
+    try {
+      const receipt = await sdk.invokeOnConnection(`${kind}.status`, { team_id: teamId, request_id: request }) as { run_id?: string; request_id?: string };
+      if (!active || version !== generation || request !== unknownRequest || !receipt.run_id || receipt.request_id !== request) return false;
+      unknown.set(false);
+      orchestration.set(receipt.run_id);
+      notice.set(`${kind} · ${receipt.run_id}`);
+      if (draft().trim() === body) changeDraft("");
+      revision.update(n => n + 1);
+      void load();
+      return true;
+    } catch { return false; }
+  }
   async function send() {
     const id = teamId;
-    if (!current(id) || composing()) return;
+    const version = generation;
+    const valid = () => current(id) && generation === version;
+    if (!valid() || composing()) return;
     const input = draft();
     const appearance = dispatchAppearanceCommand(sdk, input, props.chinese());
     if (appearance) {
       const revision = draftRevision;
       const result = await appearance;
-      if (current(id) && revision === draftRevision) {
+      if (valid() && revision === draftRevision) {
         changeDraft("");
         notice.set(result);
       }
@@ -264,42 +324,53 @@ export function TeamConversationView(props: {
     pending.set(true);
     notice.set(null);
     settled.clear();
+    const request = newIdempotencyKey();
+    const submitted = draftRevision;
     try {
-      const result = await sdk.invoke("teams.chat.send", {
-        team_id: id, message: body, idempotency_key: newIdempotencyKey(),
-      }) as { run_id: string | null };
-      if (!current(id)) return;
-      changeDraft("");
+      const result = await sdk.invokeOnConnection("teams.chat.send", {
+        team_id: id, message: body, request_id: request, idempotency_key: request,
+      }) as { run_id: string | null; orchestration?: { kind: string; run_id?: string; pending_id?: string } };
+      if (!valid()) return;
+      if (submitted === draftRevision) changeDraft("");
+      if (result.orchestration) {
+        orchestration.set(result.orchestration.run_id ?? result.orchestration.pending_id);
+        revision.update(n => n + 1);
+      }
       if (result.run_id && !settled.has(result.run_id)) run.set(result.run_id);
       void load();
     } catch (error) {
-      if (!current(id)) return;
+      if (!valid()) return;
       if (error instanceof RpcError && error.code === HOST_UNAVAILABLE) {
+        unknownRequest = request;
+        unknownCommand.set(/^\/(workflow|swarm)\b/.test(body) ? body : "");
         unknown.set(true);
+        if (/^\/(workflow|swarm)\b/.test(body) && await checkReceipt(request, body, version)) return;
+        if (!valid()) return;
         notice.set("The message may have reached the team. Check the transcript before sending again.");
         void load();
       } else {
         notice.set((error as Error).message);
       }
     } finally {
-      if (active) pending.set(false);
-      settled.clear();
+      if (valid()) { pending.set(false); settled.clear(); }
     }
   }
 
   async function stop() {
     const id = teamId;
+    const version = generation;
+    const valid = () => current(id) && generation === version;
     const runId = run();
-    if (pending() || !runId || !current(id)) return;
+    if (pending() || !runId || !valid()) return;
     pending.set(true);
     notice.set(null);
     try {
-      await sdk.invoke("teams.chat.cancel", { run_id: runId, idempotency_key: newIdempotencyKey() });
-      if (current(id) && run() === runId) run.set(null);
+      await sdk.invokeOnConnection("teams.chat.cancel", { run_id: runId, idempotency_key: newIdempotencyKey() });
+      if (valid() && run() === runId) run.set(null);
     } catch (error) {
-      if (current(id)) notice.set((error as Error).message);
+      if (valid()) notice.set((error as Error).message);
     } finally {
-      if (active) pending.set(false);
+      if (valid()) pending.set(false);
     }
   }
 
@@ -331,13 +402,14 @@ export function TeamConversationView(props: {
         : (props.chinese() ? "关闭团队任务" : "Close team tasks")}
       chinese={props.chinese()} close={closeWorkspace} main={
     <View class="flex-1 min-w-0 gap-2 p-4">
-      <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-foreground font-medium">{props.team().name}</Text>
+      <View class="flex-row flex-wrap items-center justify-between gap-2">
+        <Text class="min-w-0 flex-1 truncate text-foreground font-medium">{props.team().name}</Text>
         <If when={touchLayout()}>
           <WorkspaceToggle buttonRef={workspaceButtonRef} open={workspaceOpen()} chinese={props.chinese()}
             text={workspaceOpenLabel()} openLabel={workspaceOpenLabel()} closeLabel={workspaceCloseLabel()} onPress={toggleWorkspace} />
         </If>
-        <PanelAction disabled={pending()} onPress={props.close} label="Back to conversation" />
+        <PanelAction disabled={pending()} onPress={props.close} accessibilityLabel="Back to conversation"
+          label={touchLayout() ? (props.chinese() ? "返回" : "Back") : "Back to conversation"} />
       </View>
       <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
       <If when={historyError()}>
@@ -355,8 +427,11 @@ export function TeamConversationView(props: {
           </View>}
         </List>}
       </If>
+      <RunActivity sdk={sdk} team={props.team()} session={props.team().id} chinese={props.chinese} receipt={orchestration()} revision={revision()} onOpenTask={openTask} />
       <If when={run()}><PanelAction class="self-start" disabled={pending()} onPress={() => void stop()} label="Stop team reply" /></If>
       <If when={unknown()}>
+        <If when={unknownCommand()}><PanelAction class="self-start" label={props.chinese() ? "查询回执" : "Check receipt"}
+          onPress={() => void checkReceipt(unknownRequest, unknownCommand(), generation)} /></If>
         <PanelAction class="self-start" onPress={() => { unknown.set(false); notice.set(null); }} label="Resume composing" />
       </If>
       <If when={mention() !== null}>
@@ -395,8 +470,8 @@ export function TeamConversationView(props: {
         }</If>
         <Each of={[props.team()]} key={(team) => team.id}>{(team) => <>
           <Teams sdk={sdk} chinese={props.chinese} scopedTeam={team()}
-            visible={workspace() === "tasks"} onTasks={tasks.set} taskRequest={taskRequest()} />
-          <If when={workspace() === "deliverables"}><TeamDeliverables sdk={sdk} teamId={team().id} chinese={props.chinese} /></If>
+            visible={workspace() === "tasks"} onTasks={tasks.set} taskRequest={taskRequest()} runId={taskRequest()?.runId} taskId={taskRequest()?.id} />
+          <If when={workspace() === "deliverables"}><TeamDeliverables onOpenTask={openTask} sdk={sdk} teamId={team().id} chinese={props.chinese} /></If>
         </>}</Each>
       </View>
     </WorkspacePane>

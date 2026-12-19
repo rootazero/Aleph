@@ -1,6 +1,9 @@
 import type { PanelSdk } from "../shell/sdk";
 
 export type TeamTask = {
+  run_id?: string;
+  step_id?: string;
+  result?: string;
   id: string;
   subject: string;
   status: string;

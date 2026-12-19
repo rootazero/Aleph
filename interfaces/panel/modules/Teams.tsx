@@ -30,6 +30,8 @@ export function Teams(props: {
   setSidebarContent?: SetWorkbenchSidebarContent;
   visible?: boolean;
   onTasks?: (tasks: TeamTask[] | null) => void;
+  runId?: string;
+  taskId?: string;
   taskRequest?: { id: string } | null;
 }) {
   const sdk = props.sdk;
@@ -51,6 +53,7 @@ export function Teams(props: {
   const taskReader = createTeamTaskReader(sdk);
   const fullMode = signal(false);
   const fullError = signal(false);
+  const missingTask = signal(false);
   const tasks = () => fullMode() ? fullTasks() : compactTasks();
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
   const taskWrite = signal<TaskWrite | null>(null);
@@ -324,6 +327,16 @@ export function Teams(props: {
 
   const stopTeamEvents = sdk.on("team.", (event) => {
     if (event.topic === "team.changed" && !props.scopedTeam) void loadTeams();
+    if (event.topic === "team.changed" && props.scopedTeam && (event.data as { team_id?: string })?.team_id === props.scopedTeam.id) {
+      ++boardGeneration;
+      ++fullGeneration;
+      activeTaskId.set(null);
+      taskWrite.set(null);
+      compactTasks.set(null);
+      fullTasks.set(null);
+      rememberObservation(null);
+      refreshTasks();
+    }
     const team = selected();
     if (team && event.topic.startsWith(`team.${team.id}.task.`)) refreshTasks();
     const expanded = expandedId();
@@ -342,13 +355,25 @@ export function Teams(props: {
   else void loadTeams();
   if (props.scopedTeam) {
     effect(() => { props.onTasks?.(compactTasks()); });
-    let handledTask: { id: string } | null = null;
+    let handledTask: { id: string } | string | null = null;
     effect(() => {
-      const request = props.taskRequest;
-      if (request && request !== handledTask && compactTasks()?.some((task) => task.id === request.id)) {
+      const request = props.taskRequest ?? props.taskId ?? props.runId;
+      const id = props.taskId ?? props.taskRequest?.id;
+      if (!request) { missingTask.set(false); handledTask = null; return; }
+      if (request === handledTask || !tasks()) return;
+      const match = tasks()?.find(task => (!id || task.id === id) && (!props.runId || task.run_id === props.runId));
+      if (!match && fullMode()) {
+        activeTaskId.set(null);
+        missingTask.set(true);
+      } else if (!match && (props.runId || truncated())) {
+        activeTaskId.set(null);
+        fullMode.set(true);
+        void loadFullBoard();
+      } else if (match) {
+        missingTask.set(false);
         handledTask = request;
         showPage("kanban");
-        activeTaskId.set(request.id);
+        activeTaskId.set(match.id);
       }
     });
     let wasVisible = props.visible !== false;
@@ -441,6 +466,7 @@ export function Teams(props: {
                       <Text>{fullMode() ? t("Show recent tasks", "显示最近任务") : t("Load all tasks", "加载全部任务")}</Text>
                     </PanelAction>
                   </View></If>
+                  <If when={missingTask()}><PanelStatus error message={t("Requested task is no longer available.", "所选任务已不可用。")} /></If>
                   <If when={fullError()}><Text class="text-destructive">{t("Unable to read the full task list.", "无法读取完整任务列表。")}</Text></If>
                   <If when={tasks() === null && !fullError()}><Text class="text-muted-foreground">
                     {boardError() ?? t("Loading tasks…", "正在加载任务…")}
@@ -457,6 +483,8 @@ export function Teams(props: {
                         <Text class="text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
                       </View>
                       <Text class="text-base font-semibold text-foreground">{task().subject}</Text>
+                      <If when={task().run_id}><Text class="text-xs text-muted-foreground">{task().run_id} · {task().step_id}</Text></If>
+                      <If when={task().result}>{(result) => <Text class="text-sm text-foreground">{result()}</Text>}</If>
                       <View class="flex-row flex-wrap gap-1">
                         <Each of={taskActions(task())} key={(action) => action}>{(action) => <PanelAction disabled={busy()}
                           onPress={() => requestAction(task().id, action())}><Text>{actionLabel(action())}</Text></PanelAction>}</Each>

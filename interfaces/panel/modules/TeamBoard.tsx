@@ -129,6 +129,7 @@ export function TeamBoard(props: {
           <Text class="text-xs text-muted-foreground">{t("Starts when scheduled", "由调度器启动")}</Text>
         </If>
         <If when={task().status === "unsatisfiable"}><Text class="text-xs text-amber-600">{taskStatusLabel(task().status, props.chinese())}</Text></If>
+        <If when={task().run_id}><Text class="truncate text-xs text-muted-foreground">{task().run_id} · {task().step_id}</Text></If>
         <If when={task().description}><Text class="truncate text-xs text-muted-foreground">{task().description}</Text></If>
         <View class="flex-row flex-wrap items-center gap-1">
           <If when={task().owner}>{(owner) => <View class="max-w-full flex-row items-center gap-1">

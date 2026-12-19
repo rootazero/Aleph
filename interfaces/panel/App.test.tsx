@@ -16933,3 +16933,221 @@ for (const outcome of ["refused", "unknown", "interrupted"]) test(`Chat recovers
     expect(app.shows("label:Return to saved draft")).toBe(false);
   }
 });
+
+test("TeamsRunActivity targets the requested task and separates reply cancellation", async () => {
+  const requestedTaskId = "second-task";
+  const tasks = ["first", "second"].map(id => ({ id: `${id}-task`, run_id: id, step_id: "review", subject: "Same report", status: "pending" }));
+  const runs = tasks.map(task => ({ run_id: task.run_id, team_id: "team.1", session: "agent:main:team_chat:team-1", kind: "workflow", name: "Weekly", steps: [{ ...task, task_id: task.id }] }));
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team.1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.send": () => ({ run_id: "reply" }), "teams.chat.cancel": () => ({}),
+    "teams.list_tasks": params => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "board", truncated: true, tasks: [tasks[0]] } } : { tasks },
+    "workflow.list_runs": () => ({ runs }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.waitFor("label:Message team");
+  await app.type("label:Message team", "@main Please check");
+  await app.submit("label:Message team");
+  await app.waitFor("Stop team reply");
+  await app.press("Stop team reply");
+  expect(rpcCalls(app, "teams.chat.cancel")).toBe(1);
+  expect(rpcCalls(app, "workflow.control")).toBe(0);
+  await app.waitFor("label:View task second second-task");
+  await app.press("label:View task second second-task");
+  await app.waitFor("Back to tasks");
+  const openedTaskId = (rpcParams(app, "teams.task.get")[0] as { task_id: string }).task_id;
+  expect(openedTaskId).toEqual(requestedTaskId);
+});
+
+test("TeamsRunActivity private Swarm confirmation reloads budget and controls", async () => {
+  let accepted = false;
+  let increased = false;
+  const base = { kind: "swarm", goal: "Compare release options", session: "s-1", request_id: "turn", steps: [] };
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [] }),
+    "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.pending": () => ({ pending: accepted ? [] : [{ ...base, pending_id: "digest", budget: { rounds: 2, dispatches: 4 } }] }),
+    "swarm.confirm": () => { accepted = true; return { run_id: "a" }; },
+    "swarm.list_runs": () => ({ runs: accepted ? [{ ...base, run_id: "a", swarm: { state: increased ? "ready" : "budget",
+      rounds_left: increased ? 1 : 0, dispatches_left: increased ? 1 : 0, reason: "Needs another source" } }] : [] }),
+    "swarm.control": () => { increased = true; return new FixtureRefusal("Lost budget reply", -32090); },
+    "swarm.status": () => ({ run_id: "a", controls: [{ request_id: rpcParams(app, "swarm.control")[0].request_id }] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Confirm");
+  await app.press("Confirm");
+  await app.waitFor("Needs another source");
+  expect(rpcParams(app, "swarm.confirm")).toEqual([{ session: "s-1", pending_id: "digest", accepted: true }]);
+  await app.press("Add 1 round and 1 dispatch");
+  await app.waitFor("1 round · 1 dispatch left");
+  expect(rpcCalls(app, "swarm.control")).toBe(1);
+  expect(rpcParams(app, "swarm.status")).toEqual([{ session: "s-1", run_id: "a" }]);
+  expect(app.shows("Lost budget reply")).toBe(false);
+});
+
+test("TeamsRunActivity checks a lost command receipt without replay and preserves composition", async () => {
+  let request = "";
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.send": params => {
+      request = (params as { request_id: string }).request_id;
+      return new FixtureRefusal("Reply lost", -32090);
+    },
+    "workflow.status": () => ({ request_id: request, run_id: "live-42" }),
+    "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  const input = "label:Message team";
+  await app.type(input, "/workflow run release");
+  await app.compose(input, "shang");
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
+  await app.compose(input, "");
+  await app.submit(input);
+  await app.waitFor("workflow · live-42");
+  expect(Boolean(request)).toBe(true);
+  expect(rpcParams(app, "workflow.status")).toEqual([{ team_id: "team-1", request_id: request }]);
+  expect(rpcCalls(app, "teams.chat.send")).toBe(1);
+  expect(app.shows("Stop team reply")).toBe(false);
+  expect(app.value(input)).toBe("");
+});
+
+test("TeamsRunActivity discards revoked previews and reloads on reconnect", async () => {
+  let visible = true;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "workflow.list_runs": () => ({ runs: [] }),
+    "workflow.pending": () => ({ pending: visible ? [{ kind: "workflow", team_id: "team-1", session: "agent:main:team_chat:team-1",
+      pending_id: "secret", request: { input: "Review the release" }, name: "Report", steps: [], budget: [["review", 60, 1]] }] : [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.waitFor("Review the release");
+  visible = false;
+  await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "team-1" } });
+  await app.waitFor("Review the release", { state: "gone" });
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  visible = true;
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.waitFor("Review the release");
+  visible = false;
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "other-user" });
+  await app.waitFor("Review the release", { state: "gone" });
+  expect(rpcCalls(app, "workflow.confirm")).toBe(0);
+});
+
+test("TeamsRunActivity ignores a late snapshot after switching teams and blocks double confirmation", async () => {
+  const previous = deferredReply<unknown>();
+  const confirm = deferredReply<unknown>();
+  let delay = false;
+  let accepted = false;
+  const preview = (id: string) => ({ pending: [{ kind: "swarm", team_id: id, session: `agent:main:team_chat:${id}`,
+    pending_id: id, goal: `${id} proposal`, steps: [] }] });
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "alpha", name: "Alpha team" }, { id: "beta", name: "Beta team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }),
+    "swarm.pending": params => {
+      const id = (params as { team_id: string }).team_id;
+      return id === "alpha" && delay ? previous.wait() : accepted ? { pending: [] } : preview(id);
+    },
+    "swarm.confirm": () => { accepted = true; return confirm.wait(); },
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Alpha team");
+  await app.press("label:Alpha team");
+  await app.waitFor("Confirm");
+  delay = true;
+  const refresh = app.press("Refresh progress");
+  try {
+    await previous.started;
+    await app.press("Back to conversation");
+    await app.press("label:Beta team");
+    await app.waitFor("Confirm");
+  } finally { previous.resolve(preview("alpha")); await refresh; }
+  const first = app.press("Confirm");
+  try {
+    await confirm.started;
+    expect(app.enabled("Confirm")).toBe(false);
+  } finally { confirm.resolve({ run_id: "new" }); await first; }
+  expect(rpcParams(app, "swarm.confirm")).toEqual([{ team_id: "beta", pending_id: "beta", accepted: true }]);
+});
+
+test("TeamsRunActivity opens the text result for review without treating descriptions as output", async () => {
+  const task = { id: "release", subject: "Review release", status: "waiting_review", run_id: "report-1", step_id: "summary", result: "Verified output" };
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.thread": () => ({ items: [{ kind: "task", task_id: task.id, run_id: task.run_id, content: task.result },
+      { kind: "task", task_id: "empty", run_id: task.run_id, content: "Description only" }] }),
+    "teams.list_tasks": params => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "board", truncated: false, tasks: [task] } }
+      : { tasks: [task, { ...task, id: "empty", result: null }] },
+    "teams.workflow.approve_step": () => ({ status: "completed" }),
+    "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.type("label:Message team", "Keep this draft");
+  await app.press("Team tasks");
+  await app.press("label:Deliverables");
+  await app.waitFor("Verified output");
+  expect(app.shows("Description only")).toBe(false);
+  await app.press("View task");
+  await app.waitFor("Back to tasks");
+  await app.press("Approve task");
+  expect(rpcCalls(app, "teams.workflow.approve_step")).toBe(0);
+  await app.press("id:confirm-task-action");
+  expect(rpcParams(app, "teams.workflow.approve_step")[0].task_id).toBe(task.id);
+  await app.press("label:Close team tasks");
+  expect(app.value("label:Message team")).toBe("Keep this draft");
+});
+
+test("TeamsRunActivity private Workflow targets its team and keeps the receipt in the original session", async () => {
+  const task = { id: "write", run_id: "weekly-1", step_id: "draft", subject: "Draft summary", status: "pending" };
+  const scope = { team_id: "release", session: "s-1" };
+  const base = { ...scope, kind: "workflow", name: "Weekly report", request_id: "turn-1" };
+  let accepted = false;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "release", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.list_tasks": params => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "board", truncated: false, tasks: [task] } } : { tasks: [task] },
+    "workflow.pending": () => ({ pending: accepted ? [] : [{ ...base, pending_id: "preview", steps: [],
+      request: { input: "Private weekly input", role_mapping: { editor: "main" } }, budget: [["draft", 90, 1]] }] }),
+    "workflow.confirm": () => { accepted = true; return { run_id: task.run_id }; },
+    "workflow.list_runs": () => ({ runs: accepted ? [{ ...base, run_id: task.run_id, steps: [{ ...task, task_id: task.id }] }] : [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Private weekly input");
+  await app.waitFor("editor → main");
+  await app.press("Confirm");
+  expect(rpcParams(app, "workflow.confirm")).toEqual([{ ...scope, pending_id: "preview", accepted: true }]);
+  await app.waitFor("label:View task weekly-1 write");
+  await app.press("label:View task weekly-1 write");
+  await app.waitFor("Back to tasks");
+  expect(rpcParams(app, "teams.task.get")[0].task_id).toBe("write");
+  expect(app.shows("label:View task weekly-1 write")).toBe(false);
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
+  await app.press("label:Close team tasks");
+  await app.press("label:Back to conversation");
+  await app.waitFor("label:View task weekly-1 write");
+  expect(rpcCalls(app, "workflow.confirm")).toBe(1);
+});
