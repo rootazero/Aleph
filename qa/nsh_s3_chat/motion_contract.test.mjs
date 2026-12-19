@@ -1,0 +1,91 @@
+import { createLiveTextReveal } from '../../interfaces/panel/modules/chat/liveTextReveal.ts';
+import { createTranscriptFollow } from '../../interfaces/panel/modules/chat/transcriptFollow.ts';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+test('split surrogate never exposes half an emoji', () => {
+  const r = createLiveTextReveal(() => 100);
+  r.update('a\ud83d', 'live', 0);
+  assert.equal(r.frame(0).text, 'a');
+  r.update('a😀', 'live', 100);
+  assert.equal(r.frame(100).text, 'a😀');
+});
+
+test('a split modifier extends the existing grapheme without spending the next one', () => {
+  const r = createLiveTextReveal(() => 100);
+  r.update('👩\ud83c', 'live', 0);
+  assert.equal(r.frame(0).text, '👩');
+  r.update('👩🏽x', 'live', 1000);
+  assert.equal(r.frame(1000).text, '👩🏽');
+  assert.equal(r.frame(1010).text, '👩🏽x');
+});
+
+test('late successful suffix does not flush an existing backlog', () => {
+  const r = createLiveTextReveal(() => 100);
+  const text = '文'.repeat(100);
+  r.update(text, 'live', 0);
+  r.update(text, 'succeeded', 20);
+  r.update(text + '。', 'succeeded', 30);
+  assert.equal(r.frame(30).text, text.slice(0, 7));
+  assert.equal(r.frame(1000).text, text + '。');
+});
+
+test('idle time cannot be spent on future text', () => {
+  const r = createLiveTextReveal(() => 100);
+  r.update('e', 'live', 0);
+  r.update('e\u0301' + 'x'.repeat(100), 'live', 10000);
+  assert.equal(r.frame(10000).text, 'e\u0301');
+  assert.equal(r.frame(10100).text.length, 12);
+});
+
+for (const speed of [50, 100, 400]) {
+  test(`completion keeps ${speed} graphemes per second across packet boundaries`, () => {
+    for (const [start, rest] of [['🇨', '🇳'], ['👩', '🏽‍💻'], ['\r', '\n'], ['e', '\u0301']]) {
+      const r = createLiveTextReveal(() => speed);
+      const head = 'abc' + start;
+      const full = head + rest + '文'.repeat(100);
+      r.update(head, 'live', 0);
+      assert.equal(r.frame(0).text, head);
+      r.update(full, 'succeeded', 1000);
+      assert.equal(r.frame(1000).text, head + rest);
+      assert.equal(r.frame(1100).text, head + rest + '文'.repeat(speed / 10));
+      assert.deepEqual(r.frame(4000), { text: full, pending: false });
+    }
+  });
+}
+
+test('a delayed programmatic acknowledgement cannot reclaim a detached viewport', () => {
+  const writes = [];
+  const f = createTranscriptFollow(y => writes.push(y));
+  f.measure(100);
+  f.frame(0);
+  f.interrupt();
+  f.observe({ offset: { y: writes[0] }, contentSize: { height: 500 + writes[0] }, size: { height: 500 } }, false);
+  f.measure(180);
+  assert.equal(f.following(), false);
+  assert.equal(f.frame(100), false);
+  assert.equal(writes.length, 1);
+});
+
+test('interruption and reset discard unacknowledged targets', () => {
+  const writes = [];
+  const f = createTranscriptFollow(y => writes.push(y));
+  f.measure(200);
+  assert.ok(f.frame(0));
+  assert.ok(writes[0] > 0 && writes[0] < 200);
+  f.interrupt();
+  assert.equal(f.frame(17), false);
+  f.reset();
+  assert.equal(f.frame(32), false);
+  assert.equal(writes.length, 1);
+});
+
+test('the last submitted position survives a quiet frame before the scroll event', () => {
+  const writes = [];
+  const f = createTranscriptFollow(y => writes.push(y));
+  f.measure(100);
+  for (let t = 0; t < 1000 && f.frame(t); t += 16) {}
+  assert.equal(writes.at(-1), 100);
+  assert.equal(f.frame(1100), false);
+  assert.equal(writes.at(-1), 100);
+});
