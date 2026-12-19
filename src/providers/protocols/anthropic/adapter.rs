@@ -17,7 +17,7 @@ use crate::providers::delta::{IndexIdTracker, ProviderDelta};
 use crate::providers::message::{CacheControl, EphemeralTtl};
 use crate::providers::protocols::anthropic::provider_policy::{
     is_kimi_anthropic_base_url, is_official_anthropic_endpoint, normalize_kimi_coding_model_id,
-    strip_cache_control, KIMI_CODING_USER_AGENT,
+    strip_cache_control, AnthropicEndpointClass, KIMI_CODING_USER_AGENT,
 };
 use crate::providers::protocols::openai_common::openai_strict_schema::flatten_tool_schema_unions;
 use crate::thinker::prompt_builder::SystemPromptPart;
@@ -309,6 +309,12 @@ impl ProtocolAdapter for AnthropicProtocol {
             let resolved = profile
                 .resolve(level, max_tokens)
                 .map_err(|error| AlephError::invalid_config(error.to_string()))?;
+            // Empty profiles omit controls. An Off-only profile rejects positive levels.
+            if resolved.wire == ThinkingWire::Omit && !profile.choices(max_tokens).is_empty() {
+                return Err(AlephError::provider(format!(
+                    "Requested thinking level is unsupported for {actual_model}"
+                )));
+            }
             (profile.output_limit(max_tokens), resolved.wire)
         } else {
             (max_tokens, ThinkingWire::Omit)
@@ -317,10 +323,15 @@ impl ProtocolAdapter for AnthropicProtocol {
             Some(ThinkingBlock {
                 thinking_type: kind.to_string(),
                 budget_tokens,
-                display: (kind == "adaptive").then(|| "summarized".to_string()),
+                display: matches!(wire, ThinkingWire::ClaudeAdaptive(_))
+                    .then(|| "summarized".to_string()),
             })
         };
-        let (thinking, adaptive_effort) = match wire {
+        let (thinking, output_effort) = match wire {
+            ThinkingWire::AnthropicEffort(effort) => (None, Some(effort)),
+            ThinkingWire::AnthropicAdaptiveEffort(effort) => {
+                (block("adaptive", None), Some(effort))
+            }
             ThinkingWire::ClaudeDisabled => (block("disabled", None), None),
             ThinkingWire::ClaudeAdaptive(effort) => (block("adaptive", None), Some(effort)),
             ThinkingWire::ClaudeBudget(budget) => (block("enabled", Some(budget)), None),
@@ -482,7 +493,7 @@ impl ProtocolAdapter for AnthropicProtocol {
             // rust-doctor-disable-next-line excessive-clone
             user_id: Some(uid.clone()),
         });
-        let output_config = adaptive_effort
+        let output_config = output_effort
             .map(|e| OutputConfig {
                 effort: Some(e.to_string()),
             })
@@ -490,7 +501,11 @@ impl ProtocolAdapter for AnthropicProtocol {
                 config
                     .effort
                     .as_ref()
-                    .filter(|_| payload.think_level.is_none())
+                    // Legacy provider effort is only a default for the official API.
+                    .filter(|_| {
+                        payload.think_level.is_none()
+                            && policy.class == AnthropicEndpointClass::Official
+                    })
                     .map(|e| OutputConfig {
                         // rust-doctor-disable-next-line excessive-clone
                         effort: Some(e.clone()),

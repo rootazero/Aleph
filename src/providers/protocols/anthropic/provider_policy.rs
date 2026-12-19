@@ -186,7 +186,7 @@ pub struct AnthropicCapabilities {
     pub supports_service_tier: bool,
     /// `metadata.user_id` field.
     pub supports_metadata_user_id: bool,
-    /// `output_config.effort` field ("low"/"medium"/"high"/"max").
+    /// Native `output_config.effort` support before explicit model mappings.
     pub supports_output_config_effort: bool,
     /// `top_k` sampling field.
     pub supports_top_k: bool,
@@ -381,8 +381,8 @@ impl AnthropicPolicy {
     /// `false`. Called once at the end of `build_request`, after
     /// `serde_json::to_value(&request_body)`.
     ///
-    /// `cache_control` is NOT stripped here — it's gated at injection time in
-    /// `build_request` (see `policy.capabilities.supports_cache_control` check).
+    /// `build_request` gates `cache_control` and `output_config.effort` before
+    /// serialization. Explicit model mappings can authorize effort on custom hosts.
     pub fn apply(&self, body: &mut serde_json::Value) {
         let Some(obj) = body.as_object_mut() else {
             return;
@@ -393,9 +393,6 @@ impl AnthropicPolicy {
         }
         if !caps.supports_metadata_user_id {
             strip_metadata_user_id(obj);
-        }
-        if !caps.supports_output_config_effort {
-            strip_output_config_effort(obj);
         }
         if !caps.supports_top_k {
             obj.remove("top_k");
@@ -420,20 +417,6 @@ fn strip_metadata_user_id(obj: &mut serde_json::Map<String, serde_json::Value>) 
     map.remove("user_id");
     if map.is_empty() {
         obj.remove("metadata");
-    }
-}
-
-/// Remove `output_config.effort`. If `output_config` becomes empty afterward, remove it too.
-fn strip_output_config_effort(obj: &mut serde_json::Map<String, serde_json::Value>) {
-    let Some(output_config) = obj.get_mut("output_config") else {
-        return;
-    };
-    let Some(map) = output_config.as_object_mut() else {
-        return;
-    };
-    map.remove("effort");
-    if map.is_empty() {
-        obj.remove("output_config");
     }
 }
 
@@ -848,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn output_effort_is_limited_to_verified_anthropic_routes() {
+    fn native_output_effort_is_limited_to_verified_anthropic_routes() {
         for (url, expected) in [
             ("https://api.moonshot.cn/anthropic", true),
             ("https://api.moonshot.ai/anthropic/v1", true),
@@ -859,22 +842,20 @@ mod tests {
             ("https://api.moonshot.ai/v1", false),
             ("https://api.moonshot.ai.invalid/anthropic", false),
         ] {
-            let mut body = body_with_all_anthropic_fields();
-            build_anthropic_policy(Some(url)).apply(&mut body);
+            let policy = build_anthropic_policy(Some(url));
             assert_eq!(
-                body["output_config"]["effort"].as_str(),
-                expected.then_some("high"),
+                policy.capabilities.supports_output_config_effort, expected,
                 "{url}"
             );
         }
     }
 
     #[test]
-    fn apply_on_custom_strips_output_config_when_effort_only_field() {
+    fn apply_on_custom_preserves_resolved_output_effort() {
         let policy = build_anthropic_policy(Some("https://kimi-for-coding.example.com"));
         let mut body = body_with_all_anthropic_fields();
         policy.apply(&mut body);
-        assert!(body.get("output_config").is_none());
+        assert_eq!(body["output_config"]["effort"], "high");
     }
 
     #[test]

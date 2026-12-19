@@ -92,3 +92,21 @@ fn test_build_request_no_tools_when_none() {
     // tools field should be absent (skip_serializing_if = "Option::is_none")
     assert!(body.get("tools").is_none());
 }
+
+#[test]
+fn domestic_requests_without_think_level_omit_thinking_and_effort() {
+    for (model, url) in [
+        ("kimi-k3.1-pro", "https://api.moonshot.cn/anthropic"),
+        ("MiniMax-M4", "https://api.minimax.io/anthropic"),
+        ("MiniMax-M3.1-Flash", "https://api.minimax.io/anthropic"),
+        ("MiniMax-M3", "https://api.minimax.io/anthropic"),
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        config.api_key = Some("test-key".into());
+        config.base_url = Some(url.into());
+        config.effort = Some("high".into());
+        let body = super::helpers::build_body(&RequestPayload::new(&[]), &config);
+        assert!(body.get("thinking").is_none(), "{model}");
+        assert!(body.get("output_config").is_none(), "{model}");
+    }
+}

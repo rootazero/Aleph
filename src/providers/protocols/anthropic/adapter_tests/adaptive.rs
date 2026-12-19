@@ -515,3 +515,95 @@ fn build_request_adaptive_thinking_does_not_inflate_max_tokens() {
         "adaptive thinking must not trigger the legacy-budget bump"
     );
 }
+
+fn domestic_config(model: &str, url: &str) -> ProviderConfig {
+    let mut config = ProviderConfig::test_config(model);
+    config.api_key = Some("test-key".into());
+    config.base_url = Some(url.into());
+    config
+}
+
+#[test]
+fn kimi_k31_sends_only_output_effort() {
+    use crate::agents::thinking::ThinkLevel::*;
+    let config = domestic_config("kimi-k3.1-pro", "https://api.moonshot.cn/anthropic");
+    for (level, effort) in [(Off, "low"), (Low, "low"), (High, "high"), (Max, "max")] {
+        let body = build_body(
+            &RequestPayload::new(&[]).with_think_level(Some(level)),
+            &config,
+        );
+        assert_eq!(body["output_config"]["effort"], effort, "{level:?}");
+        assert!(body.get("thinking").is_none());
+    }
+}
+
+#[test]
+fn minimax_adaptive_effort_omits_claude_display() {
+    use crate::agents::thinking::ThinkLevel::*;
+    for model in ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash"] {
+        let config = domestic_config(model, "https://api.minimax.io/anthropic");
+        for (level, effort) in [
+            (Off, "low"),
+            (Low, "low"),
+            (Medium, "medium"),
+            (High, "high"),
+            (XHigh, "xhigh"),
+            (Max, "max"),
+        ] {
+            let body = build_body(
+                &RequestPayload::new(&[]).with_think_level(Some(level)),
+                &config,
+            );
+            assert_eq!(
+                body["thinking"],
+                serde_json::json!({"type":"adaptive"}),
+                "{model} {level:?}"
+            );
+            assert_eq!(body["output_config"]["effort"], effort, "{model} {level:?}");
+        }
+    }
+}
+
+#[test]
+fn minimax_m3_only_supports_off() {
+    use crate::agents::thinking::ThinkLevel::*;
+    use crate::providers::adapter::ProtocolAdapter;
+    let config = domestic_config("MiniMax-M3", "https://api.minimaxi.com/anthropic");
+    let body = build_body(
+        &RequestPayload::new(&[]).with_think_level(Some(Off)),
+        &config,
+    );
+    assert_eq!(body["thinking"], serde_json::json!({"type":"disabled"}));
+    assert!(body.get("output_config").is_none());
+    let protocol = AnthropicProtocol::new(reqwest::Client::new());
+    for level in [Minimal, Low, Medium, High, XHigh, Max] {
+        let payload = RequestPayload::new(&[]).with_think_level(Some(level));
+        let error = protocol.build_request(&payload, &config).unwrap_err();
+        assert!(error.to_string().contains("MiniMax-M3"), "{error}");
+    }
+}
+
+#[test]
+fn custom_domestic_effort_requires_and_preserves_explicit_mapping() {
+    use crate::agents::thinking::ThinkLevel::High;
+    let payload = RequestPayload::new(&[]).with_think_level(Some(High));
+    for model in ["kimi-k3.1-pro", "MiniMax-M4"] {
+        let mut config = domestic_config(model, "https://gateway.invalid/anthropic");
+        let body = build_body(&payload, &config);
+        assert!(body.get("thinking").is_none());
+        assert!(body.get("output_config").is_none());
+        config.model_defs.push(
+            serde_json::from_value(serde_json::json!({
+                "id": model, "thinking_level_map": {"high":"high"}
+            }))
+            .unwrap(),
+        );
+        let body = build_body(&payload, &config);
+        assert_eq!(body["output_config"]["effort"], "high", "{model}");
+        if model == "MiniMax-M4" {
+            assert_eq!(body["thinking"], serde_json::json!({"type":"adaptive"}));
+        } else {
+            assert!(body.get("thinking").is_none());
+        }
+    }
+}
