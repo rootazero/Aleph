@@ -1,6 +1,6 @@
 import subprocess, re, collections, os
 
-root = os.path.dirname(os.path.abspath(__file__))
+root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 out = subprocess.run(['git', 'ls-files', '-z', '*.md'], cwd=root, capture_output=True, check=True)
 files = [f.decode('utf-8', 'surrogateescape') for f in out.stdout.split(b'\0') if f]
 

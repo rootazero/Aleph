@@ -108,15 +108,15 @@ All 276 sandbox unit tests pass post-fix.
 
 ```bash
 # Compilation
-./ResourceGovernance.sh check -p alephcore --lib
+./scripts/tests/resource_governance.sh check -p alephcore --lib
 # Result: ✅ Pass (3 pre-existing warnings unrelated to sandbox)
 
 # Unit tests
-./ResourceGovernance.sh test -p alephcore --lib sandbox
+./scripts/tests/resource_governance.sh test -p alephcore --lib sandbox
 # Result: ✅ 276 passed; 0 failed; 0 ignored
 
 # Clippy (sandbox module only — project has 47 pre-existing errors)
-./ResourceGovernance.sh clippy -p alephcore --lib -- -W clippy::all -A clippy::all 2>&1 | grep -E "(cgroup_v2|bwrap|workspace|capabilities)"
+./scripts/tests/resource_governance.sh clippy -p alephcore --lib -- -W clippy::all -A clippy::all 2>&1 | grep -E "(cgroup_v2|bwrap|workspace|capabilities)"
 # Result: ✅ No clippy issues in modified files
 ```
 
