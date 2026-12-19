@@ -11,12 +11,12 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
   let previousFrame: number | undefined;
   let lastWrite: number | undefined;
   let startEnd = 0;
-  let movedDown = false;
+  let closestGap = Infinity;
 
   function interrupt() {
     following = false;
     startEnd = target;
-    movedDown = false;
+    closestGap = Infinity;
     previousFrame = undefined;
     lastWrite = undefined;
   }
@@ -40,7 +40,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     endDrag(start: number) {
       const gap = target - offset;
       const startGap = startEnd - start;
-      const towardEnd = offset > start && (gap < startGap || (gap === startGap && movedDown));
+      const towardEnd = offset > start && gap <= startGap && closestGap < startGap;
       if (towardEnd && gap <= TAIL_DISTANCE) following = true;
       return towardEnd;
     },
@@ -53,9 +53,10 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
         Math.abs(end - target) <= POSITION_EPSILON;
       if (following && wentUp && lastWrite === undefined) interrupt();
       // A growing list can move the anchor without closing the distance to the end.
-      if (!following && next > offset && end - next < target - offset) {
-        movedDown = true;
-        if (mayResume && end - next <= TAIL_DISTANCE) following = true;
+      if (!following) {
+        const gap = end - next;
+        closestGap = Math.min(closestGap, gap);
+        if (mayResume && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
       }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
       offset = next;

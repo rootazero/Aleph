@@ -40,6 +40,17 @@ for (const wheel of [true, false]) test(`return while growing via ${wheel ? 'whe
   assert.equal(f.following(), true);
 });
 
+test('drag start can precede the first reported offset while streaming', () => {
+  const f = createTranscriptFollow(() => {});
+  f.resume(200);
+  f.interrupt();
+  for (const [y, end] of [[190, 200], [240, 260]]) {
+    f.observe({ offset: { y }, contentSize: { height: 500 + end }, size: { height: 500 } }, false);
+  }
+  assert.equal(f.endDrag(180), true);
+  assert.equal(f.following(), true);
+});
+
 test('split surrogate never exposes half an emoji', () => {
   const r = createLiveTextReveal(() => 100);
   r.update('a\ud83d', 'live', 0);
