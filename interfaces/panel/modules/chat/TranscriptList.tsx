@@ -223,6 +223,7 @@ export function TranscriptList(props: {
   let contentHeight: number | undefined;
   let viewportHeight = 0;
   let initialLayout = true;
+  let measuredTail: string | undefined;
   let allowResume = false;
   let dragStart: number | undefined;
   let jumpPending = false;
@@ -271,6 +272,9 @@ export function TranscriptList(props: {
   };
   const layout = () => {
     if (!list || !viewportHeight || contentHeight === undefined || paused()) return;
+    const key = tail();
+    const replaced = key !== measuredTail;
+    measuredTail = key;
     if (initialLayout) {
       initialLayout = false;
       if (follow.following()) follow.resume(contentHeight - viewportHeight);
@@ -279,7 +283,7 @@ export function TranscriptList(props: {
     if (!follow.following()) return;
     // History replaces live keys and invalidates the virtual list's height estimates.
     // Keep the native end anchor until the new rows have been measured.
-    if (!props.liveTimeline() || reduceMotion()) {
+    if ((replaced && !props.liveTimeline()) || reduceMotion()) {
       jump();
       return;
     }
@@ -496,9 +500,8 @@ export function TranscriptList(props: {
         onScrollDragStart={({ offset }) => { interrupt(); dragStart = offset.y; }}
         onScrollDragEnd={() => {
           if (dragStart === undefined) return;
-          follow.endDrag(dragStart);
+          allowResume = follow.endDrag(dragStart);
           dragStart = undefined;
-          allowResume = true;
           syncFollow();
         }}
         class="flex-1">

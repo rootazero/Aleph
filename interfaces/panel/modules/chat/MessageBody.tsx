@@ -60,7 +60,7 @@ export function MessageBody(props: {
   layout: (source: string) => Diagram;
 }) {
   const reveal = createLiveTextReveal(props.typingSpeed);
-  const visible = signal({ text: "", pending: false });
+  const visible = signal({ text: props.reveal === "immediate" ? props.text : "", pending: false });
   let pendingFrame: number | undefined;
   const cancel = () => {
     if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
@@ -89,7 +89,7 @@ export function MessageBody(props: {
   };
   effect(() => {
     const remaining = reveal.update(props.text, props.reveal, performance.now());
-    if (props.reveal !== "immediate" && lifecycle() === "background") {
+    if (lifecycle() === "background") {
       cancel();
       reportPending(remaining);
     } else draw();

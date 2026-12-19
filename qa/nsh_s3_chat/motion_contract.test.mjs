@@ -3,6 +3,22 @@ import { createTranscriptFollow } from '../../interfaces/panel/modules/chat/tran
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+test('layout compensation during or after an upward drag cannot authorize following', () => {
+  for (const end of [300, 290]) {
+    const f = createTranscriptFollow(() => assert.fail('unexpected automatic scroll'));
+    f.resume(200);
+    f.interrupt();
+    const observe = (y, bottom, inertia) => f.observe({ offset: { y },
+      contentSize: { height: 500 + bottom }, size: { height: 500 } }, inertia);
+    observe(180, 200, false);
+    if (end === 300) observe(280, end, false);
+    const inertia = f.endDrag(200);
+    if (end === 290) observe(280, end, inertia);
+    assert.equal(f.following(), false);
+    assert.equal(f.frame(16), false);
+  }
+});
+
 test('split surrogate never exposes half an emoji', () => {
   const r = createLiveTextReveal(() => 100);
   r.update('a\ud83d', 'live', 0);

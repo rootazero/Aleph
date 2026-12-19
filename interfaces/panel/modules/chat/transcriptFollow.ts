@@ -10,9 +10,11 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
   let target = 0;
   let previousFrame: number | undefined;
   let lastWrite: number | undefined;
+  let movingDown = false;
 
   function interrupt() {
     following = false;
+    movingDown = false;
     previousFrame = undefined;
     lastWrite = undefined;
   }
@@ -34,7 +36,9 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       return target !== (lastWrite ?? offset);
     },
     endDrag(start: number) {
-      if (offset > start && target - offset <= TAIL_DISTANCE) following = true;
+      const towardEnd = movingDown && offset > start;
+      if (towardEnd && target - offset <= TAIL_DISTANCE) following = true;
+      return towardEnd;
     },
     observe(event: ScrollEvent, mayResume: boolean) {
       const next = event.offset.y;
@@ -44,8 +48,11 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       const wentUp = next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON &&
         Math.abs(end - target) <= POSITION_EPSILON;
       if (following && wentUp && lastWrite === undefined) interrupt();
-      if (!following && mayResume && end - next <= TAIL_DISTANCE && next > offset &&
-          end - next < target - offset) following = true;
+      // Anchor compensation changes the offset without indicating user intent.
+      if (!following && end === target && next !== offset) {
+        movingDown = next > offset;
+        if (mayResume && movingDown && end - next <= TAIL_DISTANCE) following = true;
+      }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
       offset = next;
       if (lastWrite !== undefined && next >= lastWrite - POSITION_EPSILON) lastWrite = undefined;
