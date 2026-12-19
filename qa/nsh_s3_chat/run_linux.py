@@ -17,12 +17,12 @@ import time
 import gi
 import pyatspi
 
-gi.require_version('GdkPixbuf', '2.0')
-from gi.repository import GdkPixbuf
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nsh_s2_shell import run as s2
 from nsh_s3_chat import fixture_provider
+
+gi.require_version('GdkPixbuf', '2.0')
+from gi.repository import GdkPixbuf  # noqa: E402 - select the GI version before import
 
 
 def walk(node):
@@ -132,13 +132,14 @@ def read_run_observation(endpoint, session=None, cursor=None):
 
 
 def exercise(pid, root, ready, release, observation_endpoint=None, attachment=None, ime=False):
-    observe(pid, lambda item: item.name == 'Connection: Connected', 'connected')
+    observe(pid, lambda item: item.name in ('Connected', 'Connection: Connected'), 'connected')
     window = one_window(pid)
     window_decimal = str(int(window, 16))
     xdotool('windowactivate', '--sync', window_decimal)
-    tab = observe(pid, lambda item: item.name == 'Open Chat', 'Chat tab')
-    action = tab.queryAction()
-    s2.require(action.nActions > 0 and action.doAction(0), 'could not activate the Chat tab')
+    entry = observe(pid, lambda item: item.name in ('Message', 'Open Chat', 'More: Chat'), 'Chat entry')
+    if entry.name != 'Message':
+        action = entry.queryAction()
+        s2.require(action.nActions > 0 and action.doAction(0), 'could not activate the Chat tab')
     if attachment is not None:
         attach = observe(pid, lambda item: item.name == 'Attach files', 'attachment button')
         action = attach.queryAction()
