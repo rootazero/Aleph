@@ -340,7 +340,7 @@ impl ParentTurn {
         service: crate::sync_primitives::Arc<dyn crate::session::service::SessionService>,
         registry: Option<Arc<crate::agents::AgentRegistry>>,
     ) -> Option<Self> {
-        let room=request.metadata.get("team_room_origin").and_then(|v|serde_json::from_str::<RoomTurn>(v).ok()).filter(|room|matches!(&request.session_key,crate::routing::session_key::SessionKey::Task{task_type,task_id,..} if task_type==crate::teams::run_mode::TEAM_CHAT_TASK_TYPE && task_id==&room.team));
+        let room=request.metadata.get("team_room_origin").and_then(|v|serde_json::from_str::<RoomTurn>(v).ok()).filter(|room|matches!(&request.session_key,crate::routing::session_key::SessionKey::Task{task_type,task_id,..} if crate::teams::room_session::is_chat_type(task_type) && task_id==&room.team));
         if (!is_human_turn(request) && room.is_none()) || request.run_id != run_id {
             return None;
         }
@@ -1632,30 +1632,6 @@ pub(crate) enum RoomSubmission<'a> {
     ),
 }
 
-async fn ensure_room_origin(
-    sessions: &dyn crate::gateway::session_store::SessionStore,
-    key: &crate::routing::session_key::SessionKey,
-    origin: &RunOrigin,
-) -> Result<crate::gateway::session_store::types::SessionMetadata> {
-    use crate::scope::{with_scope, ScopeAttribution, ScopeId};
-    let row = match sessions.get_metadata(key).await.map_err(|_| denied())? {
-        Some(row) => row,
-        None => {
-            let mut attr = ScopeAttribution::personal(&origin.user);
-            if let Some(scope) = origin.project.as_deref() {
-                attr.scope = ScopeId::parse(scope).ok_or_else(denied)?;
-            }
-            with_scope(Some(attr), sessions.get_or_create(key))
-                .await
-                .map_err(|_| denied())?
-        }
-    };
-    if row.key != origin.session || !visibility::session_visible_to(&row, &origin.user) {
-        return Err(denied());
-    }
-    Ok(row)
-}
-
 impl RoomTurn {
     pub(crate) fn current() -> Option<Self> {
         PARENT
@@ -1712,11 +1688,22 @@ impl RoomTurn {
         }
         let mut members = teams.get_members(id).await?;
         members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
-        let session_key = crate::routing::session_key::SessionKey::task(
-            &team.leader_id,
-            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
-            id,
-        );
+        // A tool preview runs inside the authenticated member turn. Read the
+        // same store as confirmation, without creating a session on preview.
+        let parent_sessions = PARENT
+            .try_with(|p| p.as_ref().and_then(|turn| turn.sessions.clone()))
+            .ok()
+            .flatten();
+        let session_key = match sessions.or(parent_sessions.as_deref()) {
+            Some(store) => crate::teams::room_session::resolve(store, &team, &team.leader_id)
+                .await
+                .ok_or_else(denied)?,
+            None => crate::routing::session_key::SessionKey::task(
+                &team.leader_id,
+                crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+                id,
+            ),
+        };
         let origin = RunOrigin {
             user: self.speaker.clone(),
             session: session_key.to_key_string(),
@@ -1786,21 +1773,17 @@ impl RoomTurn {
             return Ok(response);
         } else {
             // Notice delivery rechecks the room session as soon as the run is committed.
-            let row = ensure_room_origin(sessions.ok_or_else(denied)?, &session_key, &spec.origin)
-                .await?;
-            if let Some(s) = service {
-                // The confirmed command pins the team. Bind the server-owned delivery
-                // address separately, only on first materialization, never on replay.
-                let expected_scope = spec.origin.project.clone().unwrap_or_else(|| {
-                    crate::scope::ScopeAttribution::personal(&spec.origin.user)
-                        .scope
-                        .render()
-                });
-                if row.scope_id.as_deref() != Some(&expected_scope)
-                    && !(spec.origin.project.is_none() && row.scope_id.is_none())
-                {
-                    return Err(denied());
-                }
+            let row = crate::teams::room_session::ensure(
+                sessions.ok_or_else(denied)?,
+                &session_key,
+                &spec.origin.user,
+                spec.origin.project.as_deref(),
+            )
+            .await
+            .ok_or_else(denied)?;
+            if service.is_some() || crate::teams::room_session::project_scope(&team).is_some() {
+                // The team creator and the first room speaker may differ.
+                // Bind the persisted owner only on first commit, never on replay.
                 let access = &spec.snapshot["access"];
                 let legacy = launch_uses_legacy_authority(FireSubject {
                     owner: row.owner_user_id.as_deref(),
@@ -1808,15 +1791,19 @@ impl RoomTurn {
                     author: Some(&spec.origin.user),
                     carried_role: access["role"].as_str(),
                 })?;
-                if access["legacy"] != legacy {
+                if service.is_some() && access["legacy"] != legacy {
                     return Err(denied());
                 }
+                // Swarm previously omitted this delivery grant. Bind it here
+                // to keep existing command receipts and preview digests stable.
+                spec.snapshot["access"]["legacy"] = json!(legacy);
                 spec.snapshot["room_origin"] =
                     json!({"owner":row.owner_user_id,"scope":row.scope_id});
                 if !origin_matches_session(&spec, &row) {
                     return Err(denied());
                 }
-
+            }
+            if let Some(s) = service {
                 let LaunchDecision::Started(r) = s.commit(&command, spec, None).await? else {
                     return Err(denied());
                 };
@@ -1905,11 +1892,7 @@ pub(crate) fn origin_matches_session(
         let directory = meta.custom.get(crate::projects::DIRECTORY_KEY);
         let root = meta.custom.get("project_root");
         // A room's first ordinary chat can add a topic without binding a directory.
-        if spec.kind == RunKind::Workflow
-            && spec.snapshot.get("room_command").is_some()
-            && directory.is_none()
-            && root.is_none()
-        {
+        if spec.snapshot.get("room_command").is_some() && directory.is_none() && root.is_none() {
             return None;
         }
         Some(digest(json!([directory, root])))

@@ -94,11 +94,15 @@ pub async fn handle_chat_send(
         );
     };
 
-    let key = crate::routing::session_key::SessionKey::task(
+    let Some(key) = crate::teams::room_session::resolve(
+        context.session_store().as_ref(),
+        &team,
         &team.leader_id,
-        crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
-        &params.team_id,
-    );
+    )
+    .await
+    else {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Team room unavailable");
+    };
     let route_store = msg_store.clone();
     let route_session = key.to_key_string();
     let rpc_id = request.id.clone();

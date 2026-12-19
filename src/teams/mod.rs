@@ -15,6 +15,7 @@ pub mod member_provision;
 pub mod messages;
 pub mod notifier;
 pub mod plans;
+pub(crate) mod room_session;
 pub mod run_mode;
 pub mod scoped;
 pub mod sessions;

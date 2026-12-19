@@ -2780,6 +2780,167 @@ pub(crate) mod chat_send_gate_tests {
                 );
             }
         }
+        let team = teams.get_team(&id).await.unwrap().unwrap();
+        project_room_concurrent_creation_survives_reopen(&team).await;
+        project_commands_leave_private_history_intact(teams.as_ref(), &team).await;
+    }
+
+    async fn project_room_concurrent_creation_survives_reopen(team: &crate::teams::Team) {
+        use crate::gateway::session_store::file_backend::{
+            FileSessionStore, FileSessionStoreConfig,
+        };
+        use crate::teams::room_session::{ensure, resolve};
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: dir.path().to_path_buf(),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let store = open();
+        let canonical = resolve(&store, team, "leader").await.unwrap();
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("prior")),
+            store.get_or_create(&canonical),
+        )
+        .await
+        .unwrap();
+        let shared = resolve(&store, team, "leader").await.unwrap();
+        assert_ne!(shared, canonical);
+        assert_ne!(
+            shared,
+            resolve(&store, team, "another-agent").await.unwrap()
+        );
+        let scope = team.scope_id.as_deref();
+        assert!(ensure(&store, &shared, "outsider", scope).await.is_none());
+        assert!(store.get_metadata(&shared).await.unwrap().is_none());
+        let (first, second) = tokio::join!(
+            ensure(&store, &shared, "prior", scope),
+            ensure(&store, &shared, "speaker", scope)
+        );
+        let first = first.unwrap();
+        assert_eq!(first.owner_user_id, second.unwrap().owner_user_id);
+        drop(store);
+        let reopened = open();
+        assert_eq!(resolve(&reopened, team, "leader").await.unwrap(), shared);
+        assert_eq!(
+            reopened
+                .get_metadata(&shared)
+                .await
+                .unwrap()
+                .unwrap()
+                .owner_user_id,
+            first.owner_user_id
+        );
+    }
+
+    async fn project_commands_leave_private_history_intact(
+        teams: &dyn crate::teams::TeamStore,
+        team: &crate::teams::Team,
+    ) {
+        use crate::scope::{with_scope, ScopeAttribution};
+        use crate::workflow::launch::{RoomSubmission, RoomTurn};
+        let id = team.id.clone();
+        let key = crate::routing::session_key::SessionKey::task(
+            "leader",
+            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+            &id,
+        );
+        // A legacy broadcast used the first speaker's private scope. Keep its row
+        // intact, even when that speaker is also the first to launch a command.
+        for speakers in [["speaker", "prior"], ["prior", "speaker"]] {
+            let (_dir, ctx) = gateway_context();
+            let sessions = ctx.session_store().as_ref();
+            with_scope(
+                Some(ScopeAttribution::personal("prior")),
+                sessions.get_or_create(&key),
+            )
+            .await
+            .unwrap();
+            sessions
+                .append_message(
+                    &key,
+                    crate::gateway::session_store::types::MessageRecord {
+                        id: "old".into(),
+                        role: "user".into(),
+                        content: "private history".into(),
+                        timestamp: 1,
+                        metadata: None,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tool_call_id: None,
+                        tool_name: None,
+                    },
+                )
+                .await
+                .unwrap();
+            let private = sessions.get_metadata(&key).await.unwrap().unwrap();
+            assert!(!crate::gateway::visibility::session_visible_to(
+                &private, "speaker"
+            ));
+            let tasks = super::tests::coord_store().await;
+            let mut shared = None;
+            for (speaker, text) in [
+                ("outsider", "/swarm research"),
+                (speakers[0], "/swarm research"),
+                (speakers[1], "/workflow run project"),
+            ] {
+                let turn = RoomTurn {
+                    team: id.clone(),
+                    speaker: speaker.into(),
+                    message: format!("request-{speaker}"),
+                };
+                let command = crate::tasks::coordination::launch::parse_run_command(text)
+                    .unwrap()
+                    .unwrap();
+                let result = turn
+                    .submit(
+                        tasks.as_ref(),
+                        teams,
+                        command,
+                        RoomSubmission::Direct(sessions),
+                    )
+                    .await;
+                if speaker == "outsider" {
+                    assert!(result.is_err());
+                    continue;
+                }
+                result.unwrap();
+                let spec = tasks
+                    .run_records(speaker, crate::tasks::coordination::run::RunQuery::Runs)
+                    .await
+                    .unwrap()
+                    .remove(0)
+                    .spec;
+                assert_eq!(spec.origin.user, speaker);
+                assert_ne!(spec.origin.session, key.to_key_string());
+                assert_eq!(
+                    shared.get_or_insert(spec.origin.session.clone()),
+                    &spec.origin.session
+                );
+                let room =
+                    crate::routing::session_key::SessionKey::parse(&spec.origin.session).unwrap();
+                let row = sessions.get_metadata(&room).await.unwrap().unwrap();
+                assert_eq!(row.scope_id.as_deref(), Some("project:p-room"));
+                assert_eq!(row.owner_user_id.as_deref(), Some(speakers[0]));
+                assert_eq!(
+                    json!(sessions.get_metadata(&key).await.unwrap().unwrap()),
+                    json!(private)
+                );
+                assert_eq!(
+                    sessions.get_history(&key, None).await.unwrap()[0].content,
+                    "private history"
+                );
+                assert!(sessions.get_history(&room, None).await.unwrap().is_empty());
+                assert!(crate::workflow::launch::origin_matches_session(&spec, &row));
+                assert_eq!(
+                    crate::strategy::team_id_for_session(&spec.origin.session).as_ref(),
+                    Some(&id)
+                );
+                assert!(crate::teams::run_mode::is_team_session(&room));
+            }
+        }
     }
 
     #[tokio::test]

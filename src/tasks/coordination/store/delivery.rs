@@ -36,7 +36,7 @@ impl Notice {
             task_type, task_id, ..
         } = key
         {
-            if task_type == crate::teams::run_mode::TEAM_CHAT_TASK_TYPE {
+            if crate::teams::room_session::is_chat_type(task_type) {
                 if let RunTarget::Team { team_id, .. } = &self.target.target {
                     if team_id == task_id {
                         return Ok(Some(team_id));
