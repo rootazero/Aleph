@@ -138,7 +138,11 @@ func replaceText(at point: CGPoint, with text: String, in pid: pid_t) {
     let pasteboardReady = pasteboard.setString(text, forType: .string)
     let fixtureChange = pasteboard.changeCount
     if pasteboardReady {
+        let pasteTime = DispatchTime.now().uptimeNanoseconds
         keyStroke(9, flags: .maskCommand) // V
+        if ProcessInfo.processInfo.environment["ALEPH_QA_INPUT_TIMING"] == "1" {
+            print("paste_ms=\(Double(pasteTime) / 1_000_000)")
+        }
         usleep(500_000)
     }
     if pasteboard.changeCount == fixtureChange {
@@ -168,15 +172,15 @@ case "launch":
         exit(0)
     }
     RunLoop.main.run()
-case "list", "press", "choose", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size", "bounds", "drag":
+case "type-motion", "list", "press", "choose", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size", "bounds", "drag":
     let operation = args[0]
-    let count = operation == "list" ? 2 : ["press", "choose", "focus-text", "bounds"].contains(operation) ? 3 : operation == "drag" ? 5 : 4
+    let count = operation == "list" ? 2 : ["type-motion", "press", "choose", "focus-text", "bounds"].contains(operation) ? 3 : operation == "drag" ? 5 : 4
     guard args.count == count, let pid = Int32(args[1]) else { fail("Invalid accessibility command arguments") }
     guard let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated else {
         fail("NSH process \(pid) exited before the \(operation) action")
     }
     let app = AXUIElementCreateApplication(pid)
-    if ["replace-text", "submit-text", "arrow-from-text", "drag"].contains(operation) {
+    if ["type-motion", "replace-text", "submit-text", "arrow-from-text", "drag"].contains(operation) {
         guard CGPreflightPostEventAccess() else { fail("Grant Accessibility permission to send native input") }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
             running.unhide()
@@ -233,6 +237,17 @@ case "list", "press", "choose", "focus-text", "replace-text", "submit-text", "ar
             }
             guard role == kAXTextFieldRole || role == kAXTextAreaRole,
                   let point = visibleTextFieldCenter(element, windows: windows) else { return false }
+            if operation == "type-motion" {
+                focusText(at: point, in: pid)
+                let key: CGKeyCode = ProcessInfo.processInfo.environment["ALEPH_QA_IME"] == "1" ? 46 : 18 // M or 1
+                for _ in 0..<20 {
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("Lost foreground") }
+                    print("key_ms=\(Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000)")
+                    keyStroke(key)
+                    usleep(110_000)
+                }
+                return true
+            }
             if operation == "focus-text" {
                 focusText(at: point, in: pid)
                 return true
@@ -244,5 +259,5 @@ case "list", "press", "choose", "focus-text", "replace-text", "submit-text", "ar
         }
     }
 default:
-    fail("Expected check, launch, list, press, choose, focus-text, replace-text, submit-text, arrow-from-text, size, bounds, or drag")
+    fail("Expected check, launch, type-motion, list, press, choose, focus-text, replace-text, submit-text, arrow-from-text, size, bounds, or drag")
 }

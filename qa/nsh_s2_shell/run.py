@@ -32,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 # Other QA drivers load this fixture by file path.
 sys.path.insert(0, str(HERE))
 try:
-    from desktop_ipc import desktop_rpc
+    from desktop_ipc import RateLimited as RateLimited, desktop_rpc
 finally:
     sys.path.pop(0)
 

@@ -36,6 +36,7 @@ def cases() -> dict[str, list[tuple[int, str, str]]]:
         'cancel': [(0, 'text', 'Motion started'), (600, 'action', 'cancel')],
         # At the default reveal speed, wait until the transcript exceeds one viewport.
         'interaction': [*rows, (6000, 'action', 'scroll'), (7400, 'action', 'input'), (9300, 'action', 'jump')],
+        'typing': [*rows, (4700, 'action', 'type')],
         'history': [(0, 'history', '1000'), *rows],
         'reconnect': [*rows, (1400, 'after_settle', 'reconnect')],
     }
@@ -57,6 +58,7 @@ def add_options(parser):
     parser.add_argument('--native-view', type=Path, help='compiled native-view.swift')
     parser.add_argument('--no-record', action='store_true', help='collect resources without video or screenshots')
     parser.add_argument('--fps', type=int, default=120, help='requested maximum capture rate')
+    parser.add_argument('--speed', type=int, default=100, choices=range(50, 401, 10), help='Panel typing speed')
     parser.add_argument('--timeout', type=float, help='seconds to wait for the final marker')
     parser.add_argument('--tail', type=float, default=15.0, help='seconds to sample after the accessibility marker')
 
@@ -112,7 +114,15 @@ class Replay:
         (out / 'input.json').write_text(workload, encoding='utf-8')
         self.details = {'version': args.version, 'scenario': args.motion, 'input_sha256': digest(workload),
                         'expected_sha256': digest(self.expected), 'capture_fps_limit': self.fps,
-                        'marker': self.marker, 'complete': False, 'tail_seconds': args.tail, 'speed': 100}
+                        'marker': self.marker, 'complete': False, 'tail_seconds': args.tail, 'speed': args.speed}
+
+    def configure_speed(self, desktop):
+        if self.args.speed != 100:
+            # NSH Storage is separate from the desktop's durable tab layouts.
+            path = desktop.storage_dir / 'storage.json'
+            store = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+            store['aleph.panel.prefs.v1'] = json.dumps({'version': 1, 'typingSpeed': self.args.speed})
+            path.write_text(json.dumps(store), encoding='utf-8')
 
     def event(self, kind, **fields):
         with self.lock, (self.out / 'events.jsonl').open('a', encoding='utf-8') as log:
@@ -183,6 +193,16 @@ class Replay:
 
     def history(self, gateway, deadline):
         from run import s2
+        while now() < deadline:
+            try:
+                return self.poll_history(gateway, deadline)
+            except s2.RateLimited as error:
+                self.event('history_rate_limited', seconds=error.retry_seconds)
+                time.sleep(min(error.retry_seconds, max(0, deadline - now()) / 1000))
+        raise TimeoutError('History still rate limited at deadline')
+
+    def poll_history(self, gateway, deadline):
+        from run import s2
         with s2.desktop_rpc(gateway.endpoint, name='motion-qa') as call:
             while now() < deadline:
                 for session in call('sessions.list', {})['sessions']:
@@ -204,7 +224,7 @@ class Replay:
                         self.details['thinking_in_details'] = 'Settled reasoning fixture.' in data
                     self.event('core_settled')
                     return
-                time.sleep(0.25)
+                time.sleep(1)
         raise TimeoutError('Core did not settle the motion turn')
 
     def wait_marker(self, desktop, pid, deadline, sampler):
@@ -239,6 +259,8 @@ class Replay:
                 native_press(desktop, pid, 'Stop', '停止', '停止生成')
             elif action == 'scroll':
                 native_input(desktop, pid, 'up', {'x': 0.65, 'y': 0.55})
+            elif action == 'type':
+                native_control(desktop, pid, 'type-motion', 'Message', '消息', roles={'AXTextField', 'AXTextArea'})
             elif action == 'input':
                 native_control(desktop, pid, 'replace-text', 'Message', '消息',
                                roles={'AXTextField', 'AXTextArea'}, value='MotionDraft')
@@ -288,6 +310,7 @@ class Replay:
 
     def run(self, desktop, gateway, ipc, report, phases, key, first):
         from run import focus_composer, native_press, send_accessible, s2
+        self.configure_speed(desktop)
         if self.args.motion == 'history':
             self.seed_history(desktop, gateway, key, first)
 

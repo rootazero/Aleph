@@ -17,6 +17,14 @@ import run
 
 
 class RestartTests(unittest.TestCase):
+    def test_rate_limit_respects_server_delay_and_other_errors_escape(self):
+        replay = Mock()
+        replay.poll_history.side_effect = [run.s2.RateLimited('sessions.list', {'data': {'retry_after_ms': 3500}}),
+                                           RuntimeError('invalid history')]
+        with patch.object(motion.time, 'sleep') as sleep, self.assertRaisesRegex(RuntimeError, 'invalid history'):
+            motion.Replay.history(replay, Mock(), motion.now() + 10000)
+        sleep.assert_called_once_with(3.5)
+
     def test_restart_removes_only_the_stopped_fixture_socket(self):
         import socket
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
@@ -44,6 +52,18 @@ class MotionReplayTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name)
+
+    def test_speed_is_applied_to_the_isolated_desktop_and_report(self):
+        desktop = Mock(storage_dir=self.out)
+        path = self.out / 'storage.json'
+        path.write_text(json.dumps({'existing': 'keep'}))
+        replay = motion.Replay(replay_args('zh100000', '--speed', '400'), self.out)
+        replay.configure_speed(desktop)
+        store = json.loads(path.read_text())
+        self.assertEqual(store['existing'], 'keep')
+        self.assertEqual(json.loads(store['aleph.panel.prefs.v1']), {'version': 1, 'typingSpeed': 400})
+        self.assertEqual(replay.details['speed'], 400)
+        self.assertEqual(len(replay.expected.split('\n')[0]), 100000)
 
     def test_rows_through_loopback_provider(self):
         replay = motion.Replay(replay_args('rows'), self.out)

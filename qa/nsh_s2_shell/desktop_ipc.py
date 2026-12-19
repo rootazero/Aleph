@@ -12,6 +12,12 @@ from threading import Lock, Thread
 import time
 
 
+class RateLimited(RuntimeError):
+    def __init__(self, method, error):
+        super().__init__(f'{method} failed: {error}')
+        self.retry_seconds = max(0.1, (error.get('data') or {}).get('retry_after_ms', 5000) / 1000)
+
+
 @contextmanager
 def desktop_stream(endpoint, *, child=None, expected=None):
     if sys.platform == 'win32':
@@ -69,7 +75,10 @@ def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, chil
                 frame = read_frame(method)
                 if frame.get('id') == request_id:
                     if 'result' not in frame:
-                        raise RuntimeError(f'{method} failed: {frame.get("error")}')
+                        error = frame.get('error')
+                        if isinstance(error, dict) and error.get('code') == -32002:
+                            raise RateLimited(method, error)
+                        raise RuntimeError(f'{method} failed: {error}')
                     return frame['result']
             raise RuntimeError(f'no Desktop IPC response to {method}')
 
@@ -77,7 +86,7 @@ def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, chil
         call('system.hello', {
             'protocol': {'major': 1, 'minor': 1},
             'client': {'name': name, 'version': '1', 'platform': platform, 'ui_runtime': 'test'},
-            'features': ['live_events', 'chat_transcript'],
+            'features': ['live_events', 'chat_transcript', 'desktop_long_history'],
         })
         call.read_frame = read_frame
         yield call
