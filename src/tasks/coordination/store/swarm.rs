@@ -40,6 +40,8 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
  parent TEXT NOT NULL REFERENCES coord_runs(run_id), step TEXT NOT NULL, child TEXT UNIQUE REFERENCES coord_runs(run_id),
  spec TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(parent,step));
  CREATE TABLE IF NOT EXISTS coord_swarm_controls(request TEXT PRIMARY KEY, run_id TEXT NOT NULL, body TEXT NOT NULL);
+ INSERT OR IGNORE INTO coord_run_controls(run_id,request_id,action)
+ SELECT s.run_id,s.request,s.body FROM coord_swarm_controls s JOIN coord_runs USING(run_id);
  CREATE VIEW IF NOT EXISTS coord_child_tree AS
  WITH RECURSIVE tree(task_id,run_id) AS (
    SELECT s.task_id,c.child FROM coord_children c JOIN coord_run_steps s ON s.run_id=c.parent AND s.step_id=c.step WHERE c.state='running'
@@ -651,7 +653,7 @@ impl SqliteCoordTaskStore {
     }
 }
 
-fn run_spec(db: &Connection, id: &str) -> Result<RunSpec> {
+pub(super) fn run_spec(db: &Connection, id: &str) -> Result<RunSpec> {
     let raw: String = db
         .query_row("SELECT spec FROM coord_runs WHERE run_id=?1", [id], |r| {
             r.get(0)
@@ -956,14 +958,14 @@ impl SqliteCoordTaskStore {
             let body = json!(c.action).to_string();
             let fresh = tx
                 .execute(
-                    "INSERT OR IGNORE INTO coord_swarm_controls VALUES(?1,?2,?3)",
+                    "INSERT OR IGNORE INTO coord_run_controls(run_id,request_id,action) VALUES(?2,?1,?3)",
                     params![c.request, id, body],
                 )
                 .map_err(db_err)?;
             if fresh == 0 {
                 let same: bool = tx
                     .query_row(
-                        "SELECT run_id=?2 AND body=?3 FROM coord_swarm_controls WHERE request=?1",
+                        "SELECT action=?3 FROM coord_run_controls WHERE request_id=?1 AND run_id=?2",
                         params![c.request, id, body],
                         |r| r.get(0),
                     )
@@ -972,6 +974,18 @@ impl SqliteCoordTaskStore {
                     return Err(invalid("Reused control message"));
                 }
             } else {
+                // A child may have settled or been paused since the gateway read it.
+                if let (Some(parent), Some(step)) = (&s.spec.parent_run, &s.spec.parent_step) {
+                    let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_children c
+                        JOIN coord_run_steps r ON r.run_id=c.parent AND r.step_id=c.step
+                        JOIN coord_tasks t ON t.id=r.task_id
+                        WHERE c.child=?1 AND c.parent=?2 AND c.step=?3 AND c.state='running'
+                        AND t.status='pending' AND t.owner=?4 AND json_extract(c.spec,'$.authorization_digest')=?5)",
+                        params![id,parent,step,CHILD_OWNER,s.spec.authorization_digest],|r|r.get(0)).map_err(db_err)?;
+                    if !live {
+                        return Err(invalid("Child no longer active"));
+                    }
+                }
                 match &c.action {
                     Control::Approve(token) | Control::Decline(token) => {
                         let accepted = matches!(c.action, Control::Approve(_));

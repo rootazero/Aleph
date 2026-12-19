@@ -29,13 +29,17 @@ pub(super) async fn record_launch(
     let now = now_epoch();
     match action {
         LaunchAction::Decline => {
-            tx.execute(
-                "UPDATE coord_launch_requests SET state='declined'
+            let changed = tx
+                .execute(
+                    "UPDATE coord_launch_requests SET state='declined'
                  WHERE principal=?1 AND session=?2 AND request_id=?3 AND authorization_digest=?4
                    AND state='pending' AND confirmed_at IS NULL",
-                key,
-            )
-            .map_err(db_err)?;
+                    key,
+                )
+                .map_err(db_err)?;
+            if changed==0 && !tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_launch_requests WHERE principal=?1 AND session=?2 AND request_id=?3 AND authorization_digest=?4 AND state='declined')",key,|row|row.get::<_,bool>(0)).map_err(db_err)? {
+                return Err(AlephError::invalid_input("Conflicting or stale launch decision"));
+            }
             tx.commit().map_err(db_err)?;
             return Ok(None);
         }
@@ -386,13 +390,15 @@ pub(super) fn task_run(conn: &Connection, id: &str) -> Result<Option<RunSpec>> {
 pub(super) async fn records(
     store: &SqliteCoordTaskStore,
     user: &str,
-    pending: bool,
+    query: RunQuery,
 ) -> Result<Vec<RunRecord>> {
     let db = store.conn.lock().await;
-    let mut stmt=db.prepare(if pending {
+    let mut stmt=db.prepare(match query {
+        RunQuery::Pending=>
         "SELECT NULL,preview FROM coord_launch_requests WHERE principal=?1 AND state='pending' AND confirmed_at IS NULL AND expires_at>unixepoch() AND preview IS NOT NULL ORDER BY rowid DESC"
-    } else {
-        "SELECT run_id,spec FROM coord_runs WHERE principal=?1 ORDER BY rowid DESC"
+        ,RunQuery::Confirmation=>"SELECT r.run_id,l.preview FROM coord_launch_requests l LEFT JOIN coord_runs r USING(principal,session,request_id)
+            WHERE l.principal=?1 AND l.preview IS NOT NULL AND (l.state IN ('consumed','declined') OR (l.state='pending' AND l.expires_at>unixepoch()))",
+        RunQuery::Runs=>"SELECT run_id,spec FROM coord_runs WHERE principal=?1 ORDER BY rowid DESC"
     }).map_err(db_err)?;
     let mut records = Vec::new();
     let rows = stmt
@@ -413,7 +419,7 @@ pub(super) async fn records(
         };
         let steps=values("SELECT json_object('step_id',s.step_id,'task_id',s.task_id,'status',t.status,'owner',t.owner,'subject',t.subject,'result',t.result) FROM coord_run_steps s JOIN coord_tasks t ON t.id=s.task_id WHERE s.run_id=?1 ORDER BY s.position")?;
         let swarm=values("SELECT json_object('state',state,'version',version,'rounds_left',rounds-rounds_used,'dispatches_left',dispatches-dispatches_used,'summary',summary,'feedback',feedback,'reason',(SELECT reason FROM coord_swarm_proposals WHERE run_id=?1 ORDER BY version DESC LIMIT 1)) FROM coord_swarm WHERE run_id=?1")?.pop();
-        let controls=values("SELECT json_object('request_id',request_id,'action',json(action)) FROM coord_run_controls WHERE run_id=?1 UNION ALL SELECT json_object('request_id',request,'action',json(body)) FROM coord_swarm_controls WHERE run_id=?1")?;
+        let controls=values("SELECT json_object('request_id',request_id,'action',json(action)) FROM coord_run_controls WHERE run_id=?1")?;
         records.push(RunRecord {
             run_id,
             spec,
@@ -436,36 +442,184 @@ pub(super) async fn control(
     if request.trim().is_empty() {
         return Err(invalid());
     }
+    if let RunControl::Budget(decision) = action {
+        use crate::tasks::coordination::child_run::{Control, VerifiedControl};
+        let spec = {
+            let conn = store.conn.lock().await;
+            super::swarm::run_spec(&conn, id)?
+        };
+        if spec.origin.user != user || spec.kind != RunKind::Swarm {
+            return Err(invalid());
+        }
+        store
+            .apply_control(&VerifiedControl {
+                origin: spec.origin,
+                access: spec.snapshot["access"].clone(),
+                request: request.into(),
+                id: id.into(),
+                action: Control::Budget(decision),
+            })
+            .await?;
+        return Ok(());
+    }
     let mut db = store.conn.lock().await;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_err)?;
-    let body = json!(action).to_string();
+    let body = json!(action)["action"].to_string();
     let key = params![id, request, body, user];
     if tx.execute("INSERT OR IGNORE INTO coord_run_controls SELECT ?1,?2,?3 FROM coord_runs WHERE run_id=?1 AND principal=?4",key).map_err(db_err)?==0 {
         let same:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_run_controls JOIN coord_runs USING(run_id) WHERE run_id=?1 AND coord_run_controls.request_id=?2 AND action=?3 AND principal=?4)",key,|r|r.get(0)).map_err(db_err)?;
         return if same{Ok(())}else{Err(invalid())};
     }
     let exec = |sql: &str| tx.execute(sql, [id]).map_err(db_err);
-    let changed=match action {
-        RunControl::Pause=>{
+    let changed = match action {
+        RunControl::Pause => {
             exec("INSERT OR IGNORE INTO coord_run_pauses SELECT run_id,'',state FROM coord_swarm WHERE run_id=?1 AND state IN ('ready','waiting','deciding','budget')")?;
             exec("INSERT OR IGNORE INTO coord_run_pauses SELECT ?1,id,status FROM coord_tasks WHERE id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1) AND status='pending'")?;
             exec("UPDATE coord_swarm SET state='paused',version=version+1 WHERE run_id=?1 AND state IN ('ready','waiting','deciding','budget')")? + exec("UPDATE coord_tasks SET status='paused' WHERE status='pending' AND id IN (SELECT task_id FROM coord_run_pauses WHERE run_id=?1)")?
         }
-        RunControl::Resume=>{
+        RunControl::Resume => {
             exec("UPDATE coord_tasks SET status='pending' WHERE status='paused' AND id IN (SELECT task_id FROM coord_run_pauses WHERE run_id=?1)")?;
             exec("UPDATE coord_swarm SET state=CASE WHEN (SELECT prior FROM coord_run_pauses WHERE run_id=?1 AND task_id='')='budget' THEN 'budget' ELSE 'ready' END,version=version+1 WHERE run_id=?1 AND state='paused'")?;
             exec("DELETE FROM coord_run_pauses WHERE run_id=?1")?
         }
-        RunControl::Cancel=>{
+        RunControl::Cancel => {
             exec("DELETE FROM coord_run_pauses WHERE run_id=?1")?;
             exec("UPDATE coord_swarm SET state='cancelled',version=version+1 WHERE run_id=?1 AND state NOT IN ('failed','completed','partial','cancelled')")?+exec("UPDATE coord_tasks SET status='cancelled',claim_id=NULL,locked_by=NULL,locked_at=NULL WHERE status IN ('pending','paused','waiting_review','in_progress') AND id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1)")?
         }
-        RunControl::RetryFailed=>exec("UPDATE coord_tasks SET status='pending',result=NULL,claim_id=NULL,locked_by=NULL,locked_at=NULL WHERE status='failed' AND id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1) AND NOT EXISTS(SELECT 1 FROM coord_run_pauses WHERE run_id=?1)")?,
+        RunControl::Budget(_) => unreachable!(),
+        RunControl::RetryFailed => {
+            let blocked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_run_controls WHERE run_id=?1 AND action='\"cancel\"')
+                OR EXISTS(SELECT 1 FROM coord_run_pauses WHERE run_id=?1)
+                OR EXISTS(SELECT 1 FROM coord_swarm WHERE run_id=?1 AND state NOT IN ('ready','waiting','failed'))",
+                [id],|row|row.get(0)).map_err(db_err)?;
+            if blocked {
+                return Err(invalid());
+            }
+            let count=exec("UPDATE coord_tasks SET status='pending',result=NULL,claim_id=NULL,locked_by=NULL,locked_at=NULL,started_at=NULL,completed_at=NULL
+                WHERE status='failed' AND id IN (SELECT task_id FROM coord_run_steps WHERE run_id=?1)")?;
+            exec("UPDATE coord_swarm SET state='ready',version=version+1,summary=NULL,feedback=NULL WHERE run_id=?1 AND state='failed'")?;
+            count
+        }
     };
     if changed == 0 {
         return Err(invalid());
     }
     tx.commit().map_err(db_err)
+}
+#[cfg(test)]
+mod task14_round1 {
+    use super::*;
+    use crate::tasks::coordination::{
+        child_run::{BudgetDecision, Control, VerifiedControl},
+        CoordTaskStore,
+    };
+    async fn start(db: &SqliteCoordTaskStore, user: &str) -> (RunSpec, String) {
+        let spec = RunSpec {
+            origin: RunOrigin {
+                user: user.into(),
+                session: "s".into(),
+                project: None,
+                reply_to: None,
+            },
+            kind: RunKind::Swarm,
+            target: RunTarget::Personal {
+                parent_agent: "main".into(),
+            },
+            snapshot: json!({"launch_version":1,"budget":crate::swarm::Budget::default(),"access":{},"goal":"test"}),
+            authorization_digest: "digest".into(),
+            request_id: "launch".into(),
+            parent_run: None,
+            parent_step: None,
+        };
+        db.record_launch(&spec, LaunchAction::Prepare)
+            .await
+            .unwrap();
+        let id = db.commit_run(&spec, vec![]).await.unwrap().run_id;
+        (spec, id)
+    }
+    #[tokio::test]
+    async fn budget_request_is_per_user_run() {
+        let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        db.migrate().await.unwrap();
+        for user in ["alice", "bob"] {
+            let (spec, id) = start(&db, user).await;
+            db.wait_for_budget(&id, None).await.unwrap();
+            let before = db.swarm_snapshot(&id).await.unwrap().budget.rounds;
+            let control = VerifiedControl {
+                origin: spec.origin,
+                access: json!({}),
+                request: "same".into(),
+                id: id.clone(),
+                action: Control::Budget(BudgetDecision::Increase {
+                    rounds: 1,
+                    dispatches: 0,
+                }),
+            };
+            for _ in 0..2 {
+                db.apply_control(&control).await.unwrap();
+            }
+            assert_eq!(
+                db.swarm_snapshot(&id).await.unwrap().budget.rounds,
+                before + 1
+            );
+        }
+    }
+    #[tokio::test]
+    async fn failed_swarm_recovers_but_cancel_is_final() {
+        let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        db.migrate().await.unwrap();
+        for state in ["failed", "cancelled"] {
+            let (_, id) = start(&db, state).await;
+            {
+                let sql = db.conn.lock().await;
+                sql.execute("INSERT INTO coord_tasks(id,subject,status,created_at) VALUES(?1,'test','failed',1)",[state]).unwrap();
+                sql.execute("INSERT INTO coord_run_steps(run_id,step_id,position,task_id) VALUES(?1,'one',0,?2)",params![id,state]).unwrap();
+                sql.execute(
+                    "UPDATE coord_swarm SET state=?2 WHERE run_id=?1",
+                    params![id, state],
+                )
+                .unwrap();
+            }
+            let result = db
+                .control_run(state, &id, "retry", RunControl::RetryFailed)
+                .await;
+            if state == "failed" {
+                result.unwrap();
+                assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, "ready");
+            } else {
+                assert!(result.is_err());
+                assert_eq!(
+                    db.get_task(state).await.unwrap().unwrap().status.as_str(),
+                    "failed"
+                );
+            }
+        }
+    }
+    #[tokio::test]
+    async fn opposite_launch_decisions_have_only_one_winner() {
+        let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        db.migrate().await.unwrap();
+        let (mut spec, _) = start(&db, "bob").await;
+        for i in 0..8 {
+            spec.request_id = format!("choice-{i}");
+            db.record_launch(&spec, LaunchAction::Prepare)
+                .await
+                .unwrap();
+            let accept = db.commit_run(&spec, vec![]);
+            let decline = db.record_launch(&spec, LaunchAction::Decline);
+            let (a, d) = if i % 2 == 0 {
+                tokio::join!(biased;accept,decline)
+            } else {
+                let (d, a) = tokio::join!(biased;decline,accept);
+                (a, d)
+            };
+            assert_ne!(a.is_ok(), d.is_ok());
+            assert_eq!(
+                db.record_launch(&spec, LaunchAction::Decline).await.is_ok(),
+                d.is_ok()
+            );
+        }
+    }
 }

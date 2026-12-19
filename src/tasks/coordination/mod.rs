@@ -861,7 +861,7 @@ pub trait CoordTaskStore: Send + Sync {
     async fn run_records(
         &self,
         user: &str,
-        pending: bool,
+        query: run::RunQuery,
     ) -> crate::error::Result<Vec<run::RunRecord>>;
     async fn control_run(
         &self,

@@ -23,6 +23,67 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub(crate) fn resolve_definition(
+    manifest: &WorkflowManifest,
+    command: &RunCommand,
+    has_team_store: bool,
+) -> Result<WorkflowDef> {
+    let RunCommand::Workflow {
+        name,
+        team,
+        args,
+        role_mapping,
+        ..
+    } = command
+    else {
+        return Err(denied());
+    };
+    let team_id = team.as_deref().unwrap_or_default();
+    let mut def = manifest.to_def();
+    match def.binding {
+        super::def::WorkflowBinding::Members if !role_mapping.is_empty() => {
+            return Err(AlephError::invalid_input(
+                "role_mapping requires a roles workflow",
+            ));
+        }
+        super::def::WorkflowBinding::Roles => {
+            if team_id.trim().is_empty() && !role_mapping.is_empty() {
+                return Err(AlephError::invalid_input(
+                    "role_mapping requires an explicit team",
+                ));
+            }
+            if !team_id.trim().is_empty() && !has_team_store {
+                return Err(AlephError::invalid_input(
+                    "roles workflow requires a team roster",
+                ));
+            }
+            for step in def.steps.iter_mut().filter(|step| step.kind.is_agent()) {
+                if let Some(member) = role_mapping.get(&step.agent) {
+                    step.agent.clone_from(member);
+                }
+            }
+        }
+        super::def::WorkflowBinding::Members => {}
+    }
+    // Fail closed on a missing named arg (P7). An unsupplied
+    // `{{region}}` renders as the literal `{{region}}`, which the
+    // step's agent then reads as part of its instruction — a run
+    // that looks launched, produces output, and answers a question
+    // nobody asked. The names come off the prompts, so this cannot
+    // demand a var no step uses.
+    let missing = def.missing_vars(args);
+    if !missing.is_empty() {
+        return Err(AlephError::invalid_input(format!(
+            "workflow '{name}' needs run args [{}] that were not supplied — its step \
+                         prompts reference {{{{{}}}}}. Pass them in `args` (see `vars` in \
+                         action='describe').",
+            missing.join(", "),
+            missing.join("}}, {{"),
+        )));
+    }
+    Ok(def)
+}
+
 fn denied() -> AlephError {
     AlephError::invalid_input("A verified original human turn with current team access is required. Use /workflow run <name> --team <id> [--input <text>]")
 }
@@ -44,7 +105,7 @@ pub(crate) async fn with_channel<T>(
 }
 #[derive(Clone)]
 pub(crate) struct ParentTurn {
-    registry: Option<Arc<crate::agents::AgentRegistry>>,
+    pub(crate) registry: Option<Arc<crate::agents::AgentRegistry>>,
     model: Value,
     workspace: Value,
     pub(crate) sessions: Option<std::sync::Arc<dyn crate::gateway::session_store::SessionStore>>,
@@ -1133,6 +1194,46 @@ pub(crate) mod tests {
         assert_eq!(rx.await.unwrap().answers[0].value, "launch");
     }
     #[tokio::test]
+    async fn task14_round1_production_role_overlay_confirms_and_rejects_replacement() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("data/agents");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |id: &str| {
+            std::fs::write(dir.join(format!("{id}.md")),format!("---\nid: {id}\ndescription: limited\nwhen_to_use: test\nallowed_tools: [file_read]\n---\nlimited")).unwrap()
+        };
+        write("my-reviewer");
+        let teams = crate::teams::SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        db.migrate().await.unwrap();
+        for changed in [false, true] {
+            human_turn("make a plan", false, async {
+                let registry = PARENT.with(|p| p.as_ref().unwrap().registry.clone().unwrap());
+                registry.register_from_dirs(home.path(), None).unwrap();
+                let command = RunCommand::Swarm {
+                    goal: "plan".into(),
+                    team: None,
+                };
+                preview_swarm(&db, None, &command).await.unwrap();
+                let rows = db
+                    .run_records(
+                        visibility::owner_or_legacy(None),
+                        crate::tasks::coordination::run::RunQuery::Pending,
+                    )
+                    .await
+                    .unwrap();
+                let spec = &rows[0].spec;
+                assert_eq!(spec.snapshot["roles"]["my-reviewer"]["source"], "user");
+                if changed {
+                    write("coder");
+                }
+                let result = confirm_panel(&db, &teams, spec, Some(&registry)).await;
+                assert_eq!(result.is_err(), changed, "{result:?}");
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
     async fn personal_preview_rejects_role_replacement_and_cancelled_parent() {
         let db = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
         db.migrate().await.unwrap();
@@ -1436,7 +1537,13 @@ impl RoomTurn {
         direct: bool,
         expected: Option<&RunSpec>,
     ) -> Result<Value> {
-        let _team_lease = tasks.admit_template().await?;
+        // Confirmation already holds the outer RPC lease. Never queue a second
+        // read behind a stopping writer while holding the first read.
+        let _team_lease = if expected.is_none() {
+            tasks.admit_template().await?
+        } else {
+            None
+        };
         let id = &self.team;
         let selected = match &mut command {
             RunCommand::Swarm { team, .. } | RunCommand::Workflow { team, .. } => team,
@@ -1487,7 +1594,10 @@ impl RoomTurn {
             RunCommand::Workflow { name, .. } => Some(super::store::load(name)?),
             _ => None,
         };
-        let definition = manifest.as_ref().map(|m| m.to_def());
+        let definition = manifest
+            .as_ref()
+            .map(|m| resolve_definition(m, &command, true))
+            .transpose()?;
         let service = manifest
             .as_ref()
             .zip(definition.as_ref())
@@ -1613,6 +1723,7 @@ pub(crate) async fn confirm_panel(
     tasks: &dyn CoordTaskStore,
     teams: &dyn TeamStore,
     spec: &RunSpec,
+    registry: Option<&crate::agents::AgentRegistry>,
 ) -> Result<Value> {
     let command: RunCommand =
         serde_json::from_value(spec.snapshot["panel_command"].clone()).map_err(|_| denied())?;
@@ -1636,7 +1747,7 @@ pub(crate) async fn confirm_panel(
             }
         }
         RunTarget::Personal { .. } => {
-            let registry = crate::agents::AgentRegistry::with_builtins();
+            let registry = registry.ok_or_else(denied)?;
             for snapshot in [&spec.snapshot, &spec.snapshot["swarm_binding"]] {
                 if snapshot.is_null() {
                     continue;
@@ -1661,7 +1772,20 @@ pub(crate) async fn confirm_panel(
             if manifest_revision(&manifest)? != spec.snapshot["revision"] {
                 return Err(denied());
             }
-            let def = manifest.to_def();
+            let def = resolve_definition(&manifest, &command, true)?;
+            if json!(def) != spec.snapshot["definition"] {
+                return Err(denied());
+            }
+            if let RunTarget::Team { members, .. } = &spec.target {
+                if def
+                    .steps
+                    .iter()
+                    .filter(|s| s.kind.is_agent())
+                    .any(|s| members.get(&s.id) != Some(&s.agent))
+                {
+                    return Err(denied());
+                }
+            }
             let service = LaunchService::new(tasks, Some(teams), &manifest, &def);
             let LaunchDecision::Started(r) = service.commit(&command, spec.clone(), None).await?
             else {

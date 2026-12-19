@@ -2054,7 +2054,11 @@ pub(crate) mod chat_send_gate_tests {
             fanouts += usize::from(!value["run_id"].is_null());
             assert!(value["orchestration"]["run_id"].is_string(), "{value}");
         }
-        let runs = tasks.run_records("u-bob", false).await.unwrap().len();
+        let runs = tasks
+            .run_records("u-bob", crate::tasks::coordination::run::RunQuery::Runs)
+            .await
+            .unwrap()
+            .len();
         assert_eq!((runs, fanouts), (1, 0));
     }
 
@@ -2109,6 +2113,7 @@ pub(crate) mod chat_send_gate_tests {
                     store.clone(),
                     tasks.clone(),
                     ctx.session_store().clone(),
+                    Arc::new(None),
                 ),
             )
         };
@@ -2137,7 +2142,44 @@ pub(crate) mod chat_send_gate_tests {
         let id = a.result.unwrap()["run_id"].clone();
         assert!(id.is_string());
         assert_eq!(b.result.unwrap()["run_id"], id);
-        assert_eq!(tasks.run_records("u-bob", false).await.unwrap().len(), 1);
+        assert_eq!(
+            tasks
+                .run_records("u-bob", crate::tasks::coordination::run::RunQuery::Runs)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let conflict = rpc(
+            "u-bob",
+            "swarm.confirm",
+            json!({"pending_id":visible["pending"][0]["pending_id"],"accepted":false}),
+        )
+        .await;
+        let status = CALLER_USER
+            .scope(
+                Some("u-bob".into()),
+                handle_chat_send(
+                    send_req(
+                        &team_id,
+                        &format!("/swarm --control {} status", id.as_str().unwrap()),
+                    ),
+                    store.clone(),
+                    Some(message_store().await),
+                    ctx.clone(),
+                    None,
+                    None,
+                    None,
+                    Some(tasks.clone()),
+                    Default::default(),
+                    Arc::new(SecurityStore::in_memory().unwrap()),
+                ),
+            )
+            .await;
+        assert_eq!(
+            (conflict.error.is_some(), status.error.is_none()),
+            (true, true)
+        );
         for (action, state) in [
             ("pause", "paused"),
             ("resume", "ready"),
@@ -2219,10 +2261,271 @@ pub(crate) mod chat_send_gate_tests {
             ids.push(response.result.unwrap()["orchestration"]["run_id"].clone());
         }
         assert_eq!(ids[0], ids[1]);
-        let runs = tasks.run_records("u-bob", false).await.unwrap();
+        let runs = tasks
+            .run_records("u-bob", crate::tasks::coordination::run::RunQuery::Runs)
+            .await
+            .unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].steps.len(), 1);
         assert_eq!(runs[0].spec.request_id, "stable");
+        let mut checks = Vec::new();
+        let mapped:crate::workflow::WorkflowDef=serde_json::from_value(json!({"name":"mapped","binding":"roles","steps":[{"id":"one","agent":"leader","prompt":"report"}]})).unwrap();
+        crate::workflow::store::save(&crate::workflow::WorkflowManifest::from_def(&mapped))
+            .unwrap();
+        store
+            .add_member(NewTeamMember {
+                team_id: team_id.clone(),
+                agent_id: "chosen".into(),
+                role: "worker".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let room = crate::workflow::launch::RoomTurn {
+            team: team_id.clone(),
+            speaker: "u-bob".into(),
+            message: "suggestion".into(),
+        };
+        let command = crate::tasks::coordination::launch::RunCommand::Workflow {
+            name: "mapped".into(),
+            team: Some(team_id.clone()),
+            input: String::new(),
+            args: Default::default(),
+            role_mapping: std::collections::HashMap::from([("leader".into(), "chosen".into())]),
+        };
+        room.submit(tasks.as_ref(), store.as_ref(), command, false, None)
+            .await
+            .unwrap();
+        let pending = tasks
+            .run_records("u-bob", crate::tasks::coordination::run::RunQuery::Pending)
+            .await
+            .unwrap();
+        checks.push((
+            "mapped",
+            pending[0].spec.snapshot["definition"]["steps"][0]["agent"] == "chosen",
+        ));
+        let required=serde_json::from_value(json!({"name":"required","steps":[{"id":"one","agent":"leader","prompt":"summarize {{region}}"}]})).unwrap();
+        crate::workflow::store::save(&crate::workflow::WorkflowManifest::from_def(&required))
+            .unwrap();
+        let response = CALLER_USER
+            .scope(
+                Some("u-bob".into()),
+                handle_chat_send(
+                    send_req(&team_id, "/workflow run required"),
+                    store.clone(),
+                    Some(message_store().await),
+                    ctx.clone(),
+                    None,
+                    None,
+                    None,
+                    Some(tasks.clone()),
+                    Default::default(),
+                    Arc::new(SecurityStore::in_memory().unwrap()),
+                ),
+            )
+            .await;
+        checks.push((
+            "required",
+            response.error.is_some()
+                && tasks
+                    .run_records("u-bob", crate::tasks::coordination::run::RunQuery::Runs)
+                    .await
+                    .unwrap()
+                    .len()
+                    == 1,
+        ));
+        let private_store =
+            crate::teams::SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        private_store.migrate().await.unwrap();
+        let private_team = private_store
+            .create_team(NewTeam {
+                name: "private".into(),
+                description: String::new(),
+                leader_id: "leader".into(),
+            })
+            .await
+            .unwrap();
+        for member in ["leader", "chosen"] {
+            private_store
+                .add_member(NewTeamMember {
+                    team_id: private_team.id.clone(),
+                    agent_id: member.into(),
+                    role: "worker".into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+        let private_tasks = super::tests::coord_store().await;
+        let manifest = crate::workflow::store::load("mapped").unwrap();
+        let mut bound = manifest.to_def();
+        bound.steps[0].agent = "chosen".into();
+        let service = crate::workflow::launch::LaunchService::new(
+            private_tasks.as_ref(),
+            Some(&private_store),
+            &manifest,
+            &bound,
+        );
+        let command = crate::tasks::coordination::launch::RunCommand::Workflow {
+            name: "mapped".into(),
+            team: Some(private_team.id.clone()),
+            input: String::new(),
+            args: Default::default(),
+            role_mapping: std::collections::HashMap::from([("leader".into(), "chosen".into())]),
+        };
+        crate::workflow::launch::tests::human_turn("plan", false, service.panel_preview(&command))
+            .await
+            .unwrap();
+        let owner = crate::gateway::visibility::owner_or_legacy(None);
+        let pending = private_tasks
+            .run_records(owner, crate::tasks::coordination::run::RunQuery::Pending)
+            .await
+            .unwrap();
+        let actual = crate::workflow::launch::confirm_panel(
+            private_tasks.as_ref(),
+            &private_store,
+            &pending[0].spec,
+            None,
+        )
+        .await;
+        let rows = private_tasks
+            .run_records(owner, crate::tasks::coordination::run::RunQuery::Runs)
+            .await
+            .unwrap();
+        checks.push((
+            "private mapping",
+            actual.is_ok() && rows[0].steps[0]["owner"] == "chosen",
+        ));
+        let nested=serde_json::from_value(json!({"name":"nested","steps":[{"id":"sub","kind":{"swarm":{"rounds":2,"dispatches":2}},"prompt":"plan"}]})).unwrap();
+        crate::workflow::store::save(&crate::workflow::WorkflowManifest::from_def(&nested))
+            .unwrap();
+        let db = Arc::new(
+            crate::tasks::coordination::store::SqliteCoordTaskStore::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            ),
+        );
+        db.migrate().await.unwrap();
+        let send = |speaker: &str, message: &str| {
+            CALLER_USER.scope(
+                Some(speaker.into()),
+                handle_chat_send(
+                    send_req(&team_id, message),
+                    store.clone(),
+                    None,
+                    ctx.clone(),
+                    None,
+                    None,
+                    None,
+                    Some(db.clone()),
+                    Default::default(),
+                    Arc::new(SecurityStore::in_memory().unwrap()),
+                ),
+            )
+        };
+        let parent = send("u-bob", "/workflow run nested").await;
+        assert!(parent.error.is_none(), "{:?}", parent.error);
+        db.advance_children(true).await.unwrap();
+        let child = db.next_decision().await.unwrap().unwrap();
+        assert_eq!(
+            parent.result.unwrap()["orchestration"]["run_id"],
+            child.spec.parent_run.unwrap()
+        );
+        db.wait_for_budget(&child.run_id, None).await.unwrap();
+        let increase = format!("/swarm --control {} increase 1 1", child.run_id);
+        assert!(send("u-alice", &increase).await.error.is_some());
+        assert!(send("u-bob", &format!("{increase} --team other"))
+            .await
+            .error
+            .is_some());
+        for _ in 0..2 {
+            let response = send("u-bob", &increase).await;
+            assert!(response.error.is_none(), "{:?}", response.error);
+        }
+        let snapshot = db.swarm_snapshot(&child.run_id).await.unwrap();
+        assert_eq!(snapshot.state, "ready");
+        assert_eq!(snapshot.budget.rounds, 3);
+        assert!(checks.iter().all(|(_, pass)| *pass), "{checks:?}");
+    }
+
+    #[tokio::test]
+    async fn task14_round1_confirmation_does_not_reenter_queued_stop() {
+        use crate::tasks::coordination::runtime::{CoordRuntime, Source};
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = CoordRuntime::new(
+            Some(dir.path().into()),
+            Arc::new(crate::gateway::event_bus::GatewayEventBus::new()),
+        );
+        for name in ["tasks", "teams", "swarm"] {
+            runtime
+                .mount(
+                    name,
+                    Source {
+                        provider: crate::capability::collaboration::ingress(name),
+                        calls: Default::default(),
+                        withdrawn: Default::default(),
+                        retired: Default::default(),
+                    },
+                )
+                .unwrap();
+        }
+        let tasks = runtime.acquire().await.unwrap();
+        let (store, team_id) = team_owned_by("u-bob").await;
+        store
+            .add_member(NewTeamMember {
+                team_id: team_id.clone(),
+                agent_id: "leader".into(),
+                role: "leader".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let room = crate::workflow::launch::RoomTurn {
+            team: team_id.clone(),
+            speaker: "u-bob".into(),
+            message: "one".into(),
+        };
+        let preview = room
+            .submit(
+                tasks.as_ref(),
+                store.as_ref(),
+                crate::tasks::coordination::launch::RunCommand::Swarm {
+                    goal: "plan".into(),
+                    team: None,
+                },
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        let (_scratch, ctx) = gateway_context();
+        let mut req = send_req(&team_id, "unused");
+        req.method = "swarm.confirm".into();
+        req.params =
+            Some(json!({"team_id":team_id,"pending_id":preview["pending_id"],"accepted":true}));
+        let conn = runtime.connection_weak().await.upgrade().unwrap();
+        let held = conn.lock().await;
+        let mut confirm = Box::pin(CALLER_USER.scope(
+            Some("u-bob".into()),
+            crate::gateway::handlers::coordination::handle(
+                req,
+                store,
+                tasks,
+                ctx.session_store().clone(),
+                Arc::new(None),
+            ),
+        ));
+        assert!(futures::poll!(&mut confirm).is_pending());
+        let mut stop = Box::pin(runtime.stop());
+        assert!(futures::poll!(&mut stop).is_pending());
+        drop(held);
+        drop(conn);
+        let (reply, stopped) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(confirm, stop)
+        })
+        .await
+        .expect("confirmation deadlocked with stop");
+        assert!(reply.error.is_none(), "{:?}", reply.error);
+        stopped.unwrap();
     }
 
     #[tokio::test]

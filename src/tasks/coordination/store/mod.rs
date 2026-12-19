@@ -376,9 +376,9 @@ impl CoordTaskStore for SqliteCoordTaskStore {
     async fn run_records(
         &self,
         user: &str,
-        pending: bool,
+        query: super::run::RunQuery,
     ) -> crate::error::Result<Vec<super::run::RunRecord>> {
-        runs_graph::records(self, user, pending).await
+        runs_graph::records(self, user, query).await
     }
     async fn control_run(
         &self,

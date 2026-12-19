@@ -901,48 +901,6 @@ impl AlephTool for WorkflowTool {
                 // `StepPins`. `label` / `agentType` / `phase.model` remain
                 // interchange-only (R10).
                 let manifest = workflow::store::load(&name)?;
-                let mut def = manifest.to_def();
-                match def.binding {
-                    workflow::def::WorkflowBinding::Members if !role_mapping.is_empty() => {
-                        return Err(AlephError::invalid_input(
-                            "role_mapping requires a roles workflow",
-                        ));
-                    }
-                    workflow::def::WorkflowBinding::Roles => {
-                        if team_id.trim().is_empty() && !role_mapping.is_empty() {
-                            return Err(AlephError::invalid_input(
-                                "role_mapping requires an explicit team",
-                            ));
-                        }
-                        if !team_id.trim().is_empty() && self.team_store.is_none() {
-                            return Err(AlephError::invalid_input(
-                                "roles workflow requires a team roster",
-                            ));
-                        }
-                        for step in def.steps.iter_mut().filter(|step| step.kind.is_agent()) {
-                            if let Some(member) = role_mapping.get(&step.agent) {
-                                step.agent.clone_from(member);
-                            }
-                        }
-                    }
-                    workflow::def::WorkflowBinding::Members => {}
-                }
-                // Fail closed on a missing named arg (P7). An unsupplied
-                // `{{region}}` renders as the literal `{{region}}`, which the
-                // step's agent then reads as part of its instruction — a run
-                // that looks launched, produces output, and answers a question
-                // nobody asked. The names come off the prompts, so this cannot
-                // demand a var no step uses.
-                let missing = def.missing_vars(&args);
-                if !missing.is_empty() {
-                    return Err(AlephError::invalid_input(format!(
-                        "workflow '{name}' needs run args [{}] that were not supplied — its step \
-                         prompts reference {{{{{}}}}}. Pass them in `args` (see `vars` in \
-                         action='describe').",
-                        missing.join(", "),
-                        missing.join("}}, {{"),
-                    )));
-                }
                 let command = crate::tasks::coordination::launch::RunCommand::Workflow {
                     name: name.clone(),
                     team: (!team_id.trim().is_empty()).then(|| team_id.clone()),
@@ -950,6 +908,11 @@ impl AlephTool for WorkflowTool {
                     args,
                     role_mapping,
                 };
+                let def = workflow::launch::resolve_definition(
+                    &manifest,
+                    &command,
+                    self.team_store.is_some(),
+                )?;
                 if team_id.trim().is_empty()
                     && def.binding == workflow::def::WorkflowBinding::Members
                 {

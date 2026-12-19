@@ -75,6 +75,7 @@ pub async fn handle_chat_send(
         &params,
         store.as_ref(),
         coord_task_store.as_deref(),
+        context.session_store().as_ref(),
     )
     .await
     {

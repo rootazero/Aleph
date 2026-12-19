@@ -1,4 +1,5 @@
 //! Launch bindings live outside mutable task metadata.
+pub use super::child_run::BudgetDecision;
 use super::{CoordTaskId, NewCoordTask};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -108,13 +109,21 @@ pub(crate) fn reserves_run_fields(metadata: &serde_json::Value) -> bool {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy)]
+pub enum RunQuery {
+    Runs,
+    Pending,
+    Confirmation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", tag = "action", content = "decision")]
 pub enum RunControl {
     Pause,
     Resume,
     Cancel,
     RetryFailed,
+    Budget(BudgetDecision),
 }
 
 pub struct RunRecord {

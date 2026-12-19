@@ -746,6 +746,11 @@ async function main() {
   const lookup = { team_id: team.id, request_id: command.request_id };
   const readBack = await conns.bob.ok("swarm.status", lookup);
   check(readBack.run_id === runId, "the original speaker recovers the receipt", JSON.stringify(readBack));
+  const control = await conns.bob.ok("teams.chat.send", {
+    team_id: team.id, request_id: "room-control-1", message: `/swarm --control ${runId} status`,
+  });
+  check(control.run_id === null && control.orchestration?.result?.run_id === runId,
+    "room control resolves the speaker's Swarm without a chat fanout", JSON.stringify(control));
   const other = await conns.alice.ok("swarm.list_runs", { team_id: team.id });
   check(!other.runs.some((r) => r.run_id === runId), "another speaker cannot recover a private receipt", JSON.stringify(other));
   for (const source of ["workflow", "swarm"]) {

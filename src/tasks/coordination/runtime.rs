@@ -690,7 +690,7 @@ macro_rules! task_operations {
 }
 
 task_operations! {
-    run_records(user: &str, pending: bool) -> Vec<run::RunRecord>;
+    run_records(user: &str, query: run::RunQuery) -> Vec<run::RunRecord>;
     control_run(user: &str, id: &str, request: &str, action: run::RunControl) -> () => wake;
     team_run_refs(team: &str) -> Vec<super::store::delivery::RunRef>;
     dispatch_evidence(claim: &ClaimedTask) -> recovery::DispatchEvidence;

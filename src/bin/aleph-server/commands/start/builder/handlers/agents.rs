@@ -232,13 +232,20 @@ pub(in crate::commands::start) fn register_teams_handlers(
 ) {
     use alephcore::gateway::handlers::teams;
 
+    let roles = Arc::new(
+        server
+            .orchestrator
+            .as_ref()
+            .and_then(|o| o.agent_registry.clone()),
+    );
     register_handler!(
         server,
         "workflow.list_runs",
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -246,7 +253,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -254,7 +262,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -262,7 +271,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -270,7 +280,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -278,7 +289,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -286,7 +298,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -294,7 +307,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -302,7 +316,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     register_handler!(
         server,
@@ -310,7 +325,8 @@ pub(in crate::commands::start) fn register_teams_handlers(
         alephcore::gateway::handlers::coordination::handle,
         store,
         coord_store,
-        session_store
+        session_store,
+        roles
     );
     // NOTE: teams.chat.send is registered in agent_init/mod.rs (it needs the execution context, unlike these store-only handlers).
     register_handler!(server, "teams.list", teams::handle_list, store);
