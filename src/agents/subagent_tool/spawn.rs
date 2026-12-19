@@ -577,13 +577,12 @@ impl SubagentTool {
                 }
             };
             let no_notice_outcome = matches!(label, "cancelled" | "effect_outcome_unknown");
-            let suppress_notice = supervised || no_notice_outcome;
             let persist = || {
                 let text = match &outcome {
                     CompletedOutcome::Ok { final_text, .. } => final_text,
                     CompletedOutcome::Err(error) => error,
                 };
-                store.record_terminal(&rid, generation, label, text, suppress_notice)
+                store.record_terminal(&rid, generation, label, text, supervised)
             };
             let committed = match &lease {
                 Some(lease) => lease.commit_if_current(persist),
@@ -606,7 +605,8 @@ impl SubagentTool {
                             format!("{UNKNOWN}: Subagents generation ended before commit"),
                         ),
                     };
-                    if let Err(error) = store.record_terminal(&rid, generation, label, &text, true)
+                    if let Err(error) =
+                        store.record_terminal(&rid, generation, label, &text, supervised)
                     {
                         tracing::warn!(%error, request_id = %rid, "Subagent revocation could not be persisted");
                     }
