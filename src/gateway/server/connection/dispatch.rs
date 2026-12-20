@@ -371,6 +371,92 @@ pub(super) fn active_local_owner(
 
 #[cfg(all(test, any(unix, windows)))]
 #[tokio::test]
+async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied() {
+    use crate::capability::{
+        ownership::OwnershipTree,
+        projection_host::{set_projection_host, ProjectionHost},
+    };
+    use crate::gateway::{
+        caller_identity::{CALLER_ROLE, CALLER_USER},
+        handlers::workbench::{handle, PANEL},
+        protocol::{JsonRpcRequest, SERVICE_UNAVAILABLE},
+        router::SessionKey,
+        security::{store::OWNER_USER_ID, SecurityStore},
+        session_store::{
+            file_backend::{FileSessionStore, FileSessionStoreConfig},
+            SessionStore,
+        },
+    };
+    use serde_json::json;
+
+    if !crate::utils::test_process::in_fresh_test_process().await {
+        return;
+    }
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let _events = crate::session::store::install_test_event_store();
+    let host = ProjectionHost::mount(
+        crate::tools::registry::ToolHandlerRegistry::new(),
+        Arc::new(OwnershipTree::new()),
+    );
+    host.mount_gateway_resources().unwrap();
+    set_projection_host(host);
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = Arc::new(
+        FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: temp.path().into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let key = SessionKey::main("workbench-busy");
+    crate::scope::with_scope(
+        Some(crate::scope::ScopeAttribution::personal(OWNER_USER_ID)),
+        sessions.get_or_create(&key),
+    )
+    .await
+    .unwrap();
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    state.first_message = false;
+    state.caller_role = active_local_owner(&store).unwrap().into();
+    state.caller_user = Some(OWNER_USER_ID.into());
+    let start = CallerSnapshot::from_state(&state);
+    let table = Arc::new(RwLock::new(HashMap::from([("desktop".into(), state)])));
+    let cancel = CancellationToken::new();
+    let peer = DispatchPeer::desktop(table.clone(), "desktop".into(), store, cancel.clone(), true);
+    let origin = peer.panel_shell_origin(&start).await.unwrap();
+    let list = || {
+        let request = JsonRpcRequest::with_id(
+            "workbench.list",
+            Some(json!({"session":key.to_key_string(), "presentation":"editor"})),
+            json!(1),
+        );
+        CALLER_USER.scope(
+            Some(OWNER_USER_ID.into()),
+            CALLER_ROLE.scope(
+                Some("operator".into()),
+                PANEL.scope((origin.clone(), true), handle(request, sessions.clone())),
+            ),
+        )
+    };
+    assert!(list().await.result.is_some());
+    let writer = table.write().await;
+    assert!(matches!(
+        origin.try_effect_guard(),
+        Err(crate::sandbox::shell_lifecycle::ShellEffectDenied::Busy)
+    ));
+    assert_eq!(list().await.error.unwrap().code, SERVICE_UNAVAILABLE);
+    drop(writer);
+    let account = origin.try_effect_guard().unwrap();
+    assert_eq!(list().await.error.unwrap().code, SERVICE_UNAVAILABLE);
+    drop(account);
+    assert!(list().await.result.is_some());
+    cancel.cancel();
+    assert_eq!(list().await.error.unwrap().code, -32009);
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
 async fn shell_policy_queued_owner_change() {
     use crate::config::types::policies::PanelIngress;
     use crate::gateway::security::store::{SecurityStore, OWNER_USER_ID};

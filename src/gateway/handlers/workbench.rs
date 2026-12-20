@@ -11,6 +11,7 @@ use crate::{
         session_store::SessionStore,
         visibility,
     },
+    sandbox::shell_lifecycle::ShellEffectDenied,
     sync_primitives::Arc,
     workbench::{Access, Action, Command, DocumentCall, Store, WorkbenchError as Error},
 };
@@ -216,18 +217,29 @@ async fn execute(
         lease
             .with_current(|| {
                 let current = || {
-                    lease.validate().map_err(unavailable)?;
-                    if access_project
-                        .as_ref()
-                        .is_some_and(|project| !crate::projects::roster::is_member(project, &actor))
-                    {
-                        return Err(Error::Denied);
+                    // Wait only for authority on this blocking worker, never replay a document call.
+                    let mut backoff_ms = [1, 2, 4, 8, 16].into_iter();
+                    loop {
+                        lease.validate().map_err(unavailable)?;
+                        if access_project.as_ref().is_some_and(|project| {
+                            !crate::projects::roster::is_member(project, &actor)
+                        }) {
+                            return Err(Error::Denied);
+                        }
+                        let Some(origin) = &origin else {
+                            return Ok(None);
+                        };
+                        match origin.try_effect_guard() {
+                            Ok(guard) => return Ok(Some(guard)),
+                            Err(ShellEffectDenied::Busy) => {
+                                let Some(delay) = backoff_ms.next() else {
+                                    return Err(unavailable(ShellEffectDenied::Busy));
+                                };
+                                std::thread::sleep(std::time::Duration::from_millis(delay));
+                            }
+                            Err(_) => return Err(Error::Denied),
+                        }
                     }
-                    origin
-                        .as_ref()
-                        .map(|o| o.try_effect_guard())
-                        .transpose()
-                        .map_err(|_| Error::Denied)
                 };
                 let can_edit = origin.is_some() && access.actions.contains(&Action::Edit);
                 let reply = DocumentCall {

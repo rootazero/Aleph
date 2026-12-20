@@ -118,6 +118,31 @@ test("conflict keeps local input until explicit reapply, external edits expire u
   expect(draft.canRedo()).toBe(false);
 });
 
+test("busy apply and receipt preserve pending input until authorization is denied", async () => {
+  const calls: string[] = [];
+  let code = -32099;
+  const sdk = fake(async method => {
+    calls.push(method);
+    if (method === "workbench.get") return presentation("1");
+    throw { code };
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([op("keep")]);
+  await draft.flush();
+  await draft.recover();
+  expect(calls).toEqual(["workbench.get", "workbench.apply", "workbench.receipt"]);
+  expect(draft.status()).toBe("unknown");
+  expect(draft.local()).toEqual([op("keep")]);
+  expect(draft.document()?.revision).toBe("1");
+  code = -32009;
+  await draft.recover();
+  expect(draft.status()).toBe("denied");
+  expect(draft.local()).toEqual([]);
+  expect(draft.document()).toBe(null);
+  expect(draft.writable()).toBe(false);
+});
+
 test("account change invalidates pending editor and revoked read clears content", async () => {
   let granted = true;
   const sdk = fake(async () => { if (!granted) throw { code: -32009 }; return presentation("1"); });
