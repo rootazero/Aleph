@@ -23,6 +23,7 @@ export function CanvasLibrary(props: {
   viewport?: Viewport | null;
   capture?(fn: () => Viewport): void;
   designSession?: string;
+  designInstance?: string;
   requestedCanvas?: string | null;
   canSend(): boolean;
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
@@ -220,7 +221,8 @@ export function CanvasLibrary(props: {
       <Each of={[opened()].filter((id): id is string => id !== null)}>
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
-            <CanvasEditor intent={session ? "design" : "canvas"} readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} capture={props.capture}
+            <CanvasEditor intent={session ? "design" : "canvas"} designInstance={props.designInstance}
+              readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} capture={props.capture}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
           </View>
         )}

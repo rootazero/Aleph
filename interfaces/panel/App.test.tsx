@@ -14140,6 +14140,51 @@ test("workspace restores composer focus when the opener loses authorization", as
   expect(app.value("label:Message")).toBe("a");
 });
 
+for (const change of ["none", "switch", "tab", "document", "generation", "url", "denied", "missing epoch"] as const) {
+  test(`Website feedback checks the displayed browser frame · ${change}`, async () => {
+    const tabs = ["alpha", "beta"].map(id => ({ id, generation: 3, engine: "chromium", url: `https://${id}.test/` }));
+    const { screenshot } = designSelectionFixture();
+    let checking = false;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const app = await openChat({ ...chatGateway({ "browser.workspace": async params => {
+      const request = params as { action: string; tab: string };
+      if (request.action === "list") return { type: "tabs", tabs };
+      const tab = tabs.find(item => item.id === request.tab)!;
+      if (checking && change === "switch") await held;
+      if (checking && change === "denied") return new FixtureRefusal("Access revoked", -32008);
+      const current = checking && change === "url" ? { ...tab, url: "https://redirect.test/" }
+        : checking && change === "tab" ? { ...tab, id: "beta" } : tab;
+      return { type: "frame", tab: checking && change === "generation" ? { ...tab, generation: 4 } : current,
+        frame: { document_epoch: change === "missing epoch" ? undefined : checking && change === "document" ? 8 : 7,
+          viewport: { width: 320, height: 240 }, jpeg_base64_chunks: [checking ? "different" : screenshot] } };
+    } }).handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {}, reducedMotion: true });
+    await app.press("id:panel-main-pane >> label:Browser");
+    await app.waitFor("id:desktop-browser-frame");
+    checking = true;
+    const click = app.press("Website feedback");
+    try {
+      await app.waitUntil(() => rpcCalls(app, "browser.workspace") >= 3 || rpcCalls(app, "browser.design_preview") > 0);
+      if (change === "switch") await app.press("text:https://beta.test/");
+    } finally { release(); await click; }
+    expect(rpcCalls(app, "browser.design_preview")).toBe(0);
+    expect(rpcParams(app, "browser.workspace")[2]).toMatchObject({ action: "tab", tab: "alpha", generation: 3, command: { action: "frame" } });
+    await app.type("label:Message", "Check the page");
+    await app.press("Send");
+    const [sent] = rpcParams(app, "chat.send");
+    if (change === "none") {
+      expect(sent.message).toContain("Website feedback");
+      expect(sent.message).toContain("https://alpha.test/");
+      expect(sent.message).toContain('"width": 320');
+      expect(sent.attachments).toMatchObject([{ mime_type: "image/jpeg", data: screenshot }]);
+    } else {
+      expect(sent.message).toBe("Check the page");
+      expect(sent.attachments ?? []).toEqual([]);
+    }
+    for (const method of ["canvas.apply", "canvas.create", "workbench.create", "workbench.apply"]) expect(rpcCalls(app, method)).toBe(0);
+  });
+}
+
 test("workspace resumes the last browser tab with its fresh generation", async () => {
   let generation = 1;
   const tabs = () => (generation === 1 ? ["alpha", "beta"] : ["beta"]).map(id => ({ id, generation, engine: "native", url: `https://${id}.test` }));

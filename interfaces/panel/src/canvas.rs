@@ -257,6 +257,26 @@ impl CanvasModel {
         self.enqueue(ops)
     }
 
+    /// Check the authorized read after a lost acknowledgement without touching history or the send queue.
+    pub fn design_batch_visible(&self, batch: JsonValue) -> bool {
+        let Some(envelope) = &self.envelope else {
+            return false;
+        };
+        let Ok(batch) = serde_json::from_value::<CanvasApplyParams>(batch) else {
+            return false;
+        };
+        let canvas = &envelope.canvas;
+        if batch.canvas_id != canvas.id
+            || batch.base_revision.checked_add(1) != Some(canvas.revision)
+            || batch.ops.is_empty()
+        {
+            return false;
+        }
+        let mut expected = canvas.clone();
+        apply_local(&mut expected, &batch.ops);
+        expected == *canvas
+    }
+
     pub fn acknowledged(&mut self, revision: u64) -> JsonValue {
         if let Some(envelope) = &mut self.envelope {
             envelope.canvas.revision = revision;
@@ -331,6 +351,23 @@ mod tests {
 
     fn update(id: &str, revision: u64, title: &str) -> JsonValue {
         json!({"canvas_id": id, "revision": revision, "ops": rename(title)})
+    }
+
+    #[test]
+    fn design_canvas_pending_batch_requires_matching_document_revision_and_content() {
+        let mut model = CanvasModel::new();
+        assert!(model.open(canvas(1, "Initial")));
+        let batch = model.commit(rename("Mine"));
+        for wrong in [canvas(1, "Initial"), canvas(2, "Theirs"), canvas(3, "Mine")] {
+            assert!(model.open(wrong));
+            assert!(!model.design_batch_visible(batch.clone()));
+        }
+        assert!(model.open(canvas(2, "Mine")));
+        assert!(model.design_batch_visible(batch.clone()));
+        let mut other = batch;
+        other["canvas_id"] = json!("cv-other");
+        assert!(!model.design_batch_visible(other));
+        assert!(model.undo().is_null());
     }
 
     #[test]

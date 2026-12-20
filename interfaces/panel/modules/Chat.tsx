@@ -1442,7 +1442,7 @@ export function Chat(props: {
     }
   }
 
-  function beginDesignCapture() {
+  function beginDesignCapture(view: "design" | "browser" = "design") {
     if (!canSend() || !attachments.available() || !designAvailable()) return null;
     const routeRevision = designRouteRevision;
     const revision = draftRevision;
@@ -1451,7 +1451,7 @@ export function Chat(props: {
     const text = draft();
     const files = attachments.files();
     const workspaceVersion = workbench.revision();
-    return (capture: DesignCapture) => canSend() && visibleWorkspace() === "design" && designAvailable() &&
+    return (capture: DesignCapture) => canSend() && visibleWorkspace() === view && designAvailable() &&
       routeRevision === designRouteRevision && workspaceVersion === workbench.revision() && revision === draftRevision &&
       epoch === conversationEpoch && navigation === childNavigation &&
       text === draft() && files === attachments.files() && attachments.addDesignCapture(capture);
@@ -2940,7 +2940,8 @@ export function Chat(props: {
         tray: () => <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
           attach={attachments.addEncoded} attached={closeWorkspace} />,
-        design_draft: () => <CanvasLibrary sdk={sdk} designSession={sessionKey()!} requestedCanvas={workbench.resource()?.key.id}
+        design_draft: () => <CanvasLibrary sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
+          requestedCanvas={workbench.resource()?.key.id}
           canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
           initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "design_draft", session: sessionKey()!, id }) : workbench.directory("design_draft")} />,
@@ -2948,7 +2949,7 @@ export function Chat(props: {
           draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
           initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
-        browser: () => <BrowserWorkspace sdk={sdk} feedback={designAvailable() ? () => workbench.directory("design") : undefined}
+        browser: () => <BrowserWorkspace sdk={sdk} beginFeedback={designAvailable() ? () => beginDesignCapture("browser") : undefined}
           selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}
           initialTabs={workbench.loaded()?.tabs}
           onSelectTab={id => { browserTab.set(id); workbench.rememberBrowser(id); }} onBinding={(available) => { if (!available) browserTab.set(null); }} />,

@@ -12,7 +12,7 @@ export type DraftFile = { id: number } & (
 export function draftAttachmentName(entry: DraftFile) {
   if ("file" in entry) return entry.file.name;
   if ("encoded" in entry) return entry.encoded.name;
-  return entry.capture.locator;
+  return entry.capture.locator === ":root" ? entry.capture.page_url : entry.capture.locator;
 }
 
 export function draftAttachmentImage(entry: DraftFile) {
@@ -68,7 +68,8 @@ export function withDesignFeedback(text: string, entries: DraftFile[]) {
   });
   if (!captures.length) return text;
   const comment = text ? `${text}\n\n` : "";
-  return `${comment}Selected prototype elements (CSS pixels):\n${JSON.stringify(captures, null, 2)}`;
+  const heading = captures.some(item => item.locator === ":root") ? "Website feedback" : "Selected prototype elements";
+  return `${comment}${heading} (CSS pixels):\n${JSON.stringify(captures, null, 2)}`;
 }
 
 // IDs survive composer remounts, including files held by an in-flight send.

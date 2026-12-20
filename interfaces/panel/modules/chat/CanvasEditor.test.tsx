@@ -166,8 +166,11 @@ test("compact Chat opens Canvas from the workspace tabs", async () => {
   await app.waitFor("label:Open workspace");
 });
 
-async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" = "edit") {
+async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit") {
   const feedback = mode === "feedback";
+  let instance = "one";
+  let settle!: (saved: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { settle = resolve; });
   let linked = mode !== "create" && mode !== "link";
   const links: Params[] = [];
   const { capture, encoded } = designSelectionFixture();
@@ -182,6 +185,9 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
     renderer: feedback ? "pixel_stream" : "native", document_kind: kind, accepts: [kind], capability: view,
     availability: feedback ? "desktop_ipc" : "session", context: ["session", "project"] },
     origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1 };
+  const ordinary = { ...declaration, descriptor: { ...declaration.descriptor, key: { plugin_id: "aleph", tab_id: "canvas" },
+    icon: "canvas", label: "canvas", order: 1, entry: "./workspace/canvas", permissions: [], view_id: "canvas",
+    document_kind: "canvas", accepts: ["canvas"], capability: "canvas", context: ["session"] } };
   const app = await open("../../App.tsx", { platform: "macos", width: 1320, height: 960,
     storage: { [`aleph.panel.layout.v1:${CONNECTION.endpoint}:${CONNECTION.subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
@@ -190,7 +196,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
       "aleph.rpc": ({ method, params }: { method: string; params: Params }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
-          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [declaration], project_context: { project_id: null, generation: 0 } });
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: mode === "pending" ? [ordinary, declaration] : [declaration], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Studio", message_count: 1 }], count: 1 });
@@ -205,11 +211,16 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
             writes.push(params);
             break;
           }
-          case "workbench.list": return ok({ session_instance: "one", keys: linked ? [{ session: "s", kind, id: canvas.id }] : [] });
+          case "workbench.list": return ok({ session_instance: instance, keys: linked ? [{ session: "s", kind, id: canvas.id }] : [] });
           case "canvas.list": return ok({ canvases: [{ ...canvas, shape_count: canvas.shapes.length }] });
           case "canvas.get": reads.push(canvas.revision); return ok({ canvas, selection: [] });
           case "canvas.apply": {
             writes.push(params);
+            if (mode === "pending" && writes.length === 2) return pending.then(saved => {
+              if (!saved) return { error: { code: -32000, message: "Not saved" } };
+              canvas.shapes = [(params.ops as { shape: Params }[])[0].shape];
+              return ok({ revision: ++canvas.revision });
+            });
             canvas.shapes = [(params.ops as {shape: Params}[])[0].shape];
             canvas.revision++;
             if (mode === "conflict" && writes.length === 2) {
@@ -236,14 +247,68 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
   await app.press("label:Open chat Studio");
   await app.waitFor("Studio ready");
   await app.press("label:Open workspace");
-  if (mode === "edit" || mode === "lost" || mode === "conflict") {
+  if (mode === "pending") await app.press("label:Workspace views >> Design drafts");
+  if (mode === "pending" || mode === "edit" || mode === "lost" || mode === "conflict") {
     await app.press("label:Open canvas Banner");
     await app.waitFor("label:Canvas drawing");
     await app.press("Add text");
     await app.waitUntil(() => writes.length === 1);
   }
-  return { app, writes, reads, canvas, exports, links };
+  return { app, writes, reads, canvas, exports, links, settle, recreate: () => { instance = "two"; } };
 }
+
+for (const leave of ["close", "directory", "switch"] as const) for (const saved of [true, false]) {
+  test(`design in-flight text survives ${leave} and reconciles ${saved ? "success" : "failure"}`, async () => {
+    const { app, writes, reads, settle } = await designFixture("pending");
+    await app.press("Edit shape text");
+    await app.type("label:Shape text", " pending");
+    const saving = app.press("Save shape text");
+    try {
+      await app.waitUntil(() => writes.length === 2);
+      if (leave === "close") await app.press("label:Close design draft");
+      if (leave === "directory") await app.press("Back to canvases");
+      if (leave === "switch") await app.press("label:Workspace views >> Canvas");
+      await app.waitUntil(() => !app.shows("Edit shape text"));
+    } finally { settle(saved); await saving; }
+    const count = reads.length;
+    if (leave === "close") await app.press("label:Open workspace");
+    if (leave === "directory") await app.press("label:Open canvas Banner");
+    if (leave === "switch") await app.press("label:Workspace views >> Design drafts");
+    await app.waitFor("label:Canvas drawing");
+    expect(reads.length).toBeGreaterThan(count);
+    if (saved) {
+      await app.waitFor("Text pending");
+      expect(app.shows("Copy draft")).toBe(false);
+      expect(app.enabled("Add text")).toBe(true);
+    } else {
+      expect(app.shows("Copy draft")).toBe(true);
+      expect(app.texts().some(line => line.startsWith("Your draft: Text pending"))).toBe(true);
+      expect(app.enabled("Add text")).toBe(false);
+    }
+    expect(writes.length).toBe(2);
+  });
+}
+
+for (const replaced of [true, false]) test(`design pending draft checks session instance and competing content · ${replaced}`, async () => {
+  const { app, writes, canvas, settle, recreate } = await designFixture("pending");
+  await app.press("Edit shape text");
+  await app.type("label:Shape text", " personal");
+  const saving = app.press("Save shape text");
+  try {
+    await app.waitUntil(() => writes.length === 2);
+    await app.press("Back to canvases");
+    await app.waitFor("label:Open canvas Banner");
+    if (replaced) recreate();
+    canvas.revision++;
+    canvas.shapes = [{ ...canvas.shapes[0], text: "Collaborator" }];
+  } finally { settle(false); await saving; }
+  await app.press("label:Open canvas Banner");
+  await app.waitFor("label:Canvas drawing");
+  expect(app.shows("Copy draft")).toBe(!replaced);
+  expect(app.texts().some(line => line.includes("personal"))).toBe(!replaced);
+  expect(app.enabled("Add text")).toBe(replaced);
+  expect(writes.length).toBe(2);
+});
 
 test("design keeps stable identity", async () => {
   const { app, writes, canvas } = await designFixture();

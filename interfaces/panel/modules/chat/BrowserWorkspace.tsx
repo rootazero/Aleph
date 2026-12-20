@@ -1,6 +1,7 @@
 import { cleanup, Image, signal, Text, View, type Modifiers } from "nsh";
 import { PanelAction, PanelInput, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
+import type { DesignCapture } from "./DesignPreview";
 import { viewportPoint } from "./viewportPoint";
 
 export type BrowserWorkspaceTab = { id: string; generation: number; engine: string; url: string; warning?: string | null };
@@ -22,7 +23,7 @@ function modifierBits(modifiers: Modifiers) {
 
 export function BrowserWorkspace(props: {
   sdk: PanelSdk;
-  feedback?: () => void;
+  beginFeedback?: () => ((capture: DesignCapture) => boolean) | null;
   selectedTab: string | null;
   onSelectTab: (id: string | null) => void;
   initialTabs?: BrowserWorkspaceTab[];
@@ -37,6 +38,7 @@ export function BrowserWorkspace(props: {
   const selected = signal<string | null>(initialTab?.id ?? props.selectedTab ?? null);
   const active = () => tabs().find(tab => tab.id === selected());
   const frame = signal<Frame | null>(null);
+  const capturing = signal(false);
   const address = signal(initialTab?.url ?? "");
   const problem = signal("");
   const busy = signal(false);
@@ -78,6 +80,45 @@ export function BrowserWorkspace(props: {
     problem.set(tab.warning ?? "");
   }
 
+  async function attachFeedback() {
+    const tab = active();
+    const painted = frame();
+    if (!tab || !painted || capturing() || busy()) return;
+    if (pendingInput) {
+      problem.set("Wait for the page to finish handling input before attaching feedback.");
+      return;
+    }
+    const finish = props.beginFeedback?.();
+    if (!finish) {
+      problem.set("Cannot attach feedback to the current draft.");
+      return;
+    }
+    const epoch = selection;
+    const current = () => !disposed && epoch === selection && props.sdk.connectionScope() === browserScope;
+    capturing.set(true);
+    try {
+      // Frame rechecks the owner, generation and URL and samples the document epoch across capture.
+      const reply = await command(tab, "frame");
+      if (!current()) return;
+      if (!Number.isSafeInteger(painted.document_epoch) || !Number.isSafeInteger(tab.generation) ||
+          reply.type !== "frame" || reply.tab.id !== tab.id || reply.tab.generation !== tab.generation ||
+          reply.tab.url !== tab.url || reply.frame.document_epoch !== painted.document_epoch ||
+          active()?.generation !== tab.generation || active()?.url !== tab.url || frame()?.document_epoch !== painted.document_epoch) {
+        problem.set("Page changed. Check the page before attaching feedback.");
+        return;
+      }
+      // Attach only pixels the user actually saw, never a later animation or dialog.
+      const { width, height } = painted.viewport;
+      const attached = finish({ locator: ":root", page_url: tab.url, bounds: { x: 0, y: 0, width, height },
+        screenshot: { status: "image", jpeg_base64: painted.jpeg_base64_chunks.join("") } });
+      if (!attached) problem.set("The draft changed or is full. Try again.");
+    } catch (error) {
+      if (current()) showError(error);
+    } finally {
+      if (!disposed) capturing.set(false);
+    }
+  }
+
   async function reconcile(epoch: number) {
     const reply = await rpc({ action: "list" });
       if (disposed || epoch !== selection || reply.type !== "tabs") {
@@ -88,7 +129,7 @@ export function BrowserWorkspace(props: {
       tabs.set(reply.tabs);
       reportBinding(true, reply.tabs);
     const current = active();
-    if (previous?.id !== current?.id || previous?.generation !== current?.generation) {
+    if (previous?.id !== current?.id || previous?.generation !== current?.generation || previous?.url !== current?.url) {
       select(current ?? reply.tabs[0]);
     }
   }
@@ -97,7 +138,7 @@ export function BrowserWorkspace(props: {
     const epoch = selection;
     try {
       const tab = active();
-      if (tab && !busy() && pendingInput === 0) {
+      if (tab && !busy() && !capturing() && pendingInput === 0) {
         const reply = await command(tab, "frame");
         if (!disposed && epoch === selection && !busy()) publish(reply);
       }
@@ -173,7 +214,7 @@ export function BrowserWorkspace(props: {
   function sendInput(...events: Record<string, unknown>[]) {
     const tab = active();
     const painted = frame();
-    if (!tab || !painted || busy() || pendingInput >= 12) return;
+    if (!tab || !painted || busy() || capturing() || pendingInput >= 12) return;
     const epoch = selection;
     pendingInput++;
     inputTail = inputTail.then(async () => {
@@ -205,7 +246,10 @@ export function BrowserWorkspace(props: {
     <View class="flex-1 min-w-0 gap-2 p-4" testID="desktop-browser-workspace">
       <View class="flex-row flex-wrap items-center gap-2">
         <PanelAction disabled={busy()} onPress={() => select()} label="New tab" />
-        <If when={props.feedback && active()}><PanelAction onPress={() => props.feedback?.()} label="Website feedback" /></If>
+        <If when={props.beginFeedback && active()}>
+          <PanelAction disabled={!frame() || busy() || capturing()} onPress={() => void attachFeedback()}
+            label="Website feedback" accessibilityHint="Attach a screenshot of the current page to this conversation" />
+        </If>
         <Each of={tabs()} key={(tab) => tab.id}>{(tab) => (
           <PanelAction disabled={busy()} accessibilityState={{ selected: selected() === tab().id }} onPress={() => select(tab())} label={tab().url || "Blank tab"} />
         )}</Each>

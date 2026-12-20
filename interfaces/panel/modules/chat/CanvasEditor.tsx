@@ -95,6 +95,7 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
 export function CanvasEditor(props: {
   intent?: "canvas" | "design";
   readOnly?: boolean;
+  designInstance?: string;
   initial?: unknown;
   viewport?: Viewport | null;
   capture?(fn: () => Viewport): void;
@@ -110,7 +111,7 @@ export function CanvasEditor(props: {
     return ops.map(op => {
       const { shape, id, op: action } = op as { shape?: Shape; id?: string; op: string };
       if (!shape) return `${action} ${id ?? ""}`;
-      return `${shape.text ?? shape.title ?? shape.type} · ${shape.style?.color ?? "default"} · (${shape.x}, ${shape.y}) · ${shape.w} × ${shape.h}`;
+      return `${shape.text ?? shape.title ?? shape.type} · ${shape.style?.color || "default"} · (${shape.x}, ${shape.y}) · ${shape.w} × ${shape.h}`;
     }).join("\n");
   }
   let drawingSurface: { focus(): void } | undefined;
@@ -150,23 +151,31 @@ export function CanvasEditor(props: {
   const presentation = signal<{ deck: string; index: number } | null>(null);
   const viewport = signal({ width: 400, height: 300 });
   let initial = props.initial;
+  const instance = props.designInstance;
   const saved = props.viewport;
+  let pending: Batch | null = null;
   if (saved?.selection) {
     const state = JSON.parse(saved.selection);
-    selection.set(state.selection);
-    offset.set(state.offset);
-    presentation.set(state.presentation);
+    if (!design || state.instance === instance) {
+      selection.set(state.selection);
+      offset.set(state.offset);
+      presentation.set(state.presentation);
+    }
   }
   if (saved?.draft) {
     const state = JSON.parse(saved.draft);
-    unconfirmed.set(state.unconfirmed ?? null);
-    editingText.set(state.text);
-    generationDraft.set(state.generation);
+    if (!design || state.instance === instance) {
+      pending = state.pending ?? null;
+      unconfirmed.set(state.unconfirmed ?? null);
+      editingText.set(state.text);
+      generationDraft.set(state.generation);
+    }
   }
   props.capture?.(() => ({
     scroll: Math.round(offset().y), zoom: transform().scale,
-    selection: JSON.stringify({ selection: selection(), offset: offset(), presentation: presentation() }),
-    draft: editingText() !== null || generationDraft() || unconfirmed() ? JSON.stringify({ unconfirmed: unconfirmed(), text: editingText(), generation: generationDraft() }) : undefined,
+    selection: JSON.stringify({ instance, selection: selection(), offset: offset(), presentation: presentation() }),
+    draft: editingText() !== null || generationDraft() || unconfirmed() || pending
+      ? JSON.stringify({ instance, pending, unconfirmed: unconfirmed(), text: editingText(), generation: generationDraft() }) : undefined,
   }));
   const slides = () => {
     const ids = document()?.canvas.decks.find(deck => deck.id === presentation()?.deck)?.frame_ids ?? [];
@@ -283,6 +292,7 @@ export function CanvasEditor(props: {
     assets.set(new Map());
     if (error instanceof RpcError && [-32008, -32009].includes(error.code)) {
       selection.set(null);
+      pending = null;
       unconfirmed.set(null);
       editingText.set(null);
       generationDraft.set(null);
@@ -311,10 +321,18 @@ export function CanvasEditor(props: {
         if (!model.needsRefresh()) {
           failedAssets.set(new Set());
           publish();
-          loaded.set(!unconfirmed());
-          if (saved?.draft && saved.base_revision !== document()?.canvas.revision) {
+          if (pending) {
+            if (model.designBatchVisible(pending)) {
+              pending = null;
+              unconfirmed.set(null);
+            } else {
+              unconfirmed.set({ description: describeDraft(pending.ops), content: JSON.stringify(pending.ops) });
+              notice.set("Save unconfirmed. Check the latest version before editing.");
+            }
+          } else if (editingText() !== null && saved?.draft && saved.base_revision !== document()?.canvas.revision) {
             notice.set("The canvas changed. Review your draft before applying it.");
           }
+          loaded.set(!unconfirmed());
           return;
         }
       }
@@ -331,7 +349,10 @@ export function CanvasEditor(props: {
 
   async function submit(first: Batch): Promise<boolean> {
     saving.set(true);
-    if (design) loaded.set(false);
+    if (design) {
+      pending = first;
+      loaded.set(false);
+    }
     let batch: Batch | null = first;
     let conflicts = 0;
     try {
@@ -344,6 +365,7 @@ export function CanvasEditor(props: {
             throw new Error("Invalid canvas revision");
           }
           batch = model.acknowledged(reply.revision) as Batch | null;
+          if (design) pending = batch;
           conflicts = 0;
         } catch (error) {
           if (design) {
@@ -738,7 +760,7 @@ export function CanvasEditor(props: {
       editingText.set(null);
       publish();
     }
-    if (loaded() && model.needsRefresh()) {
+    if ((loaded() || pending) && model.needsRefresh()) {
       if (design && editingText() !== null) {
         unconfirmed.set({ description: editingText() || "(empty text)", content: editingText() ?? "" });
         editingText.set(null);
@@ -756,7 +778,7 @@ export function CanvasEditor(props: {
         <If when={unconfirmed()}>{draft => <View class="gap-1">
           <Text>{`Your draft: ${draft().description.slice(0, 300)}`}</Text>
           <PanelAction label="Copy draft" onPress={() => void Clipboard.writeText(draft().content)} />
-          <PanelAction disabled={saving()} label="Discard draft and reload" onPress={() => { unconfirmed.set(null); void refresh(); }} />
+          <PanelAction disabled={saving()} label="Discard draft and reload" onPress={() => { pending = null; unconfirmed.set(null); void refresh(); }} />
         </View>}</If>
         <If when={selected() && selected()?.type !== "html"}>
           <View class="flex-row flex-wrap items-center gap-1">

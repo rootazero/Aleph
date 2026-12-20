@@ -39,7 +39,7 @@ type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
-type ViewData = { sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
+type ViewData = { designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
 type Context = {
   sdk: PanelSdk;
@@ -71,12 +71,15 @@ async function read(sdk: PanelSdk, key: ResourceKey, run?: string): Promise<Read
     }
     case "design_draft":
     case "canvas": {
+      let designInstance: string | undefined;
       if (key.kind === "design_draft") {
-        const directory = await sdk.invoke("workbench.list", { session: key.session, presentation: key.kind }) as { keys: ResourceKey[] };
+        const directory = await sdk.invoke("workbench.list", { session: key.session, presentation: key.kind }) as { keys: ResourceKey[]; session_instance: string };
+        if (!directory.session_instance) return null;
+        designInstance = directory.session_instance;
         if (!directory.keys.some(item => item.session === key.session && item.kind === key.kind && item.id === key.id)) return null;
       }
       const reply = await sdk.invoke("canvas.get", { canvas_id: key.id }) as { canvas?: { id: string; revision: number } };
-      return reply?.canvas?.id === key.id ? { revision: reply.canvas.revision, canvas: reply } : null;
+      return reply?.canvas?.id === key.id ? { revision: reply.canvas.revision, canvas: reply, designInstance } : null;
     }
     case "research": {
       const research = (await listResearch(sdk, key.session)).find(item => item.study_id === key.id && (!run || item.run_id === run));

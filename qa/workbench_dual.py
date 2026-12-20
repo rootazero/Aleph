@@ -301,6 +301,15 @@ def verify_design(calls, run, sessions, connect, home, turn):
     ref = {'canvas_id': doc['id']}
     link = dict(directory, **ref, session_instance=original['session_instance'])
     assert reader('workbench.list', directory) == original
+    turn.marker, turn.result = str(uuid4()), None
+    turn.request = dict(action='get', design_draft=True, **ref, detail='invalid')
+    sessions[session].append(turn.marker)
+    reader('chat.send', dict(session_key=session, message=turn.marker, mode='work'))
+    history(writer, session, sessions[session])
+    turn.marker = None
+    assert turn.result and 'detail' in turn.result['content'], turn.result
+    assert reader('workbench.list', directory) == original, 'Invalid detail linked a canvas'
+    run['assertions'].append('invalid_detail_did_not_link')
     denied(writer, 'workbench.list', dict(directory, **ref))
     denied(reader, 'workbench.create', dict(link, canvas_id='cv-' + uuid4().hex))
     assert reader('workbench.list', directory) == original
