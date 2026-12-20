@@ -176,7 +176,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
         await refresh(receipt && pending ? checkReceipt(receipt, pending) : undefined);
         if (!current() || memory.rejected || status() === "replaced") return null;
         // A passive read must drain fresh input, but never replay an uncertain request.
-        if (!retry && pending && !receipt) return null;
+        if (!retry && pending && memory.pending === pending && !receipt) return null;
         if (status() === "unknown" && !receipt && pending && editable()) status.set("saving");
         return await send("edit");
       } catch (error) { failure(error); return null; }

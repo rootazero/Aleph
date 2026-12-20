@@ -256,9 +256,14 @@ test("unconfirmed request is checked before identical retry, different session s
   await first.recover();
   first.stage([op("kept")]);
   await first.flush();
+  await first.recover(false);
+  expect(calls).toEqual(["workbench.get", "workbench.apply", "workbench.receipt", "workbench.get"]);
+  expect(first.status()).toBe("unknown");
+  expect(first.local()).toEqual([op("kept")]);
+  calls.length = 0;
   expect(createDraft(sdk, { ...key, session: "new" }).local()).toEqual([]);
   await createDraft(sdk, key).recover();
-  expect(calls).toEqual(["workbench.get", "workbench.apply", "workbench.receipt", "workbench.get", "workbench.apply", "workbench.get"]);
+  expect(calls).toEqual(["workbench.receipt", "workbench.get", "workbench.apply", "workbench.get"]);
   expect(payloads[1]).toEqual(payloads[0]);
 });
 
@@ -357,7 +362,10 @@ for (const code of [-32602, 0]) test(`discard failed draft after ${code}`, async
   expect(writes).toBe(1);
 });
 
-test("rejected input can be corrected with a fresh request", async () => {
+for (const delayed of [false, true]) test(`rejected input uses a fresh request ${delayed ? "during notification read" : "on correction"}`, async () => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
   const writes: { request_id: string; ops: { text: string }[] }[] = [];
   const sdk = fake(async (method, params) => {
     if (method === "workbench.apply") {
@@ -365,15 +373,22 @@ test("rejected input can be corrected with a fresh request", async () => {
       if (writes.length === 1) throw { code: -32602 };
       return { key, request_id: params.edit.request_id, revision: "2" };
     }
+    if (++reads === 2 && delayed) await wait;
     return presentation(writes.length === 2 ? "2" : "1");
   });
   const draft = createDraft(sdk, key);
   await draft.recover();
   draft.stage([op("too long")]);
   await draft.flush();
+  expect(draft.status()).toBe("rejected");
   expect(draft.writable()).toBe(true);
+  const reading = delayed ? draft.recover(false) : undefined;
+  if (delayed) expect(reads).toBe(2);
   draft.stage([op("ok")]);
-  await draft.flush();
+  const saving = draft.flush();
+  release();
+  await reading;
+  await saving;
   expect(writes.map(edit => edit.ops[0].text)).toEqual(["too long", "ok"]);
   expect(new Set(writes.map(edit => edit.request_id)).size).toBe(2);
   expect(draft.status()).toBe("saved");
