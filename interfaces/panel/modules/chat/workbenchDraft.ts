@@ -3,9 +3,53 @@ import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 
 export type ResourceKey = { session: string; kind: "sheet"; id: string };
-export type Grid = { kind: "sheet"; rows: string[]; columns: string[]; cells: Record<string, Record<string, string>> };
+type Cells<T> = Record<string, Record<string, T>>;
+export type CellValue = string | { number: string } | { formula: string };
+type Style = { bold: boolean; italic: boolean };
+export type Grid = { kind: "sheet"; rows: string[]; columns: string[]; cells: Cells<string>; sources?: Cells<CellValue>; styles?: Cells<Style> };
 export type Document = { key: ResourceKey; revision: string; body: Grid };
-export type Op = { op: "set_cell"; row_id: string; column_id: string; text: string };
+type Cell = { row_id: string; column_id: string };
+export type Op = Cell & ({ op: "set_cell"; text: string } | { op: "paste"; values: CellValue[][] } | { op: "set_style"; style: Style })
+  | { op: "insert_row" | "insert_column"; index: number; id: string }
+  | { op: "delete_row" | "delete_column"; id: string };
+
+export function source(grid: Grid, row: string, column: string): CellValue {
+  return grid.sources?.[row]?.[column] ?? grid.cells[row]?.[column] ?? "";
+}
+export function cellStyle(grid: Grid, row: string, column: string): Style {
+  return grid.styles?.[row]?.[column] ?? { bold: false, italic: false };
+}
+function inverse(grid: Grid, op: Op): Op[] {
+  switch (op.op) {
+    case "set_cell": {
+      const value = source(grid, op.row_id, op.column_id);
+      return typeof value === "string" ? [{ ...op, text: value }] : [{ op: "paste", row_id: op.row_id, column_id: op.column_id, values: [[value]] }];
+    }
+    case "set_style": return [{ ...op, style: cellStyle(grid, op.row_id, op.column_id) }];
+    case "paste": {
+      const r = grid.rows.indexOf(op.row_id), c = grid.columns.indexOf(op.column_id);
+      return [{ ...op, values: op.values.map((row, i) => row.map((_, j) => source(grid, grid.rows[r + i], grid.columns[c + j]))) }];
+    }
+    case "insert_row": case "insert_column":
+      return [{ op: op.op === "insert_row" ? "delete_row" : "delete_column", id: op.id }];
+    case "delete_row": case "delete_column": {
+      const rows = op.op === "delete_row";
+      const index = (rows ? grid.rows : grid.columns).indexOf(op.id);
+      const restore: Op[] = [{ op: rows ? "insert_row" : "insert_column", id: op.id, index }];
+      // Restore the deleted cells and any formulas invalidated by the deletion.
+      for (const row_id of grid.rows) for (const column_id of grid.columns) {
+        const value = source(grid, row_id, column_id);
+        const deleted = (rows ? row_id : column_id) === op.id;
+        if ((deleted && value !== "") || (typeof value !== "string" && "formula" in value)) {
+          restore.push({ op: "paste", row_id, column_id, values: [[value]] });
+        }
+        const style = grid.styles?.[row_id]?.[column_id];
+        if (deleted && style) restore.push({ op: "set_style", row_id, column_id, style });
+      }
+      return restore;
+    }
+  }
+}
 export type Receipt = { key: ResourceKey; request_id: string; revision: string };
 type Presentation = { session_instance?: string; document: Document; can_edit: boolean; preview_html?: string };
 type Change = { forward: Op[]; inverse: Op[] };
@@ -54,21 +98,25 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   function text(row: string, column: string) {
     const doc = document();
     if (status() === "replaced") return doc?.body.cells[row]?.[column] ?? "";
-    const pending = [...(memory.pending?.edit.ops ?? []), ...memory.staged].reverse().find(o => o.row_id === row && o.column_id === column);
-    return pending?.text ?? doc?.body.cells[row]?.[column] ?? "";
+    const pending = [...(memory.pending?.edit.ops ?? []), ...memory.staged].reverse().find(o => o.op === "set_cell" && o.row_id === row && o.column_id === column);
+    return pending?.op === "set_cell" ? pending.text : doc?.body.cells[row]?.[column] ?? "";
   }
   function stage(ops: Op[], base = document()?.revision) {
     if (!writable()) return;
     for (const op of ops) {
-      if (op.text === text(op.row_id, op.column_id)) continue;
+      if (op.op === "set_cell" && op.text === text(op.row_id, op.column_id) && !document()?.body.sources?.[op.row_id]?.[op.column_id]) continue;
       if (memory.rejected) {
-        // Only an explicit correction starts a new request for rejected text.
-        memory.staged = [...(memory.pending?.edit.ops ?? []), ...memory.staged];
+        // Replace a rejected paste as a unit. Keeping a malformed formula in
+        // front of the correction would make every subsequent retry invalid.
+        const rejected = memory.pending?.edit.ops ?? [];
+        const correction = rejected.length === 1 && rejected[0].op === "paste" &&
+          (op.op === "set_cell" || op.op === "paste") && rejected[0].row_id === op.row_id && rejected[0].column_id === op.column_id;
+        memory.staged = correction ? memory.staged : [...rejected, ...memory.staged];
         memory.pending = undefined;
         memory.rejected = false;
       }
       memory.base ??= base;
-      memory.staged = memory.staged.filter(o => o.row_id !== op.row_id || o.column_id !== op.column_id);
+      if (op.op === "set_cell") memory.staged = memory.staged.filter(o => o.op !== "set_cell" || o.row_id !== op.row_id || o.column_id !== op.column_id);
       memory.staged.push({ ...op });
       status.set("saving");
     }
@@ -102,6 +150,9 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
       }
       memory.instance = instance;
     }
+    if (memory.selected && (!next.document.body.rows.includes(memory.selected[0]) || !next.document.body.columns.includes(memory.selected[1]))) {
+      memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
+    }
     if (receipt && revision === receipt.revision && memory.pending) {
       const { change, direction } = memory.pending;
       if (direction === "undo") {
@@ -133,7 +184,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
       if (memory.base && memory.base !== document()!.revision) { status.set("conflict"); return null; }
       if (!memory.pending) {
         const ops = history ? direction === "undo" ? history.inverse : history.forward : memory.staged;
-        const change = history ?? { forward: ops, inverse: ops.map(op => ({ ...op, text: document()!.body.cells[op.row_id]?.[op.column_id] ?? "" })) };
+        const change = history ?? { forward: ops, inverse: ops.slice().reverse().flatMap(op => inverse(document()!.body, op)) };
         const base_revision = memory.base = document()!.revision;
         memory.pending = { edit: { key, request_id: newIdempotencyKey(), base_revision, ops }, change, direction };
         memory.staged = [];

@@ -1,0 +1,161 @@
+use super::*;
+use serde_json::json;
+fn operation(v: serde_json::Value) -> Op {
+    serde_json::from_value(v).unwrap()
+}
+fn grid() -> Grid {
+    serde_json::from_value(json!({"rows":["r","s"],"columns":["a","b"],"cells":{}})).unwrap()
+}
+#[test]
+fn formula_tracks_ids() {
+    let mut g = grid();
+    apply(&mut g,vec![operation(json!({"op":"paste","row_id":"r","column_id":"a","values":[[{"number":"2"},{"formula":"=SUM(A1:A2)*2"}],[{"number":"3"}]]}))]).unwrap();
+    assert_eq!(g.cells["r"]["b"], "10");
+    apply(
+        &mut g,
+        vec![operation(json!({"op":"insert_row","index":0,"id":"x"}))],
+    )
+    .unwrap();
+    assert_eq!(g.cells["r"]["b"], "10");
+    apply(
+        &mut g,
+        vec![
+            operation(json!({"op":"delete_row","id":"s"})),
+            operation(json!({"op":"insert_row","index":2,"id":"s"})),
+        ],
+    )
+    .unwrap();
+    assert_eq!(g.cells["r"]["b"], "#REF!");
+}
+fn paste(values: serde_json::Value) -> Op {
+    operation(json!({"op":"paste","row_id":"r","column_id":"a","values":values}))
+}
+#[test]
+fn cycle_and_downstream_errors() {
+    let mut g = grid();
+    apply(
+        &mut g,
+        vec![paste(
+            json!([[{"formula":"=B1"},{"formula":"=A1"}],[{"formula":"=A1+2"},{"formula":"=1/0"}]]),
+        )],
+    )
+    .unwrap();
+    for (r, c) in [("r", "a"), ("r", "b"), ("s", "a")] {
+        assert_eq!(g.cells[r][c], "#CYCLE!");
+    }
+    assert_eq!(g.cells["s"]["b"], "#DIV/0!");
+}
+#[test]
+fn invalid_formulas_rejected() {
+    for formula in [
+        "=eval(1)",
+        "=MAX(A1)",
+        "=1;2",
+        "=1e999",
+        "=Z99",
+        &format!("={}1{}", "(".repeat(100), ")".repeat(100)),
+    ] {
+        assert!(
+            apply(&mut grid(), vec![paste(json!([[{"formula":formula}]]))]).is_err(),
+            "{formula}"
+        );
+    }
+}
+#[test]
+fn columns_rebind_and_reopen_without_trusting_display() {
+    let mut g = grid();
+    apply(
+        &mut g,
+        vec![
+            paste(json!([[{"number":"4"},{"formula":"=(A1+1)*2"}],["=1+2","text"]])),
+            operation(json!({"op":"set_style","row_id":"r","column_id":"a","style":{"bold":true}})),
+            operation(json!({"op":"insert_column","index":0,"id":"x"})),
+        ],
+    )
+    .unwrap();
+    assert_eq!(g.cells["r"]["b"], "10");
+    assert!(g.styles["r"]["a"].bold);
+    assert_eq!(g.cells["s"]["a"], "=1+2");
+    assert_eq!(
+        serde_json::to_value(&g.sources["r"]["b"]).unwrap(),
+        json!({"formula":"=(B1+1)*2"})
+    );
+    let mut reopened: Grid = serde_json::from_value(serde_json::to_value(g).unwrap()).unwrap();
+    reopened
+        .cells
+        .get_mut("r")
+        .unwrap()
+        .insert("b".into(), "forged".into());
+    apply(&mut reopened, vec![]).unwrap();
+    assert_eq!(reopened.cells["r"]["b"], "10");
+    apply(
+        &mut reopened,
+        vec![
+            operation(json!({"op":"delete_column","id":"a"})),
+            operation(json!({"op":"insert_column","index":1,"id":"a"})),
+            paste(json!([[{"number":"8"}]])),
+        ],
+    )
+    .unwrap();
+    assert_eq!(reopened.cells["r"]["b"], "#REF!");
+    assert!(reopened.styles.is_empty());
+}
+#[test]
+fn deep_dependency_chains_are_iterative_and_work_is_bounded() {
+    let mut g = grid();
+    g.rows = (0..2048).map(|i| format!("r{i}")).collect();
+    let mut values = vec![vec![json!({"number":"1"})]];
+    for i in 1..2048 {
+        values.push(vec![json!({"formula":format!("=A{i}+1")})]);
+    }
+    apply(
+        &mut g,
+        vec![operation(
+            json!({"op":"paste","row_id":"r0","column_id":"a","values":values}),
+        )],
+    )
+    .unwrap();
+    assert_eq!(g.cells["r2047"]["a"], "2048");
+    for (formula, count) in [("=SUM(A1:A1025)", 1), ("=SUM(A1:A1024)", 65)] {
+        let values = vec![vec![json!({"formula":formula})]; count];
+        assert!(apply(
+            &mut g,
+            vec![operation(
+                json!({"op":"paste","row_id":"r0","column_id":"b","values":values})
+            )]
+        )
+        .is_err());
+    }
+}
+#[test]
+fn nonfinite_and_unknown_values() {
+    for n in ["NaN", "-inf", "1e999"] {
+        assert!(apply(&mut grid(), vec![paste(json!([[{"number":n}]]))]).is_err());
+    }
+    let mut g = grid();
+    apply(
+        &mut g,
+        vec![paste(
+            json!([[{"formula":"=1e308*10"},{"formula":"=A1+1"}]]),
+        )],
+    )
+    .unwrap();
+    assert_eq!(g.cells["r"]["b"], "#NUM!");
+    assert!(serde_json::from_value::<Op>(json!({"op":"paste","row_id":"r","column_id":"a","values":[[{"formula":"=1","result":"2"}]]})).is_err());
+}
+#[test]
+fn deleting_one_target_preserves_the_rest_of_the_formula() {
+    let mut g = grid();
+    apply(
+        &mut g,
+        vec![
+            paste(json!([[{"number":"3"},{"formula":"=SUM(A1:A2)*A1+1"}],[{"number":"4"}]])),
+            operation(json!({"op":"delete_row","id":"s"})),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&g.sources["r"]["b"]).unwrap(),
+        json!({"formula":"=#REF!*A1+1"})
+    );
+}

@@ -72,8 +72,33 @@ pub enum Body {
 pub struct Grid {
     pub rows: Vec<String>,
     pub columns: Vec<String>,
-    /// Row ID to column ID to nonempty cell text.
-    pub cells: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// Legacy text and Core-rendered values for preview and existing readers.
+    pub cells: CellMap<String>,
+    #[serde(default, skip_serializing_if = "CellMap::is_empty")]
+    pub sources: CellMap<CellValue>,
+    #[serde(default, skip_serializing_if = "CellMap::is_empty")]
+    pub styles: CellMap<CellStyle>,
+}
+
+pub type CellMap<T> = std::collections::BTreeMap<String, std::collections::BTreeMap<String, T>>;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum CellValue {
+    Text(String),
+    Number { number: String },
+    Formula { formula: String },
+}
+
+#[derive(
+    Clone, Copy, Default, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CellStyle {
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -88,6 +113,30 @@ pub struct Edit {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
+    Paste {
+        row_id: String,
+        column_id: String,
+        values: Vec<Vec<CellValue>>,
+    },
+    SetStyle {
+        row_id: String,
+        column_id: String,
+        style: CellStyle,
+    },
+    InsertRow {
+        index: usize,
+        id: String,
+    },
+    InsertColumn {
+        index: usize,
+        id: String,
+    },
+    DeleteRow {
+        id: String,
+    },
+    DeleteColumn {
+        id: String,
+    },
     SetCell {
         row_id: String,
         column_id: String,

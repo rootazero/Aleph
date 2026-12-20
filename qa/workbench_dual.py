@@ -170,7 +170,47 @@ def require_reconnect(before, after):
     assert before['connection_id'] and after['connection_id'] and before['connection_id'] != after['connection_id']
 
 
-def verify_editing(calls, run, sessions, connect, home):
+def verify_sheet(calls, run, connect, key, instance):
+    first, second = run['order']
+    key = dict(key, id='formula')
+    body = dict(kind='sheet', rows=['r', 's'], columns=['a', 'b'], cells={})
+    calls[first]('workbench.create', dict(document=dict(key=key, revision='0', body=body),
+                                         request_id=str(uuid4()), session_instance=instance))
+    evidence = run['sheet_edits'] = []
+
+    def paste(side, base, values, expected):
+        edit = sheet_edit(key, base, '')
+        edit['ops'] = [dict(op='paste', row_id='r', column_id='a', values=values)]
+        params = dict(edit=edit, session_instance=instance)
+        written = calls[side]('workbench.apply', params)
+        assert calls[side]('workbench.apply', params) == written
+        assert written['revision'] == str(base + 1)
+        docs = [calls[channel]('workbench.get', dict(key=key)) for channel in run['order']]
+        assert docs[0] == docs[1] and docs[0]['revision'] == written['revision']
+        assert docs[0]['body']['cells'].get('r', {}).get('b', '') == expected
+        preview = calls[second]('workbench.get', dict(key=key, presentation='preview'))
+        assert preview['document'] == docs[0] and f'<td>{expected}</td>' in preview['preview_html']
+        with connect(first) as reopened:
+            assert reopened('workbench.get', dict(key=key)) == docs[0]
+        evidence.append(dict(writer=side, edit=edit, document=docs[0], receipt=written))
+
+    paste(first, 1, [[{'number': '2'}, {'formula': '=SUM(A1:A2)*2'}], [{'number': '3'}]], '10')
+    before = evidence[-1]['document']['body']
+    paste(second, 2, [[{'number': '4'}]], '14')
+    paste(second, 3, [[before['sources']['r']['a']]], '10')
+    assert evidence[-1]['document']['body'] == before
+    invalid = sheet_edit(key, 4, '')
+    invalid['ops'] = [dict(op='paste', row_id='s', column_id='b', values=[['x', 'outside']])]
+    denied(calls[first], 'workbench.apply', dict(edit=invalid, session_instance=instance))
+    for side in run['order']:
+        assert calls[side]('workbench.get', dict(key=key)) == evidence[-1]['document']
+        assert calls[side]('workbench.receipt', dict(key=key, request_id=invalid['request_id'])) is None
+    paste(first, 4, [['', ''], ['']], '')
+    assert evidence[-1]['document']['body'] == body
+    run['assertions'].append('sheet_atomic_paste_recalculate_undo_preview_reopen')
+
+
+def verify_editing(calls, run, sessions, connect, home, sheet=False):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
     assert all(run[side]['sheet'] == 'enabled' for side in run['order'])
@@ -217,6 +257,9 @@ def verify_editing(calls, run, sessions, connect, home):
         assert reopened('workbench.receipt', dict(key=key, request_id=edit['request_id'])) == written
         assert reopened('workbench.get', dict(key=key)) == default
         run['reconnect'] = [original.hello['connection_id'], reopened.hello['connection_id']]
+
+    if sheet:
+        verify_sheet(calls, run, connect, key, instance)
 
     # Reuse both the session key and revision after the client has read its base.
     marker = str(uuid4())
@@ -416,7 +459,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         if design:
             with config.open('a') as fixture:
                 fixture.write('\n[tools]\ncore = ["canvas"]\n')
-        if receipt['case'] in ('editing', 'design'):
+        if receipt['case'] in ('editing', 'sheet', 'design'):
             # Both connection orders and the reconnect probes share a single rate window.
             with config.open('a') as fixture:
                 fixture.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 500\n'
@@ -425,7 +468,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
               start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
             features = None
-            if receipt['case'] in ('legacy', 'editing', 'design'):
+            if receipt['case'] in ('legacy', 'editing', 'sheet', 'design'):
                 receipt['server_id'] = process.pid
                 endpoint = native_endpoint(binary, home, process)
                 features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1', 'workspace_sheet_v1']
@@ -458,7 +501,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
-                    if receipt['case'] in ('legacy', 'editing', 'design'):
+                    if receipt['case'] in ('legacy', 'editing', 'sheet', 'design'):
                         run.update(new_client=True, new_core=True, sheet_client='workspace_sheet_v1' in features, design_client=bool(design))
                         verify_negotiation(calls, run)
                     elif features is not None:
@@ -485,7 +528,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
-                    if receipt['case'] in ('editing', 'design'):
+                    if receipt['case'] in ('editing', 'sheet', 'design'):
                         def connect(side):
                             if side == 'desktop_ipc':
                                 return desktop_rpc(endpoint, features=features)
@@ -494,7 +537,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                         if design:
                             verify_design(calls, run, sessions, connect, home, design)
                         else:
-                            verify_editing(calls, run, sessions, connect, home)
+                            verify_editing(calls, run, sessions, connect, home, sheet=receipt['case'] == 'sheet')
                     if receipt['case'] == 'legacy':
                         canvas = calls[order[0]]('canvas.create', {'title': markers[0], 'idempotency_key': str(uuid4())})['canvas']
 
@@ -508,7 +551,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                                 assert (doc['id'], doc['revision']) == (canvas['id'], canvas['revision'])
                         require_live_peers(run['peers'], reopen)
                         run['assertions'].extend(['research_history', 'files_scope', 'canvas_reopen'])
-                    exercise_conflict(calls, run, gates[order[0]], editing=receipt['case'] == 'editing')
+                    exercise_conflict(calls, run, gates[order[0]], editing=receipt['case'] in ('editing', 'sheet'))
                     toggle(binary, home, process.pid, port, ipc, False)
                     try:
                         web('chat.history', {'session_key': key})
@@ -841,7 +884,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'design'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'design'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -852,7 +895,7 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case in ('editing', 'resources', 'negotiation', 'design'):
+        if args.case in ('editing', 'sheet', 'resources', 'negotiation', 'design'):
             tempfile.tempdir = str(output)
         if args.case == 'resources':
             resources(args.binary.resolve(), output, receipt)

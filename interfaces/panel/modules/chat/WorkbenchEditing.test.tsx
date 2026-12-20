@@ -174,6 +174,7 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
   let doc: ReturnType<typeof presentation>["document"] | undefined;
   const writes: string[] = [];
   let instance = "one";
+  const batches: unknown[][] = [];
   let attempted = 0;
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
@@ -197,6 +198,12 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
             if (params.session_instance !== instance) return { error: { code: -32602, message: "Missing instance" } };
             if (++attempted === 1) return { error: { code: width === 1300 ? -32602 : -32000, message: "Failed" } };
             const edit = params.edit;
+            if (edit.ops[0].op !== "set_cell") {
+              batches.push(edit.ops);
+              const cells = batches.length === 1 ? { "1": { A: "2", B: "10" }, "2": { A: "3" } } : { "1": { A: "中国" } };
+              doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells } };
+              return ok({ key: doc.key, request_id: edit.request_id, revision: doc.revision });
+            }
             writes.push(edit.ops[0].text);
             doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells: { "1": { A: edit.ops[0].text } } } };
             return ok({ key: doc.key, request_id: edit.request_id, revision: doc.revision });
@@ -238,6 +245,45 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
     await app.press("Redo");
     await app.waitFor("Saved v4");
     expect(app.value("label:A 1")).toBe("中国");
+    await app.type("label:B 1", "=3+5");
+    await app.keyboard.press("Escape");
+    await app.compose("label:A 1", "");
+    expect(batches.length).toBe(0);
+    expect(app.value("label:B 1")).toBe("");
+    await app.paste("label:A 1", { text: "2\t=SUM(A1:A2)*2\r\n3\t\r\n" });
+    await app.waitFor("Saved v5");
+    expect(batches).toEqual([[{ op: "paste", row_id: "1", column_id: "A", values: [[{ number: "2" }, { formula: "=SUM(A1:A2)*2" }], [{ number: "3" }, ""]] }]]);
+    expect(app.value("label:B 1")).toBe("10");
+    await app.press("Undo");
+    await app.waitFor("Saved v6");
+    expect(batches[1]).toEqual([{ op: "paste", row_id: "1", column_id: "A", values: [["中国", ""], ["", ""]] }]);
+    await app.compose("label:A 1", "");
+    await app.press("Extend selection");
+    await app.compose("label:B 2", "");
+    await app.waitFor("A1:B2");
+    await app.press("Bold");
+    await app.waitFor("Saved v7");
+    expect(batches[2].length).toBe(4);
+    await app.compose("label:A 1", "");
+    await app.keyboard.press("ArrowRight");
+    await app.waitFor("B 1");
+    await app.press("Insert row");
+    await app.waitFor("Saved v8");
+    expect(batches[3][0]).toMatchObject({ op: "insert_row", index: 0 });
+    await app.press("Insert column");
+    await app.waitFor("Saved v9");
+    expect(batches[4][0]).toMatchObject({ op: "insert_column", index: 1 });
+    await app.press("Delete row");
+    await app.waitFor("Saved v10");
+    expect(batches[5]).toEqual([{ op: "delete_row", id: "1" }]);
+    await app.press("Delete column");
+    await app.waitFor("Saved v11");
+    expect(batches[6]).toEqual([{ op: "delete_column", id: "B" }]);
+    await app.type("label:C 1", "=3+5");
+    await app.keyboard.press("Enter");
+    await app.waitFor("Saved v12");
+    expect(batches[7]).toEqual([{ op: "paste", row_id: "1", column_id: "C", values: [[{ formula: "=3+5" }]] }]);
+    await app.compose("label:A 1", "");
   }
   const beforePreview = String(revision);
   await app.press("HTML preview");
@@ -434,4 +480,50 @@ test("missing instance cannot replay, old text remains available for copying", a
   expect(draft.local()).toEqual([op("retained")]);
   expect(draft.writable()).toBe(false);
   expect(calls).toEqual(["workbench.get"]);
+});
+
+test("delete column undo restores typed input, styles and affected formula in one edit", async () => {
+  let revision = 1;
+  const writes: unknown[][] = [];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      return { key, request_id: params.edit.request_id, revision: String(++revision) };
+    }
+    const result = presentation(String(revision));
+    result.document.body = revision === 2
+      ? { kind: "sheet", rows: ["r"], columns: ["b"], cells: { r: { b: "#REF!" } } }
+      : { ...result.document.body, columns: ["a", "b"], cells: { r: { a: "2", b: "4" } },
+        ...{ sources: { r: { a: { number: "2" }, b: { formula: "=A1*2" } } }, styles: { r: { a: { bold: true, italic: false } } } } };
+    return result;
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover(); draft.select("r", "a");
+  draft.stage([{ op: "delete_column", id: "a" }]); await draft.flush();
+  expect(draft.selected()).toBe(undefined);
+  await draft.undo();
+  expect(writes[1]).toEqual([{ op: "insert_column", id: "a", index: 0 },
+    { op: "paste", row_id: "r", column_id: "a", values: [[{ number: "2" }]] },
+    { op: "set_style", row_id: "r", column_id: "a", style: { bold: true, italic: false } },
+    { op: "paste", row_id: "r", column_id: "b", values: [[{ formula: "=A1*2" }]] }]);
+  await draft.redo();
+  expect(writes[2]).toEqual(writes[0]);
+});
+
+test("invalid formula correction replaces the rejected paste", async () => {
+  const writes: unknown[][] = [];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      if (writes.length === 1) throw { code: -32602 };
+      return { key, request_id: params.edit.request_id, revision: "2" };
+    }
+    return presentation(writes.length < 2 ? "1" : "2");
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  const paste = (formula: string) => ({ op: "paste" as const, row_id: "r", column_id: "c", values: [[{ formula }]] });
+  draft.stage([paste("=unknown()")]); await draft.flush();
+  draft.stage([paste("=2+2")]); await draft.flush();
+  expect(writes[1]).toEqual([paste("=2+2")]);
 });

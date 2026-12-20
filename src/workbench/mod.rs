@@ -1,4 +1,5 @@
 //! Core-owned workbench documents. Callers supply the current authorized scope.
+mod formula;
 mod office;
 mod store;
 #[cfg(test)]

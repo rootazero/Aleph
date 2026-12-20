@@ -1,8 +1,8 @@
-import { cleanup, Clipboard, signal, Scroll, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, keymap, signal, Scroll, Text, View } from "nsh";
 import { PanelAction, PanelInput, panelInputClass } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { readSheet, sameKey, sheetAvailable, sheetPermission, type Draft, type Grid, type ResourceKey, type SheetMemory } from "./workbenchDraft";
+import { cellStyle, source, type CellValue, type Op, readSheet, sameKey, sheetAvailable, sheetPermission, type Draft, type Grid, type ResourceKey, type SheetMemory } from "./workbenchDraft";
 import { WorkbenchPreview } from "./WorkbenchPreview";
 
 export function cellInput(initial: string, commit: (text: string) => void) {
@@ -23,37 +23,145 @@ export function cellInput(initial: string, commit: (text: string) => void) {
     } };
 }
 
-function Cell(props: { draft: Draft; row: string; column: string; readOnly: boolean }) {
+function typed(text: string): CellValue {
+  if (text.startsWith("'")) return text.slice(1);
+  if (text.startsWith("=")) return { formula: text };
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return { number: text };
+  return text;
+}
+function columnLabel(index: number): string {
+  let result = "";
+  for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) result = String.fromCharCode(65 + (n - 1) % 26) + result;
+  return result;
+}
+type Focus = { focus(): void };
+type Editor = { grid: Grid; draft: Draft; readOnly: boolean; chinese?: boolean };
+function Cell(props: Editor & { row: string; column: string; label: string; highlighted: boolean;
+  bind(node?: Focus): void; move(key: string): void }) {
   const { draft, row, column } = props;
   let compositionBase: string | undefined;
+  const editing = signal<string | undefined>(undefined);
+  const style = () => cellStyle(props.grid, row, column);
+  function submit(text: string, base = compositionBase) {
+    if (props.readOnly || !draft.writable()) return;
+    const lines = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
+    const values = lines.map(line => line.split("\t").map(typed));
+    const value = values[0][0];
+    const cell = { row_id: row, column_id: column };
+    draft.stage([values.length === 1 && values[0].length === 1 && typeof value === "string"
+      ? { ...cell, op: "set_cell", text: value } : { ...cell, op: "paste", values }], base);
+    void draft.flush();
+  }
+  let base: string | undefined;
+  function finish() {
+    const value = editing();
+    editing.set(undefined);
+    if (value !== undefined) submit(value, base);
+    base = undefined;
+  }
   const input = cellInput(draft.text(row, column), text => {
     if (props.readOnly || !draft.writable()) return;
-    draft.stage([{ op: "set_cell", row_id: row, column_id: column, text }], compositionBase);
-    void draft.flush();
+    base ??= compositionBase ?? draft.document()?.revision;
+    editing.set(text);
   });
-  cleanup(input.blur);
-  return <PanelInput class={`${panelInputClass()} w-32`} accessibilityLabel={`${column} ${row}`}
-    value={draft.text(row, column)} disabled={props.readOnly}
-    onFocus={() => { input.focus(draft.text(row, column)); draft.select(row, column); }} onBlur={() => { input.blur(); compositionBase = undefined; }}
+  const navigating = signal(false);
+  effect(() => {
+    if (!navigating() || props.readOnly) return;
+    const bindings = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape"].map(key =>
+      keymap.bind(key.toLowerCase(), () => {
+        if (!navigating() || props.readOnly) return;
+        if (key === "Escape") { editing.set(undefined); base = undefined; input.focus(draft.text(row, column)); }
+        else { finish(); props.move(key); }
+      }, { when: "always" }));
+    return () => { for (const unbind of bindings) unbind(); };
+  });
+  cleanup(() => { input.blur(); props.bind(); });
+  return <PanelInput class={`${panelInputClass()} w-32 ${style().bold ? "font-bold" : ""} ${style().italic ? "italic" : ""} ${props.highlighted ? "bg-accent border-primary" : ""}`}
+    accessibilityLabel={props.label} ref={node => props.bind(node)} selectTextOnFocus
+    value={editing() ?? draft.text(row, column)} disabled={props.readOnly}
+    onFocus={() => { navigating.set(true); input.focus(draft.text(row, column)); draft.select(row, column); }}
+    onBlur={() => { navigating.set(false); input.blur(); compositionBase = undefined; finish(); }}
+    submitBehavior="submit" onSubmit={finish} pasteBehavior="report" onPaste={({ text }) => {
+      if (!text) return;
+      editing.set(undefined); submit(text, base); base = undefined;
+    }}
     onCompositionChange={({ composing }) => {
+      navigating.set(!composing);
       if (composing) compositionBase ??= draft.document()?.revision;
       input.composition(composing);
       if (!composing) compositionBase = undefined;
     }} onChange={({ value }) => input.change(value)} />;
 }
 
-export function SheetEditor(props: { grid: Grid; draft: Draft; readOnly: boolean }) {
-  return <Scroll class="flex-1 min-h-0" scrollbar>
-    <Scroll horizontal scrollbar>
+export function SheetEditor(props: Editor) {
+  const { draft } = props;
+  const t = (en: string, zh: string) => props.chinese ? zh : en;
+  const anchor = signal<[string, string] | undefined>(undefined);
+  const nodes = new Map<string, Focus>();
+  const key = (row: string, column: string) => JSON.stringify([row, column]);
+  const position = ([row, column]: [string, string]) => [props.grid.rows.indexOf(row), props.grid.columns.indexOf(column)];
+  const range = () => {
+    const cell = draft.selected();
+    if (!cell) return;
+    const [r, c] = position(cell), [a, b] = position(anchor() ?? cell);
+    if (Math.min(r, c, a, b) < 0) return;
+    return { top: Math.min(r, a), bottom: Math.max(r, a), left: Math.min(c, b), right: Math.max(c, b) };
+  };
+  function highlighted(row: string, col: string) {
+    const box = range(), [r, c] = position([row, col]);
+    return !!box && r >= box.top && r <= box.bottom && c >= box.left && c <= box.right;
+  }
+  function move(row: string, col: string, arrow: string) {
+    const [r, c] = position([row, col]);
+    const next = props.grid.rows[r + Number(arrow === "ArrowDown") - Number(arrow === "ArrowUp")];
+    const column = props.grid.columns[c + Number(arrow === "ArrowRight") - Number(arrow === "ArrowLeft")];
+    nodes.get(key(next, column))?.focus();
+  }
+  const locked = () => props.readOnly || draft.status() !== "saved";
+  function commit(ops: Op[]) {
+    if (locked()) return;
+    anchor.set(undefined); draft.stage(ops); void draft.flush();
+  }
+  function format(field: "bold" | "italic") {
+    const box = range(); if (!box) return;
+    const ops: Op[] = [];
+    const value = !cellStyle(props.grid, props.grid.rows[box.top], props.grid.columns[box.left])[field];
+    for (let r = box.top; r <= box.bottom; ++r) for (let c = box.left; c <= box.right; ++c) {
+      const row_id = props.grid.rows[r], column_id = props.grid.columns[c];
+      ops.push({ op: "set_style", row_id, column_id, style: { ...cellStyle(props.grid, row_id, column_id), [field]: value } });
+    }
+    commit(ops);
+  }
+  const selectedSource = () => {
+    const cell = draft.selected(); if (!cell) return "";
+    const value = source(props.grid, ...cell);
+    return typeof value !== "string" && "formula" in value ? value.formula : "";
+  };
+  return <View class="flex-1 min-h-0 gap-1">
+    <View class="flex-row flex-wrap gap-1">
+      <PanelAction label={anchor() ? t("End selection", "结束选区") : t("Extend selection", "扩展选区")} disabled={!range()} onPress={() => anchor.set(anchor() ? undefined : draft.selected())} />
+      <PanelAction label={t("Bold", "加粗")} disabled={locked() || !range()} onPress={() => format("bold")} />
+      <PanelAction label={t("Italic", "斜体")} disabled={locked() || !range()} onPress={() => format("italic")} />
+      <PanelAction label={t("Insert row", "插入行")} disabled={locked()} onPress={() => commit([{ op: "insert_row", index: range()?.top ?? props.grid.rows.length, id: newIdempotencyKey() }])} />
+      <PanelAction label={t("Insert column", "插入列")} disabled={locked()} onPress={() => commit([{ op: "insert_column", index: range()?.left ?? props.grid.columns.length, id: newIdempotencyKey() }])} />
+      <PanelAction label={t("Delete row", "删除行")} disabled={locked() || !range()} onPress={() => commit([{ op: "delete_row", id: draft.selected()![0] }])} />
+      <PanelAction label={t("Delete column", "删除列")} disabled={locked() || !range()} onPress={() => commit([{ op: "delete_column", id: draft.selected()![1] }])} />
+    </View>
+    <If when={anchor() && range()}>{box => <Text>{`${columnLabel(box().left)}${box().top + 1}:${columnLabel(box().right)}${box().bottom + 1}`}</Text>}</If>
+    <If when={draft.selected() && !props.readOnly}><Text class="text-xs text-muted-foreground">{t("Enter to save · Esc to cancel", "回车保存 · Esc 取消")}</Text></If>
+    <If when={selectedSource()}>{text => <Text>{text()}</Text>}</If>
+    <Scroll class="flex-1 min-h-0" scrollbar><Scroll horizontal scrollbar>
       <View class="gap-1">
-        <View class="flex-row gap-1"><Text class="w-10" /><Each of={props.grid.columns} key={id => id}>{col => <Text class="w-32">{col()}</Text>}</Each></View>
+        <View class="flex-row gap-1"><Text class="w-10" /><Each of={props.grid.columns} key={id => id}>{col => <Text class="w-32">{columnLabel(props.grid.columns.indexOf(col()))}</Text>}</Each></View>
         <Each of={props.grid.rows} key={id => id}>{row => <View class="flex-row items-center gap-1">
-          <Text class="w-10">{row()}</Text>
-          <Each of={props.grid.columns} key={id => id}>{col => <Cell draft={props.draft} row={row()} column={col()} readOnly={props.readOnly} />}</Each>
+          <Text class="w-10">{String(props.grid.rows.indexOf(row()) + 1)}</Text>
+          <Each of={props.grid.columns} key={id => id}>{col => <Cell grid={props.grid} draft={draft} row={row()} column={col()} readOnly={props.readOnly}
+            label={`${columnLabel(props.grid.columns.indexOf(col()))} ${props.grid.rows.indexOf(row()) + 1}`} highlighted={highlighted(row(), col())}
+            bind={node => node ? nodes.set(key(row(), col()), node) : nodes.delete(key(row(), col()))} move={arrow => move(row(), col(), arrow)} />}</Each>
         </View>}</Each>
       </View>
-    </Scroll>
-  </Scroll>;
+    </Scroll></Scroll>
+  </View>;
 }
 
 type Props = { sdk: PanelSdk; session: string; chinese: () => boolean; draft?: Draft;
@@ -119,6 +227,14 @@ export function SheetPane(props: Props) {
   const draft = props.draft;
   const preview = signal<{html: string; revision: string} | null>(null);
   const note = signal("");
+  function describe(op: Op) {
+    if (op.op === "set_cell") {
+      const remote = draft.document()?.body.cells[op.row_id]?.[op.column_id] ?? "";
+      return `${op.column_id} ${op.row_id} · ${op.text} → ${remote}`;
+    }
+    if (op.op === "paste") return `${t("Paste", "粘贴")} · ${op.row_id} × ${op.column_id} · ${JSON.stringify(op.values).slice(0, 180)}`;
+    return JSON.stringify(op);
+  }
   const ready = () => draft.status() === "saved" && !busy();
   let update = 0;
   async function check(mode: "preview" | "feedback") {
@@ -165,7 +281,7 @@ export function SheetPane(props: Props) {
     </View>
     <If when={message()}>{msg => <Text>{msg()}</Text>}</If>
     <If when={["conflict", "unknown", "rejected", "replaced"].includes(draft.status())}>
-      <Each of={draft.local()}>{op => <Text>{`${op().column_id} ${op().row_id} · ${op().text} → ${draft.document()?.body.cells[op().row_id]?.[op().column_id] ?? ""}`}</Text>}</Each>
+      <Scroll class="max-h-32" scrollbar><Each of={draft.local()}>{op => <Text>{describe(op())}</Text>}</Each></Scroll>
       <View class="flex-row flex-wrap gap-1">
         <PanelAction label={t("Copy draft", "复制草稿")} onPress={() => void Clipboard.writeText(JSON.stringify(draft.local()))} />
         <PanelAction label={t("Discard", "放弃")} onPress={() => draft.resolve(false)} />
@@ -181,9 +297,9 @@ export function SheetPane(props: Props) {
         <PanelAction label={t("Redo", "重做")} disabled={!draft.canRedo()} onPress={() => void draft.redo()} />
         <If when={!draft.editable()}><Text>{t("Read only", "只读")}</Text></If>
       </View>
-      <SheetEditor grid={doc().body} draft={draft} readOnly={!draft.writable() || busy()} />
+      <SheetEditor chinese={props.chinese()} grid={doc().body} draft={draft} readOnly={!draft.writable() || busy()} />
       <If when={draft.selected()}>{cell => <View class="gap-1">
-        <Text>{`${cell()[1]} ${cell()[0]}`}</Text>
+        <Text>{`${columnLabel(doc().body.columns.indexOf(cell()[1]))} ${doc().body.rows.indexOf(cell()[0]) + 1}`}</Text>
         <PanelInput accessibilityLabel={t("Selection note", "选区说明")} placeholder={t("Selection note", "选区说明")} value={note()} onChange={({value}) => note.set(value)} />
         <PanelAction label={t("Return selection to chat", "将选区带回对话")} disabled={!ready() || !note().trim()} onPress={() => void check("feedback")} />
       </View>}</If>

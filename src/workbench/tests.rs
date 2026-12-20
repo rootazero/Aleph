@@ -28,6 +28,8 @@ fn document() -> Document {
             rows: vec!["r".into()],
             columns: vec!["c".into()],
             cells: Default::default(),
+            sources: Default::default(),
+            styles: Default::default(),
         }),
     }
 }
@@ -632,4 +634,16 @@ fn canvas_design_directory_is_scoped_read_only_and_purged() {
     assert!(store.prepare_deletion("session", "one").unwrap());
     store.finish_deletion("session").unwrap();
     assert!(!store.has_documents("session").unwrap());
+}
+
+#[test]
+fn bad_last_cell_rolls_back() {
+    let (_dir, mut store) = setup();
+    let mut batch = edit("paste", 1, "first");
+    batch.ops.push(serde_json::from_value(serde_json::json!({"op":"paste","row_id":"r","column_id":"c","values":[["ok"],["outside"]]})).unwrap());
+    assert!(store.apply(&access(), batch).is_err());
+    let doc = store.get(&access(), &key()).unwrap();
+    assert_eq!(doc.revision, Revision(1));
+    assert_eq!(doc.body, document().body);
+    assert!(store.receipt(&access(), &key(), "paste").unwrap().is_none());
 }

@@ -5,7 +5,7 @@ pub struct WorkbenchTool(pub Option<Arc<dyn SessionStore>>);
 #[async_trait::async_trait]
 impl AlephTool for WorkbenchTool {
     const NAME: &'static str = "workspace_document";
-    const DESCRIPTION:&'static str="List, get, create or edit sheets in this turn's session. Use revision '0' for creation. Apply edits against the last read revision. Reuse the request ID only for an identical retry or receipt lookup.";
+    const DESCRIPTION:&'static str="List, get, create or edit sheets in this turn's session. Use revision '0' for creation. Set_cell writes literal text. Paste values are rows of strings, {number: decimal string} or {formula: =A1+SUM(B1:B2)}. Read cells for display and sources for typed inputs. Insert at zero-based indices. Apply edits against the last read revision. Reuse the request ID only for an identical retry or receipt lookup.";
     type Args = crate::workbench::Command;
     type Output = serde_json::Value;
     async fn call(&self, args: Self::Args) -> crate::error::Result<Self::Output> {
