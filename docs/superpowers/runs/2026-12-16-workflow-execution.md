@@ -193,3 +193,16 @@ git diff --check 687f4b1e72
 两端各会话只收到本会话的运行。停用 Swarm 后仍能读到 Workflow，停用 Teams 后看不到团队记录，恢复后重新可见，撤权后结果为空。默认并发的独立受控协作在三个规模下也均发出 5 个请求，中位耗时分别为 5.617、6.113、3.657 毫秒。
 
 为核对默认并发的新服务，另用临时副本仅反转两端的测量顺序。合并版完成所有规模、第二会话、能力切换和撤权断言，三个规模均为 5 个请求，中位耗时分别为 1.648、1.515、1.784 毫秒。随后旧端在 16 团队时丢失 3 个事件，整次命令失败。默认并发下未得到完整的新旧配对，无法据此断言事件积压问题已经消失。
+
+### 活动读取脚本复审复测（2026-12-20）
+
+基线 `66e58f0418756175d12aa308b4e6239d3a8955be`。复用原有新旧服务，证据另存于 `D=/tmp/aleph-polish.0yE8Th/final-qa`。先用临时 WebSocket 观察器记录两端的请求参数、响应字段和错误，`probe` 退出 0。两端停用时均返回 `-32099` 和 `Collaboration source or dependency unavailable`，具体调用如下。
+
+- 停用 Teams 时，只有 `teams.list` 返回该错误。`workflow.pending`、`workflow.list_runs`、`swarm.pending`、`swarm.list_runs` 均只传当前 `session`，成功返回本夹具的空数组。脚本逐项核对原始响应，避免过滤后的空列表掩盖错误。
+- 停用 Swarm 时，`teams.list` 成功列出 16 个团队，只有 `swarm.pending` 和 `swarm.list_runs` 返回该错误。Workflow 的两项读取成功，仍能看到当前会话的目标运行。旧端追加每个团队两项 Workflow 读取，共 37 次请求，新端合并读取，共 5 次。
+
+`node --test qa/team_coordination/activity.test.mjs` 首轮仅抽出可测试入口，1 项通过、4 项失败、1 项因等待无响应取消（`red.log`）。修复后 6 项通过（`green.log`）。追加错误码和迟到回复检查时，错误码不符虽被拒绝，但先触发了无方法名的快照断言，5 项通过、1 项失败（`green2.log`）。调整检查顺序后 6 项全部通过（`green3.log`）。关闭后发送、等待中断开和超时均须报出方法名。实际 RPC 超时为 5 秒，负测用 15 毫秒并检查计时器清理和迟到回复。
+
+加载 `source /tmp/aleph16/env` 并设置上述 `D` 后执行 `TOKIO_WORKER_THREADS=1 python3 qa/team_coordination/activity.py --baseline /tmp/aleph-polish.0yE8Th/activity/old --server "$server" --out "$D/pair"`，退出 0。每端 9 组，每组 7 次，覆盖 1、4、16 团队、第二会话、两项能力分别停用和恢复、撤权。三个规模的旧端请求数为 9、21、69，中位耗时为 4.164、10.610、31.425 毫秒，新端均为 5 次，中位耗时为 2.058、1.979、5.795 毫秒。
+
+上述配对运行期间调整了断言顺序，因此用最终脚本在独立目录 `$D/pair-final` 重跑同一命令，退出 0。`$D/check.py` 核对两次完整结果的组数、每组样本数、请求数和运行标识均通过。最终旧端三个规模的中位耗时分别为 4.271、9.219、29.259 毫秒，新端分别为 1.961、1.986、2.112 毫秒。两次均限定单个 Tokio 工作线程，先前默认并发下的旧端断线结论仍保留。`graphify update .`、`graphify query measureActivity` 和 `graphify query readActivity` 均退出 0。
