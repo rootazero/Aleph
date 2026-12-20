@@ -17,6 +17,7 @@ export const labels = {
   tray: ["Tray", "托盘", "File tray", "文件托盘"],
   activity: ["Activity", "活动", "Conversation activity", "会话活动"],
   approvals: ["Approvals", "审批", "Execution approvals", "执行审批"],
+  design_draft: ["Design drafts", "设计稿", "Design drafts", "设计稿", "Close design draft", "关闭设计稿"],
   sheet: ["Sheets", "表格", "Sheets", "表格", "Close sheet", "关闭表格"],
 } satisfies Record<ViewId, string[]>;
 
@@ -29,7 +30,7 @@ export function restoreOpener(visible: boolean, focus: (() => void) | undefined,
   else composer();
 }
 
-export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet"; id: string };
+export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft"; id: string };
 type Resource = { key: ResourceKey; view: ViewId; revision: number | string };
 export type Viewport = { scroll: number; zoom: number; draft?: string; selection?: string; base_revision?: number | string };
 type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
@@ -68,7 +69,12 @@ async function read(sdk: PanelSdk, key: ResourceKey, run?: string): Promise<Read
       if (!doc && sheet.status() === "unknown") throw new Error("Cannot read sheet");
       return doc ? { revision: doc.revision, sheet } : null;
     }
+    case "design_draft":
     case "canvas": {
+      if (key.kind === "design_draft") {
+        const directory = await sdk.invoke("workbench.list", { session: key.session, presentation: key.kind }) as { keys: ResourceKey[] };
+        if (!directory.keys.some(item => item.session === key.session && item.kind === key.kind && item.id === key.id)) return null;
+      }
       const reply = await sdk.invoke("canvas.get", { canvas_id: key.id }) as { canvas?: { id: string; revision: number } };
       return reply?.canvas?.id === key.id ? { revision: reply.canvas.revision, canvas: reply } : null;
     }
@@ -200,7 +206,7 @@ export function createWorkbench(ctx: Context) {
     save();
     const result = dispatch({ type: "resolve", scope: origin, key, request: begin.request,
       result: status === "granted" ? { status, revision: data?.revision } : { status },
-      activity: { editing: ctx.editing(), composing: ctx.composing(), dirty: ctx.dirty() || !!loaded()?.sheet, opening: false,
+      activity: { editing: ctx.editing(), composing: ctx.composing(), dirty: ctx.dirty() || !!loaded()?.sheet || resource()?.key.kind === "design_draft", opening: false,
         fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
     if (result.effect === "hint") hint.set(result.resource);
     if (result.effect === "close" || result.effect === "explain") {

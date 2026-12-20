@@ -18,6 +18,7 @@ pub enum ResourceKind {
     Activity,
     Approval,
     Sheet,
+    DesignDraft,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -149,6 +150,7 @@ pub enum ViewId {
     Activity,
     Approvals,
     Sheet,
+    DesignDraft,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -215,6 +217,7 @@ impl ViewId {
             Self::Activity => "activity",
             Self::Approvals => "approvals",
             Self::Sheet => "sheet",
+            Self::DesignDraft => "design_draft",
         }
     }
 
@@ -263,6 +266,12 @@ impl ViewId {
                 Availability::Session,
                 vec![Session, Run],
             ),
+            Self::DesignDraft => (
+                "design_draft",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Project],
+            ),
             Self::Sheet => (
                 "sheet",
                 Renderer::Native,
@@ -292,7 +301,7 @@ pub fn is_workspace_key(key: &PanelTabKey) -> bool {
     key.plugin_id == PANEL_BUILTIN_NAMESPACE
         && ViewId::LEGACY
             .iter()
-            .chain([&ViewId::Sheet])
+            .chain([&ViewId::Sheet, &ViewId::DesignDraft])
             .any(|view| view.as_str() == key.tab_id)
 }
 
@@ -315,6 +324,18 @@ pub fn legacy_workspace_declarations() -> Vec<PanelUiCapabilityDeclaration> {
 
 pub fn workspace_declarations() -> Vec<PanelUiCapabilityDeclaration> {
     declarations(ViewId::LEGACY.into_iter().chain([ViewId::Sheet]))
+}
+
+pub fn negotiated_workspace_declarations(
+    sheet: bool,
+    design: bool,
+) -> Vec<PanelUiCapabilityDeclaration> {
+    declarations(
+        ViewId::LEGACY
+            .into_iter()
+            .chain(sheet.then_some(ViewId::Sheet))
+            .chain(design.then_some(ViewId::DesignDraft)),
+    )
 }
 
 fn declarations(views: impl Iterator<Item = ViewId>) -> Vec<PanelUiCapabilityDeclaration> {

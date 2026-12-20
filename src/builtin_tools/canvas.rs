@@ -17,14 +17,8 @@
 //! (§5.22 round 2 ⑤). An invisible canvas answers byte-identically to a
 //! missing one (no existence oracle).
 //!
-//! # Why `apply` takes no `base_revision`
-//!
-//! The optimistic-lock protocol is the Panel's problem to replay; the model
-//! would only ever echo a number it read one breath earlier. The tool reads
-//! the current revision itself, applies, and on a conflict retries ONCE
-//! against the revision the conflict names — a second conflict surfaces as a
-//! compact error the model can act on (A2: let the model see and self-heal,
-//! never a retry matrix in the harness).
+//! Design edits carry an explicit revision and never retry. Legacy calls without a
+//! revision retain their single retry for compatibility.
 //!
 //! # Why `delete` is not an action
 //!
@@ -100,6 +94,12 @@ pub struct CanvasToolArgs {
     /// except `list` and `create`.
     #[serde(default)]
     pub canvas_id: Option<String>,
+    /// Create or open this canvas as a design draft in the current conversation.
+    #[serde(default)]
+    pub design_draft: bool,
+    /// Apply only at this exact revision. Required for design edits.
+    #[serde(default)]
+    pub base_revision: Option<u64>,
     /// get: "summary" (default) or "full".
     #[serde(default)]
     pub detail: Option<String>,
@@ -149,12 +149,24 @@ pub struct CanvasTool {
     /// perfectly and silently stop every open Panel from refreshing —
     /// the `workspace_manage` lesson, verbatim.
     store: Arc<CanvasStore>,
+    sessions: Option<Arc<dyn crate::gateway::session_store::SessionStore>>,
 }
 
 impl CanvasTool {
     #[must_use]
     pub const fn new(store: Arc<CanvasStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            sessions: None,
+        }
+    }
+
+    pub fn with_sessions(
+        mut self,
+        sessions: Option<Arc<dyn crate::gateway::session_store::SessionStore>>,
+    ) -> Self {
+        self.sessions = sessions;
+        self
     }
 
     /// The canvas id an addressed action needs, or a refusal naming it.
@@ -806,12 +818,40 @@ Shapes: geo (form rect/ellipse/diamond/triangle/hexagon/pill), ink, text, note, 
 
 insert_image accepts location as a data: URL, a local file path (only under the Aleph data dir or the OS temp dir — where generation tools write), or an https URL (10s, 10MB, must serve image/*). insert_html wraps the body in a 16:9 frame. For both, frame_id targets an existing frame: the image replaces the frame in place, the html replaces the frame's html child — that is how an AiImageFrame becomes its finished image. read_asset returns html as text; an image is attached as media for the user, not inlined.
 
+Set design_draft=true on create or get to associate a design with the current conversation. For design edits use apply with design_draft=true and base_revision from get, preserving shape ids. On conflict re-read and review before editing.
+
 Whole-canvas delete is Panel-only, deliberately."#;
 
     type Args = CanvasToolArgs;
     type Output = Value;
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
+        let link = if args.design_draft
+            && matches!(
+                args.action,
+                CanvasToolAction::Create | CanvasToolAction::Get
+            ) {
+            let sessions = self
+                .sessions
+                .clone()
+                .ok_or_else(|| AlephError::tool("Design session unavailable"))?;
+            let turn = crate::tools::turn_context::current_turn_context()
+                .ok_or_else(|| AlephError::tool("Design session required"))?;
+            let instance = sessions
+                .workbench_instance(&turn.session_key)
+                .await
+                .map_err(|_| AlephError::tool("Design session unavailable"))?;
+            Some(move |id: String| {
+                crate::gateway::handlers::workbench::link_design(
+                    sessions,
+                    self.store.clone(),
+                    id,
+                    instance,
+                )
+            })
+        } else {
+            None
+        };
         match args.action {
             CanvasToolAction::List => {
                 let entries = self
@@ -854,6 +894,14 @@ Whole-canvas delete is Panel-only, deliberately."#;
                     .create(args.title.clone(), args.project_id.clone(), owner)
                     .await
                     .map_err(|e| AlephError::tool(format!("create: {e}")))?;
+                if let Some(link) = link {
+                    link(doc.id.clone()).await.map_err(|e| {
+                        AlephError::tool(format!(
+                            "Canvas {} was created but not linked: {e}",
+                            doc.id
+                        ))
+                    })?;
+                }
                 Ok(json!({
                     "action": "create",
                     "canvas_id": doc.id,
@@ -864,6 +912,11 @@ Whole-canvas delete is Panel-only, deliberately."#;
             CanvasToolAction::Get => {
                 let canvas_id = Self::addressed(CanvasToolAction::Get, &args)?;
                 let doc = self.gate(CanvasToolAction::Get, &canvas_id).await?;
+                if let Some(link) = link {
+                    link(doc.id.clone())
+                        .await
+                        .map_err(|e| AlephError::tool(format!("Design link failed: {e}")))?;
+                }
                 let selection = selection::get(&doc.id);
                 match args.detail.as_deref().map(str::trim).unwrap_or("summary") {
                     "full" => Ok(json!({
@@ -885,9 +938,22 @@ Whole-canvas delete is Panel-only, deliberately."#;
                         "apply: `ops` is required (a non-empty op batch)".to_string(),
                     ));
                 };
-                let revision = self
-                    .apply_from(&canvas_id, doc.revision, ops, visibility::ambient_actor())
-                    .await?;
+                let revision = match args.base_revision {
+                    Some(base) => self
+                        .store
+                        .apply(&canvas_id, base, ops, visibility::ambient_actor())
+                        .await
+                        .map_err(|e| {
+                            AlephError::tool(format!("apply: {e}; re-read and review the design"))
+                        })?,
+                    None if args.design_draft => {
+                        return Err(AlephError::tool("Design edits require base_revision"))
+                    }
+                    None => {
+                        self.apply_from(&canvas_id, doc.revision, ops, visibility::ambient_actor())
+                            .await?
+                    }
+                };
                 Ok(json!({
                     "action": "apply",
                     "canvas_id": canvas_id,
@@ -1021,6 +1087,29 @@ mod tests {
         .to_string();
         assert!(write.contains("not found: canvas"), "{write}");
         assert!(!write.contains("revision"), "{write}");
+    }
+
+    #[tokio::test]
+    async fn canvas_design_requires_exact_revision_and_never_replays() {
+        let (t, _dir) = tool();
+        let id = create_as(&t, "u-alice").await;
+        let mut request = json!({"action":"apply","canvas_id":id,"design_draft":true,"ops":[upsert(note("n1","first"))]});
+        assert!(call_as(&t, "u-alice", request.clone()).await.is_err());
+        request["base_revision"] = json!(1);
+        assert_eq!(
+            call_as(&t, "u-alice", request.clone()).await.unwrap()["revision"],
+            2
+        );
+        request["ops"] = json!([upsert(note("n1", "stale"))]);
+        assert!(call_as(&t, "u-alice", request).await.is_err());
+        let got = call_as(
+            &t,
+            "u-alice",
+            json!({"action":"get","detail":"full","canvas_id":id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got["canvas"]["shapes"][0]["text"], "first");
     }
 
     #[tokio::test]

@@ -195,6 +195,7 @@ export function DesignPreview(props: {
   void run(list);
   return (
     <View class="gap-2 border-b border-border p-2" testID="design-preview">
+      <Text>{label("网页反馈", "Website feedback")}</Text>
       <View class="flex-row flex-wrap items-center gap-2">
         <PanelAction disabled={busy()} onPress={() => void run(refresh)} label={label("刷新预览", "Refresh preview")} />
         <Each of={resources()} key={(resource) => resource.resource_id}>{(resource, index) => (

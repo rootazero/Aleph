@@ -7,6 +7,7 @@ use super::{
 #[allow(clippy::too_many_arguments)]
 pub(in crate::commands::start) fn register_session_handlers(
     server: &mut GatewayServer,
+    canvases: Option<Arc<alephcore::canvas::CanvasStore>>,
     session_store: &Arc<dyn alephcore::gateway::session_store::SessionStore>,
     raw_store: &Arc<dyn alephcore::memory::store::raw_memory::RawMemoryStore>,
     memory_runtime: &Arc<alephcore::memory::runtime::MemoryRuntime>,
@@ -22,9 +23,16 @@ pub(in crate::commands::start) fn register_session_handlers(
 ) {
     use alephcore::gateway::handlers::{research, workbench};
 
-    register_handler!(server, "workbench.list", workbench::handle, session_store);
+    for method in ["workbench.list", "workbench.create"] {
+        let sessions = Arc::clone(session_store);
+        let canvases = canvases.clone();
+        server.handlers_mut().register(method, move |req| {
+            let sessions = Arc::clone(&sessions);
+            let canvases = canvases.clone();
+            async move { workbench::handle_directory(req, sessions, canvases).await }
+        });
+    }
     register_handler!(server, "workbench.get", workbench::handle, session_store);
-    register_handler!(server, "workbench.create", workbench::handle, session_store);
     register_handler!(server, "workbench.apply", workbench::handle, session_store);
     register_handler!(
         server,

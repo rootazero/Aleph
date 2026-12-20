@@ -435,7 +435,10 @@ async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied()
             Some(OWNER_USER_ID.into()),
             CALLER_ROLE.scope(
                 Some("operator".into()),
-                PANEL.scope((origin.clone(), true), handle(request, sessions.clone())),
+                PANEL.scope(
+                    (origin.clone(), true, false),
+                    handle(request, sessions.clone()),
+                ),
             ),
         )
     };
@@ -1101,8 +1104,13 @@ pub(super) async fn dispatch_for_peer(
                 .granted
                 .contains(&aleph_protocol::system_hello::Feature::WorkspaceSheetV1)
         });
+        let design = peer.bound.as_ref().is_some_and(|bound| {
+            bound
+                .granted
+                .contains(&aleph_protocol::system_hello::Feature::WorkspaceDesignV1)
+        });
         return crate::gateway::handlers::workbench::PANEL
-            .scope((origin, sheets), dispatch)
+            .scope((origin, sheets, design), dispatch)
             .await;
     }
     if req.method == "chat.send" {

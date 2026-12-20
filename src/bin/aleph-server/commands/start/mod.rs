@@ -2306,6 +2306,7 @@ async fn start_server_body(
     });
     register_session_handlers(
         &mut server,
+        canvas_store.clone(),
         &session_store,
         &raw_store,
         &memory_runtime,

@@ -1176,6 +1176,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceTray,
             Feature::WorkspaceV1,
             Feature::WorkspaceSheetV1,
+            Feature::WorkspaceDesignV1,
         ],
     }
 }

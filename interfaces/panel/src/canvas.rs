@@ -35,7 +35,7 @@ impl CanvasModel {
             return false;
         };
         self.envelope = Some(envelope);
-        self.history = UndoStack::new();
+        self.history.clear();
         self.pending.clear();
         true
     }
@@ -88,6 +88,22 @@ impl CanvasModel {
         self.envelope
             .as_ref()
             .is_some_and(|open| open.canvas.revision < self.observed_revision)
+    }
+
+    /// Check a fresh authorized read before taking a design history step.
+    pub fn design_history_current(&mut self, reply: JsonValue) -> bool {
+        let Ok(fresh) = serde_json::from_value::<CanvasEnvelope>(reply) else {
+            return false;
+        };
+        let current = self.pending.inflight().is_none()
+            && !self.needs_refresh()
+            && self.envelope.as_ref().is_some_and(|open| {
+                open.canvas.id == fresh.canvas.id && open.canvas.revision == fresh.canvas.revision
+            });
+        if !current {
+            self.history.clear();
+        }
+        current
     }
 
     pub fn refresh_document(&mut self, reply: JsonValue) -> bool {
@@ -315,6 +331,22 @@ mod tests {
 
     fn update(id: &str, revision: u64, title: &str) -> JsonValue {
         json!({"canvas_id": id, "revision": revision, "ops": rename(title)})
+    }
+
+    #[test]
+    fn design_canvas_history_rejects_stale_undo_and_redo() {
+        let mut model = CanvasModel::new();
+        assert!(model.open(canvas(1, "Initial")));
+        model.commit(rename("My edit"));
+        model.acknowledged(2);
+        assert!(model.design_history_current(canvas(2, "My edit")));
+        model.commit(rename("Second edit"));
+        model.acknowledged(3);
+        assert_eq!(model.undo()["base_revision"], 3);
+        model.acknowledged(4);
+        assert!(!model.design_history_current(canvas(5, "Agent edit")));
+        assert!(model.undo().is_null());
+        assert!(model.redo().is_null());
     }
 
     #[test]

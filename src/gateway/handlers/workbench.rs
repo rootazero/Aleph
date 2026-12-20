@@ -18,7 +18,7 @@ use crate::{
 use aleph_protocol::workbench::{Body, Document, Presentation, PresentedDocument};
 use serde_json::{json, Value};
 
-tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool); }
+tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool); }
 
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     let action = method.strip_prefix("workbench.").ok_or(Error::Invalid)?;
@@ -34,6 +34,10 @@ fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
 }
 
 enum PanelRequest {
+    Design {
+        canvases: Arc<crate::canvas::CanvasStore>,
+        link: Option<(String, String)>,
+    },
     Directory,
     Document(Presentation),
     Write(String),
@@ -108,9 +112,17 @@ fn preview(document: &Document) -> Result<String, Error> {
 }
 
 pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> JsonRpcResponse {
+    handle_directory(request, store, None).await
+}
+
+pub async fn handle_directory(
+    request: JsonRpcRequest,
+    store: Arc<dyn SessionStore>,
+    canvases: Option<Arc<crate::canvas::CanvasStore>>,
+) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
-        let (origin, sheets) = PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
+        let (origin, sheets, design) = PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
         if current_caller_user().as_deref() != Some(origin.user_id())
             || !matches!(
                 current_caller_role().as_deref(),
@@ -120,8 +132,36 @@ pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> Js
         {
             return Err(Error::Denied);
         }
-        let (command, presentation) =
-            parse_panel(&request.method, request.params.unwrap_or_default(), sheets)?;
+        let mut params = request.params.unwrap_or_default();
+        let (command, presentation) = if params.get("presentation").and_then(Value::as_str)
+            == Some("design_draft")
+        {
+            if !design {
+                return Err(Error::Denied);
+            }
+            let canvases = canvases.ok_or(Error::Denied)?;
+            let fields = params.as_object_mut().ok_or(Error::Invalid)?;
+            fields.remove("presentation");
+            let link = match request.method.as_str() {
+                "workbench.list" => None,
+                "workbench.create" => {
+                    let Some(Value::String(id)) = fields.remove("canvas_id") else {
+                        return Err(Error::Invalid);
+                    };
+                    let Some(Value::String(instance)) = fields.remove("session_instance") else {
+                        return Err(Error::Invalid);
+                    };
+                    Some((id, instance))
+                }
+                _ => return Err(Error::Invalid),
+            };
+            (
+                parse("workbench.list", params)?,
+                Some(PanelRequest::Design { canvases, link }),
+            )
+        } else {
+            parse_panel(&request.method, params, sheets)?
+        };
         execute(
             store,
             command,
@@ -162,6 +202,35 @@ pub(crate) async fn agent(store: Arc<dyn SessionStore>, command: Command) -> Res
     }
     let actor = visibility::ambient_principal().ok_or(Error::Denied)?;
     execute(store, command, actor, None, Some(turn.run_id), None).await
+}
+
+pub(crate) async fn link_design(
+    store: Arc<dyn SessionStore>,
+    canvases: Arc<crate::canvas::CanvasStore>,
+    id: String,
+    instance: String,
+) -> Result<(), Error> {
+    let turn = crate::tools::turn_context::current_turn_context().ok_or(Error::Denied)?;
+    if turn.run_id.is_empty() || !matches!(turn.caller_role.as_deref(), Some("member" | "operator"))
+    {
+        return Err(Error::Denied);
+    }
+    let actor = visibility::ambient_principal().ok_or(Error::Denied)?;
+    execute(
+        store,
+        Command::List {
+            session: turn.session_key.to_key_string(),
+        },
+        actor,
+        None,
+        Some(turn.run_id),
+        Some(PanelRequest::Design {
+            canvases,
+            link: Some((id, instance)),
+        }),
+    )
+    .await
+    .map(|_| ())
 }
 
 fn unavailable(e: impl std::fmt::Debug) -> Error {
@@ -211,6 +280,29 @@ async fn execute(
             return Err(Error::Invalid);
         }
     }
+    // A directory entry only discovers a canvas. The document stays in CanvasStore.
+    let design = if let Some(PanelRequest::Design { canvases, link }) = &presentation {
+        let viewer = if origin.is_some() {
+            visibility::visible_owner_filter()
+        } else {
+            visibility::ambient_actor()
+        };
+        let mut visible = std::collections::HashMap::new();
+        if let Some((id, expected)) = link {
+            if expected.is_empty() || instance.as_ref() != Some(expected) {
+                return Err(Error::Invalid);
+            }
+            let doc = canvases.get(id).await.map_err(|_| Error::Denied)?;
+            visible.insert(doc.id, (doc.owner_user_id, doc.project_id));
+        } else {
+            for entry in canvases.list_entries().await.map_err(unavailable)? {
+                visible.insert(entry.row.id, (entry.owner_user_id, entry.row.project_id));
+            }
+        }
+        Some((visible, viewer))
+    } else {
+        None
+    };
     let access_project = access.project.clone();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
@@ -241,6 +333,31 @@ async fn execute(
                         }
                     }
                 };
+                if let (Some((visible, viewer)), Some(PanelRequest::Design { link, .. })) =
+                    (design, &presentation)
+                {
+                    let instance = instance.as_deref().ok_or(Error::Denied)?;
+                    documents.retry_deletion(&access.session, Some(instance))?;
+                    let allowed = |id: &str| {
+                        visible.get(id).is_some_and(|(owner, project)| {
+                            visibility::canvas_visible_to(
+                                owner.as_deref(),
+                                project.as_deref(),
+                                viewer.as_deref(),
+                            )
+                        })
+                    };
+                    let id = link.as_ref().map(|(id, _)| id.as_str());
+                    let mut keys = documents.design_drafts(&access, instance, id, || {
+                        let guard = current()?;
+                        if id.is_some_and(|id| !allowed(id)) {
+                            return Err(Error::Denied);
+                        }
+                        Ok(guard)
+                    })?;
+                    keys.retain(|key| allowed(&key.id));
+                    return Ok(json!({"keys":keys, "session_instance":instance}));
+                }
                 let can_edit = origin.is_some() && access.actions.contains(&Action::Edit);
                 let reply = DocumentCall {
                     instance: instance.as_deref(),

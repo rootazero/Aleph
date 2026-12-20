@@ -129,6 +129,8 @@ def verify_negotiation(calls, run):
     sheet = run['sheet_client'] and negotiated
     if sheet:
         views.add('sheet')
+    if run.get('design_client') and negotiated:
+        views.add('design_draft')
     for peer in run['peers']:
         hello = calls[peer['channel']].hello
         assert ('workspace_v1' in hello['features']) == negotiated, hello
@@ -266,6 +268,124 @@ def verify_editing(calls, run, sessions, connect, home):
     run['channel_test'] = 'Panel protocol clients, no GUI'
 
 
+class DesignTurn:
+    def __init__(self):
+        self.marker = None
+        self.request = None
+        self.tools = []
+        self.result = None
+
+    def __call__(self, messages, tools):
+        if not self.marker or self.marker not in str(messages):
+            return
+        if self.request:
+            self.tools = sorted(tools)
+            request, self.request = self.request, None
+            return 'design_' + self.marker, 'canvas', request
+        for message in messages:
+            for part in message.get('content', []):
+                if isinstance(part, dict) and part.get('type') == 'tool_result':
+                    self.result = part
+
+
+def verify_design(calls, run, sessions, connect, home, turn):
+    first, second = run['order']
+    writer, reader = calls[first], calls[second]
+    session = run['session_key']
+    directory = dict(session=session, presentation='design_draft')
+    assert all(run[side]['design_draft'] == 'enabled' for side in run['order'])
+    assert run['gateway:network']['design'] == 'disabled'
+    original = writer('workbench.list', directory)
+    assert original['keys'] == [] and original['session_instance']
+    doc = writer('canvas.create', dict(title='Banner', idempotency_key=str(uuid4())))['canvas']
+    ref = {'canvas_id': doc['id']}
+    link = dict(directory, **ref, session_instance=original['session_instance'])
+    assert reader('workbench.list', directory) == original
+    denied(writer, 'workbench.list', dict(directory, **ref))
+    denied(reader, 'workbench.create', dict(link, canvas_id='cv-' + uuid4().hex))
+    assert reader('workbench.list', directory) == original
+    for rpc in calls.values():
+        rpc('workbench.create', link)
+        keys = rpc('workbench.list', directory)['keys']
+        assert keys == [dict(session=session, kind='design_draft', id=doc['id'])], keys
+    run['assertions'].extend(['read_only_directory', 'visible_link_once'])
+    shape = dict(id='banner', type='text', text='Human', x=12, y=18, w=160, h=80, z='a1', style=dict(color='blue'))
+
+    def edit(revision, item):
+        return dict(**ref, base_revision=revision, ops=[dict(op='upsert_shape', shape=item)], idempotency_key=str(uuid4()))
+
+    def get(rpc):
+        return rpc('canvas.get', ref)['canvas']
+
+    human = writer('canvas.apply', edit(doc['revision'], shape))['revision']
+    before = get(reader)
+    assert before['revision'] == human and before['shapes'][0]['text'] == 'Human'
+    after = dict(before['shapes'][0], text='Agent', x=24, w=192, style=dict(color='green'))
+    turn.marker, turn.result = str(uuid4()), None
+    turn.request = dict(action='apply', design_draft=True, **ref, base_revision=human,
+                        ops=[dict(op='upsert_shape', shape=after)])
+    sessions[session].append(turn.marker)
+    reader('chat.send', dict(session_key=session, message=turn.marker, mode='work'))
+    history(writer, session, sessions[session])
+    run['agent'] = dict(advertised='canvas' in turn.tools, result=turn.result)
+    turn.marker = None
+    latest = get(writer)
+    assert run['agent']['advertised'] and turn.result, run['agent']
+    assert json.loads(turn.result['content']) == dict(action='apply', **ref, revision=human + 1)
+    assert latest['revision'] == human + 1, run['agent']
+    assert len(latest['shapes']) == 1
+    obj = latest['shapes'][0]
+    assert obj['id'] == shape['id'] and obj['text'] == 'Agent' and obj['style']['color'] == 'green'
+    assert obj['x'] == 24 and obj['w'] == 192
+    assert '-32031' in denied(writer, 'canvas.apply', edit(human, shape))
+    # The inverse of inserting a new shape is deleting that same id.
+    undo = dict(**ref, base_revision=human, ops=[dict(op='delete_shape', id=shape['id'])], idempotency_key=str(uuid4()))
+    assert '-32031' in denied(writer, 'canvas.apply', undo)
+    run['assertions'].append('stale_undo_rejected')
+    reads = {side: get(rpc) for side, rpc in calls.items()}
+    assert all(read == latest for read in reads.values())
+    run.update(before=before, after=latest, peer_reads=reads)
+    with connect(first) as reopened:
+        require_reconnect(writer.hello, reopened.hello)
+        assert reopened('workbench.list', directory)['keys'] == keys
+        assert get(reopened) == latest
+    run['assertions'].extend(['same_shape_human_agent', 'stale_apply_rejected', 'reopen_same_document'])
+    marker = str(uuid4())
+    other = reader('chat.send', dict(message=marker, mode='chat'))['session_key']
+    history(writer, other, [marker])
+    separate = dict(directory, session=other)
+    previous = writer('workbench.list', separate)
+    assert previous['keys'] == []
+    old_link = dict(link, session=other, session_instance=previous['session_instance'])
+    writer('workbench.create', old_link)
+    assert reader('sessions.delete', dict(session_key=other))['deleted']
+    marker = str(uuid4())
+    assert reader('chat.send', dict(session_key=other, message=marker, mode='chat'))['session_key'] == other
+    history(writer, other, [marker])
+    assert '-32602' in denied(writer, 'workbench.create', old_link)
+    assert reader('workbench.list', separate)['keys'] == []
+    run['assertions'].extend(['separate_design_session', 'old_session_link_rejected'])
+
+    def devices():
+        with closing(sqlite3.connect(home / 'data' / 'security.db')) as db:
+            return {row[0] for row in db.execute("SELECT device_id FROM devices WHERE user_id='u-owner'")}
+
+    existing = devices()
+    with connect('gateway:network') as revoked:
+        device, = devices() - existing
+        assert get(revoked) == latest
+        assert calls['desktop_ipc']('gateway.devices.revoke', dict(device_id=device))['revoked']
+        try:
+            revoked('canvas.apply', edit(latest['revision'], shape))
+        except (ConnectionClosed, Refused):
+            pass
+        else:
+            raise AssertionError('Revoked device could still edit')
+    assert get(writer) == latest
+    run['assertions'].append('revoked_write_denied')
+    run['channel_test'] = 'Panel protocol clients and registered Canvas tool. GUI exports checked separately.'
+
+
 def exercise(binary, output, receipt, *, new_core=None, client=None):
     gates = {side: HeldTurn() for side in ('desktop_ipc', 'gateway:network')}
 
@@ -280,10 +400,14 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 return None
         return 'Fixture answer'
 
-    with desktop_profile(output, reply, web=True) as (home, port):
+    design = DesignTurn() if receipt['case'] == 'design' else None
+    with desktop_profile(output, reply, web=True, tool_turn=design) as (home, port):
         config = home / 'config.toml'
         config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
-        if receipt['case'] == 'editing':
+        if design:
+            with config.open('a') as fixture:
+                fixture.write('\n[tools]\ncore = ["canvas"]\n')
+        if receipt['case'] in ('editing', 'design'):
             # Both connection orders and the reconnect probes share a single rate window.
             with config.open('a') as fixture:
                 fixture.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 500\n'
@@ -292,10 +416,12 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
               start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
             features = None
-            if receipt['case'] in ('legacy', 'editing'):
+            if receipt['case'] in ('legacy', 'editing', 'design'):
                 receipt['server_id'] = process.pid
                 endpoint = native_endpoint(binary, home, process)
                 features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1', 'workspace_sheet_v1']
+                if design:
+                    features.append('workspace_design_v1')
             elif new_core is None:
                 receipt['server_id'] = process.pid
             else:
@@ -304,11 +430,13 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 if client['modern']:
                     features.append('workspace_v1')
                 if client['modern'] and client['revision'] != PRE_SHEET:
-                    features.append('workspace_sheet_v1')
+                    features.extend(['workspace_sheet_v1', 'workspace_design_v1'])
             sessions = {}
             for order in [('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]:
                 run = {'order': order, 'peers': [], 'assertions': []}
                 receipt['runs'].append(run)
+                if design and order[0] == 'gateway:network':
+                    features.remove('workspace_sheet_v1')
                 pid = toggle(binary, home, process.pid, port, control, True)
                 with ExitStack() as stack:
                     calls = {}
@@ -321,11 +449,11 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
-                    if receipt['case'] in ('legacy', 'editing'):
-                        run.update(new_client=True, new_core=True, sheet_client=True)
+                    if receipt['case'] in ('legacy', 'editing', 'design'):
+                        run.update(new_client=True, new_core=True, sheet_client='workspace_sheet_v1' in features, design_client=bool(design))
                         verify_negotiation(calls, run)
                     elif features is not None:
-                        run.update(new_client=client['modern'], new_core=new_core, sheet_client='workspace_sheet_v1' in features)
+                        run.update(new_client=client['modern'], new_core=new_core, sheet_client='workspace_sheet_v1' in features, design_client='workspace_design_v1' in features)
                         verify_negotiation(calls, run)
                         session = paired_web_session(binary, home.parent, fixture_env(home), home, port, 'u-owner')
                         verify_clients(client, run, endpoint, *session)
@@ -348,13 +476,16 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
-                    if receipt['case'] == 'editing':
+                    if receipt['case'] in ('editing', 'design'):
                         def connect(side):
                             if side == 'desktop_ipc':
                                 return desktop_rpc(endpoint, features=features)
                             return paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features)
 
-                        verify_editing(calls, run, sessions, connect, home)
+                        if design:
+                            verify_design(calls, run, sessions, connect, home, design)
+                        else:
+                            verify_editing(calls, run, sessions, connect, home)
                     if receipt['case'] == 'legacy':
                         canvas = calls[order[0]]('canvas.create', {'title': markers[0], 'idempotency_key': str(uuid4())})['canvas']
 
@@ -701,7 +832,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'design'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -712,7 +843,7 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case in ('editing', 'resources', 'negotiation'):
+        if args.case in ('editing', 'resources', 'negotiation', 'design'):
             tempfile.tempdir = str(output)
         if args.case == 'resources':
             resources(args.binary.resolve(), output, receipt)

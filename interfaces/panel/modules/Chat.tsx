@@ -219,6 +219,7 @@ export function Chat(props: {
   const routeCanvas = () => props.canvasRoute?.() ?? null;
   const inspectTool = signal<{ key: string } | null>(null);
   const browserTab = signal<string | null>(null);
+  let designTitle: CanvasTitleDraft | null = null;
   let canvasTitle: CanvasTitleDraft | null = null;
   let researchHistory = false;
   const unreadFiles = signal(0);
@@ -234,6 +235,7 @@ export function Chat(props: {
     onShow: () => unreadFiles.set(0),
     onReset: () => {
       canvasTitle = null;
+      designTitle = null;
       researchHistory = false;
       browserTab.set(null);
       unreadFiles.set(0);
@@ -2460,6 +2462,7 @@ export function Chat(props: {
   const sessionReady = () => !!sessionKey() && historyReady() && !waitingForAdmission();
   workbench.activate();
   effect(() => {
+    if (!workbench.available("design_draft")) designTitle = null;
     if (!workbench.available("canvas")) canvasTitle = null;
     if (!workbench.available("research")) researchHistory = false;
   });
@@ -2937,11 +2940,16 @@ export function Chat(props: {
         tray: () => <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
           attach={attachments.addEncoded} attached={closeWorkspace} />,
+        design_draft: () => <CanvasLibrary sdk={sdk} designSession={sessionKey()!} requestedCanvas={workbench.resource()?.key.id}
+          canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
+          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
+          onSelect={id => id ? workbench.openResource({ kind: "design_draft", session: sessionKey()!, id }) : workbench.directory("design_draft")} />,
         canvas: () => <CanvasLibrary sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
           draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
           initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
-        browser: () => <BrowserWorkspace sdk={sdk} selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}
+        browser: () => <BrowserWorkspace sdk={sdk} feedback={designAvailable() ? () => workbench.directory("design") : undefined}
+          selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}
           initialTabs={workbench.loaded()?.tabs}
           onSelectTab={id => { browserTab.set(id); workbench.rememberBrowser(id); }} onBinding={(available) => { if (!available) browserTab.set(null); }} />,
         activity: () =>

@@ -1,4 +1,4 @@
-import { Canvas, cleanup, host, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
+import { Canvas, cleanup, Clipboard, effect, host, keymap, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { PanelAction, PanelInput } from "../../ui";
 import type { Viewport } from "./Workbench";
 import { CanvasModel, PanelModel } from "aleph/panel";
@@ -93,6 +93,8 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
 }
 
 export function CanvasEditor(props: {
+  intent?: "canvas" | "design";
+  readOnly?: boolean;
   initial?: unknown;
   viewport?: Viewport | null;
   capture?(fn: () => Viewport): void;
@@ -102,6 +104,17 @@ export function CanvasEditor(props: {
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
   close(): void;
 }) {
+  const design = props.intent === "design";
+  const unconfirmed = signal<{ description: string; content: string } | null>(null);
+  function describeDraft(ops: unknown[]) {
+    return ops.map(op => {
+      const { shape, id, op: action } = op as { shape?: Shape; id?: string; op: string };
+      if (!shape) return `${action} ${id ?? ""}`;
+      return `${shape.text ?? shape.title ?? shape.type} · ${shape.style?.color ?? "default"} · (${shape.x}, ${shape.y}) · ${shape.w} × ${shape.h}`;
+    }).join("\n");
+  }
+  let drawingSurface: { focus(): void } | undefined;
+  const focused = signal(false);
   const model = new CanvasModel();
   const exporting = signal(false);
   const outlines = new Map<string, { key: string; path: Path2D }>();
@@ -129,7 +142,8 @@ export function CanvasEditor(props: {
   const selection = signal<string | null>(null);
   const preview = signal<Shape | null>(null);
   const notice = signal<string | null>(null);
-  const ready = signal(false);
+  const loaded = signal(false);
+  const ready = () => loaded() && !props.readOnly;
   const saving = signal(false);
   const editingText = signal<string | null>(null);
   const offset = signal({ x: 0, y: 0 });
@@ -145,13 +159,14 @@ export function CanvasEditor(props: {
   }
   if (saved?.draft) {
     const state = JSON.parse(saved.draft);
+    unconfirmed.set(state.unconfirmed ?? null);
     editingText.set(state.text);
     generationDraft.set(state.generation);
   }
   props.capture?.(() => ({
     scroll: Math.round(offset().y), zoom: transform().scale,
     selection: JSON.stringify({ selection: selection(), offset: offset(), presentation: presentation() }),
-    draft: editingText() !== null || generationDraft() ? JSON.stringify({ text: editingText(), generation: generationDraft() }) : undefined,
+    draft: editingText() !== null || generationDraft() || unconfirmed() ? JSON.stringify({ unconfirmed: unconfirmed(), text: editingText(), generation: generationDraft() }) : undefined,
   }));
   const slides = () => {
     const ids = document()?.canvas.decks.find(deck => deck.id === presentation()?.deck)?.frame_ids ?? [];
@@ -262,10 +277,25 @@ export function CanvasEditor(props: {
     }
   }
 
+  function hideDesignAfterFailedRead(error: unknown) {
+    if (!design) return;
+    document.set(null);
+    assets.set(new Map());
+    if (error instanceof RpcError && [-32008, -32009].includes(error.code)) {
+      selection.set(null);
+      unconfirmed.set(null);
+      editingText.set(null);
+      generationDraft.set(null);
+      annotation.set(null);
+      references.set([]);
+      presentation.set(null);
+    }
+  }
+
   async function refresh(followChanges = false) {
     if (!active() || saving() || refreshing) return;
     refreshing = true;
-    ready.set(false);
+    loaded.set(false);
     notice.set(null);
     cancelGesture();
     try {
@@ -273,14 +303,15 @@ export function CanvasEditor(props: {
         const reply = initial ?? await props.sdk.invoke("canvas.get", params());
         initial = undefined;
         if (!active()) return;
-        const accepted = followChanges || attempt > 0
+        if ((reply as Document)?.canvas?.id !== props.canvasId) throw new Error("Wrong canvas");
+        const accepted = !design && (followChanges || attempt > 0)
           ? model.refreshDocument(reply)
           : model.open(reply);
         if (!accepted) throw new Error("Invalid canvas");
         if (!model.needsRefresh()) {
           failedAssets.set(new Set());
           publish();
-          ready.set(true);
+          loaded.set(!unconfirmed());
           if (saved?.draft && saved.base_revision !== document()?.canvas.revision) {
             notice.set("The canvas changed. Review your draft before applying it.");
           }
@@ -288,8 +319,11 @@ export function CanvasEditor(props: {
         }
       }
       if (active()) notice.set("Canvas changes are still arriving. Reload to continue editing.");
-    } catch {
-      if (active()) notice.set("Could not open this canvas.");
+    } catch (error) {
+      if (active()) {
+        hideDesignAfterFailedRead(error);
+        notice.set("Could not open this canvas.");
+      }
     } finally {
       refreshing = false;
     }
@@ -297,19 +331,33 @@ export function CanvasEditor(props: {
 
   async function submit(first: Batch): Promise<boolean> {
     saving.set(true);
+    if (design) loaded.set(false);
     let batch: Batch | null = first;
     let conflicts = 0;
     try {
       while (batch && active()) {
         try {
+          if (props.readOnly) throw new Error("Design is read only");
           const reply = await props.sdk.invoke("canvas.apply", { ...batch, idempotency_key: newIdempotencyKey() }) as { revision?: number } | null;
           if (!active()) return false;
-          if (typeof reply?.revision !== "number" || !Number.isSafeInteger(reply.revision) || reply.revision <= batch.base_revision) {
+          if (typeof reply?.revision !== "number" || !Number.isSafeInteger(reply.revision) || reply.revision <= batch.base_revision || (design && reply.revision !== batch.base_revision + 1)) {
             throw new Error("Invalid canvas revision");
           }
           batch = model.acknowledged(reply.revision) as Batch | null;
           conflicts = 0;
         } catch (error) {
+          if (design) {
+            if (!active()) return false;
+            unconfirmed.set({ description: describeDraft(first.ops), content: JSON.stringify(first.ops) });
+            const conflict = error instanceof RpcError && model.revisionConflict(error.code);
+            document.set(null);
+            const fresh = await props.sdk.invoke("canvas.get", params()) as Document;
+            if (!active()) return false;
+            if (fresh?.canvas?.id !== props.canvasId || !model.open(fresh)) throw new Error("Cannot read design");
+            publish();
+            notice.set(conflict ? "Design changed. Compare the latest version with your draft." : "Save unconfirmed. Check the latest version before editing.");
+            return false;
+          }
           if (!(error instanceof RpcError) || !model.revisionConflict(error.code) || conflicts >= 2) throw error;
           conflicts += 1;
           const fresh = await props.sdk.invoke("canvas.get", params());
@@ -319,17 +367,19 @@ export function CanvasEditor(props: {
         }
         publish();
       }
+      if (design && active()) loaded.set(true);
       return active();
-    } catch {
+    } catch (error) {
       if (active()) {
-        ready.set(false);
+        loaded.set(false);
+        hideDesignAfterFailedRead(error);
         notice.set("The change could not be confirmed. Reload this canvas before editing again.");
       }
       return false;
     } finally {
       if (active()) {
         saving.set(false);
-        if (ready() && model.needsRefresh()) void refresh(true);
+        if (loaded() && model.needsRefresh()) void refresh(true);
       }
     }
   }
@@ -337,6 +387,46 @@ export function CanvasEditor(props: {
   function dispatch(batch: unknown) {
     publish();
     if (batch) void submit(batch as Batch);
+  }
+
+  async function history(redo: boolean) {
+    if (!active() || !ready()) return;
+    if (design) {
+      loaded.set(false);
+      try {
+        const fresh = await props.sdk.invoke("canvas.get", params()) as Document;
+        if (!active()) return;
+        if (fresh?.canvas?.id !== props.canvasId) throw new Error("Wrong canvas");
+        if (!model.designHistoryCurrent(fresh)) {
+          initial = fresh;
+          await refresh();
+          return;
+        }
+        loaded.set(true);
+      } catch (error) {
+        if (active()) {
+          hideDesignAfterFailedRead(error);
+          notice.set("Cannot check the latest design. Reload before editing.");
+        }
+        return;
+      }
+    }
+    dispatch(redo ? model.redo() : model.undo());
+  }
+
+  effect(() => {
+    if (!design || !focused() || !selected() || slide()) return;
+    cleanup(keymap.bind({
+      arrowleft: () => adjust(-1, 0), arrowright: () => adjust(1, 0),
+      arrowup: () => adjust(0, -1), arrowdown: () => adjust(0, 1),
+    }, { when: "notEditing", overFocused: true }));
+  });
+
+  function adjust(dx: number, dy: number, dw = 0, dh = 0) {
+    const shape = selected();
+    if (design && shape && shape.type !== "html" && ready() && !slide()) {
+      upsert({ ...shape, x: shape.x + dx, y: shape.y + dy, w: Math.max(1, shape.w + dw), h: Math.max(1, shape.h + dh) });
+    }
   }
 
   function commit(...ops: unknown[]) {
@@ -362,6 +452,7 @@ export function CanvasEditor(props: {
       shape.prompt = "";
       shape.status = "draft";
     } else shape.text = kind === "note" ? "Note" : "Text";
+    if (design) drawingSurface?.focus();
     selection.set(shape.id);
     upsert(shape);
   }
@@ -448,9 +539,9 @@ export function CanvasEditor(props: {
 
   async function exportSelection(format: "png" | "svg") {
     const shape = selected();
-    if (!shape || !active() || !ready() || saving() || exporting()) return;
+    if (!shape || !active() || !loaded() || saving() || exporting()) return;
     const revision = document()?.canvas.revision;
-    const current = () => active() && ready() && !saving() && document()?.canvas.revision === revision;
+    const current = () => active() && loaded() && !saving() && document()?.canvas.revision === revision;
     const items = shape.type === "frame" ? ordered().filter((item) => item.x < shape.x + shape.w &&
       item.y < shape.y + shape.h && item.x + item.w > shape.x && item.y + item.h > shape.y) : [shape];
     const bounds = canvasExportBounds(shape);
@@ -587,7 +678,7 @@ export function CanvasEditor(props: {
   }
 
   function grant(event: GestureResponderEvent) {
-    if (!ready() || slide()) return;
+    if (!loaded() || slide()) return;
     const { x, y } = offset();
     const localX = event.locationX - x;
     const localY = event.locationY - y;
@@ -599,8 +690,15 @@ export function CanvasEditor(props: {
     }
     const shape = ordered().reverse().find((shape) => localX >= shape.x && localX <= shape.x + shape.w
       && localY >= shape.y && localY <= shape.y + shape.h);
+    if (design && shape?.type === "html") {
+      selection.set(null);
+      notice.set("HTML preview only. Use Website feedback to suggest changes.");
+      return;
+    }
+    if (design && shape) drawingSurface?.focus();
     selection.set(shape?.id ?? null);
-    drag = shape ? { shape, x: localX, y: localY } : null;
+    // Toolbars can change the canvas origin while the pointer stays still.
+    drag = ready() && shape ? { shape, x: event.pageX, y: event.pageY } : null;
   }
 
   function move(event: GestureResponderEvent) {
@@ -615,7 +713,7 @@ export function CanvasEditor(props: {
       const geometry = inkGeometry(ink);
       if (geometry) preview.set({ id: "ink-preview", type: "ink", z: "a1", ...geometry });
     } else if (drag) {
-      preview.set({ ...drag.shape, x: drag.shape.x + localX - drag.x, y: drag.shape.y + localY - drag.y });
+      preview.set({ ...drag.shape, x: drag.shape.x + (event.pageX - drag.x), y: drag.shape.y + (event.pageY - drag.y) });
     }
   }
 
@@ -624,7 +722,7 @@ export function CanvasEditor(props: {
     const moving = drag;
     const drawingInk = ink !== null;
     cancelGesture();
-    if (!shape) return;
+    if (!shape || !ready()) return;
     if (drawingInk) {
       const z = model.nextZ();
       if (typeof z === "string") upsert({ ...shape, id: newIdempotencyKey(), z });
@@ -635,18 +733,45 @@ export function CanvasEditor(props: {
 
   const stopUpdates = props.sdk.on("canvas.updated", ({ topic, data }) => {
     if (!active() || topic !== "canvas.updated") return;
-    if (model.observe(props.canvasId, data, ready())) {
+    if (model.observe(props.canvasId, data, ready() && !design)) {
       cancelGesture();
       editingText.set(null);
       publish();
     }
-    if (ready() && model.needsRefresh()) void refresh(true);
+    if (loaded() && model.needsRefresh()) {
+      if (design && editingText() !== null) {
+        unconfirmed.set({ description: editingText() || "(empty text)", content: editingText() ?? "" });
+        editingText.set(null);
+      }
+      void refresh(true);
+    }
   });
   cleanup(() => { mounted = false; stopUpdates(); });
   void refresh();
   return (
     <View class="flex-1 min-w-0 min-h-0 gap-2 p-4">
       <If when={!slide()}>
+      <If when={design}>
+        <Text>{`${props.readOnly ? "Read only" : "Editing design"} · revision ${document()?.canvas.revision ?? "…"}`}</Text>
+        <If when={unconfirmed()}>{draft => <View class="gap-1">
+          <Text>{`Your draft: ${draft().description.slice(0, 300)}`}</Text>
+          <PanelAction label="Copy draft" onPress={() => void Clipboard.writeText(draft().content)} />
+          <PanelAction disabled={saving()} label="Discard draft and reload" onPress={() => { unconfirmed.set(null); void refresh(); }} />
+        </View>}</If>
+        <If when={selected() && selected()?.type !== "html"}>
+          <View class="flex-row flex-wrap items-center gap-1">
+            <Text>{selected()?.text ?? selected()?.title ?? selected()?.type}</Text>
+            <Each of={["Blue", "Red", "Green"]}>{color => <PanelAction disabled={!ready()} label={color()} onPress={() => {
+              const shape = selected();
+              if (shape) upsert({ ...shape, style: { ...shape.style, color: color().toLowerCase() } });
+            }} />}</Each>
+            <PanelAction disabled={!ready()} label="Wider" onPress={() => adjust(0, 0, 8)} />
+            <PanelAction disabled={!ready()} label="Narrower" onPress={() => adjust(0, 0, -8)} />
+            <PanelAction disabled={!ready()} label="Taller" onPress={() => adjust(0, 0, 0, 8)} />
+            <PanelAction disabled={!ready()} label="Shorter" onPress={() => adjust(0, 0, 0, -8)} />
+          </View>
+        </If>
+      </If>
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="text-lg font-semibold">{document()?.canvas.title ?? "Canvas"}</Text>
         <PanelAction onPress={props.close} label="Back to canvases" />
@@ -661,8 +786,8 @@ export function CanvasEditor(props: {
         }} label={drawing() ? "Select shapes" : "Draw ink"} />
         <PanelAction disabled={!ready()} onPress={() => add("ai_image_frame")} label="Add image frame" />
         <PanelAction disabled={!ready() || uploading()} onPress={() => void addImage()} label={uploading() ? "Uploading image…" : "Add image"} />
-        <PanelAction disabled={!ready()} onPress={() => dispatch(model.undo())} label="Undo" />
-        <PanelAction disabled={!ready()} onPress={() => dispatch(model.redo())} label="Redo" />
+        <PanelAction disabled={!ready()} onPress={() => void history(false)} label="Undo" />
+        <PanelAction disabled={!ready()} onPress={() => void history(true)} label="Redo" />
         <PanelAction disabled={!ready() || !selected()} onPress={() => {
           const shape = selected();
           if (!shape) return;
@@ -679,8 +804,8 @@ export function CanvasEditor(props: {
             upsert({ ...shape, style: { ...shape.style, stroke } });
           }} label="Sketch outline" />
         </If>
-        <PanelAction disabled={!ready() || !selected() || exporting()} onPress={() => void exportSelection("png")} label="Export selection as PNG" />
-        <PanelAction disabled={!ready() || !selected() || exporting()} onPress={() => void exportSelection("svg")} label="Export selection as SVG" />
+        <PanelAction disabled={!loaded() || !selected() || exporting()} onPress={() => void exportSelection("png")} label="Export selection as PNG" />
+        <PanelAction disabled={!loaded() || !selected() || exporting()} onPress={() => void exportSelection("svg")} label="Export selection as SVG" />
       </View>
       <CanvasDecks decks={() => document()?.canvas.decks ?? []}
         frames={() => ordered().filter(shape => shape.type === "frame")}
@@ -742,9 +867,10 @@ export function CanvasEditor(props: {
         <PanelAction disabled={slideIndex() >= slides().length - 1} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() + 1 })} label="Next slide" />
         <PanelAction onPress={() => presentation.set(null)} label="Exit presentation" />
       </View>}</If>
-      <View class="flex-1 min-h-0 overflow-hidden" onLayout={({ bounds }) => viewport.set(bounds.size)}>
+      <View class="flex-1 min-h-0 overflow-hidden" focusable={design} ref={view => { drawingSurface = view; }}
+        onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onLayout={({ bounds }) => viewport.set(bounds.size)}>
       <Canvas class="flex-1 min-h-0 rounded-md" accessibilityLabel="Canvas drawing"
-        onStartShouldSetResponder={() => ready() && !slide()}
+        onStartShouldSetResponder={() => loaded() && !slide()}
         onResponderGrant={grant}
         onResponderMove={move}
         onResponderRelease={release}

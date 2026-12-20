@@ -115,7 +115,7 @@ export function canvasLabel(shape: PaintShape, arrow = canvasArrow(shape)) {
   const label = shape.text ?? shape.title;
   if (!label) return null;
   return { lines: label.split("\n").slice(0, Math.max(1, Math.floor((shape.h - 16) / 18))),
-    x: 8, y: 8, center: false, color: "#172235", size: 14 };
+    x: 8, y: 8, center: false, color: shape.style?.color ? canvasPaint(shape).color : "#172235", size: 14 };
 }
 
 export function canvasExportBounds(shape: PaintShape & Point) {

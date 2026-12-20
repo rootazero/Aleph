@@ -149,7 +149,7 @@ pub(crate) fn project_workspace(
     caller: &crate::gateway::panel_project_context::PanelCallerContext,
     mounted: impl Fn(&str) -> bool,
 ) {
-    use aleph_protocol::workbench::{workspace_declarations, PanelPlacement, ViewId};
+    use aleph_protocol::workbench::{negotiated_workspace_declarations, PanelPlacement, ViewId};
     if !caller.workspace_v1() || !caller.has_verified_principal() {
         return;
     }
@@ -159,11 +159,8 @@ pub(crate) fn project_workspace(
     let Some(rows) = result["declarations"].as_array_mut() else {
         return;
     };
-    let mut workspace = if caller.workspace_sheet_v1 {
-        workspace_declarations()
-    } else {
-        aleph_protocol::workbench::legacy_workspace_declarations()
-    };
+    let mut workspace =
+        negotiated_workspace_declarations(caller.workspace_sheet_v1, caller.workspace_design_v1);
     for row in &mut workspace {
         row.source_revision = revision;
         let descriptor = &mut row.descriptor;
@@ -171,6 +168,15 @@ pub(crate) fn project_workspace(
             continue;
         };
         let (method, available) = match spec.view_id {
+            ViewId::DesignDraft => {
+                if mounted("workbench.create") && mounted("canvas.apply") {
+                    descriptor.permissions.push("workbench.create".into());
+                }
+                (
+                    "workbench.list",
+                    mounted("canvas.get") && mounted("canvas.list"),
+                )
+            }
             ViewId::Sheet => {
                 if mounted("workbench.receipt") {
                     for method in ["workbench.apply", "workbench.create"] {
@@ -674,10 +680,13 @@ fn workbench_read_only_projection_does_not_offer_mutations() {
 #[test]
 fn workbench_sheet_requires_both_features_and_a_live_capability() {
     use crate::gateway::panel_project_context::PanelCallerContext;
-    use aleph_protocol::system_hello::Feature::{WorkspaceSheetV1, WorkspaceV1};
+    use aleph_protocol::system_hello::Feature::{WorkspaceDesignV1, WorkspaceSheetV1, WorkspaceV1};
     for (features, count) in [
         (vec![], 0),
         (vec![WorkspaceSheetV1], 0),
+        (vec![WorkspaceDesignV1], 0),
+        (vec![WorkspaceV1, WorkspaceDesignV1], 9),
+        (vec![WorkspaceV1, WorkspaceSheetV1, WorkspaceDesignV1], 10),
         (vec![WorkspaceV1], 8),
         (vec![WorkspaceV1, WorkspaceSheetV1], 9),
     ] {
@@ -689,7 +698,12 @@ fn workbench_sheet_requires_both_features_and_a_live_capability() {
             });
             let rows = snapshot["declarations"].as_array().unwrap();
             assert_eq!(rows.len(), count);
-            if count == 9 {
+            if count > 8 && features.contains(&WorkspaceDesignV1) {
+                let design = &rows[count - 1]["descriptor"];
+                assert_eq!(design["view_id"], "design_draft");
+                assert_eq!(design["status"], if live { "enabled" } else { "disabled" });
+            }
+            if count > 8 && features.contains(&WorkspaceSheetV1) {
                 let sheet = &rows[8]["descriptor"];
                 assert_eq!(sheet["view_id"], "sheet");
                 assert_eq!(sheet["status"], if live { "enabled" } else { "disabled" });

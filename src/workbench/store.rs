@@ -50,6 +50,9 @@ impl Store {
         let db = open_sqlite_safe(path.as_ref())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS pending_deletions(
             session TEXT PRIMARY KEY, deleted INTEGER NOT NULL, instance TEXT);
+            CREATE TABLE IF NOT EXISTS design_drafts(
+            session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL, canvas TEXT NOT NULL,
+            PRIMARY KEY(session,scope,instance,canvas));
             CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
@@ -231,6 +234,39 @@ impl Store {
         rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
     }
 
+    pub(crate) fn design_drafts<G>(
+        &mut self,
+        access: &Access,
+        instance: &str,
+        link: Option<&str>,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Vec<ResourceKey>> {
+        let scope = access.scope(Action::Read)?;
+        if let Some(id) = link {
+            access.scope(Action::Create)?;
+            let tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let _authority = current()?;
+            tx.execute(
+                "INSERT OR IGNORE INTO design_drafts VALUES(?,?,?,?)",
+                params![access.session, scope, instance, id],
+            )?;
+            tx.commit()?;
+            return Ok(Vec::new());
+        }
+        let _authority = current()?;
+        let mut stmt = self.db.prepare("SELECT canvas FROM design_drafts WHERE session=? AND scope=? AND instance=? ORDER BY canvas")?;
+        let rows = stmt.query_map(params![access.session, scope, instance], |row| {
+            Ok(ResourceKey {
+                session: access.session.clone(),
+                kind: ResourceKind::DesignDraft,
+                id: row.get(0)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
     pub fn receipt(
         &self,
         access: &Access,
@@ -262,7 +298,7 @@ impl Store {
 
     pub(crate) fn has_documents(&self, session: &str) -> Result<bool> {
         Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM documents WHERE session=?)",
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1)",
             [session],
             |row| row.get(0),
         )?)
@@ -273,7 +309,7 @@ impl Store {
     pub(crate) fn prepare_deletion(&self, session: &str, instance: &str) -> Result<bool> {
         let inserted = self.db.execute(
             "INSERT OR IGNORE INTO pending_deletions(session,deleted,instance)
-             SELECT ?1,0,?2 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1)",
+             SELECT ?1,0,?2 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1)",
             [session, instance],
         )?;
         Ok(inserted == 1)
@@ -331,14 +367,17 @@ impl Store {
                 "session deletion changed".into(),
             ));
         }
+        tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn purge(&mut self, session: &str) -> Result<()> {
-        self.db
-            .execute("DELETE FROM documents WHERE session=?", [session])?;
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
+        tx.execute("DELETE FROM documents WHERE session=?", [session])?;
+        tx.commit()?;
         Ok(())
     }
 }

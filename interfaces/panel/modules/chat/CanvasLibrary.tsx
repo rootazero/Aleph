@@ -22,10 +22,18 @@ export function CanvasLibrary(props: {
   initial?: unknown;
   viewport?: Viewport | null;
   capture?(fn: () => Viewport): void;
+  designSession?: string;
   requestedCanvas?: string | null;
   canSend(): boolean;
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
 }) {
+  const session = props.designSession;
+  const writable = () => !session || props.sdk.workspaceViews().some(view =>
+    view.id === "design_draft" && view.status === "enabled" && (!view.room || view.room.sessionKey === session)
+      && view.permissions?.includes("workbench.create"));
+  const importing = signal(false);
+  const linked = signal(new Set<string>());
+  let instance: string | undefined;
   const rows = signal<CanvasRow[]>([]);
   const opened = () => props.requestedCanvas ?? null;
   const editor = signal<CanvasTitleDraft | null>(null);
@@ -55,6 +63,14 @@ export function CanvasLibrary(props: {
     const draft = props.draft();
     loaded.set(false);
     try {
+      if (session) {
+        const directory = await props.sdk.invoke("workbench.list", { session, presentation: "design_draft" }) as {
+          keys: { id: string }[]; session_instance: string;
+        };
+        if (!active() || props.draft() !== draft) return;
+        instance = directory.session_instance;
+        linked.set(new Set(directory.keys.map(key => key.id)));
+      }
       const reply = await props.sdk.invoke("canvas.list") as { canvases?: CanvasRow[] } | null;
       if (!active() || props.draft() !== draft) return;
       if (!Array.isArray(reply?.canvases)) throw new Error("Invalid canvas list");
@@ -92,10 +108,27 @@ export function CanvasLibrary(props: {
     if (loaded()) notice.set(null);
   }
 
+  async function select(id: string) {
+    if (!session || linked().has(id)) return props.onSelect(id);
+    if (!active() || !writable() || !loaded() || !instance) return;
+    busy.set(true);
+    try {
+      await props.sdk.invoke("workbench.create", { presentation: "design_draft", session, canvas_id: id, session_instance: instance });
+      if (active()) props.onSelect(id);
+    } catch {
+      if (active()) {
+        loaded.set(false);
+        notice.set("Could not confirm the link. Refresh the library before retrying.");
+      }
+    } finally {
+      if (active()) busy.set(false);
+    }
+  }
+
   async function save() {
     const draft = editor();
     const value = draft?.title.trim();
-    if (!active() || busy() || !loaded() || conflict() || !draft || !value) return;
+    if (!active() || busy() || !writable() || !loaded() || conflict() || !draft || !value) return;
     busy.set(true);
     notice.set(null);
     // A pending create has no revision guard and must not be offered again on remount.
@@ -111,7 +144,12 @@ export function CanvasLibrary(props: {
           idempotency_key,
         });
       } else {
-        await props.sdk.invoke("canvas.create", { title: value, idempotency_key });
+        const created = await props.sdk.invoke("canvas.create", { title: value, idempotency_key }) as { canvas: CanvasRow };
+        if (session && current()) {
+          setEditor(null);
+          await select(created.canvas.id);
+          return;
+        }
       }
       if (!current()) return;
       setEditor(null);
@@ -131,14 +169,17 @@ export function CanvasLibrary(props: {
     }
   }
 
+  const visibleRows = () => session ? rows().filter(row => linked().has(row.id) !== importing()) : rows();
   if (!opened()) void reload();
 
   return (
     <View class="min-h-0 min-w-0 flex-1">
       <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center gap-2">
+        <If when={session && writable()}><PanelAction disabled={busy() || !!editor()} onPress={() => importing.set(!importing())}
+          label={importing() ? "Session designs" : "Link existing canvas"} /></If>
         <PanelAction disabled={busy() || (loaded() && !!editor())} onPress={() => void reload()} label="Refresh canvases" />
-        <PanelAction disabled={busy() || !loaded() || !!editor()} onPress={() => edit(null)} label="New canvas" />
+        <PanelAction disabled={busy() || !loaded() || !writable() || !!editor()} onPress={() => edit(null)} label={session ? "New design draft" : "New canvas"} />
       </View>
       <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
       <If when={editor()}>
@@ -151,24 +192,24 @@ export function CanvasLibrary(props: {
           <PanelInput accessibilityLabel="Canvas title" value={editor()?.title ?? ""} disabled={busy()}
             onChange={({ value }) => edit(editor()?.row ?? null, value)} />
           <View class="flex-row gap-2">
-            <PanelAction disabled={busy() || !loaded() || !!conflict() || !editor()?.title.trim()} onPress={() => void save()} label="Save canvas title" />
+            <PanelAction disabled={busy() || !loaded() || !writable() || !!conflict() || !editor()?.title.trim()} onPress={() => void save()} label="Save canvas title" />
             <PanelAction disabled={busy()} onPress={() => setEditor(null)} label="Cancel" />
           </View>
         </PanelSection>
       </If>
-      <If when={loaded() && rows().length === 0}><PanelEmpty text="No canvases" /></If>
+      <If when={loaded() && visibleRows().length === 0}><PanelEmpty text="No canvases" /></If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-2">
-          <Each of={rows()} key={(row) => row.id}>
+          <Each of={visibleRows()} key={(row) => row.id}>
             {(row) => (
               <PanelSection>
                 <View class="flex-row flex-wrap items-center gap-2">
                 <Text class="text-sm text-foreground">{row().title}</Text>
                 <PanelMeta numeric>{`${row().shape_count} shapes`}</PanelMeta>
-                <PanelAction accessibilityLabel={`Open canvas ${row().title}`} disabled={busy() || !!editor()}
-                  onPress={() => props.onSelect(row().id)} label="Open" />
-                <PanelAction accessibilityLabel={`Rename canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
-                  onPress={() => edit(row())} label="Rename" />
+                <PanelAction accessibilityLabel={`Open canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
+                  onPress={() => void select(row().id)} label={session && !linked().has(row().id) ? "Link to this session" : "Open"} />
+                <If when={!session}><PanelAction accessibilityLabel={`Rename canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
+                  onPress={() => edit(row())} label="Rename" /></If>
                 </View>
               </PanelSection>
             )}
@@ -179,7 +220,7 @@ export function CanvasLibrary(props: {
       <Each of={[opened()].filter((id): id is string => id !== null)}>
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
-            <CanvasEditor canvasId={id()} initial={props.initial} viewport={props.viewport} capture={props.capture}
+            <CanvasEditor intent={session ? "design" : "canvas"} readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} capture={props.capture}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
           </View>
         )}

@@ -601,3 +601,35 @@ fn workbench_pre_instance_marker_blocks_reads_but_allows_explicit_deletion() {
     assert!(store.list(&access()).unwrap().is_empty());
     assert!(store.receipt(&access(), &key(), "new").unwrap().is_none());
 }
+
+#[test]
+fn canvas_design_directory_is_scoped_read_only_and_purged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
+    let mut user = access();
+    let read = |store: &mut Store, user: &Access, instance: &str| {
+        store
+            .design_drafts(user, instance, None, || Ok(()))
+            .unwrap()
+    };
+    assert!(read(&mut store, &user, "one").is_empty());
+    assert!(!store.has_documents("session").unwrap());
+    user.actions.remove(&Action::Create);
+    assert!(store
+        .design_drafts(&user, "one", Some("cv-1"), || Ok(()))
+        .is_err());
+    user.actions.insert(Action::Create);
+    for _ in 0..2 {
+        store
+            .design_drafts(&user, "one", Some("cv-1"), || Ok(()))
+            .unwrap();
+    }
+    assert_eq!(read(&mut store, &user, "one").len(), 1);
+    assert!(store.list(&user).unwrap().is_empty());
+    assert!(read(&mut store, &user, "two").is_empty());
+    user.session = "other".into();
+    assert!(read(&mut store, &user, "one").is_empty());
+    assert!(store.prepare_deletion("session", "one").unwrap());
+    store.finish_deletion("session").unwrap();
+    assert!(!store.has_documents("session").unwrap());
+}

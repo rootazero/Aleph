@@ -22,6 +22,7 @@ function modifierBits(modifiers: Modifiers) {
 
 export function BrowserWorkspace(props: {
   sdk: PanelSdk;
+  feedback?: () => void;
   selectedTab: string | null;
   onSelectTab: (id: string | null) => void;
   initialTabs?: BrowserWorkspaceTab[];
@@ -204,6 +205,7 @@ export function BrowserWorkspace(props: {
     <View class="flex-1 min-w-0 gap-2 p-4" testID="desktop-browser-workspace">
       <View class="flex-row flex-wrap items-center gap-2">
         <PanelAction disabled={busy()} onPress={() => select()} label="New tab" />
+        <If when={props.feedback && active()}><PanelAction onPress={() => props.feedback?.()} label="Website feedback" /></If>
         <Each of={tabs()} key={(tab) => tab.id}>{(tab) => (
           <PanelAction disabled={busy()} accessibilityState={{ selected: selected() === tab().id }} onPress={() => select(tab())} label={tab().url || "Blank tab"} />
         )}</Each>
