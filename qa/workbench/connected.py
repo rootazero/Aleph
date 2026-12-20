@@ -9,7 +9,7 @@ import tempfile
 import time
 from uuid import uuid4
 
-from metrics import ime_passes, lifecycle_passes, platform_status, verdict
+from metrics import authorization_status, cell_status, ime_passes, lifecycle_passes, platform_status, screenshot_status, verdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import workbench_dual as dual  # noqa: E402
@@ -310,20 +310,14 @@ def run_connected(out, variants, binary):
 
 
 def displayed_cell(folder, pixels, life):
-    shot = folder / 'reopened.png'
-    if not shot.exists():
-        return None
-    expected = life['expected_cell']
-    if pixels.instance is None:
-        return expected in life['observed_cells'] if life['observed_cells'] else None
-    import base64
-    frame = folder / 'reopened-engine.png'
-    frame.write_bytes(base64.b64decode(pixels.frame))
-    result = pixels.call('Runtime.evaluate', expression="document.querySelector('input').value", returnByValue=True)
-    life['engine_value'] = result['result'].get('value')
-    values = life.get('screen_values')
-    return verdict([life['engine_value'] == expected if life['engine_value'] is not None else None,
-                    expected in values if values else None])
+    pixel = pixels.instance is not None
+    if pixel:
+        import base64
+        frame = folder / 'reopened-engine.png'
+        frame.write_bytes(base64.b64decode(pixels.frame))
+        result = pixels.call('Runtime.evaluate', expression="document.querySelector('input').value", returnByValue=True)
+        life['engine_value'] = result['result'].get('value')
+    return verdict([screenshot_status(folder / 'reopened.png'), cell_status(life, pixel)])
 
 
 def stale_authority(writer, reader, life):
@@ -352,7 +346,7 @@ def stale_authority(writer, reader, life):
         writer('workbench.apply', dict(edit=edit, session_instance=old))
     except RuntimeError as exc:
         life['authorization']['error'] = str(exc)
-        if '-32602' not in str(exc):
+        if authorization_status(life['authorization']) is not True:
             raise
     else:
         return False

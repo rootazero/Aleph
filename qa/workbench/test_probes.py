@@ -156,8 +156,21 @@ class Probes(unittest.TestCase):
             self.assertIsNone(gates()['E4'])
             screen = out / 'connected/chromium/reopened.png'
             screen.parent.mkdir()
-            screen.write_bytes(b'evidence')
+            from PIL import Image
+            Image.new('RGB', (640, 400), 'white').save(screen)
+            self.assertIsNone(gates()['E4'])
+            life.update(expected_cell='12345678', observed_cells=['12345678'], engine_value='12345678',
+                        screen_values=['12345678'], authorization=dict(old='old', current='new', request_id='request',
+                        error="workbench.apply failed: {'code': -32602, 'message': 'invalid workbench request'}"))
             self.assertTrue(gates()['E4'])
+            png = screen.read_bytes()
+            for bad in (b'evidence', png[:80], png[:-1], png[:60] + b'broken' + png[66:]):
+                screen.write_bytes(bad)
+                self.assertIsNone(gates()['E4'])
+            screen.write_bytes(png)
+            life['engine_value'] = 'ALE'
+            self.assertFalse(gates()['E4'])
+            life['engine_value'] = life['expected_cell']
             del life['stale_instance_rejected']
             self.assertIsNone(gates()['E4'])
             life['displayed_document'] = False
@@ -170,9 +183,11 @@ class Probes(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=runner.ROOT / 'target') as tmp:
             folder = Path(tmp)
             pixels = SimpleNamespace(instance=None)
-            life = dict(expected_cell='12345678', observed_cells=['ALE'])
+            life = dict(expected_cell='12345678', observed_cells=['12345678'])
             self.assertIsNone(displayed_cell(folder, pixels, life))
-            (folder / 'reopened.png').touch()
+            life['observed_cells'] = ['ALE']
+            from PIL import Image
+            Image.new('RGB', (640, 400), 'white').save(folder / 'reopened.png')
             self.assertFalse(displayed_cell(folder, pixels, life))
             life['observed_cells'] = ['12345678']
             self.assertTrue(displayed_cell(folder, pixels, life))

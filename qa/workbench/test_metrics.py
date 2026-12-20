@@ -79,12 +79,37 @@ class Metrics(unittest.TestCase):
                     settled=dict(idle, requests=1), reopened=active, other=True, hidden=True, hidden_sample=active, shown=True,
                     subscription_recovered=True, after_reconnect=True, transport_closed=True,
                     stale_instance_rejected=True, recovered_document=True, displayed_document=True)
+        self.assertIsNone(lifecycle_passes(data))
+        data.update(expected_cell='12345678', observed_cells=['12345678', '120'],
+                    authorization=dict(old='old', current='new', request_id='request',
+                                       error="workbench.apply failed: {'code': -32602}"))
         self.assertTrue(lifecycle_passes(data))
         for bad in [dict(idle, host=None), dict(idle, topics=['workbench.changed']), dict(idle, rss=151)]:
             self.assertFalse(lifecycle_passes(dict(data, settled=bad)))
 
         self.assertIsNone(lifecycle_passes(data, 'chromium'))
-        self.assertTrue(lifecycle_passes(dict(data, old_frame_rejected=True), 'chromium'))
+        data.update(old_frame_rejected=True, engine_value='12345678', screen_values=['12345678'])
+        for variant in ('chromium', 'obscura'):
+            self.assertTrue(lifecycle_passes(data, variant))
+            for key in ('expected_cell', 'observed_cells', 'engine_value', 'screen_values', 'authorization'):
+                with self.subTest(variant=variant, key=key):
+                    self.assertIsNone(lifecycle_passes({k:v for k,v in data.items() if k != key}, variant))
+                    for bad in ('', [], {}, 12345678, [None]):
+                        self.assertIsNone(lifecycle_passes(dict(data, **{key: bad}), variant))
+            self.assertFalse(lifecycle_passes(dict(data, screen_values=['ALE'], engine_value=None), variant))
+            self.assertFalse(lifecycle_passes(dict(data, engine_value='ALE', authorization=None), variant))
+        for variant in ('native', 'html', 'origin'):
+            self.assertFalse(lifecycle_passes(dict(data, observed_cells=['ALE', '120']), variant))
+            self.assertIsNone(lifecycle_passes(dict(data, observed_cells='12345678'), variant))
+        auth = data['authorization']
+        for key in auth:
+            missing = {k: v for k, v in auth.items() if k != key}
+            self.assertIsNone(lifecycle_passes(dict(data, authorization=missing)))
+            for bad in (None, '', '  ', 123):
+                self.assertIsNone(lifecycle_passes(dict(data, authorization=dict(auth, **{key:bad}))))
+        for patch in (dict(current='old'), dict(error='closed IPC'),
+                      dict(error="workbench.apply failed: {'code': -32009, 'message': '-32602'}")):
+            self.assertFalse(lifecycle_passes(dict(data, authorization=dict(auth, **patch), observed_cells=None)))
         for key in ('stale_instance_rejected', 'transport_closed', 'displayed_document', 'reopened'):
             missing = {k: v for k, v in data.items() if k != key}
             self.assertIsNone(lifecycle_passes(missing))

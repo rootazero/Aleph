@@ -1,4 +1,5 @@
 """Only timestamped screen observations can complete a drag."""
+from ast import literal_eval
 from math import ceil
 from statistics import median
 
@@ -124,10 +125,72 @@ def restart_status(variant, rows, rounds):
     return verdict(checks)
 
 
+def screenshot_status(path):
+    from PIL import Image
+    try:
+        # Pillow stops verification at IEND without reading its trailing CRC.
+        with path.open('rb') as source:
+            source.seek(-12, 2)
+            if source.read() != bytes.fromhex('00000000 49454e44 ae426082'):
+                return None
+        with Image.open(path, formats=['PNG']) as image:
+            image.verify()
+        with Image.open(path, formats=['PNG']) as image:
+            image.load()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
+    return True
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def cell_status(data, pixel):
+    expected = data.get('expected_cell')
+    if not _text(expected):
+        return None
+    checks = [expected != 'ALE']
+    for field in (('observed_cells', 'screen_values') if pixel else ('observed_cells',)):
+        values = data.get(field)
+        if not isinstance(values, list) or not values or not all(map(_text, values)):
+            checks.append(None)
+        else:
+            # The symbol is the first AX field. The price is a separate control.
+            checks.append(values[0] == expected if field == 'observed_cells' else values == [expected])
+    if pixel:
+        engine = data.get('engine_value')
+        checks.append(engine == expected if _text(engine) else None)
+    return verdict(checks)
+
+
+def authorization_status(auth):
+    if not isinstance(auth, dict):
+        return None
+    old, current = auth.get('old'), auth.get('current')
+    checks = [old != current if _text(old) and _text(current) else None,
+              True if _text(auth.get('request_id')) else None]
+    error = auth.get('error')
+    if not _text(error):
+        return verdict([*checks, None])
+    # Desktop IPC records the RPC error as a Python dictionary in RuntimeError.
+    prefix = 'workbench.apply failed: '
+    if not error.startswith(prefix):
+        return False
+    try:
+        refusal = literal_eval(error[len(prefix):])
+    except (ValueError, SyntaxError):
+        return False
+    code = refusal.get('code') if isinstance(refusal, dict) else None
+    return verdict([*checks, type(code) is int and code == -32602])
+
+
 def lifecycle_passes(data, variant='native'):
     checks = [data.get(k) for k in ('other', 'hidden', 'shown', 'subscription_recovered', 'after_reconnect',
                                      'transport_closed', 'stale_instance_rejected', 'recovered_document',
                                      'displayed_document')]
+    checks.append(cell_status(data, variant in PIXEL_VARIANTS))
+    checks.append(authorization_status(data.get('authorization')))
     if variant in PIXEL_VARIANTS:
         checks.append(data.get('old_frame_rejected'))
     idle = data.get('idle') or []

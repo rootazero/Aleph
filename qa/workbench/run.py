@@ -18,7 +18,7 @@ import time
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from metrics import Content, lifecycle_passes, platform_status, restart_status, schedule, summarize, verdict
+from metrics import Content, lifecycle_passes, platform_status, restart_status, schedule, screenshot_status, summarize, verdict
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -371,7 +371,7 @@ def report(out):
         recovery = restart_status(variant, trials_evidence, env['rounds'])
         platform = platform_status(host.get('local_connection'), host.get('platform_evidence', {}))
         screen = out / 'connected' / variant / 'reopened.png'
-        observed_screen = True if screen.is_file() and screen.stat().st_size else None
+        observed_screen = screenshot_status(screen)
         by_variant[variant] = dict(
             E1=host.get('E1'),
             E2=complete and all(r['pass'] and not r['error'] for r in trials),
