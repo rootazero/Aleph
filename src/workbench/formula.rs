@@ -32,10 +32,16 @@ enum Token {
     Binary(u8),
     Missing,
 }
+struct Coordinate {
+    source: std::ops::Range<usize>,
+    row: usize,
+    column: usize,
+}
 struct ReferenceSpan {
     source: std::ops::Range<usize>,
     cells: std::ops::Range<usize>,
-    range: bool,
+    first: Coordinate,
+    last: Option<Coordinate>,
 }
 #[derive(Default)]
 struct Expr {
@@ -87,8 +93,9 @@ impl Parser<'_> {
             false
         }
     }
-    fn coordinate(&mut self) -> Result<(usize, usize), FormulaError> {
+    fn coordinate(&mut self) -> Result<Coordinate, FormulaError> {
         self.space();
+        let begin = self.pos;
         let mut c = 0usize;
         while self.peek().is_ascii_alphabetic() {
             c = c
@@ -108,7 +115,11 @@ impl Parser<'_> {
         if c == 0 || r == 0 || r > self.grid.rows.len() || c > self.grid.columns.len() {
             return Err(FormulaError);
         }
-        Ok((r - 1, c - 1))
+        Ok(Coordinate {
+            source: begin..self.pos,
+            row: r - 1,
+            column: c - 1,
+        })
     }
     fn expression(&mut self, min: u8, depth: u8) -> Result<(), FormulaError> {
         if depth > 32 {
@@ -130,11 +141,13 @@ impl Parser<'_> {
             if !self.take(b"(") {
                 return Err(FormulaError);
             }
-            let (r, c) = self.coordinate()?;
+            let first = self.coordinate()?;
+            let (r, c) = (first.row, first.column);
             if !self.take(b":") {
                 return Err(FormulaError);
             }
-            let (end, col) = self.coordinate()?;
+            let last = self.coordinate()?;
+            let (end, col) = (last.row, last.column);
             if !self.take(b")") || end < r || col < c {
                 return Err(FormulaError);
             }
@@ -150,17 +163,20 @@ impl Parser<'_> {
             self.expr.positions.push(ReferenceSpan {
                 source: begin..self.pos,
                 cells: start..self.expr.refs.len(),
-                range: true,
+                first,
+                last: Some(last),
             });
             self.expr.code.push(Token::Sum(start, self.expr.refs.len()));
         } else if self.peek().is_ascii_alphabetic() {
             let begin = self.pos;
-            let (r, c) = self.coordinate()?;
+            let first = self.coordinate()?;
+            let (r, c) = (first.row, first.column);
             let start = self.expr.refs.len();
             self.expr.positions.push(ReferenceSpan {
                 source: begin..self.pos,
                 cells: start..start + 1,
-                range: false,
+                first,
+                last: None,
             });
             self.expr.code.push(Token::Ref(start));
             self.expr.refs.push(CellRef::at(self.grid, r, c)?);
@@ -311,24 +327,27 @@ pub(super) fn restructure(
         };
         // Invalidate even when an interior range member is removed. A later
         // insertion (including one reusing the ID) cannot revive the reference.
-        let label = |target: &CellRef| address(rows[&target.row], cols[&target.column]);
+        let rewrite = |formula: &mut String, coordinate: Coordinate, target: &CellRef| {
+            let row = rows[&target.row];
+            let column = cols[&target.column];
+            if (row, column) != (coordinate.row, coordinate.column) {
+                formula.replace_range(coordinate.source, &address(row, column));
+            }
+        };
         for span in expr.positions.into_iter().rev() {
             let targets = &expr.refs[span.cells];
-            let replacement = if targets
+            if targets
                 .iter()
                 .any(|r| !rows.contains_key(&r.row) || !cols.contains_key(&r.column))
             {
-                "#REF!".to_owned()
-            } else if span.range {
-                format!(
-                    "SUM({}:{})",
-                    label(&targets[0]),
-                    label(&targets[targets.len() - 1])
-                )
-            } else {
-                label(&targets[0])
-            };
-            formula.replace_range(span.source, &replacement);
+                formula.replace_range(span.source, "#REF!");
+                continue;
+            }
+            // Rewrite right to left so a longer address cannot shift a pending span.
+            if let Some(last) = span.last {
+                rewrite(formula, last, &targets[targets.len() - 1]);
+            }
+            rewrite(formula, span.first, &targets[0]);
         }
     }
     Ok(())

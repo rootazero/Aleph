@@ -225,3 +225,62 @@ fn restore_range_after_interior_axis_undo_and_redo() {
         }
     }
 }
+
+#[test]
+fn restructure_preserves_unmoved_reference_spelling() {
+    let mut g = grid();
+    let formula = "=a1 + sUm ( a01 : a2 ) + a2";
+    apply(
+        &mut g,
+        vec![paste(
+            json!([[{"number":"2"},{"formula":"=a1"}],[{"number":"3"},{"formula":formula}]]),
+        )],
+    )
+    .unwrap();
+    let original = g.clone();
+    for axis in ["row", "column"] {
+        apply(
+            &mut g,
+            vec![operation(
+                json!({"op":format!("insert_{axis}"),"index":2,"id":"x"}),
+            )],
+        )
+        .unwrap();
+        assert_eq!(g.sources, original.sources);
+        apply(
+            &mut g,
+            vec![operation(json!({"op":format!("delete_{axis}"),"id":"x"}))],
+        )
+        .unwrap();
+        assert_eq!(g, original);
+    }
+    apply(
+        &mut g,
+        vec![Op::InsertRow {
+            index: 1,
+            id: "x".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&g.sources["s"]["b"]).unwrap(),
+        json!({"formula":"=a1 + sUm ( a01 : A3 ) + A3"})
+    );
+    assert_eq!(g.cells["s"]["b"], "10");
+    apply(
+        &mut g,
+        vec![
+            Op::DeleteRow { id: "x".into() },
+            Op::InsertRow {
+                index: 1,
+                id: "x".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&g.sources["s"]["b"]).unwrap(),
+        json!({"formula":"=a1 + #REF! + A3"})
+    );
+    assert_eq!(g.cells["s"]["b"], "#REF!");
+}

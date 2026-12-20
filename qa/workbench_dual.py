@@ -203,6 +203,9 @@ def replay_sheet_structure(calls, run, connect, key, instance, traces):
             columns = [f'c{i}' for i in range(256 if axis == 'append_row' else 255)]
             body.update(rows=rows, columns=columns,
                         sources={r: {c: {'formula': '=1'} for c in columns[::2]} for r in rows})
+            spellings = {'c2': '=a1', 'c4': '=sUm ( a01 : a1 )'}
+            for column, formula in spellings.items():
+                body['sources'][rows[0]][column] = {'formula': formula}
         elif dense:
             body['sources'] = {r: {c: {'formula': '=1'} for c in columns} for r in rows}
             body['styles'] = {'r1': {'c0': {'bold': True, 'italic': True}}}
@@ -233,6 +236,10 @@ def replay_sheet_structure(calls, run, connect, key, instance, traces):
             with connect('desktop_ipc' if queued or append else first) as reopened:
                 assert reopened('workbench.get', dict(key=resource)) == doc
             grid = doc['body']
+            if append:
+                for column, formula in spellings.items():
+                    assert grid['sources'][rows[0]][column] == {'formula': formula}
+                    assert grid['cells'][rows[0]][column] == '1'
             if queued:
                 expected = {'a': 'first'} if base == 1 else {'a': 'first', 'b': 'keep', 'c': 'fixed'}
                 assert grid['cells'] == {'r': expected}
@@ -248,6 +255,7 @@ def replay_sheet_structure(calls, run, connect, key, instance, traces):
                 assert grid['sources']['r1']['c1']['formula'] == f'=SUM(A1:{end})*2'
                 assert grid['cells']['r1']['c1'] == '10'
             steps.append(dict(revision=doc['revision'], ops=len(ops), restored=grid == original,
+                              append_sources={c: grid['sources'][rows[0]][c] for c in spellings} if append else None,
                               cells=sum(map(len, grid['cells'].values())), style=grid.get('styles'),
                               formula=grid.get('sources', {}).get('r1', {}).get('c1'), value=grid['cells'].get('r1', {}).get('c1'),
                               shape=[len(grid['rows']), len(grid['columns'])], queued_values=grid['cells'].get('r')))

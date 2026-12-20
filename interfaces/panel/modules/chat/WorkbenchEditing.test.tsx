@@ -762,6 +762,8 @@ for (const row of [true, false]) test(`sheet structural edits for Core replay ap
     body.cells[r] = Object.fromEntries(filled.map(c => [c, "1"]));
     body.sources![r] = Object.fromEntries(filled.map(c => [c, { formula: "=1" }]));
   }
+  body.sources![rows[0]].c2 = { formula: "=a1" };
+  body.sources![rows[0]].c4 = { formula: "=sUm ( a01 : a1 )" };
   const sdk = fake(async (method, params) => {
     if (method === "workbench.apply") {
       writes.push(params.edit.ops);
