@@ -69,27 +69,34 @@ export function SheetPane(props: Props) {
   if (!props.draft) {
     const rows = signal<ResourceKey[]>([]);
     let read = 0;
+    const instance = signal("");
     const directory: SheetMemory = sdk.sheetMemory?.(session, "") ?? { staged: [] };
     const retry = signal(!!directory.creation);
     async function list() {
       if (!active()) return;
       const request = ++read;
       try {
-        const result = await sdk.invokeOnConnection("workbench.list", { session }) as ResourceKey[];
-        if (active() && request === read) { rows.set(result.filter(k => k.kind === "sheet" && k.session === session)); message.set(""); }
-      } catch { if (active() && request === read) { rows.set([]); message.set(t("Cannot list sheets", "无法读取表格列表")); } }
+        const result = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as {session_instance: string; keys: ResourceKey[]};
+        if (!active() || request !== read) return;
+        if (typeof result?.session_instance !== "string" || !result.session_instance.trim()) throw new Error("Missing session instance");
+        if (directory.creation && directory.creation.session_instance !== result.session_instance) {
+          directory.creation = undefined; retry.set(false);
+        }
+        rows.set(result.keys.filter(k => k.kind === "sheet" && k.session === session));
+        instance.set(result.session_instance); message.set("");
+      } catch { if (active() && request === read) { instance.set(""); rows.set([]); message.set(t("Cannot list sheets", "无法读取表格列表")); } }
     }
     async function add() {
-      if (busy() || !active() || !sheetPermission(sdk, session, "workbench.create")) return;
+      if (!instance() || busy() || !active() || !sheetPermission(sdk, session, "workbench.create")) return;
       busy.set(true);
       try {
         let create = directory.creation;
         if (create) {
           const receipt = await sdk.invokeOnConnection("workbench.receipt", { key: create.document.key, request_id: create.request_id });
-          if (!active() || !sheetPermission(sdk, session, "workbench.create")) return;
+          if (!active() || instance() !== create.session_instance || !sheetPermission(sdk, session, "workbench.create")) return;
           if (receipt) { directory.creation = undefined; retry.set(false); props.open(create.document.key); return; }
         }
-        create ??= { document: { key: { session, kind: "sheet", id: newIdempotencyKey() }, revision: "0",
+        create ??= { session_instance: instance(), document: { key: { session, kind: "sheet", id: newIdempotencyKey() }, revision: "0",
           body: { kind: "sheet", rows: ["1", "2", "3", "4", "5", "6"], columns: ["A", "B", "C", "D"], cells: {} } }, request_id: newIdempotencyKey() };
         directory.creation = create;
         await sdk.invokeOnConnection("workbench.create", create);
@@ -103,7 +110,7 @@ export function SheetPane(props: Props) {
       if (topic === "workbench.changed" && event?.session_key === session && event.kind === "sheet") void list();
     }));
     return <Scroll class="flex-1 min-h-0" scrollbar><View class="gap-2 p-3">
-      <PanelAction label={retry() ? t("Retry creation", "重试创建") : t("New sheet", "新建表格")} disabled={busy() || !sheetPermission(sdk, session, "workbench.create")} onPress={() => void add()} />
+      <PanelAction label={retry() ? t("Retry creation", "重试创建") : t("New sheet", "新建表格")} disabled={!instance() || busy() || !sheetPermission(sdk, session, "workbench.create")} onPress={() => void add()} />
       <PanelAction label={t("Refresh sheets", "刷新表格")} onPress={() => void list()} />
       <Text>{message()}</Text>
       <Each of={rows()} key={k => k.id}>{k => <PanelAction label={k().id} onPress={() => props.open(k())} />}</Each>
@@ -123,7 +130,7 @@ export function SheetPane(props: Props) {
     try {
       const result = await readSheet(sdk, draft.key, mode === "preview" ? mode : "editor");
       if (!active() || !draft.current()) return;
-      if (token !== update || (mode === "feedback" && draft.selectionRevision() !== revision) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
+      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && draft.selectionRevision() !== revision) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
         message.set(t("Sheet changed. Refresh selection.", "表格已更新，请刷新选区"));
         await draft.recover(false); return;
       }
@@ -144,6 +151,8 @@ export function SheetPane(props: Props) {
     }
   }));
   const labels = { loading: t("Loading", "读取中"), saving: t("Saving", "保存中"), saved: t("Saved", "已保存"),
+    rejected: t("Rejected. Edit or discard the draft.", "修改被拒绝，请修正或放弃草稿"),
+    replaced: t("Session replaced. Copy or discard the old draft.", "会话已重建，请复制或放弃旧草稿"),
     unknown: t("Unconfirmed", "结果待确认"), denied: t("Access denied", "访问已拒绝"), conflict: t("Conflict · remote version", "冲突 · 对方版本") };
   return <View class="flex-1 min-h-0 gap-2 p-2">
     <View class="flex-row flex-wrap items-center gap-1">
@@ -155,12 +164,12 @@ export function SheetPane(props: Props) {
       </If>
     </View>
     <If when={message()}>{msg => <Text>{msg()}</Text>}</If>
-    <If when={draft.status() === "conflict" || draft.status() === "unknown"}>
+    <If when={["conflict", "unknown", "rejected", "replaced"].includes(draft.status())}>
       <Each of={draft.local()}>{op => <Text>{`${op().column_id} ${op().row_id} · ${op().text} → ${draft.document()?.body.cells[op().row_id]?.[op().column_id] ?? ""}`}</Text>}</Each>
       <View class="flex-row flex-wrap gap-1">
         <PanelAction label={t("Copy draft", "复制草稿")} onPress={() => void Clipboard.writeText(JSON.stringify(draft.local()))} />
+        <PanelAction label={t("Discard", "放弃")} onPress={() => draft.resolve(false)} />
         <If when={draft.status() === "conflict"}>
-          <PanelAction label={t("Discard", "放弃")} onPress={() => draft.resolve(false)} />
           <PanelAction label={t("Reapply", "在新版重做")} disabled={!draft.editable()} onPress={() => draft.resolve(true)} />
         </If>
       </View>

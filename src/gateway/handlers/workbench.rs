@@ -17,7 +17,7 @@ use crate::{
 use aleph_protocol::workbench::{Body, Document, Presentation, PresentedDocument};
 use serde_json::{json, Value};
 
-tokio::task_local! { pub(crate) static PANEL: PanelShellOrigin; }
+tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool); }
 
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     let action = method.strip_prefix("workbench.").ok_or(Error::Invalid)?;
@@ -32,18 +32,43 @@ fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     serde_json::from_value(params).map_err(|_| Error::Invalid)
 }
 
-fn parse_panel(method: &str, mut params: Value) -> Result<(Command, Option<Presentation>), Error> {
-    let presentation = if method == "workbench.get" {
-        params
-            .as_object_mut()
-            .and_then(|p| p.remove("presentation"))
+enum PanelRequest {
+    Directory,
+    Document(Presentation),
+    Write(String),
+}
+
+fn parse_panel(
+    method: &str,
+    mut params: Value,
+    sheets: bool,
+) -> Result<(Command, Option<PanelRequest>), Error> {
+    let fields = params.as_object_mut().ok_or(Error::Invalid)?;
+    let request = match method {
+        "workbench.get" => fields
+            .remove("presentation")
             .map(serde_json::from_value)
             .transpose()
             .map_err(|_| Error::Invalid)?
-    } else {
-        None
+            .map(PanelRequest::Document),
+        "workbench.list"
+            if sheets && fields.get("presentation").and_then(Value::as_str) == Some("editor") =>
+        {
+            fields.remove("presentation");
+            Some(PanelRequest::Directory)
+        }
+        "workbench.create" | "workbench.apply" if sheets => {
+            let Some(Value::String(instance)) = fields.remove("session_instance") else {
+                return Err(Error::Invalid);
+            };
+            if instance.trim().is_empty() {
+                return Err(Error::Invalid);
+            }
+            Some(PanelRequest::Write(instance))
+        }
+        _ => None,
     };
-    Ok((parse(method, params)?, presentation))
+    Ok((parse(method, params)?, request))
 }
 
 fn preview(document: &Document) -> Result<String, Error> {
@@ -84,7 +109,7 @@ fn preview(document: &Document) -> Result<String, Error> {
 pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
-        let origin = PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
+        let (origin, sheets) = PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
         if current_caller_user().as_deref() != Some(origin.user_id())
             || !matches!(
                 current_caller_role().as_deref(),
@@ -95,7 +120,7 @@ pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> Js
             return Err(Error::Denied);
         }
         let (command, presentation) =
-            parse_panel(&request.method, request.params.unwrap_or_default())?;
+            parse_panel(&request.method, request.params.unwrap_or_default(), sheets)?;
         execute(
             store,
             command,
@@ -148,7 +173,7 @@ async fn execute(
     actor: String,
     origin: Option<PanelShellOrigin>,
     run: Option<String>,
-    presentation: Option<Presentation>,
+    presentation: Option<PanelRequest>,
 ) -> Result<Value, Error> {
     let lease = workbench::acquire().map_err(unavailable)?;
     let key = SessionKey::from_key_string(command.session())
@@ -162,8 +187,7 @@ async fn execute(
         .map_err(|_| Error::Denied)?
         .ok_or(Error::Denied)?;
     let access = authorize(&meta, actor.clone(), key.to_key_string())?;
-    // A live turn can hold the metadata write lock. Only an interrupted
-    // confirmation needs to acquire it to distinguish a replacement session.
+    // Keep the deletion permit across the witness read and the entire store operation.
     let session = access.session.clone();
     let (lease, guard, mut documents, needs_instance) = tokio::task::spawn_blocking(move || {
         lease.validate().map_err(unavailable)?;
@@ -176,11 +200,16 @@ async fn execute(
     })
     .await
     .map_err(unavailable)??;
-    let instance = if needs_instance {
+    let instance = if needs_instance || presentation.is_some() {
         Some(store.workbench_instance(&key).await.map_err(unavailable)?)
     } else {
         None
     };
+    if let Some(PanelRequest::Write(expected)) = &presentation {
+        if instance.as_ref() != Some(expected) {
+            return Err(Error::Invalid);
+        }
+    }
     let access_project = access.project.clone();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
@@ -210,7 +239,10 @@ async fn execute(
                 if let Some(receipt) = reply.changed() {
                     crate::gateway::event_emitter::workbench::publish(receipt, run.as_deref());
                 }
-                if let Some(mode) = presentation {
+                if matches!(presentation, Some(PanelRequest::Directory)) {
+                    return Ok(json!({"keys":reply, "session_instance":instance}));
+                }
+                if let Some(PanelRequest::Document(mode)) = presentation {
                     let crate::workbench::Reply::Document(document) = reply else {
                         return Err(Error::Invalid);
                     };
@@ -220,6 +252,7 @@ async fn execute(
                     };
                     return Ok(serde_json::to_value(PresentedDocument {
                         document,
+                        session_instance: instance.ok_or(Error::Invalid)?,
                         can_edit,
                         preview_html,
                     })?);
@@ -408,6 +441,23 @@ mod tests {
             )
         };
         let held = store.lock_metadata(&session).await.unwrap();
+        let directory = execute(
+            store.clone(),
+            Command::List {
+                session: session.clone(),
+            },
+            "alice".into(),
+            None,
+            None,
+            Some(PanelRequest::Directory),
+        );
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(3), directory)
+                .await
+                .unwrap()
+                .unwrap()["session_instance"],
+            instance
+        );
         let list = call(
             store.clone(),
             Command::List {
@@ -493,7 +543,24 @@ mod tests {
             call(store.clone(), get).await,
             Err(Error::NotFound)
         ));
-        assert_eq!(call(store, create).await.unwrap()["revision"], "1");
+        let write = |command| {
+            execute(
+                store.clone(),
+                command,
+                "alice".into(),
+                None,
+                None,
+                Some(PanelRequest::Write(instance.clone())),
+            )
+        };
+        assert!(matches!(write(create.clone()).await, Err(Error::Invalid)));
+        assert_eq!(call(store.clone(), create).await.unwrap()["revision"], "1");
+        let params = json!({"edit":{"key":resource,"request_id":"late","base_revision":"1","ops":[{"op":"set_cell","row_id":"r","column_id":"c","text":"old"}]}});
+        assert!(parse_panel("workbench.apply", params.clone(), true).is_err());
+        let (edit, _) = parse_panel("workbench.apply", params, false).unwrap();
+        assert!(matches!(write(edit).await, Err(Error::Invalid)));
+        let get = parse("workbench.get", json!({"key":resource})).unwrap();
+        assert_eq!(call(store.clone(), get).await.unwrap()["revision"], "1");
         host.close_and_await().await;
     }
 
@@ -635,10 +702,15 @@ fn workbench_presentation_is_panel_only_and_inert() {
     let query = json!({"key":key,"presentation":"preview"});
     assert!(parse("workbench.get", query.clone()).is_err());
     assert!(matches!(
-        parse_panel("workbench.get", query),
-        Ok((_, Some(Presentation::Preview)))
+        parse_panel("workbench.get", query, true),
+        Ok((_, Some(PanelRequest::Document(Presentation::Preview))))
     ));
-    assert!(parse_panel("workbench.get", json!({"key":key,"presentation":null})).is_err());
+    assert!(parse_panel(
+        "workbench.get",
+        json!({"key":key,"presentation":null}),
+        true
+    )
+    .is_err());
     let doc: Document = serde_json::from_value(json!({"key":key,"revision":"9007199254740993","body":{"kind":"sheet","rows":["r"],"columns":["c"],"cells":{"r":{"c":"<script>&"}}}})).unwrap();
     assert_eq!(
         preview(&doc).unwrap(),

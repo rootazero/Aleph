@@ -70,9 +70,17 @@ def queue_matches(view, active, queued):
     return view['active_run'] == active and [item['run_id'] for item in view['pending']] == [queued]
 
 
-def exercise_conflict(calls, run, gate):
+def exercise_conflict(calls, run, gate, sheet=None):
     first, second = run['order']
-    sent = calls[first]('chat.send', {'message': gate.marker, 'mode': 'chat'})
+    params = {'message': gate.marker, 'mode': 'chat'}
+    previous = []
+    if sheet:
+        params['session_key'] = sheet['key']['session']
+        view = calls[first]('chat.history', {'session_key': params['session_key']})
+        previous = [m for m in view['messages'] if m['role'] == 'assistant']
+    sent = calls[first]('chat.send', params)
+    if sheet:
+        assert sent['session_key'] == params['session_key']
     key, active = sent['session_key'], sent['run_id']
     evidence = run['conflict'] = dict(session_key=key, active_run=active, cancelled_by=second)
     try:
@@ -103,11 +111,15 @@ def exercise_conflict(calls, run, gate):
                 break
             assert view['active_run'] == active and time.monotonic() < deadline, 'Cancellation did not settle'
             time.sleep(.1)
-        assert not any(m['role'] == 'assistant' for m in view['messages'])
+        assert [m for m in view['messages'] if m['role'] == 'assistant'] == previous
+        if sheet:
+            assert call('workbench.get', {'key': sheet['key']}) == sheet
         evidence['after_abort'][side] = dict(active_run=view['active_run'], pending=view['pending'],
                                              draft_visible=any(m['content'] == gate.draft for m in view['messages']))
     assert not gate.dispatched.is_set(), 'Queued request reached the provider'
     run['assertions'].append('both_peers_idle_without_queued_execution')
+    if sheet:
+        run['assertions'].append('chat_abort_preserved_sheet')
 
 
 def verify_negotiation(calls, run):
@@ -150,27 +162,42 @@ def verify_negotiation(calls, run):
     require_live_peers(run['peers'], check)
 
 
-def verify_editing(calls, run, sessions):
+def require_reconnect(before, after):
+    assert before['subject'] and before['subject'] == after['subject']
+    assert before['connection_id'] and after['connection_id'] and before['connection_id'] != after['connection_id']
+
+
+def verify_editing(calls, run, sessions, connect, home):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
     assert all(run[side]['sheet'] == 'enabled' for side in run['order'])
     key = {'session': run['session_key'], 'kind': 'sheet', 'id': 'same-id'}
     document = {'key': key, 'revision': '0', 'body': {'kind': 'sheet', 'rows': ['r'], 'columns': ['c'], 'cells': {}}}
     assert reader('workbench.list', {'session': key['session']}) == []
-    writer('workbench.create', {'document': document, 'request_id': str(uuid4())})
+    directory = writer('workbench.list', {'session': key['session'], 'presentation': 'editor'})
+    instance = directory['session_instance']
+    assert instance and directory['keys'] == []
+    create = dict(document=document, request_id=str(uuid4()), session_instance=instance)
+    assert '-32602' in denied(writer, 'workbench.create', dict(document=document, request_id=str(uuid4())))
+    writer('workbench.create', create)
     assert reader('workbench.list', {'session': key['session']}) == [key]
     text = '中国 <script>alert(1)</script><img src="https://example.org" onerror="x"> & ' + first
     edit = sheet_edit(key, 1, text)
-    written = reader('workbench.apply', {'edit': edit})
+    stale = sheet_edit(key, 1, 'conflict')
+    assert '-32602' in denied(reader, 'workbench.apply', {'edit': edit})
+    written = reader('workbench.apply', dict(edit=edit, session_instance=instance))
+    assert '-32031' in denied(writer, 'workbench.apply', dict(edit=stale, session_instance=instance))
+    assert reader('workbench.receipt', dict(key=key, request_id=stale['request_id'])) is None
+    run['assertions'].append('conflict_no_receipt')
     assert writer('workbench.receipt', {'key': key, 'request_id': edit['request_id']}) == written
     for side in run['order']:
         rpc = calls[side]
         default = rpc('workbench.get', {'key': key})
         assert set(default) == {'key', 'revision', 'body'} and default['revision'] == '2'
         assert default['body']['cells']['r']['c'] == text
-        assert rpc('workbench.get', {'key': key, 'presentation': 'editor'}) == {'can_edit': True, 'document': default}
+        assert rpc('workbench.get', {'key': key, 'presentation': 'editor'}) == {'can_edit': True, 'document': default, 'session_instance': instance}
         preview = rpc('workbench.get', {'key': key, 'presentation': 'preview'})
-        assert preview['document'] == default and preview['can_edit']
+        assert preview['document'] == default and preview['can_edit'] and preview['session_instance'] == instance
         assert '<script' not in preview['preview_html'] and '<img' not in preview['preview_html']
         assert '&lt;script&gt;' in preview['preview_html'] and '&amp;' in preview['preview_html']
         assert rpc('workbench.get', {'key': key}) == default
@@ -179,8 +206,64 @@ def verify_editing(calls, run, sessions):
             prior = reader('workbench.get', {'key': dict(key, session=session)})
             assert prior['revision'] == '2' and prior['body']['cells']['r']['c'].endswith(second)
             run['assertions'].append('separate_sheet_unchanged')
-    run['assertions'].extend(['sheet_reopen', 'editor_permission', 'preview_escaped_same_revision', 'preview_zero_revision_change'])
+    # Close a real connection, then read the committed edit and receipt from another one.
+    with connect(first) as original:
+        assert original('workbench.get', dict(key=key)) == default
+    with connect(first) as reopened:
+        require_reconnect(original.hello, reopened.hello)
+        assert reopened('workbench.receipt', dict(key=key, request_id=edit['request_id'])) == written
+        assert reopened('workbench.get', dict(key=key)) == default
+        run['reconnect'] = [original.hello['connection_id'], reopened.hello['connection_id']]
+
+    # Reuse both the session key and revision after the client has read its base.
+    marker = str(uuid4())
+    session = reader('chat.send', dict(message=marker, mode='work'))['session_key']
+    history(writer, session, [marker])
+    reused = dict(key, session=session)
+    with connect(first) as offline:
+        old = offline('workbench.list', dict(session=session, presentation='editor'))['session_instance']
+        old_create = dict(create, document=dict(document, key=reused), session_instance=old)
+        assert offline('workbench.create', old_create)['revision'] == '1'
+        base = offline('workbench.get', dict(key=reused, presentation='editor'))
+        assert base['session_instance'] == old and base['document']['revision'] == '1'
+    pending = sheet_edit(reused, 1, 'never replay')
+    assert reader('sessions.delete', dict(session_key=session))['deleted']
+    marker = str(uuid4())
+    assert reader('chat.send', dict(session_key=session, message=marker, mode='work'))['session_key'] == session
+    history(writer, session, [marker])
+    new = reader('workbench.list', dict(session=session, presentation='editor'))['session_instance']
+    assert new and new != old
+    assert '-32602' in denied(reader, 'workbench.create', old_create)
+    assert reader('workbench.create', dict(old_create, session_instance=new, request_id=str(uuid4())))['revision'] == '1'
+    with connect(first) as fresh:
+        require_reconnect(offline.hello, fresh.hello)
+        assert fresh('workbench.receipt', dict(key=reused, request_id=old_create['request_id'])) is None
+        assert '-32602' in denied(fresh, 'workbench.apply', dict(edit=pending, session_instance=old))
+        assert fresh('workbench.receipt', dict(key=reused, request_id=pending['request_id'])) is None
+        assert fresh('workbench.get', dict(key=reused)) == base['document']
+    run['assertions'].append('replacement_rejected_old_create_and_apply')
+
+    def devices():
+        with closing(sqlite3.connect(home / 'data' / 'security.db')) as db:
+            return {row[0] for row in db.execute("SELECT device_id FROM devices WHERE user_id='u-owner'")}
+
+    before = devices()
+    with connect('gateway:network') as revoked:
+        device, = devices() - before
+        assert revoked('workbench.get', dict(key=key)) == default
+        attempt = sheet_edit(key, 2, 'revoked')
+        assert calls['desktop_ipc']('gateway.devices.revoke', dict(device_id=device))['revoked']
+        try:
+            revoked('workbench.apply', dict(edit=attempt, session_instance=instance))
+        except (ConnectionClosed, Refused):
+            pass
+        else:
+            raise AssertionError('Revoked device could still edit')
+        assert reader('workbench.receipt', dict(key=key, request_id=attempt['request_id'])) is None
+        assert writer('workbench.get', dict(key=key)) == default
+    run['assertions'].extend(['revoked_write_denied', 'sheet_reconnect', 'editor_permission', 'preview_escaped_same_revision', 'preview_zero_revision_change'])
     run['channel_test'] = 'Panel protocol clients, no GUI'
+    return base['document']
 
 
 def exercise(binary, output, receipt, *, new_core=None, client=None):
@@ -260,8 +343,14 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
+                    cancellation_sheet = None
                     if receipt['case'] == 'editing':
-                        verify_editing(calls, run, sessions)
+                        def connect(side):
+                            if side == 'desktop_ipc':
+                                return desktop_rpc(endpoint, features=features)
+                            return paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features)
+
+                        cancellation_sheet = verify_editing(calls, run, sessions, connect, home)
                     if receipt['case'] == 'legacy':
                         canvas = calls[order[0]]('canvas.create', {'title': markers[0], 'idempotency_key': str(uuid4())})['canvas']
 
@@ -275,7 +364,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                                 assert (doc['id'], doc['revision']) == (canvas['id'], canvas['revision'])
                         require_live_peers(run['peers'], reopen)
                         run['assertions'].extend(['research_history', 'files_scope', 'canvas_reopen'])
-                    exercise_conflict(calls, run, gates[order[0]])
+                    exercise_conflict(calls, run, gates[order[0]], cancellation_sheet)
                     toggle(binary, home, process.pid, port, ipc, False)
                     try:
                         web('chat.history', {'session_key': key})

@@ -57,3 +57,14 @@ class WorkbenchResourcesTest(unittest.TestCase):
         unexpected = race_evidence(web, 'panel')
         self.assertEqual(unexpected['expected_first'], web)
         self.assertEqual(unexpected['winner_channel'], ipc)
+
+
+class WorkbenchEditingTest(unittest.TestCase):
+    def test_reconnect_requires_new_connection_and_same_subject(self):
+        from workbench_dual import require_reconnect
+        before = dict(connection_id='old', subject='owner')
+        after = dict(connection_id='new', subject='owner')
+        require_reconnect(before, after)
+        for invalid in (before, dict(after, subject='other'), dict(after, connection_id='')):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                require_reconnect(before, invalid)

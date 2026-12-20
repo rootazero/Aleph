@@ -359,6 +359,7 @@ pub enum Presentation {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PresentedDocument {
+    pub session_instance: String,
     pub document: Document,
     pub can_edit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

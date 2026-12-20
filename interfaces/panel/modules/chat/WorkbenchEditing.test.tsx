@@ -71,7 +71,7 @@ test("render never saves", async () => {
 });
 
 function presentation(revision: string, can_edit = true) {
-  return { document: { key, revision, body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } }, can_edit };
+  return { session_instance: "one", document: { key, revision, body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } }, can_edit };
 }
 function fake(invokeOnConnection: (method: string, params: any) => Promise<unknown>): PanelSdk {
   return { invokeOnConnection, active: () => true, workspaceGeneration: () => 1,
@@ -148,6 +148,8 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
   let revision = 1;
   let doc: ReturnType<typeof presentation>["document"] | undefined;
   const writes: string[] = [];
+  let instance = "one";
+  let attempted = 0;
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
@@ -160,10 +162,15 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
           case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
-          case "workbench.list": return ok(doc ? [doc.key] : []);
-          case "workbench.create": doc = { ...params.document, revision: "1" }; return ok({ key: doc?.key, revision: "1", request_id: params.request_id });
-          case "workbench.get": return ok({ document: doc, can_edit: true, preview_html: params.presentation === "preview" ? "<table><tr><td>中国</td></tr></table>" : undefined });
+          case "workbench.list": return ok({ session_instance: instance, keys: doc ? [doc.key] : [] });
+          case "workbench.create":
+            if (params.session_instance !== instance) return { error: { code: -32602, message: "Missing instance" } };
+            doc = { ...params.document, revision: "1" }; return ok({ key: doc?.key, revision: "1", request_id: params.request_id });
+          case "workbench.receipt": return ok(null);
+          case "workbench.get": return ok({ session_instance: instance, document: doc, can_edit: true, preview_html: params.presentation === "preview" ? "<table><tr><td>中国</td></tr></table>" : undefined });
           case "workbench.apply": {
+            if (params.session_instance !== instance) return { error: { code: -32602, message: "Missing instance" } };
+            if (++attempted === 1) return { error: { code: width === 1300 ? -32602 : -32000, message: "Failed" } };
             const edit = params.edit;
             writes.push(edit.ops[0].text);
             doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells: { "1": { A: edit.ops[0].text } } } };
@@ -185,6 +192,17 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
   expect(writes.length).toBe(0);
   await app.compose("label:A 1", "");
   expect(writes.length).toBe(0);
+  await app.paste("label:A 1", { text: "old" });
+  await app.waitFor("Discard");
+  await app.press("label:Close sheet");
+  if (width === 540) instance = "recreated";
+  await app.press("label:Open workspace");
+  await app.waitFor("Copy draft");
+  expect(attempted).toBe(1);
+  expect(app.value("label:A 1")).toBe(width === 1300 ? "old" : "");
+  await app.press("Discard");
+  await app.waitFor("Saved v1");
+  expect(app.value("label:A 1")).toBe("");
   await app.paste("label:A 1", { text: "中国" });
   await app.waitFor("Saved v2");
   expect(writes).toEqual(["中国"]);
@@ -254,5 +272,126 @@ test("read-only projection suppresses writes even if document allows edits", asy
   draft.stage([op("denied")]);
   await draft.flush();
   expect(draft.editable()).toBe(false);
+  expect(calls).toEqual(["workbench.get"]);
+});
+
+test("recreated session keeps unconfirmed text for copying without replay", async () => {
+  const memory: SheetMemory = { staged: [] };
+  let instance = "old";
+  const writes: string[] = [];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.receipt") return null;
+    if (method === "workbench.apply") {
+      writes.push(params.session_instance);
+      throw new Error("Disconnected");
+    }
+    return { ...presentation("1"), session_instance: instance };
+  });
+  sdk.sheetMemory = () => memory;
+  const first = createDraft(sdk, key);
+  await first.recover();
+  first.stage([op("old text")]);
+  await first.flush();
+  instance = "new";
+  const replacement = createDraft(sdk, key);
+  await replacement.recover();
+  await replacement.recover();
+  replacement.resolve(true);
+  expect(writes).toEqual(["old"]);
+  expect(replacement.local()).toEqual([op("old text")]);
+  expect(replacement.status()).toBe("replaced");
+  replacement.resolve(false);
+  expect(replacement.local()).toEqual([]);
+});
+
+test("notification read drains input confirmed while get is delayed", async () => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  const writes: string[] = [];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops[0].text);
+      return { key, revision: "2", request_id: params.edit.request_id };
+    }
+    if (++reads === 2) await wait;
+    return presentation(writes.length ? "2" : "1");
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  const reading = draft.recover(false);
+  draft.stage([op("confirmed")]);
+  const pending = draft.flush();
+  const status = draft.status();
+  release();
+  await reading;
+  expect(writes).toEqual(["confirmed"]);
+  expect(status).toBe("saving");
+  expect((await pending)?.revision).toBe("2");
+  expect(draft.status()).toBe("saved");
+});
+
+for (const code of [-32602, 0]) test(`discard failed draft after ${code}`, async () => {
+  let writes = 0;
+  const memory: SheetMemory = { staged: [] };
+  const sdk = fake(async method => {
+    if (method === "workbench.apply") { writes++; throw { code }; }
+    if (method === "workbench.receipt") return null;
+    return presentation("1");
+  });
+  sdk.sheetMemory = () => memory;
+  let draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([op("invalid")]);
+  await draft.flush();
+  if (code) {
+    draft = createDraft(sdk, key);
+    await draft.recover();
+    await draft.recover(false);
+    expect(draft.status()).toBe("rejected");
+  }
+  expect(draft.local()).toEqual([op("invalid")]);
+  draft.resolve(false);
+  await draft.recover();
+  expect(draft.local()).toEqual([]);
+  expect(writes).toBe(1);
+});
+
+test("rejected input can be corrected with a fresh request", async () => {
+  const writes: { request_id: string; ops: { text: string }[] }[] = [];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit);
+      if (writes.length === 1) throw { code: -32602 };
+      return { key, request_id: params.edit.request_id, revision: "2" };
+    }
+    return presentation(writes.length === 2 ? "2" : "1");
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([op("too long")]);
+  await draft.flush();
+  expect(draft.writable()).toBe(true);
+  draft.stage([op("ok")]);
+  await draft.flush();
+  expect(writes.map(edit => edit.ops[0].text)).toEqual(["too long", "ok"]);
+  expect(new Set(writes.map(edit => edit.request_id)).size).toBe(2);
+  expect(draft.status()).toBe("saved");
+});
+
+test("missing instance cannot replay, old text remains available for copying", async () => {
+  const memory: SheetMemory = { staged: [op("retained")], base: "1", instance: "before" };
+  const calls: string[] = [];
+  const sdk = fake(async method => {
+    calls.push(method);
+    return { ...presentation("1"), session_instance: undefined };
+  });
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  expect(draft.document()?.revision).toBe("1");
+  expect(draft.status()).toBe("replaced");
+  expect(draft.local()).toEqual([op("retained")]);
+  expect(draft.writable()).toBe(false);
   expect(calls).toEqual(["workbench.get"]);
 });

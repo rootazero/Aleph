@@ -1010,8 +1010,13 @@ pub(super) async fn dispatch_for_peer(
         let Some(origin) = peer.panel_shell_origin(start).await else {
             return viewer_denied_response(req.id.clone());
         };
+        let sheets = peer.bound.as_ref().is_some_and(|bound| {
+            bound
+                .granted
+                .contains(&aleph_protocol::system_hello::Feature::WorkspaceSheetV1)
+        });
         return crate::gateway::handlers::workbench::PANEL
-            .scope(origin, dispatch)
+            .scope((origin, sheets), dispatch)
             .await;
     }
     if req.method == "chat.send" {
