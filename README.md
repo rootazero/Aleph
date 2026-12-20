@@ -1,296 +1,109 @@
-# Aleph (ℵ)
+# Aleph ℵ
 
-> Your personal AI assistant — **native on your desktop, reachable anywhere**.
+**An open-source, self-hosted personal AI operating system.**
 
-[![Rust](https://img.shields.io/badge/Rust-1.99%2B-b7410e)](https://www.rust-lang.org/)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)]()
+[简体中文](README_CN.md) · [Getting started](#getting-started) · [Architecture](#architecture) · [Build from source](#build-from-source) · [MIT license](LICENSE)
 
-[中文文档](README_CN.md)
+Run Aleph on your laptop to organize project notes and save a research workflow for later. Or host Aleph on your own server and connect from a desktop app or browser. To pick up a conversation on another device, connect to the same Core with an identity that has access to the session.
 
-<p align="center">
-  <img src="docs/images/aleph-desktop.png" alt="Aleph desktop app on macOS" width="900">
-</p>
+Aleph runs on top of macOS, Windows, and Linux. You choose where the model runs, which capabilities your agent can use, and which devices can connect.
 
----
+## Why Aleph
 
-## What is Aleph?
+- **Choose your models.** Connect a local model server or a cloud API and pick a model for each task. Self-hosting determines where Core runs. If you use a cloud model, the contents of the request still go to that provider.
+- **Manage long-term context.** Return to work through session history and review the notes Aleph uses across conversations in the memory vault. [Memory system](docs/reference/MEMORY_SYSTEM.md)
+- **Reuse the way you work.** Give the agent instructions through skills, organize multi-step tasks into workflows, and connect external tools over MCP. [Skills](docs/reference/SKILLS_CAPABILITY.md) · [Workflows](docs/reference/WORKFLOW_TEMPLATES.md) · [MCP](docs/reference/MCP_CAPABILITY.md)
+- **Choose who can connect.** Run on one machine using only local interprocess communication. Enable a Gateway network listener when you want access from other devices.
 
-Aleph is a self-hosted personal AI assistant that lives on **your** machine. It ships as a **native desktop app** for macOS, Windows, and Linux — download the desktop package, launch it, and you have a conversational, multi-modal assistant in your tray within a minute.
+## Design philosophy
 
-The same app quietly hosts `aleph-server`, your private AI brain. Because the brain is always running, Aleph can also reach you on the channels you already use — Telegram, Discord, Slack, WhatsApp, iMessage, Matrix, IRC, email, and a dozen more — so you can keep talking to your assistant from your phone, your watch, or any browser.
+A Linux user can choose a desktop environment, install a toolkit, or swap a driver. Aleph takes inspiration from that division of responsibilities. The goal is to keep the runtime small and let users install, remove, and replace capabilities independently. Each type of capability has its own lifecycle. Only some implementations support replacement at runtime today.
 
-**One brain. Many doors. Your data, your devices.**
+### What happens if a tool changes while you review a request?
 
----
+Suppose an agent asks to run a tool. While you review the request, the tool is removed and a different implementation registers under the same ID. Approving the original request cannot authorize the replacement to run it.
 
-## Why a desktop app?
+**A capability ID identifies what to look up. A lease binds a call to the implementation that lookup selected.** The old lease cannot invoke the replacement. The caller must resolve the capability again, and Core checks the current scope, policy, and implementation state. Policy determines whether you need to approve another request.
 
-Aleph started as a headless server. We rebuilt it around a real desktop app because that's where personal AI actually lives — next to your work, not behind a URL.
+[Same-ID replacement checks](docs/superpowers/runs/2026-12-14-capability-lease-identity.md) · [Tests for replacement during approval](src/tools/scoped/tests.rs)
 
-### 🖥️ Install in one click, run forever
+## Architecture
 
-Download → double-click → done. The installer bundles the `aleph-server` daemon, registers launch-at-login, and parks Aleph in your system tray. No port forwarding, no `docker compose`, no terminal — it just works for non-developers too.
+| Component | Responsibility |
+| --- | --- |
+| Rust Core | Owns sessions, memory, task state, and authorization decisions. |
+| Model and thin harness | The model decides what to do next and how to recover from failure. The harness exposes tools, executes authorized calls, and returns results and errors to the model. |
+| Capability | Defines the contract for discovering and using capabilities within the caller’s scope. |
+| Zahir | Provides Core’s interface for scoped descriptions, resolution, lease validation, and change subscriptions. |
+| Provider | Implements a capability. Terminal, browser, and voice providers can run in separate processes. |
 
-### 💬 A real conversation surface
+[Architecture in depth](docs/reference/ARCHITECTURE.md#capability-plane) · [Capability source](src/capability/) · [Subsystem guide](docs/reference/SUBSYSTEM_ROUTING.md)
 
-A polished chat panel (NSH) with streaming responses, code blocks, file drops, image previews, voice input, inline tool calls, and approval prompts. It's the experience you'd expect from a Claude/ChatGPT desktop app — but talking to *your* assistant, with *your* memory and *your* tools.
+### Local and remote access
 
-### ⚙️ Visual setup, no config files
+The desktop app’s Local and Remote modes select which Core to connect to. Desktop IPC and Gateway provide two paths to Core. A browser uses Gateway even when it runs on the same machine as Core.
 
-Pick a model, paste an API key, toggle a channel, install a skill, manage memory notes — all through the in-app settings panel. Configuration files still exist for power users, but you don't have to touch them.
-
-### 🖱️ Truly native
-
-- **System tray** — Always there, never in the way
-- **Global summon hotkey** — `⌘ ⇧ Space` (configurable) to focus the chat from anywhere
-- **OS notifications** — Push results, daemon alerts, and approval requests through native toast notifications
-- **`aleph://` deep links** — Launch tasks from the browser, other apps, or shortcuts
-- **Auto-update** — Signed updates land in the background; restart when you're ready
-- **Native input/screenshot/clipboard** — Aleph can read your screen and type, with explicit permission
-
-### 🔒 Your data stays local
-
-All conversations, memory notes, vectors, and credentials live under `~/.aleph/`. Aleph only talks to the LLM provider *you* configured (or a local Ollama). Nothing routes through a vendor cloud.
-
----
-
-## Remote channels — your assistant comes with you
-
-The desktop app is the home base, but Aleph also reaches outward. Through the unified **Gateway**, the same brain handles messages from:
-
-| Category | Channels |
-|----------|----------|
-| **Chat** | Telegram · Discord · Slack · WhatsApp · iMessage · WeChat · QQ · Feishu · Matrix · IRC · LINE · Mattermost · MS Teams · XMPP · Signal · Nostr |
-| **Async** | Email · Webhooks |
-| **Power-user** | Web Chat (browser) · CLI · TUI · MCP · A2A · ACP |
-
-Configure a channel once in the settings panel and your assistant is reachable from your phone, your team's Slack, or a coffee-shop browser — replying with the same memory, the same skills, and the same identity it has on your desktop.
-
-> **R5 design principle — "AI Comes to You"**: Aleph never makes you switch apps. It reaches you where you already are.
-
----
-
-## Highlights
-
-### 🧠 Cognitive memory, not just RAG
-- **Notes layer** — Markdown memory with Obsidian-style `[[wikilink]]` graphs
-- **Hybrid retrieval** — Vector ANN (sqlite-vec) + FTS5 + wikilink traversal for multi-hop reasoning
-- **Self-learning** — Auto-distills skills from your note patterns
-- **Dream daemon** — Background compaction synthesizing memories into higher-level concepts
-
-### 🤖 Thin-harness agent loop
-Built around the **LLM-Sovereignty** principle: a deliberately tiny `Think → Act` loop (~1,500 LOC) defers every judgment call — intent, tool selection, completion, safety — to the model itself. Stronger models make Aleph stronger, with zero harness changes.
-
-### 🔌 Pluggable everywhere
-- **30+ built-in tools** (filesystem, shell, browser, vision, OCR, memory, …)
-- **MCP** client for external tool servers
-- **Skills** (Python / shell scripts) and **WASM / Node.js extensions**
-- **Multi-provider** LLMs: Claude · GPT · Gemini · DeepSeek · Ollama · Moonshot · Kimi · Qwen
-
-### 🛡️ Sandbox by default
-Every tool runs inside an OS-native sandbox (Seatbelt / Landlock / AppContainer) with capability ledgers, deny-by-default network/file rules, and explicit user approvals for risky actions.
-
----
-
-## Architecture (one core, many shells)
-
-```
-                ┌─────────────────────────────────────────┐
-                │      🖥  Native desktop host            │
-                │   NSH AppView host                     │
-                │   chat panel · tray · hotkey · notify    │
-                └──────────────────┬──────────────────────┘
-                                   │  JSON-RPC (local)
-┌────────────┐  remote ┌───────────▼──────────┐ ┌────────────────┐
-│  Browser   │────────▶│      Gateway         │◀│ Telegram bot   │
-│ (Web Chat) │  WS     │  (origin · sessions  │ │ Discord · Slack│
-└────────────┘         │   channel registry)  │ │ WhatsApp · …   │
-                       └───────────┬──────────┘ └────────────────┘
-                                   │
-                       ┌───────────▼──────────┐
-                       │   Orchestrator       │
-                       │   → Harness          │
-                       │      (Think→Act)     │
-                       │   → Thinker (LLM)    │
-                       └─┬─────┬─────┬─────┬──┘
-                         ▼     ▼     ▼     ▼
-                     Session Tools Memory Sandbox
-                                   │
-                            ┌──────┴──────┐
-                            │  ~/.aleph/  │
-                            │  SQLite +   │
-                            │  sqlite-vec │
-                            └─────────────┘
+```mermaid
+flowchart LR
+    L[NSH Desktop · Local] --> I[Desktop IPC]
+    R[NSH Desktop · Remote] --> G[Gateway]
+    B[Web Panel] --> G
+    I --> C[Rust Core]
+    G --> C
+    C --> Z[Zahir]
+    Z --> P[Capability Providers]
 ```
 
-Full design: [docs/reference/ARCHITECTURE.md](docs/reference/ARCHITECTURE.md) · [HARNESS_PHILOSOPHY.md](docs/reference/HARNESS_PHILOSOPHY.md)
+- **Desktop IPC** connects processes running under the same operating system account. IPC-only mode needs no Gateway network port. The browser panel is unavailable in this mode.
+- **Gateway** serves remote desktop clients and the Web Panel. For remote access, use an HTTPS address with a trusted certificate and follow the authentication or device pairing prompts.
 
-> The NSH desktop host (`desktop/nsh-shell`) renders the shared NSH TSX Panel with native controls. `aleph-server` serves the browser build of the Panel. [Desktop shell](docs/reference/DESKTOP_SHELL.md)
+Both paths can reach the same Core. Switching to a separate Core does not automatically transfer your local sessions or memories.
 
----
+### Native desktop and web
 
-## Install
+The desktop app and browser share [one NSH Panel written in TSX](interfaces/panel/). The [desktop host](desktop/nsh-shell/) renders the interface with native NSH controls and handles windows and system integration. Browsers load the web build from Gateway. Both read session and authorization state from Core. System integrations depend on the host.
 
-### 1. Desktop app
+## Getting started
 
-On NSH releases, download the package for your platform from [GitHub Releases](https://github.com/rootazero/Aleph/releases). The app bundles its server. In the connection menu, choose Local to start that server or Remote to use an existing Gateway.
+Choose a release with an NSH desktop bundle from [GitHub Releases](https://github.com/rootazero/Aleph/releases). Extract the entire archive and open Aleph. Keep the bundled server and companion processes alongside the app. If you are upgrading, read the [migration and rollback guide](docs/reference/RELEASE.md) first.
 
-| Platform | NSH package |
-|---|---|
-| macOS 14+, Apple Silicon | `Aleph-<version>-macos-aarch64.tar.gz` |
-| Windows x64 | `Aleph-<version>-windows-x86_64.zip` |
-| Linux x64 | `Aleph-<version>-linux-x86_64.tar.gz` |
+| Desktop release target | Connection modes listed in the [desktop guide](docs/reference/DESKTOP_SHELL.md) |
+| --- | --- |
+| macOS 14+ arm64 | Local, Remote |
+| Linux x64 | Local, Remote |
+| Windows x64 | Remote |
 
-Extract the full archive and open Aleph. Linux requirements and instructions for moving from v26.9.1 are in the release guide. [Desktop cutover and rollback](docs/reference/RELEASE.md)
+Windows Desktop IPC has [passed same-account named pipe checks](docs/superpowers/runs/2026-12-16-shell-accounts.md). Check your release notes for Local mode availability in a particular Windows bundle.
 
-### 2. Standalone `aleph-server` (servers / NAS)
+1. **Connect to Core.** In Local mode, the app starts or attaches to a local service. For Remote, choose **Connect to Server…**, enter the HTTPS address of an existing Gateway, and complete the connection prompts.
+2. **Configure a model.** Open settings, choose a model provider, enter the endpoint and credentials it requires, and select a chat model.
+3. **Start a conversation.** Open a new session and send a message. To continue on a different device, connect to the same Core and open the session with an authorized identity.
 
-Install just the daemon, no GUI:
-
-```bash
-curl -fsSL https://github.com/rootazero/Aleph/releases/latest/download/install.sh | bash
-```
-
-It drops the `aleph-server` binary into `/usr/local/bin` (or `~/.local/bin`
-if that isn't writable). Start it with `aleph-server start`. By default it
-binds `127.0.0.1` (local only); to let Aleph Panel or browsers on your LAN
-reach it, set `[gateway] host = "0.0.0.0"` in `~/.aleph/config.toml`.
-
-> **Trust = your network.** Aleph has no login step — binding `0.0.0.0`
-> gives every device on your LAN full control of the agent. Only do it on a
-> network you trust; to expose Aleph over the internet, front it with your
-> own reverse proxy / VPN.
-
-> Skills that need Node.js / Python runtimes: **Settings → Runtime** bootstraps them on demand.
-
-### Data layout
-
-Everything lives under `~/.aleph/`:
-
-```
-~/.aleph/
-├── aleph.toml       # Main config (channels, providers, ...)
-├── data/            # SQLite + sqlite-vec (memory, sessions, vectors)
-├── logs/            # Server logs
-├── skills/          # Installed skills
-├── plugins/         # Extensions
-└── workspaces/      # Per-session sandbox dirs
-```
-
----
+**Using a browser?** Open the address of a [Gateway](docs/reference/GATEWAY.md) with the Web Panel enabled. Builds with the embedded panel serve it at `/v1/panel/`. A browser-only device needs no desktop installation.
 
 ## Build from source
 
-Prerequisites: Rust 1.99+, [`just`](https://github.com/casey/just), Node.js, `wasm-bindgen`, Swift toolchain (macOS only).
+The repository [pins Rust 1.99.1](rust-toolchain.toml) with the `wasm32-unknown-unknown` target. Install [just](https://github.com/casey/just), [NSH CLI 0.10.0](https://github.com/longbridge/nsh), Bash, Python 3, and Clang with WebAssembly support. Panel tests use Node.js, and the native macOS bridge requires Swift. See the [CI configuration](.github/workflows/aleph-core-ci.yml) for platform dependencies and toolchain setup.
 
 ```bash
-git clone https://github.com/rootazero/Aleph.git
+git clone --recurse-submodules https://github.com/rootazero/Aleph.git
 cd Aleph
-just shell-dev       # Run the desktop app in dev mode (rebuilds WASM)
+just shell-dev
 ```
 
-**Windows shell resolution.** On Windows, Aleph runs agent scripts under
-PowerShell 7 (`pwsh`) with fallback to Windows PowerShell 5.1 (`powershell`),
-then `cmd.exe`. All shell probing, argv construction, and encoding handling
-live in `src/utils/shell.rs` (a single source of truth). End-to-end hard
-tests on Windows (`-NoProfile` startup cost, `$LASTEXITCODE` propagation,
-32,767-character command-line ceiling, etc.) live in `qa/winshell/run.sh`
-and run by hand on a Windows host.
+| Run from the repository root | Purpose |
+| --- | --- |
+| `just shell-dev` | Build the debug server and companion processes, then launch the NSH desktop development environment. |
+| `just dev` | Build and start a debug `aleph-server` with an embedded Web Panel, without launching the desktop app. |
+| `just shell-build` | Package the Panel, Core, and companion processes for the current desktop platform. |
+| `just panel-tsx-test` | Run shared Panel tests, type checks, and web host tests. |
 
-| Command | Description |
-|---------|-------------|
-| `just shell-dev` | Run the desktop app in dev mode |
-| `just shell-build` | Build the local NSH desktop package |
-| `just dev` | Run `aleph-server` headlessly (debug) |
-| `just build` | Release build (WASM + server) |
-| `just test-all` | Run all tests (core + desktop + proptest) |
-| `just clippy` | Lint |
-| `just verify-build` | CI-validate three-platform build (no release) |
-| `just release YY.M.D` | Tag + publish via GitHub workflow |
-
-### Headless / server-only mode
-
-Don't want the desktop GUI? You can still run `aleph-server` directly — it's the same binary the app embeds. Useful for VPS deployments where you only need Web Chat + channel bots.
-
-```bash
-cargo run --bin aleph-server start
-```
-
----
-
-## Project layout
-
-```
-Aleph/
-├── src/                 # Rust core (alephcore crate)
-│   ├── gateway/         # JSON-RPC control plane + channel interfaces
-│   ├── orchestrator/    # AgentDef resolution + Harness dispatch
-│   ├── harness/         # Think→Act loop (thin, ~1500 LOC)
-│   ├── thinker/         # LLM interaction layer
-│   ├── memory/          # SQLite + sqlite-vec (notes, vectors, FTS)
-│   ├── builtin_tools/   # 30+ built-in tools
-│   ├── sandbox/         # OS-native isolation
-│   ├── providers/       # Multi-protocol LLM clients
-│   ├── mcp/             # MCP client
-│   ├── extension/       # WASM + Node.js plugin system
-│   └── ...              # session · approval · scheduler · daemon · ...
-├── desktop/
-│   ├── nsh-shell/       # Forward NSH desktop host (window, tray, hotkey, panel bridge)
-│   ├── shared/          # DesktopCapability trait + IPC protocol
-│   ├── macos/ + bridge/ # macOS native (AppKit, Vision, Swift bridge)
-│   ├── windows/         # Windows native (Win32)
-│   └── linux/           # Linux native (Wayland/X11)
-├── interfaces/
-│   ├── panel/           # Shared NSH TSX Panel (desktop and browser)
-│   ├── cli/             # CLI client
-│   └── tui/             # TUI client
-├── plugins/             # Built-in plugin crates
-├── docs/reference/      # Architecture & system docs
-└── justfile             # Build pipeline
-```
-
----
-
-## Documentation
-
-| Document | Link |
-|----------|------|
-| Documentation map | [docs/README.md](docs/README.md) |
-| Evidence layer contract | [EVIDENCE_LAYER.md](docs/reference/EVIDENCE_LAYER.md) |
-| Architecture | [ARCHITECTURE.md](docs/reference/ARCHITECTURE.md) |
-| Harness philosophy | [HARNESS_PHILOSOPHY.md](docs/reference/HARNESS_PHILOSOPHY.md) |
-| Agent system | [AGENT_SYSTEM.md](docs/reference/AGENT_SYSTEM.md) |
-| Gateway protocol | [GATEWAY.md](docs/reference/GATEWAY.md) |
-| Tool system | [TOOL_SYSTEM.md](docs/reference/TOOL_SYSTEM.md) |
-| Memory system | [MEMORY_SYSTEM.md](docs/reference/MEMORY_SYSTEM.md) |
-| Sandbox | [SANDBOX.md](docs/reference/SANDBOX.md) |
-| Security | [SECURITY.md](docs/reference/SECURITY.md) |
-| Desktop shell | [DESKTOP_SHELL.md](docs/reference/DESKTOP_SHELL.md) |
-| Desktop bridge | [DESKTOP_BRIDGE.md](docs/reference/DESKTOP_BRIDGE.md) |
-| Multi-agent system | [MULTI_AGENT_SYSTEM.md](docs/reference/MULTI_AGENT_SYSTEM.md) |
-| Extension system | [EXTENSION_SYSTEM.md](docs/reference/EXTENSION_SYSTEM.md) |
-
----
+See the [justfile](justfile) for all commands. Development builds generate NSH web assets and download dependencies on the first run.
 
 ## Contributing
 
-Single-branch development on `main`. Commit format: `<scope>: <description>` (English).
-Example: `gateway: add WebSocket server foundation`
-
-Before restarting Aleph in development:
-
-```bash
-pkill -f "target/release/aleph-server" 2>/dev/null
-pkill -f "target/debug/aleph-server" 2>/dev/null
-```
-
-Multiple concurrent daemons → HMAC failure → **vault data loss**. The flock-based singleton makes this very rare, but the safety reminder stands.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
-
----
+Start with the [contributing guide](CONTRIBUTING.md) and [architecture rules](docs/reference/REDLINES.md). Explore [Gateway](src/gateway/) for protocol changes, [provider implementations](crates/) for new capabilities, or [Panel modules](interfaces/panel/modules/) for shared UI changes. Run the checks listed in the [subsystem guide](docs/reference/SUBSYSTEM_ROUTING.md) before submitting changes.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Aleph is available under the [MIT license](LICENSE).

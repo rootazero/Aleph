@@ -1,268 +1,109 @@
-# Aleph (ℵ)
+# Aleph ℵ
 
-> 你的个人 AI 助手 —— **原生桌面体验，远程随时可达**。
+**一个开源、自托管的个人 AI 操作系统。**
 
-[![Rust](https://img.shields.io/badge/Rust-1.99%2B-b7410e)](https://www.rust-lang.org/)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)]()
+[English](README.md) · [快速开始](#快速开始) · [核心架构](#核心架构) · [从源码构建](#从源码构建) · [MIT 许可证](LICENSE)
 
-[English](README.md)
+你可以在笔记本上让 Aleph 整理项目资料，把常用的研究流程保存为工作流。也可以把 Aleph 部署在自己的服务器上，从桌面或浏览器接入。只要连接同一个 Core 并使用有权访问该会话的身份，就能在另一台设备上接着工作。
 
-<p align="center">
-  <img src="docs/images/aleph-desktop.png" alt="Aleph 桌面 App（macOS）" width="900">
-</p>
+Aleph 运行在 macOS、Windows 和 Linux 之上。你决定模型在哪里运行、智能体能用哪些能力，以及哪些设备可以接入。
 
----
+## 为什么选择 Aleph
 
-## Aleph 是什么？
+- **选择模型。** 接入本地模型服务或云端 API，按任务选择模型。自托管决定 Core 在哪里运行。使用云端模型时，请求中的内容仍会发送给相应服务商。
+- **管理长期上下文。** 在会话历史中找回工作进度，在记忆库中查看和管理跨会话使用的笔记。[记忆系统](docs/reference/MEMORY_SYSTEM.md)
+- **复用工作方法。** 用 Skill 提供任务指引，用工作流组织多步任务，通过 MCP 接入外部工具。[技能](docs/reference/SKILLS_CAPABILITY.md) · [工作流](docs/reference/WORKFLOW_TEMPLATES.md) · [MCP](docs/reference/MCP_CAPABILITY.md)
+- **决定接入范围。** 单机使用可以只启用本机进程间通信。需要多台设备访问时，再为 Core 配置 Gateway 网络入口。
 
-Aleph 是一款运行在**你自己设备上**的自托管个人 AI 助手。它以**原生桌面 App** 的形式发布，支持 macOS、Windows、Linux —— 下载并解压桌面整包，打开应用，一分钟之内就有一个会话式、多模态的 AI 助手常驻在你的系统托盘里。
+## 设计理念
 
-桌面 App 内置 `aleph-server`（你的私有 AI 大脑）。因为大脑一直在线，Aleph 也能从你已经在用的渠道找到你 —— Telegram、Discord、Slack、WhatsApp、iMessage、Matrix、IRC、邮件，以及十几种其他通道 —— 让你在手机、手表、任何浏览器上都能继续和它对话。
+Linux 用户可以选择桌面环境、安装工具包、更换驱动。Aleph 借鉴这种分工，让运行内核保持精简，让具体能力逐步具备独立安装、拆除和替换的条件。不同类型的能力有各自的生命周期，目前只有部分实现支持运行时替换。
 
-**一颗大脑。多个入口。你的数据，你的设备。**
+### 工具换了，之前的审批还算数吗？
 
----
+假设智能体请求调用一个工具。你还在查看审批请求时，原工具被卸载，另一个实现用相同的 ID 注册。此时即使你同意原请求，新实现也不能凭这次审批执行。
 
-## 为什么是桌面 App？
+**能力 ID 标识要找的能力，调用租约绑定本次解析得到的具体实现。** 更换实现后，旧租约不能调用新实现。调用方需要重新解析能力，由 Core 按当前作用域、授权策略和实现状态重新校验。是否再次请求人工审批取决于策略。
 
-Aleph 最初是一个 headless server。我们围绕真实的桌面 App 重新构建它，是因为这才是个人 AI 应该待的地方 —— 紧挨着你的工作，而不是藏在一个 URL 后面。
+[同 ID 替换验证记录](docs/superpowers/runs/2026-12-14-capability-lease-identity.md) · [审批期间替换工具的测试](src/tools/scoped/tests.rs)
 
-### 🖥️ 一键安装，长期常驻
+## 核心架构
 
-下载 → 双击 → 完成。安装包自带 `aleph-server` 守护进程，自动注册开机自启，常驻系统托盘。不需要端口转发，不需要 `docker compose`，不需要打开终端 —— 非开发者也能用。
+| 组成 | 职责 |
+| --- | --- |
+| Rust Core | 管理会话、记忆和任务运行状态，统一作出授权决定。 |
+| 模型与薄 Harness | 模型决定下一步操作和失败后的处理方式。Harness 提供工具，执行获准的调用，把结果和错误返回给模型。 |
+| Capability | 定义能力契约，让调用方可以发现并使用当前作用域内可用的能力。 |
+| Zahir | Core 内部的能力访问接口，负责按作用域描述和解析能力、校验租约、订阅变化。 |
+| Provider | 提供具体实现。终端、浏览器、语音等能力可由独立进程提供。 |
 
-### 💬 真正的对话体验
+[架构详解](docs/reference/ARCHITECTURE.md#capability-plane) · [能力源码](src/capability/) · [子系统索引](docs/reference/SUBSYSTEM_ROUTING.md)
 
-精致的聊天面板（NSH）：流式响应、代码块、文件拖拽、图片预览、语音输入、内联工具调用、审批弹窗。这是你期待的 Claude / ChatGPT 桌面 App 应有的体验 —— 但你对话的是**你自己的**助手，用着**你自己的**记忆和**你自己的**工具。
+### 本机与远程
 
-### ⚙️ 可视化配置，告别 YAML
+桌面的 Local 和 Remote 决定连接哪个 Core。Desktop IPC 和 Gateway 是访问 Core 的两条通信路径。浏览器即使和 Core 在同一台机器上，也通过 Gateway 访问。
 
-选模型、粘 API Key、开关通道、安装技能、管理记忆笔记 —— 全部在 App 内的设置面板里完成。配置文件依然存在供高级玩家使用，但你不必碰它们。
-
-### 🖱️ 真正原生
-
-- **系统托盘** —— 永远在那，不打扰
-- **全局唤起热键** —— `⌘ ⇧ Space`（可配置），任何场景秒呼出聊天
-- **系统通知** —— 任务结果、Daemon 提醒、审批请求通过原生通知推送
-- **`aleph://` 深链接** —— 从浏览器、其他 App 或快捷指令直接发起任务
-- **自动更新** —— 已签名的更新静默下载，你想重启时再重启
-- **原生输入 / 截屏 / 剪贴板** —— 经你明确授权后，Aleph 能读屏、能输入
-
-### 🔒 数据全在本地
-
-所有对话、记忆笔记、向量、凭据都存在 `~/.aleph/`。Aleph 只与你配置的 LLM 提供商（或本地 Ollama）通讯。**没有任何数据流经第三方云**。
-
----
-
-## 远程通道 —— 助手跟你走
-
-桌面 App 是大本营，但 Aleph 也向外延伸。通过统一的 **Gateway**，同一颗大脑可以处理来自以下渠道的消息：
-
-| 类别 | 通道 |
-|------|------|
-| **聊天** | Telegram · Discord · Slack · WhatsApp · iMessage · 微信 · QQ · 飞书 · Matrix · IRC · LINE · Mattermost · MS Teams · XMPP · Signal · Nostr |
-| **异步** | Email · Webhook |
-| **高级** | Web Chat（浏览器）· CLI · TUI · MCP · A2A · ACP |
-
-在设置面板里配置一次通道，你就能从手机、团队的 Slack、咖啡厅的浏览器找到它 —— 使用同样的记忆、同样的技能、同样的身份。
-
-> **R5 设计原则 —「AI 主动到达」**：Aleph 不强迫你切换 App，而是出现在你已有的工作通道里。
-
----
-
-## 核心亮点
-
-### 🧠 认知记忆，不只是 RAG
-- **笔记层** —— Markdown 记忆 + Obsidian 风格 `[[wikilink]]` 知识图谱
-- **混合检索** —— 向量 ANN（sqlite-vec）+ FTS5 全文 + wikilink 图谱遍历，支持多跳推理
-- **自我学习** —— 自动从笔记模式中提炼技能
-- **梦境守护进程** —— 后台压缩，把记忆合成为更高层的概念
-
-### 🤖 薄 Harness Agent 循环
-基于 **LLM 主权原则**：极简的 `Think → Act` 循环（约 1500 行），把意图理解、工具选择、完成度判断、安全评估**全部**交给模型。模型越强，Aleph 越强 —— 无需修改循环代码。
-
-### 🔌 处处可插拔
-- **30+ 内置工具**（文件系统、Shell、浏览器、视觉、OCR、记忆 ...）
-- **MCP** 客户端，接入外部工具服务器
-- **技能**（Python / Shell 脚本）+ **WASM / Node.js 扩展**
-- **多供应商 LLM**：Claude · GPT · Gemini · DeepSeek · Ollama · Moonshot · Kimi · 通义千问
-
-### 🛡️ 默认沙箱
-每个工具都跑在 OS 原生沙箱里（Seatbelt / Landlock / AppContainer），带能力账本、默认拒绝的网络/文件策略，对高风险操作显式请求用户授权。
-
----
-
-## 架构（一核多端）
-
-```
-                ┌─────────────────────────────────────────┐
-                │      🖥  原生桌面宿主                    │
-                │  NSH AppView 宿主                        │
-                │  聊天面板 · 托盘 · 热键 · 系统通知         │
-                └──────────────────┬──────────────────────┘
-                                   │  JSON-RPC（本地）
-┌────────────┐  远程    ┌──────────▼──────────┐ ┌────────────────┐
-│  浏览器     │────────▶│      Gateway         │◀│ Telegram bot   │
-│ (Web Chat) │  WS     │  （认证 · 会话 ·     │ │ Discord · Slack│
-└────────────┘         │   通道注册）          │ │ WhatsApp · …   │
-                       └───────────┬──────────┘ └────────────────┘
-                                   │
-                       ┌───────────▼──────────┐
-                       │   Orchestrator       │
-                       │   → Harness          │
-                       │      (Think→Act)     │
-                       │   → Thinker (LLM)    │
-                       └─┬─────┬─────┬─────┬──┘
-                         ▼     ▼     ▼     ▼
-                     Session Tools Memory Sandbox
-                                   │
-                            ┌──────┴──────┐
-                            │  ~/.aleph/  │
-                            │  SQLite +   │
-                            │  sqlite-vec │
-                            └─────────────┘
+```mermaid
+flowchart LR
+    L[NSH Desktop · Local] --> I[Desktop IPC]
+    R[NSH Desktop · Remote] --> G[Gateway]
+    B[Web Panel] --> G
+    I --> C[Rust Core]
+    G --> C
+    C --> Z[Zahir]
+    Z --> P[Capability Providers]
 ```
 
-完整设计：[docs/reference/ARCHITECTURE.md](docs/reference/ARCHITECTURE.md) · [HARNESS_PHILOSOPHY.md](docs/reference/HARNESS_PHILOSOPHY.md)
+- **Desktop IPC** 用于同一系统账户下的本机通信。仅启用 IPC 时，无需开放 Gateway 网络端口，浏览器面板也不可用。
+- **Gateway** 为远程桌面客户端和 Web Panel 提供网络入口。远程连接使用受信任的 HTTPS 地址，并按提示完成身份验证或设备配对。
 
-> NSH 桌面宿主（`desktop/nsh-shell`）使用原生控件呈现共享的 NSH TSX Panel。`aleph-server` 提供浏览器构建。[桌面宿主](docs/reference/DESKTOP_SHELL.md)
+图中的两条路径可以通向同一个 Core。切换到另一台独立运行的 Core 不会自动迁移本机的会话和记忆。
 
----
+### 原生桌面与 Web
 
-## 安装
+桌面和浏览器共用[以 TSX 编写的 NSH Panel](interfaces/panel/)。[桌面宿主](desktop/nsh-shell/)通过 NSH 的原生控件显示界面，负责窗口和系统集成。浏览器加载 Gateway 提供的 Web 构建。两端都从 Core 读取会话与授权状态，系统集成功能随宿主而异。
 
-| 平台 | NSH 整包 |
-|---|---|
-| macOS 14+，Apple Silicon | `Aleph-<version>-macos-aarch64.tar.gz` |
-| Windows x64 | `Aleph-<version>-windows-x86_64.zip` |
-| Linux x64 | `Aleph-<version>-linux-x86_64.tar.gz` |
+## 快速开始
 
-从 [GitHub Releases](https://github.com/rootazero/Aleph/releases) 下载已发布的整包，完整解压后打开 Aleph。Local 会启动包内服务，Remote 连接已有 Gateway。服务器或 NAS 可以单独安装 `aleph-server`。[切换与回退](docs/reference/RELEASE.md)
+从 [GitHub Releases](https://github.com/rootazero/Aleph/releases) 选择提供 NSH 桌面整包的版本，完整解压后打开 Aleph。保留包内的服务和配套进程。旧版用户请先阅读[升级与回退说明](docs/reference/RELEASE.md)。
 
-> 需要 Node.js / Python 运行时的技能：**设置 → Runtime** 一次性引导安装。
+| 桌面发行平台 | [桌面文档](docs/reference/DESKTOP_SHELL.md)列出的连接模式 |
+| --- | --- |
+| macOS 14+ arm64 | Local、Remote |
+| Linux x64 | Local、Remote |
+| Windows x64 | Remote |
 
-### 数据目录
+Windows 的 Desktop IPC 已有[同账户命名管道的验证记录](docs/superpowers/runs/2026-12-16-shell-accounts.md)。具体发行包的 Local 可用性以该版本说明为准。
 
-所有数据存放在 `~/.aleph/`：
+1. **连接 Core。** 使用 Local 时，桌面应用启动或接管本机服务。使用 Remote 时，选择 **Connect to Server…**，填写已有 Gateway 的 HTTPS 地址并完成连接。
+2. **配置模型。** 在设置中选择模型服务，按需填写服务地址和凭据，再选择对话模型。
+3. **试一次对话。** 新建会话并发送一条消息。要从另一台设备继续，连接同一个 Core，使用获准的身份打开该会话。
 
-```
-~/.aleph/
-├── aleph.toml       # 主配置（通道、供应商 ...）
-├── data/            # SQLite + sqlite-vec（记忆、会话、向量）
-├── logs/            # 服务日志
-├── skills/          # 已安装技能
-├── plugins/         # 扩展
-└── workspaces/      # 每会话沙箱目录
-```
-
----
+**使用浏览器**时，打开已启用 Web Panel 的 [Gateway](docs/reference/GATEWAY.md) 地址。使用内嵌面板的构建时，页面入口为 `/v1/panel/`。仅使用浏览器的设备无需安装桌面应用。
 
 ## 从源码构建
 
-前置条件：Rust 1.99+、[`just`](https://github.com/casey/just)、Node.js、`wasm-bindgen`、Swift 工具链（仅 macOS）。
+仓库[固定使用 Rust 1.99.1](rust-toolchain.toml)，包含 `wasm32-unknown-unknown` 目标。准备 [just](https://github.com/casey/just)、[NSH CLI 0.10.0](https://github.com/longbridge/nsh)、Bash、Python 3 和支持 WebAssembly 的 Clang。面板测试用到 Node.js，macOS 原生桥需要 Swift。各平台的系统依赖及工具链安装步骤见 [CI 配置](.github/workflows/aleph-core-ci.yml)。
 
 ```bash
-git clone https://github.com/rootazero/Aleph.git
+git clone --recurse-submodules https://github.com/rootazero/Aleph.git
 cd Aleph
-just shell-dev       # 以开发模式启动桌面 App（自动构建 WASM）
+just shell-dev
 ```
 
-**Windows shell 解析**。Windows 上 Aleph 用 PowerShell 7（`pwsh`）作为 agent 脚本执行 shell，回退到 Windows PowerShell 5.1（`powershell`），最后回退到 `cmd.exe`。所有 shell 探测、argv 构造和编码处理集中在 `src/utils/shell.rs`（单一源）。Windows 端的端到端硬测试（`-NoProfile` 启动耗时、`$LASTEXITCODE` 透传、32,767 字符命令行上限等）在 `qa/winshell/run.sh` 中，需要在 Windows 主机上手动运行。
+| 在仓库根目录运行 | 用途 |
+| --- | --- |
+| `just shell-dev` | 构建调试版服务和配套进程，启动 NSH 桌面开发环境。 |
+| `just dev` | 构建并启动调试版 `aleph-server`，内嵌 Web Panel，无需启动桌面。 |
+| `just shell-build` | 构建当前平台的桌面整包，包含 Panel、Core 和配套进程。 |
+| `just panel-tsx-test` | 运行共享面板测试、类型检查和 Web 宿主测试。 |
 
-| 命令 | 说明 |
-|------|------|
-| `just shell-dev` | 以开发模式启动桌面 App |
-| `just shell-build` | 构建本机 NSH 桌面整包 |
-| `just dev` | 仅启动 `aleph-server`（headless，调试模式） |
-| `just build` | Release 构建（WASM + Server） |
-| `just test-all` | 跑全部测试（core + desktop + proptest） |
-| `just clippy` | Lint |
-| `just verify-build` | CI 三平台构建验证（不打 tag、不发布） |
-| `just release YY.M.D` | 打 tag 并触发 GitHub workflow 发布 |
+完整命令见 [justfile](justfile)。开发构建会生成 NSH Web 资源，首次构建需要下载依赖。
 
-### Headless / 仅服务模式
+## 参与贡献
 
-不想要桌面 GUI？你依然可以直接运行 `aleph-server` —— 它就是 App 内置的同一个二进制。适合放在 VPS 上，仅通过 Web Chat 和通道 Bot 使用。
-
-```bash
-cargo run --bin aleph-server start
-```
-
----
-
-## 项目结构
-
-```
-Aleph/
-├── src/                 # Rust 核心（alephcore crate）
-│   ├── gateway/         # JSON-RPC 控制平面 + 通道接口
-│   ├── orchestrator/    # AgentDef 解析 + Harness 调度
-│   ├── harness/         # Think→Act 循环（薄，约 1500 行）
-│   ├── thinker/         # LLM 交互层
-│   ├── memory/          # SQLite + sqlite-vec（笔记、向量、FTS）
-│   ├── builtin_tools/   # 30+ 内置工具
-│   ├── sandbox/         # OS 原生隔离
-│   ├── providers/       # 多协议 LLM 客户端
-│   ├── mcp/             # MCP 客户端
-│   ├── extension/       # WASM + Node.js 插件系统
-│   └── ...              # session · approval · scheduler · daemon · ...
-├── desktop/
-│   ├── nsh-shell/       # 目标形态 NSH 桌面宿主（窗口、托盘、热键、面板桥）
-│   ├── shared/          # DesktopCapability trait + IPC 协议
-│   ├── macos/ + bridge/ # macOS 原生（AppKit、Vision、Swift bridge）
-│   ├── windows/         # Windows 原生（Win32）
-│   └── linux/           # Linux 原生（Wayland/X11）
-├── interfaces/
-│   ├── panel/           # 共享 NSH TSX Panel（桌面与浏览器）
-│   ├── cli/             # CLI 客户端
-│   └── tui/             # TUI 客户端
-├── plugins/             # 内置插件 crate
-├── docs/reference/      # 架构与系统文档
-└── justfile             # 构建流水线
-```
-
----
-
-## 文档
-
-| 文档 | 链接 |
-|------|------|
-| 文档地图 | [docs/README.md](docs/README.md) |
-| 证据层契约 | [EVIDENCE_LAYER.md](docs/reference/EVIDENCE_LAYER.md) |
-| 架构 | [ARCHITECTURE.md](docs/reference/ARCHITECTURE.md) |
-| Harness 哲学 | [HARNESS_PHILOSOPHY.md](docs/reference/HARNESS_PHILOSOPHY.md) |
-| Agent 系统 | [AGENT_SYSTEM.md](docs/reference/AGENT_SYSTEM.md) |
-| Gateway 协议 | [GATEWAY.md](docs/reference/GATEWAY.md) |
-| 工具系统 | [TOOL_SYSTEM.md](docs/reference/TOOL_SYSTEM.md) |
-| 记忆系统 | [MEMORY_SYSTEM.md](docs/reference/MEMORY_SYSTEM.md) |
-| 沙箱 | [SANDBOX.md](docs/reference/SANDBOX.md) |
-| 安全 | [SECURITY.md](docs/reference/SECURITY.md) |
-| 桌面 Shell | [DESKTOP_SHELL.md](docs/reference/DESKTOP_SHELL.md) |
-| 桌面 Bridge | [DESKTOP_BRIDGE.md](docs/reference/DESKTOP_BRIDGE.md) |
-| 多 Agent 系统 | [MULTI_AGENT_SYSTEM.md](docs/reference/MULTI_AGENT_SYSTEM.md) |
-| 扩展系统 | [EXTENSION_SYSTEM.md](docs/reference/EXTENSION_SYSTEM.md) |
-
----
-
-## 贡献
-
-在 `main` 分支上进行单分支开发。提交格式：`<scope>: <description>`（英文）。
-示例：`gateway: add WebSocket server foundation`
-
-开发环境中重启 Aleph 前：
-
-```bash
-pkill -f "target/release/aleph-server" 2>/dev/null
-pkill -f "target/debug/aleph-server" 2>/dev/null
-```
-
-多进程并存 → HMAC 失败 → **vault 数据丢失**。基于 flock 的单例机制让这种情况极少出现，但安全提醒依然有效。
-
-完整流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
----
+从[贡献指南](CONTRIBUTING.md)和[架构约束](docs/reference/REDLINES.md)开始。修改接入协议可查看 [Gateway](src/gateway/)，扩展能力可查看 [Provider 实现](crates/)，修改跨端界面可查看 [Panel 模块](interfaces/panel/modules/)。提交前按[子系统索引](docs/reference/SUBSYSTEM_ROUTING.md)运行对应检查。
 
 ## 许可证
 
-MIT。详见 [LICENSE](LICENSE)。
+Aleph 采用 [MIT 许可证](LICENSE)。
