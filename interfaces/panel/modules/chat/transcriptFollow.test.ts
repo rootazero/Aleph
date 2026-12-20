@@ -162,6 +162,63 @@ test("a delayed clamp to a transient bottom keeps following only for that report
   expect(follow.following()).toBe(false);
 });
 
+test("opposite anchor corrections after an acknowledged step keep moving to the bottom", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(204);
+  follow.layout(1044, 813);
+  follow.frame(0);
+  const step = Math.fround(writes[0]);
+  follow.observe(scroll(step, 231), false);
+  follow.layout(1044, 813);
+  follow.layout(1071, 813);
+  follow.layout(1044, 813);
+  follow.observe(scroll(step + 27, 231), false);
+  follow.observe(scroll(step, 231), false);
+  expect(follow.following()).toBe(true);
+  for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(231);
+});
+
+function afterAnchorShift(shift = 40) {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(100);
+  follow.layout(500, 300);
+  follow.layout(540, 300);
+  follow.layout(500, 300);
+  follow.observe(scroll(100 + shift, 200), false);
+  return follow;
+}
+
+test("both anchor corrections must match the layout change", () => {
+  const differentShift = afterAnchorShift(34);
+  differentShift.observe(scroll(100, 200), false);
+  expect(differentShift.following()).toBe(false);
+  const differentReturn = afterAnchorShift();
+  differentReturn.observe(scroll(94, 200), false);
+  expect(differentReturn.following()).toBe(false);
+});
+
+test("the same upward movement on a stable layout interrupts after the correction", () => {
+  const follow = afterAnchorShift();
+  follow.observe(scroll(100, 200), false);
+  expect(follow.following()).toBe(true);
+  follow.observe(scroll(140, 200), false);
+  follow.observe(scroll(100, 200), false);
+  expect(follow.following()).toBe(false);
+});
+
+test("a wheel or drag interrupts between delayed anchor corrections", () => {
+  for (const drag of [false, true]) {
+    const follow = afterAnchorShift();
+    follow.interrupt();
+    follow.observe(scroll(100, 200), false);
+    if (drag) follow.endDrag(140);
+    expect(follow.following()).toBe(false);
+    expect(follow.frame(16)).toBe(false);
+  }
+});
+
 test("an upward drag to a transient bottom still interrupts following", () => {
   const follow = createTranscriptFollow(() => {});
   follow.resume(258);
