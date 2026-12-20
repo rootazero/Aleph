@@ -45,8 +45,9 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     layout(contentHeight: number, viewportHeight: number) {
       if (!following) return false;
       const end = Math.max(0, contentHeight - viewportHeight);
-      // Layout can return to its original end before native anchor reports arrive.
-      if (lastWrite === undefined && end !== target && end !== pendingAnchor?.end) {
+      // Keep the original clamp through partial recoveries until the native report arrives.
+      const recoveringClamp = pendingAnchor?.end === offset && target < offset;
+      if (lastWrite === undefined && end !== target && end !== pendingAnchor?.end && !recoveringClamp) {
         if (end > target) pendingAnchor = { end: target, next: offset + (end - target), returnTo: offset };
         else pendingAnchor = target === offset ? { end: target, next: end } : undefined;
       }
