@@ -180,7 +180,7 @@ def panel_sheet_edits(output):
                        check=True, stdout=stream, stderr=subprocess.STDOUT)
     traces = [json.loads(line.split('SHEET_REPLAY ', 1)[1]) for line in log.read_text().splitlines()
               if 'SHEET_REPLAY ' in line]
-    assert [t['axis'] for t in traces] == ['row', 'column', 'dense']
+    assert [t['axis'] for t in traces] == ['row', 'column', 'dense', 'queued', 'append_row', 'append_column']
     return traces
 
 
@@ -190,11 +190,20 @@ def replay_sheet_structure(calls, run, connect, key, instance, traces):
     for trace in traces:
         axis = trace['axis']
         dense = axis == 'dense'
+        append = axis.startswith('append_')
+        queued = axis == 'queued'
         resource = dict(key, id='structure-' + axis)
         rows = [f'r{i}' for i in range(64 if dense else 2)]
         columns = [f'c{i}' for i in range(256 if dense else 2)]
         body = dict(kind='sheet', rows=rows, columns=columns, cells={})
-        if dense:
+        if queued:
+            body.update(rows=['r'], columns=['a', 'b', 'c'])
+        elif append:
+            rows = [str(i).rjust(100, 'r') for i in range(63)]
+            columns = [f'c{i}' for i in range(256 if axis == 'append_row' else 255)]
+            body.update(rows=rows, columns=columns,
+                        sources={r: {c: {'formula': '=1'} for c in columns[::2]} for r in rows})
+        elif dense:
             body['sources'] = {r: {c: {'formula': '=1'} for c in columns} for r in rows}
             body['styles'] = {'r1': {'c0': {'bold': True, 'italic': True}}}
         else:
@@ -204,22 +213,34 @@ def replay_sheet_structure(calls, run, connect, key, instance, traces):
         calls[first]('workbench.create', dict(document=dict(key=resource, revision='0', body=body),
                                              request_id=str(uuid4()), session_instance=instance))
         original = calls[second]('workbench.get', dict(key=resource))['body']
-        if dense:
+        if queued:
+            assert original == body
+        elif append:
+            assert sum(map(len, original['cells'].values())) == 8064
+        elif dense:
             assert sum(map(len, original['cells'].values())) == 16384 and original['styles'] == body['styles']
         else:
             assert original['cells']['r1']['c1'] == '10'
-        assert len(trace['writes']) == 4
+        assert len(trace['writes']) == (2 if queued or append else 4)
         steps = []
         for base, ops in enumerate(trace['writes'], 1):
             edit = dict(key=resource, base_revision=str(base), request_id=str(uuid4()), ops=ops)
             written = calls[first]('workbench.apply', dict(edit=edit, session_instance=instance))
             doc = calls[second]('workbench.get', dict(key=resource))
             assert written['revision'] == doc['revision'] == str(base + 1)
-            with connect(first) as reopened:
+            # Reopen additional cases over IPC to avoid pairing a new device
+            # for each read. Both live peers still alternate writer and reader.
+            with connect('desktop_ipc' if queued or append else first) as reopened:
                 assert reopened('workbench.get', dict(key=resource)) == doc
             grid = doc['body']
-            if base % 2 == 0:
+            if queued:
+                expected = {'a': 'first'} if base == 1 else {'a': 'first', 'b': 'keep', 'c': 'fixed'}
+                assert grid['cells'] == {'r': expected}
+            elif base % 2 == 0:
                 assert grid == original
+            elif append:
+                field = 'rows' if axis == 'append_row' else 'columns'
+                assert grid == {**original, field: original[field] + ['x']}
             elif dense:
                 assert 'r1' not in grid['rows'] and not grid.get('styles')
             else:
@@ -228,7 +249,8 @@ def replay_sheet_structure(calls, run, connect, key, instance, traces):
                 assert grid['cells']['r1']['c1'] == '10'
             steps.append(dict(revision=doc['revision'], ops=len(ops), restored=grid == original,
                               cells=sum(map(len, grid['cells'].values())), style=grid.get('styles'),
-                              formula=grid['sources'].get('r1', {}).get('c1'), value=grid['cells'].get('r1', {}).get('c1')))
+                              formula=grid.get('sources', {}).get('r1', {}).get('c1'), value=grid['cells'].get('r1', {}).get('c1'),
+                              shape=[len(grid['rows']), len(grid['columns'])], queued_values=grid['cells'].get('r')))
         evidence.append(dict(axis=axis, steps=steps))
     run['assertions'].append('panel_structure_undo_redo_reopened')
 

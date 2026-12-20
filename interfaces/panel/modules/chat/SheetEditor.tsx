@@ -280,7 +280,7 @@ export function SheetPane(props: Props) {
   return <View class="flex-1 min-h-0 gap-2 p-2">
     <View class="flex-row flex-wrap items-center gap-1">
       <PanelAction label={t("All sheets", "全部表格")} onPress={props.directory} />
-      <Text>{`${labels[draft.status()]} v${draft.document()?.revision ?? "–"}`}</Text>
+      <Text>{`${draft.discardOnly() ? t("Discard the rejected edit to continue.", "请放弃被拒绝的操作后继续。") : labels[draft.status()]} v${draft.document()?.revision ?? "–"}`}</Text>
       <PanelAction label={t("Refresh", "刷新")} onPress={() => { preview.set(null); void draft.recover(); }} />
       <If when={preview()} else={<PanelAction label={t("HTML preview", "HTML 预览")} disabled={!ready()} onPress={() => void check("preview")} />}>
         <PanelAction label={t("Back to sheet", "返回表格")} onPress={() => preview.set(null)} />

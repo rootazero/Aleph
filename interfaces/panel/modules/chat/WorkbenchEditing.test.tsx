@@ -670,11 +670,12 @@ for (const endpoint of ["desktop-ipc", "https://aleph.test"]) test(`preflight un
   draft.stage([{ op: "delete_row", id: "r" }]); await draft.flush();
   expect(calls).toBe(endpoint === "desktop-ipc" ? 1 : 0);
   expect(draft.blocked()).toBe(endpoint === "desktop-ipc" ? undefined : "size");
+  if (endpoint !== "desktop-ipc") draft.resolve(false);
   sdk.connection = () => ({ ...state, endpoint, max_message_bytes: 600000 });
   draft.stage([{ op: "paste", row_id: "r", column_id: "c", values: [["界".repeat(210000)]] }]); await draft.flush();
   expect(calls).toBe(endpoint === "desktop-ipc" ? 1 : 0);
   expect(draft.blocked()).toBe("size");
-  expect(draft.status()).toBe("saved");
+  expect(draft.status()).toBe("rejected");
 });
 
 test("unknown paste is never repaired or replayed before a receipt check", async () => {
@@ -712,4 +713,93 @@ test("legacy axes allow literal text but no irreversible structure edits", async
   draft.stage([{ ...op("=2+2"), row_id: row }]); await draft.flush();
   expect(writes).toEqual([[{ ...op("=2+2"), row_id: row }]]);
   expect(draft.text(row, "c")).toBe("=2+2");
+});
+
+test("sheet structural edits for Core replay preserve queued edits after local rejection", async () => {
+  const memory: SheetMemory = { staged: [] };
+  const writes: Op[][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      expect(params.edit.base_revision).toBe(String(writes.length));
+      if (writes.length === 1) await gate;
+      return { key, request_id: params.edit.request_id, revision: String(writes.length + 1) };
+    }
+    expect(method).toBe("workbench.get");
+    const page = presentation(String(writes.length + 1));
+    page.document.body.columns = ["a", "b", "c"];
+    page.document.body.cells = writes.length ? { r: writes.length === 2 ? { a: "first", b: "keep", c: "fixed" } : { a: "first" } } : {};
+    return page;
+  });
+  sdk.sheetMemory = () => memory;
+  let draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([{ ...op("first"), column_id: "a" }]);
+  const first = draft.flush();
+  const valid = { ...op("keep"), column_id: "b" };
+  const large: Op = { op: "paste", row_id: "r", column_id: "c", values: [["字".repeat(360000)]] };
+  draft.stage([valid]); draft.stage([large]); release(); await first;
+  expect(draft.status()).toBe("rejected"); expect(memory.base).toBe("2");
+  expect(draft.local().length).toBe(2); expect(draft.text("r", "b")).toBe("keep");
+  draft = createDraft(sdk, key); await draft.recover(); await draft.recover(false); await draft.flush();
+  expect(draft.blocked()).toBe("size"); expect(writes.length).toBe(1);
+  draft.stage([op("fixed")]); await draft.flush();
+  expect(writes[1]).toEqual([valid, op("fixed")]); expect(draft.status()).toBe("saved");
+  draft = createDraft(sdk, key); await draft.recover();
+  expect(draft.text("r", "b")).toBe("keep"); expect(draft.text("r", "c")).toBe("fixed");
+  console.log("SHEET_REPLAY", JSON.stringify({ axis: "queued", writes }));
+});
+
+for (const row of [true, false]) test(`sheet structural edits for Core replay append ${row ? "row" : "column"}`, async () => {
+  const writes: Op[][] = [];
+  const rows = Array.from({ length: 63 }, (_, i) => String(i).padStart(100, "r"));
+  const columns = Array.from({ length: row ? 256 : 255 }, (_, i) => `c${i}`);
+  const body: Grid = { kind: "sheet", rows, columns, cells: {}, sources: {} };
+  for (const r of rows) {
+    const filled = columns.filter((_, i) => i % 2 === 0);
+    body.cells[r] = Object.fromEntries(filled.map(c => [c, "1"]));
+    body.sources![r] = Object.fromEntries(filled.map(c => [c, { formula: "=1" }]));
+  }
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      return { key, request_id: params.edit.request_id, revision: String(writes.length + 1) };
+    }
+    const grid = { ...body, rows: [...rows], columns: [...columns] };
+    if (writes.length === 1) (row ? grid.rows : grid.columns).push("x");
+    return { session_instance: "one", can_edit: true, document: { key, revision: String(writes.length + 1), body: grid } };
+  });
+  const state = sdk.connection();
+  sdk.connection = () => ({ ...state, endpoint: "https://aleph.test", max_message_bytes: 1048576 });
+  const draft = createDraft(sdk, key); await draft.recover();
+  draft.stage([{ op: row ? "insert_row" : "insert_column", index: row ? rows.length : columns.length, id: "x" }]);
+  await draft.flush(); expect(writes.length).toBe(1); await draft.undo();
+  expect(writes[1]).toEqual([{ op: row ? "delete_row" : "delete_column", id: "x" }]);
+  const reopened = createDraft(sdk, key); await reopened.recover();
+  expect(reopened.document()?.body.rows.length).toBe(63);
+  expect(reopened.document()?.body.columns.length).toBe(columns.length);
+  console.log("SHEET_REPLAY", JSON.stringify({ axis: row ? "append_row" : "append_column", writes }));
+});
+
+test("discarding a blocked structure edit preserves confirmed undo history", async () => {
+  const writes: Op[][] = [];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      return { key, request_id: params.edit.request_id, revision: String(writes.length + 1) };
+    }
+    const page = presentation(String(writes.length + 1));
+    page.document.body.columns.push("d");
+    page.document.body.cells = { r: { d: "界".repeat(360000), c: writes.length === 1 ? "keep" : "" } };
+    return page;
+  });
+  const draft = createDraft(sdk, key); await draft.recover();
+  draft.stage([op("keep")]); await draft.flush();
+  draft.stage([{ op: "delete_row", id: "r" }]); await draft.flush();
+  expect(draft.status()).toBe("rejected"); expect(writes.length).toBe(1);
+  expect(draft.writable()).toBe(false);
+  draft.resolve(false); expect(draft.canUndo()).toBe(true); expect(draft.blocked()).toBe(undefined);
+  await draft.undo(); expect(writes[1]).toEqual([op("")]);
 });

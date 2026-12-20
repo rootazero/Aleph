@@ -32,6 +32,9 @@ function axisInverse(grid: Grid, op: AxisOp, updated?: Grid): Op[] {
   const restore: Op[] = deleting
     ? [{ op: rows ? "insert_row" : "insert_column", id: op.id, index: axis.indexOf(op.id) }]
     : [{ op: rows ? "delete_row" : "delete_column", id: op.id }];
+  // Core references resolve inside the old axes. Appending beyond their last
+  // member cannot expand a range or move any existing coordinate.
+  if ("index" in op && op.index === axis.length) return restore;
   // Each source occurs once. The stored and edited grids each passed Core's
   // 65,536-unit evaluation bound. Binding both plus scanning at most 16,384
   // cells and validating literal inputs fits the 262,144-unit edit budget.
@@ -163,8 +166,11 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   const undo = signal<Change[]>([]);
   const redo = signal<Change[]>([]);
   const selected = signal(memory.selected);
-  const writable = () => current() && sheetPermission(sdk, key.session, "workbench.apply") && editable() && (status() === "saved" || status() === "saving" || status() === "rejected");
-  const blocked = signal<"legacy" | "size" | undefined>(undefined);
+  const discardOnly = () => status() === "rejected" && (memory.pending?.edit.ops ?? memory.staged)
+    .some(op => op.op !== "paste" && op.op !== "set_cell");
+  const writable = () => current() && sheetPermission(sdk, key.session, "workbench.apply") && editable() &&
+    (status() === "saved" || status() === "saving" || (status() === "rejected" && !discardOnly()));
+  const blocked = signal<"legacy" | "size" | undefined>(memory.rejected && !memory.pending ? "size" : undefined);
   const limit = () => {
     const state = sdk.connection();
     return Math.min(state.max_message_bytes ?? Infinity, state.endpoint === "desktop-ipc" ? 8388608 : 1048576);
@@ -184,18 +190,18 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   function stage(ops: Op[], base = document()?.revision) {
     if (!writable()) return;
     const grid = document()!.body;
-    blocked.set(undefined);
     if (ops.some(op => op.op !== "set_cell") && legacyGrid(grid)) { blocked.set("legacy"); return; }
     for (const op of ops) {
       if (memory.rejected) {
         if (op.op !== "set_cell" && op.op !== "paste") return;
-        const rejected = memory.pending?.edit.ops ?? [];
+        const rejected = memory.pending?.edit.ops ?? memory.staged;
         const remaining = correct(grid, rejected, op);
         if (!remaining) { memory.staged.push(op); continue; }
-        memory.staged = [...remaining, ...memory.staged];
+        memory.staged = memory.pending ? [...remaining, ...memory.staged] : remaining;
         memory.pending = undefined;
         memory.rejected = false;
       } else if (op.op === "set_cell" && op.text === (latest(op.row_id, op.column_id) ?? source(grid, op.row_id, op.column_id))) continue;
+      blocked.set(undefined);
       memory.base ??= base;
       if (op.op === "set_cell") memory.staged = memory.staged.filter(o => o.op !== "set_cell" || o.row_id !== op.row_id || o.column_id !== op.column_id);
       memory.staged.push({ ...op });
@@ -204,6 +210,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   }
   function forgetHistory() { undo.set([]); redo.set([]); }
   function clearLocal() {
+    blocked.set(undefined);
     memory.pending = undefined; memory.staged = []; memory.base = undefined; memory.rejected = false;
     memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
     forgetHistory();
@@ -275,9 +282,12 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
           : undefined;
         if (!change || (!history && !fits(change.inverse, key, instance, limit()))) {
           blocked.set("size");
-          if (!history) { memory.staged = []; memory.base = undefined; }
-          status.set("saved"); return null;
+          // No request exists. Retain the local batch and its base across
+          // remounts, but do not query a receipt or retry it on refresh.
+          if (!history) { memory.rejected = true; status.set("rejected"); }
+          return null;
         }
+        blocked.set(undefined);
         const base_revision = memory.base = document()!.revision;
         memory.pending = { edit: { key, request_id: newIdempotencyKey(), base_revision, ops }, change, direction };
         memory.staged = [];
@@ -335,10 +345,11 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     if (status() === "replaced" || status() === "unknown") {
       clearLocal(); status.set("loading"); void recover(false); return;
     }
-    forgetHistory(); status.set("saved");
+    if (status() !== "rejected") forgetHistory();
+    blocked.set(undefined); status.set("saved");
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
   }
-  return { key, document, selected, blocked, current, editable, writable, status, stage, flush, recover, resolve, text,
+  return { key, document, selected, blocked, discardOnly, current, editable, writable, status, stage, flush, recover, resolve, text,
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     select(row: string, column: string) {
       memory.selected = [row, column]; memory.selectionRevision = document()?.revision; selected.set(memory.selected);
