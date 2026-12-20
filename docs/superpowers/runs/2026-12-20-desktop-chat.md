@@ -34,6 +34,19 @@ Debian 使用 `86465b59de8c` 的发布宿主和 `e4820069a6a3` 的本机低优�
 
 用键盘完成四轮发送，并比对本机模型替身收到的内容和历史作者。第一条发给 `main`。通过 [输入框的 @ 列表](assets/2026-12-20-desktop-chat/linux-picker.png)选中 `explore` 后，第二条带入完整首轮。发[第三条](assets/2026-12-20-desktop-chat/linux-turn3.png)时没有再次点名，仍由 `explore` 回复，模型收到了前两轮。[新建聊天](assets/2026-12-20-desktop-chat/linux-turn4.png)后，`main` 只收到第四条。
 
+## 同版发布构建复测
+
+Windows 测试机运行 `e4820069a6a3` 的发布宿主和服务。[四组实测数据](assets/2026-12-20-desktop-chat/windows-release.json)保留两个程序的 SHA-256、按钮坐标及未验证项。客户区为 980 × 720 和 1200 × 720，两种宽度都覆盖浅色和深色。四组均完成展开、缩放、最大化、还原、左右栏收放和草稿检查。1200 宽时通知和右栏开关的窗口内左缘从 998 和 1026 移至 736 和 764，折叠后回到原位。右上角系统按钮没有随工作区移动。
+
+| 主题 | 右侧栏收起 | 右侧栏展开 |
+| --- | --- | --- |
+| 浅色 | [对话](assets/2026-12-20-desktop-chat/windows-1200-light-base.png) | [会话文件](assets/2026-12-20-desktop-chat/windows-1200-light-open.png) |
+| 深色 | [对话](assets/2026-12-20-desktop-chat/windows-1200-dark-base.png) | [会话文件](assets/2026-12-20-desktop-chat/windows-1200-dark-open.png) |
+
+四次调用 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)` 都读到关闭，NSH 按系统偏好减少动效。自动化只观察到起点与终点，Windows 的中途反向和动画中间帧仍未验证。该版本早于未命名会话和文件区文案调整，截图保留当时的测试数据与系统水印。
+
+Debian 测试机运行 `11e73d46fffe` 的发布宿主和服务，浅色和深色各通过 54 项。用同一版本的 Web 包和默认请求限额，三轮聊天、重开、Markdown 导出、跨窗口切换冲突和 `/new` 均通过。冲突时未发送旧草稿。用后续的键盘驱动复用这对二进制，四轮单聊也通过了模型输入和作者检查。最初在开启工作区后最大化再还原，列表没有跟回末行，静态布局检查未覆盖这个问题。
+
 ## 复跑
 
 使用 NSH 0.10.0 和仓库锁定的依赖。在每个平台指定本机的 `OS`、`SERVER`、`SHELL_BIN` 以及新的 `RUN` 目录。`OS` 可取 `macos`、`linux`、`windows`。macOS 需要可交互的未锁定桌面，Windows 使用交互桌面。Linux 在独立的 Xvfb 与 D-Bus 会话中设置 `LIGHT_XVFB=1`。Windows 的可执行文件包含 `.exe` 后缀。
