@@ -94,7 +94,7 @@ just shell-dev
 | Run from the repository root | Purpose |
 | --- | --- |
 | `just shell-dev` | Build the debug server and companion processes, then launch the NSH desktop development environment. |
-| `just dev` | Build and start a debug `aleph-server` with an embedded Web Panel, without launching the desktop app. |
+| `just dev` | Build and start a debug `aleph-server` without launching the desktop app. |
 | `just shell-build` | Package the Panel, Core, and companion processes for the current desktop platform. |
 | `just panel-tsx-test` | Run shared Panel tests, type checks, and web host tests. |
 

@@ -94,7 +94,7 @@ just shell-dev
 | 在仓库根目录运行 | 用途 |
 | --- | --- |
 | `just shell-dev` | 构建调试版服务和配套进程，启动 NSH 桌面开发环境。 |
-| `just dev` | 构建并启动调试版 `aleph-server`，内嵌 Web Panel，无需启动桌面。 |
+| `just dev` | 构建并启动调试版 `aleph-server`，无需启动桌面。 |
 | `just shell-build` | 构建当前平台的桌面整包，包含 Panel、Core 和配套进程。 |
 | `just panel-tsx-test` | 运行共享面板测试、类型检查和 Web 宿主测试。 |
 
