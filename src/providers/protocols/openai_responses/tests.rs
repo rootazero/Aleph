@@ -379,6 +379,35 @@ fn test_prompt_cache_key_content_addressed_and_retention_gated() {
 }
 
 #[test]
+fn minimax_minimal_inherits_lowest_unique_positive() {
+    use crate::agents::thinking::ThinkLevel::Minimal;
+    use crate::providers::message::UnifiedMessage;
+    let mut config = ProviderConfig::test_config("MiniMax-M4");
+    config.base_url = Some("https://gateway.invalid/v1".into());
+    config.model_defs.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "MiniMax-M4", "thinking_level_map": {"low":"max", "high":"high", "max":"max"}
+        }))
+        .unwrap(),
+    );
+    let messages = [UnifiedMessage::user("hi")];
+    let payload = RequestPayload::new(&messages).with_think_level(Some(Minimal));
+    let request = OpenAiResponsesProtocol::new(Client::new(), ResponsesVariant::default())
+        .build_request(&payload, &config)
+        .unwrap()
+        .build()
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(
+        body["reasoning"],
+        serde_json::json!({"effort":"high", "summary":"auto"})
+    );
+    assert!(body.get("reasoning_effort").is_none());
+    assert!(body.get("thinking").is_none());
+}
+
+#[test]
 fn thinking_wire_matrix_responses_body() {
     use crate::agents::thinking::ThinkLevel;
     use crate::providers::message::UnifiedMessage;

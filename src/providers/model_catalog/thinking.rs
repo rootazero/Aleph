@@ -523,22 +523,21 @@ impl ThinkingProfile {
             }
         }
         let unique = self.unique(output_limit);
-        let candidates = self
-            .entries
-            .iter()
-            .filter(|(level, _)| requested == Off || *level != Off);
-        let selected = candidates
-            .clone()
-            .rev()
-            .find(|(level, _)| *level as u8 <= requested as u8)
-            .or_else(|| {
-                // A raw alias can point above the lowest effective choice.
-                if requested == Off {
-                    unique.first()
-                } else {
-                    candidates.clone().next()
-                }
-            });
+        // Exact mappings may be aliases. Only inherit from distinct effective choices.
+        let entry = |level| self.entries.iter().find(|(l, _)| *l == level);
+        let selected = entry(requested).or_else(|| {
+            let mut positive = unique.iter().filter(|(level, _)| *level != Off);
+            let inherited = positive
+                .clone()
+                .rfind(|(level, _)| *level as u8 <= requested as u8)
+                .or_else(|| positive.next());
+            // Keep the raw budget so capping still reports OutputLimit or a minimum error.
+            match inherited {
+                Some(&(level, _)) => entry(level),
+                None if requested != Off => self.entries.iter().find(|(level, _)| *level != Off),
+                None => None,
+            }
+        });
         let Some(&(selected, raw)) = selected else {
             return Ok(ResolvedThinking {
                 effective: None,

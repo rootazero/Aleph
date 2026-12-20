@@ -48,6 +48,11 @@ fn thinking_wire_matrix() {
     assert_eq!(pro.choices(32768), [Minimal, Low, Medium, High]);
     assert_eq!(pro.resolve(Off, 32768).unwrap().effective, Some(Minimal));
     assert!(legacy.resolve(Minimal, 1024).is_err());
+    assert!(legacy.resolve(Max, 1024).is_err());
+    assert_eq!(
+        legacy.resolve(Max, 12288).unwrap().reason,
+        Some(Adjustment::OutputLimit)
+    );
     assert!(pro.resolve(Off, 128).is_err());
     assert_eq!(legacy.choices(2048), [Off, Minimal]);
     assert_eq!(profile("openai", "unknown").choices(32768), []);
@@ -659,4 +664,34 @@ fn forced_off_uses_lowest_unique_choice_despite_minimal_max_alias() {
             "{model}"
         );
     }
+}
+
+#[test]
+fn minimax_minimal_inherits_lowest_unique_positive() {
+    let mut config = ProviderConfig::test_config("MiniMax-M4");
+    config.base_url = Some("https://gateway.invalid/v1".into());
+    config.model_defs.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "MiniMax-M4", "thinking_level_map": {"low":"max", "high":"high", "max":"max"}
+        }))
+        .unwrap(),
+    );
+    let profile = ThinkingProfile::for_protocol("openai-chat", "MiniMax-M4", &config);
+    assert_eq!(profile.choices(32768), [High, Max]);
+    assert_eq!(
+        profile.resolve(Minimal, 32768).unwrap(),
+        ResolvedThinking {
+            effective: Some(High),
+            reason: Some(Adjustment::LevelUnavailable),
+            wire: ThinkingWire::OpenAiEffort("high"),
+        }
+    );
+    assert_eq!(
+        profile.resolve(Low, 32768).unwrap().wire,
+        ThinkingWire::OpenAiEffort("max")
+    );
+    assert_eq!(
+        profile.resolve(Medium, 32768).unwrap().effective,
+        Some(High)
+    );
 }

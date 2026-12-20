@@ -622,3 +622,19 @@ fn custom_domestic_effort_requires_and_preserves_explicit_mapping() {
         }
     }
 }
+
+#[test]
+fn minimax_minimal_inherits_lowest_unique_positive() {
+    use crate::agents::thinking::ThinkLevel::Minimal;
+    let mut config = domestic_config("MiniMax-M4", "https://gateway.invalid/anthropic");
+    config.model_defs.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "MiniMax-M4", "thinking_level_map": {"low":"max", "high":"high", "max":"max"}
+        }))
+        .unwrap(),
+    );
+    let payload = RequestPayload::new(&[]).with_think_level(Some(Minimal));
+    let body = build_body(&payload, &config);
+    assert_eq!(body["output_config"]["effort"], "high");
+    assert_eq!(body["thinking"], serde_json::json!({"type":"adaptive"}));
+}

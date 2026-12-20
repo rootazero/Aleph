@@ -2364,6 +2364,21 @@ mod domestic_thinking {
     }
 
     #[test]
+    fn minimax_minimal_inherits_lowest_unique_positive() {
+        let mut config = config("MiniMax-M4", "https://gateway.invalid/v1");
+        config.model_defs.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "MiniMax-M4", "thinking_level_map": {"low":"max", "high":"high", "max":"max"}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            fields(&config, Some(Minimal)).unwrap(),
+            json!({"reasoning_effort":"high"})
+        );
+    }
+
+    #[test]
     fn custom_endpoint_requires_a_map_for_glm_thinking() {
         let mut config = config("glm-5.4", "https://gateway.invalid/v1");
         assert_eq!(fields(&config, Some(High)).unwrap(), json!({}));
