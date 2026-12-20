@@ -43,7 +43,9 @@ The parent Run owns foreground children. The root Session owns background childr
 
 [角色注册表](../../src/agents/registry.rs)内置 `default`（通用）、`coder`（编程）、`explore`（探索）、`researcher`（调研）、`plan`（规划）、`verify`（验证）和 `loop-auditor`（独立测量）。`main` 是主代理。`team_delegate` 是团队委派工具。两者都不在内置子代理角色列表内。
 
-[加载器](../../src/agents/loader.rs)读取用户目录 `~/.aleph/data/agents/` 和项目目录 `.aleph/agents/`。[执行入口](../../src/agents/subagent_tool/loop_tool.rs)用 `resolve_spawnable` 解析当前项目可以委派的角色。检查模型可见的候选项时，另看[提示词构建](../../src/orchestrator/harness_bridge/prompt_build.rs)使用的目录。
+[加载器](../../src/agents/loader.rs)读取用户目录 `~/.aleph/data/agents/` 和项目目录 `.aleph/agents/`。[执行入口](../../src/agents/subagent_tool/loop_tool.rs)用 `resolve_spawnable` 解析当前项目可以委派的角色。检查模型可见的候选项时，分别核对[提示词构建](../../src/orchestrator/harness_bridge/prompt_build.rs)使用的目录和[工具参数定义](../../src/agents/subagent_tool/loop_tool.rs)中 `spawnable_roles` 生成的单项、批量角色列表。仅转发工具定义的选角实验看不到主提示词目录。
+
+Check both the prompt catalog and the tool schema. The role selection probe sends only the tool definition with each synthetic task, so the model relies on the role guidance and choices in that schema.
 
 [每次委派](../../src/agents/subagent_spawner/mod.rs)拥有独立执行会话。父会话收到结果或摘要。接通记忆写入后，[委派记录](../../src/a2a/sub_agent.rs)按父代理和父会话记录任务与结果，子会话全文不会通过这条路径复制到父会话。
 
