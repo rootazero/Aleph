@@ -1,0 +1,38 @@
+<!doctype html><meta charset="utf-8"><title>Workbench QA</title>
+<style>
+body { margin:0; width:640px; height:320px; font:14px/40px system-ui; overflow:hidden }
+input,span { display:inline-block; vertical-align:top; box-sizing:border-box; width:160px; height:40px }
+canvas,img { display:block; touch-action:none; user-select:none }
+</style>
+<span>Symbol</span><span>Price</span><br><input aria-label="Symbol" value="ALE"><input aria-label="Price" value="120"><canvas width="640" height="240" aria-label="Target price" tabindex="0"></canvas>
+<script>
+const chart = document.querySelector('canvas'), ctx = chart.getContext('2d');
+function draw(y) {
+  ctx.fillStyle='#122238'; ctx.fillRect(0,0,640,240);
+  ctx.fillStyle='#20aaff';
+  for(let i=0;i<32;i++) ctx.fillRect(i*20,200-i*3,15,40+i*3);
+  ctx.fillStyle='#ff00ff'; ctx.fillRect(0,y-3,640,6);
+}
+draw(60);
+chart.onmousemove = e => { if(e.buttons===1) draw(Math.round(e.offsetY)); };
+for(const name of ['focus','compositionstart','compositionend','input','blur'])
+  document.addEventListener(name,e=>console.log(name,e.target.value,e.isComposing),true);
+if(location.pathname.endsWith('/viewer')) {
+  const image = new Image(640,320);
+  image.draggable=false; image.tabIndex=0; image.alt='Workbench pixels';
+  document.body.replaceChildren(image);
+  let pending=Promise.resolve();
+  function submit(action) {
+    pending=pending.then(async()=>{
+      const response=await fetch('frame',{method:'POST',body:JSON.stringify(action)});
+      if(!response.ok) throw Error(response.status);
+      const data=await response.text(); if(data) image.src='data:image/png;base64,'+data;
+    });
+  }
+  submit([]);
+  image.onpointerdown=e=>{ image.setPointerCapture(e.pointerId); image.focus(); submit(['mousePressed',e.offsetX,e.offsetY]); };
+  image.onpointermove=e=>{ if(e.buttons===1) submit(['mouseMoved',e.offsetX,e.offsetY]); };
+  image.onpointerup=e=>submit(['mouseReleased',e.offsetX,e.offsetY]);
+  image.onkeydown=e=>{ if(e.key.length===1) submit(['text',e.key]); };
+}
+</script>
