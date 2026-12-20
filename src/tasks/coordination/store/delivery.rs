@@ -27,6 +27,8 @@ pub(crate) struct Notice {
     target: RunSpec,
     summary: String,
 }
+const AUTHORITY_TEXT: &str = "Swarm 已暂停，协调者或执行者的授权已变更。";
+
 impl Notice {
     fn key(&self) -> String {
         format!("coord:{}", json!([self.kind, self.reference]))
@@ -48,6 +50,9 @@ impl Notice {
         Ok(None)
     }
     fn text(&self) -> Result<String> {
+        if self.kind == "authority" {
+            return Ok(AUTHORITY_TEXT.into());
+        }
         if self.kind == "clarify" {
             let meta: crate::workflow::clarify::ClarifyTaskMeta =
                 serde_json::from_str(&self.summary).map_err(db_err)?;
@@ -157,39 +162,108 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         AND json_extract(t.metadata,'$.clarify_delivered_at') IS NULL
         AND NOT EXISTS(SELECT 1 FROM coord_notices n WHERE n.run_id=s.run_id AND n.task_id=s.task_id AND n.kind='clarify');
     "#).map_err(db_err)?;
+    super::schema::add_column_if_missing(&tx, "coord_notices", "superseded_by", "INTEGER")?;
+    // Only the oldest eligible, unpublished version participates in scheduling. Reopening
+    // a pre-queue database builds those heads without resetting existing delays.
+    tx.execute_batch(r#"
+    CREATE INDEX IF NOT EXISTS coord_notice_versions ON coord_notices(run_id,version) WHERE published=0 AND superseded_by IS NULL;
+    CREATE TABLE IF NOT EXISTS coord_notice_queue(
+      run_id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL,
+      due INTEGER NOT NULL DEFAULT (unixepoch()), failures INTEGER NOT NULL DEFAULT 0,
+      refused INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY(run_id,version) REFERENCES coord_notices(run_id,version) ON DELETE CASCADE);
+    CREATE INDEX IF NOT EXISTS coord_notice_due ON coord_notice_queue(due);
+    INSERT OR IGNORE INTO coord_notice_queue(run_id,version)
+      SELECT run_id,min(version) FROM coord_notices WHERE published=0 AND superseded_by IS NULL GROUP BY run_id;
+    CREATE TRIGGER IF NOT EXISTS coord_notice_enqueue AFTER INSERT ON coord_notices
+    WHEN NEW.published=0 AND NEW.superseded_by IS NULL BEGIN
+      INSERT INTO coord_notice_queue(run_id,version) VALUES(NEW.run_id,NEW.version)
+        ON CONFLICT(run_id) DO NOTHING;
+    END;
+    CREATE TRIGGER IF NOT EXISTS coord_notice_advance AFTER UPDATE OF published,superseded_by ON coord_notices
+    WHEN NEW.published<>OLD.published OR NEW.superseded_by IS NOT OLD.superseded_by BEGIN
+      DELETE FROM coord_notice_queue WHERE run_id=NEW.run_id AND (version=NEW.version OR NEW.published=0);
+      INSERT INTO coord_notice_queue(run_id,version)
+        SELECT run_id,version FROM coord_notices WHERE run_id=NEW.run_id AND published=0 AND superseded_by IS NULL
+        ORDER BY version LIMIT 1 ON CONFLICT(run_id) DO NOTHING;
+    END;
+    "#).map_err(db_err)?;
     tx.commit().map_err(db_err)
 }
 
+const NOTICE_BATCH: usize = 64;
+const DUE_NOTICES: &str = "SELECT n.run_id,n.version,n.step_id,n.task_id,n.kind,r.spec,n.summary
+    FROM coord_notice_queue q INDEXED BY coord_notice_due
+    CROSS JOIN coord_notices n ON n.run_id=q.run_id AND n.version=q.version
+    CROSS JOIN coord_runs r ON r.run_id=n.run_id
+    WHERE q.due<=?1 ORDER BY q.due,q.rowid LIMIT ?2";
+
+// Keep a usable key even when one payload cannot be decoded.
+fn read_notice(row: &rusqlite::Row<'_>) -> rusqlite::Result<(RunRef, Result<Notice>)> {
+    let reference = RunRef {
+        run_id: row.get(0)?,
+        version: row.get(1)?,
+        step_id: None,
+        task_id: None,
+    };
+    let notice = (|| {
+        Ok(Notice {
+            reference: RunRef {
+                step_id: row.get(2).map_err(db_err)?,
+                task_id: row.get(3).map_err(db_err)?,
+                ..reference.clone()
+            },
+            kind: row.get(4).map_err(db_err)?,
+            target: serde_json::from_str(&row.get::<_, String>(5).map_err(db_err)?)
+                .map_err(db_err)?,
+            summary: row.get(6).map_err(db_err)?,
+        })
+    })();
+    Ok((reference, notice))
+}
+
 impl SqliteCoordTaskStore {
+    #[cfg(test)]
     async fn pending_notices(&self) -> Result<Vec<Notice>> {
         let db = self.conn.lock().await;
         let mut stmt=db.prepare("SELECT n.run_id,n.version,n.step_id,n.task_id,n.kind,r.spec,n.summary FROM coord_notices n JOIN coord_runs r USING(run_id) WHERE n.published=0 ORDER BY n.rowid").map_err(db_err)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    RunRef {
-                        run_id: r.get(0)?,
-                        version: r.get(1)?,
-                        step_id: r.get(2)?,
-                        task_id: r.get(3)?,
-                    },
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                ))
-            })
-            .map_err(db_err)?;
-        rows.map(|row| {
-            let (reference, kind, spec, summary) = row.map_err(db_err)?;
-            Ok(Notice {
-                reference,
-                kind,
-                target: serde_json::from_str(&spec).map_err(db_err)?,
-                summary,
-            })
-        })
-        .collect()
+        let rows = stmt.query_map([], read_notice).map_err(db_err)?;
+        rows.map(|r| r.map_err(db_err)?.1).collect()
     }
+
+    async fn due_notices(&self, now: u64, limit: usize) -> Result<Vec<(RunRef, Result<Notice>)>> {
+        let db = self.conn.lock().await;
+        let mut stmt = db.prepare(DUE_NOTICES).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![now, limit], read_notice)
+            .map_err(db_err)?;
+        rows.map(|r| r.map_err(db_err)).collect()
+    }
+
+    async fn defer_notice(&self, key: &RunRef, now: u64, refused: bool) -> Result<()> {
+        self.conn.lock().await.execute(
+            "UPDATE coord_notice_queue SET
+             due=?3+min(300,(CASE WHEN ?4 THEN 60 ELSE 5 END) << (CASE WHEN refused=?4 THEN failures ELSE 0 END)),
+             failures=CASE WHEN refused=?4 THEN min(6,failures+1) ELSE 1 END, refused=?4
+             WHERE run_id=?1 AND version=?2",
+            params![key.run_id,key.version,now,refused]).map_err(db_err)?;
+        Ok(())
+    }
+    // A roster mismatch is conclusive only for this snapshot. Never turn a
+    // failed write, an unavailable capability or a timeout into a revocation.
+    async fn supersede_revoked(&self, key: &RunRef) -> Result<()> {
+        let changed=self.conn.lock().await.execute(
+            "UPDATE coord_notices SET superseded_by=(SELECT min(version) FROM coord_notices
+             WHERE run_id=?1 AND version>?2 AND kind='authority')
+             WHERE run_id=?1 AND version=?2 AND kind<>'authority' AND published=0 AND superseded_by IS NULL
+             AND EXISTS(SELECT 1 FROM coord_notices WHERE run_id=?1 AND version>?2 AND kind='authority')",
+            params![key.run_id,key.version]).map_err(db_err)?;
+        if changed == 0 {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     async fn mark_published(&self, n: &Notice) -> Result<()> {
         self.conn
             .lock()
@@ -203,8 +277,13 @@ impl SqliteCoordTaskStore {
     }
 }
 
+enum Delivery {
+    Sent,
+    RosterChanged,
+}
+
 impl TaskScheduler {
-    pub(super) async fn deliver(&self, notice: &Notice) -> Result<()> {
+    async fn deliver(&self, notice: &Notice) -> Result<Delivery> {
         let runtime = self
             .runtime
             .get()
@@ -242,9 +321,11 @@ impl TaskScheduler {
                         let mut members = teams.get_members(team_id).await?;
                         members.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
                         if spec.snapshot["access"]["roster"]
+                            .as_str()
+                            .ok_or_else(denied)?
                             != crate::tasks::coordination::launch::digest(json!([team, members]))
                         {
-                            return Err(denied());
+                            return Ok(Delivery::RosterChanged);
                         }
                     }
                 }
@@ -262,7 +343,7 @@ impl TaskScheduler {
                 "system",
                 json!({"message_id":id,"run_ref":notice.reference,"text":text}),
             );
-            return Ok(());
+            return Ok(Delivery::Sent);
         }
         let route = spec
             .origin
@@ -325,58 +406,105 @@ impl TaskScheduler {
                 }
             }
         }
-        Ok(())
+        Ok(Delivery::Sent)
     }
     pub(crate) async fn deliver_pending_notices(&self) -> Result<()> {
+        self.deliver_pending_notices_with_clock(Self::now_epoch)
+            .await
+            .map(|_| ())
+    }
+
+    async fn deliver_pending_notices_with_clock(&self, clock: impl Fn() -> u64) -> Result<usize> {
         let Some(runtime) = self.runtime.get().and_then(|r| r.upgrade()) else {
-            return Ok(());
+            return Ok(0);
         };
         let guard = runtime.store(None).await?;
         let store = guard.as_ref().ok_or_else(denied)?;
-        for notice in store.pending_notices().await? {
-            if !(match notice.target.kind {
-                RunKind::Swarm => runtime.swarm_available(),
-                RunKind::Workflow => runtime.workflow_available(),
-            }) {
-                continue;
+        let mut work = 0;
+        while work < NOTICE_BATCH {
+            // Publishing a head may expose a successor within this tick's budget.
+            let batch = store.due_notices(clock(), NOTICE_BATCH - work).await?;
+            if batch.is_empty() {
+                return Ok(work);
             }
-            use crate::tasks::coordination::{CoordTaskStore, CoordTaskUpdate, TaskMetadataUpdate};
-            let clarify = if notice.kind == "clarify" {
-                let id = notice.reference.task_id.as_deref().ok_or_else(denied)?;
-                let Some(task) = store.get_task(id).await?.filter(|t| {
-                    crate::workflow::clarify::clarify_delivery_pending_at(&t.metadata).is_some()
-                }) else {
-                    store.mark_published(&notice).await?;
-                    continue;
-                };
-                Some(task)
-            } else {
-                None
-            };
-            match self.deliver(&notice).await {
-                Ok(()) => {
-                    if let Some(task) = clarify {
-                        store
-                            .complete_claim(
-                                &task,
-                                CoordTaskUpdate {
-                                    metadata: Some(TaskMetadataUpdate(json!({
-                                        crate::workflow::clarify::CLARIFY_DELIVERED_AT_KEY:Self::now_epoch(),
-                                        crate::workflow::CLARIFY_DELIVERY_PENDING_KEY:null
-                                    }))),
-                                    ..Default::default()
-                                },
-                            )
-                            .await?;
+            work += batch.len();
+            let mut write_error = None;
+            for (key, notice) in batch {
+                let attempt: futures::future::BoxFuture<'_, Result<()>> = Box::pin(async {
+                    let notice = notice?;
+                    let available = match notice.target.kind {
+                        RunKind::Swarm => runtime.swarm_available(),
+                        RunKind::Workflow => runtime.workflow_available(),
+                    };
+                    if !available {
+                        return Err(denied());
                     }
-                    store.mark_published(&notice).await?;
+                    self.publish_notice(store, &notice).await
+                });
+                let result = tokio::time::timeout(std::time::Duration::from_secs(30), attempt)
+                    .await
+                    .unwrap_or_else(|e| Err(db_err(e)));
+                if let Err(error) = result {
+                    // Destination and origin guards report invalid input. Storage
+                    // failures use the shorter transient retry schedule.
+                    let refused = matches!(error, AlephError::InvalidConfig { .. });
+                    if let Err(error) = store.defer_notice(&key, clock(), refused).await {
+                        write_error = Some(error);
+                    }
+                    tracing::warn!(%error,run_id=%key.run_id,refused,"Run notice pending retry");
                 }
-                Err(error) => {
-                    tracing::warn!(%error,run_id=%notice.reference.run_id,"Run notice pending retry")
-                }
+            }
+            if let Some(error) = write_error {
+                return Err(error);
             }
         }
-        Ok(())
+        if store
+            .conn
+            .lock()
+            .await
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM coord_notice_queue WHERE due<=?1)",
+                [clock()],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db_err)?
+        {
+            self.signal();
+        }
+        Ok(work)
+    }
+
+    async fn publish_notice(&self, store: &SqliteCoordTaskStore, notice: &Notice) -> Result<()> {
+        use crate::tasks::coordination::{CoordTaskStore, CoordTaskUpdate, TaskMetadataUpdate};
+        let clarify = if notice.kind == "clarify" {
+            let id = notice.reference.task_id.as_deref().ok_or_else(denied)?;
+            let Some(task) = store.get_task(id).await?.filter(|t| {
+                crate::workflow::clarify::clarify_delivery_pending_at(&t.metadata).is_some()
+            }) else {
+                return store.mark_published(notice).await;
+            };
+            Some(task)
+        } else {
+            None
+        };
+        if let Delivery::RosterChanged = self.deliver(notice).await? {
+            return store.supersede_revoked(&notice.reference).await;
+        }
+        if let Some(task) = clarify {
+            store
+                .complete_claim(
+                    &task,
+                    CoordTaskUpdate {
+                        metadata: Some(TaskMetadataUpdate(json!({
+                            crate::workflow::clarify::CLARIFY_DELIVERED_AT_KEY:Self::now_epoch(),
+                            crate::workflow::CLARIFY_DELIVERY_PENDING_KEY:null
+                        }))),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+        }
+        store.mark_published(notice).await
     }
 }
 #[cfg(test)]
@@ -829,7 +957,7 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
-    struct LocalChannel(ChannelInfo, ChannelState, Arc<AtomicUsize>);
+    struct LocalChannel(ChannelInfo, ChannelState, Arc<AtomicUsize>, bool);
     #[async_trait::async_trait]
     impl Channel for LocalChannel {
         fn info(&self) -> &ChannelInfo {
@@ -846,8 +974,12 @@ mod tests {
         }
         fn send(&self, _: OutboundMessage) -> SendOperation {
             let count = self.2.clone();
+            let hang = self.3;
             Box::pin(async move {
                 count.fetch_add(1, Ordering::SeqCst);
+                if hang {
+                    std::future::pending::<()>().await;
+                }
                 Ok(SendResult {
                     message_id: MessageId::new("local"),
                     timestamp: chrono::Utc::now(),
@@ -877,7 +1009,191 @@ mod tests {
         Room,
         FileRetry,
         FileLegacy,
+        Capacity,
+        Timeout,
+        Authority,
     }
+    #[tokio::test(start_paused = true)]
+    async fn notice_timeout_replays_receipt_without_resending() {
+        notice_recovery(Recovery::Timeout).await;
+    }
+    #[tokio::test]
+    async fn notice_authority_supersedes_only_revoked_heads_across_restart() {
+        notice_recovery(Recovery::Authority).await;
+    }
+    #[tokio::test]
+    async fn notice_capacity() {
+        notice_recovery(Recovery::Capacity).await;
+    }
+    #[tokio::test]
+    async fn notice_legacy_queue_preserves_order_backoff_and_receipts() {
+        let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        let (spec, steps) = request("team", "old");
+        store.commit_run(&spec, steps).await.unwrap();
+        {
+            let db = store.conn.lock().await;
+            db.execute_batch("DROP TRIGGER coord_notice_enqueue;
+                DROP TRIGGER coord_notice_advance;
+                DROP TABLE coord_notice_queue;
+                UPDATE coord_notices SET published=1;
+                INSERT INTO coord_notices(run_id,version,kind,summary) SELECT run_id,2,'paused','pause' FROM coord_runs;
+                INSERT INTO coord_notices(run_id,version,kind,summary) SELECT run_id,3,'summary','done' FROM coord_runs;").unwrap();
+        }
+        store.migrate().await.unwrap();
+        let mut now = super::TaskScheduler::now_epoch() + 1;
+        for delay in [5, 10, 20, 40, 80, 160, 300, 300] {
+            let batch = store.due_notices(now, super::NOTICE_BATCH).await.unwrap();
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].0.version, 2);
+            store.defer_notice(&batch[0].0, now, false).await.unwrap();
+            store.migrate().await.unwrap();
+            now += delay;
+            assert!(store
+                .due_notices(now - 1, super::NOTICE_BATCH)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+        let (reference, notice) = store
+            .due_notices(now, super::NOTICE_BATCH)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(reference.version, 2);
+        store.mark_published(&notice.unwrap()).await.unwrap();
+        assert_eq!(
+            store.due_notices(now, super::NOTICE_BATCH).await.unwrap()[0]
+                .0
+                .version,
+            3
+        );
+    }
+    #[tokio::test]
+    async fn notice_corrupt_spec_does_not_hide_another_run() {
+        let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        for name in ["bad", "good"] {
+            let (spec, steps) = request("team", name);
+            store.commit_run(&spec, steps).await.unwrap();
+        }
+        store
+            .conn
+            .lock()
+            .await
+            .execute("UPDATE coord_runs SET spec='{}' WHERE request_id='bad'", [])
+            .unwrap();
+        let batch = store
+            .due_notices(super::TaskScheduler::now_epoch() + 1, super::NOTICE_BATCH)
+            .await
+            .unwrap();
+        assert_eq!(batch.len(), 2);
+        assert!(batch[0].1.is_err());
+        assert!(batch[1].1.is_ok());
+    }
+    async fn capacity_pass(
+        store: &SqliteCoordTaskStore,
+        scheduler: &Arc<super::TaskScheduler>,
+        spec: &super::RunSpec,
+        count: &Arc<AtomicUsize>,
+        now: u64,
+        pass: usize,
+    ) {
+        if pass == 0 {
+            let mut conn = store.conn.lock().await;
+            let tx = conn.transaction().unwrap();
+            for i in 0..1024 {
+                let id = format!("load-{i:04}");
+                tx.execute("INSERT INTO coord_workflow_runs VALUES(?1,x'01')", [&id])
+                    .unwrap();
+                tx.execute(
+                    "INSERT INTO coord_runs VALUES(?1,'load','local',?1,?2)",
+                    rusqlite::params![id, serde_json::to_string(spec).unwrap()],
+                )
+                .unwrap();
+            }
+            tx.execute("UPDATE coord_runs SET spec=json_set(spec,'$.snapshot.access.roster','revoked') WHERE run_id<'load-1000'", []).unwrap();
+            tx.commit().unwrap();
+        }
+        let sweep = |time| {
+            let scheduler = scheduler.clone();
+            let count = count.clone();
+            async move {
+                let start = std::time::Instant::now();
+                let work = scheduler
+                    .deliver_pending_notices_with_clock(|| time)
+                    .await
+                    .unwrap();
+                eprintln!(
+                    "capacity pass={pass} time={time} work={work} elapsed={:?} sends={}",
+                    start.elapsed(),
+                    count.load(Ordering::SeqCst)
+                );
+                assert!(work <= 64);
+                work
+            }
+        };
+        if pass == 0 {
+            for round in 1..=16 {
+                assert_eq!(sweep(now).await, 64);
+                if round == 3 {
+                    assert_eq!(store.pending_notices().await.unwrap().len(), 1024);
+                }
+                assert_eq!(
+                    count.load(Ordering::SeqCst),
+                    if round == 16 { 24 } else { 0 }
+                );
+            }
+            assert_eq!(sweep(now).await, 0);
+            let conn = store.conn.lock().await;
+            assert_eq!(conn.query_row("SELECT count(*) FROM coord_notice_queue WHERE refused=1 AND failures=1 AND due=?1",[now+60],|r|r.get::<_,usize>(0)).unwrap(),1000);
+            conn.execute("INSERT INTO coord_notices(run_id,version,kind,summary) VALUES('load-0000',2,'summary','second')",[]).unwrap();
+            return;
+        }
+        assert_eq!(sweep(now).await, 0);
+        assert_eq!(sweep(now + 60).await, 64);
+        {
+            let conn = store.conn.lock().await;
+            conn.execute(
+                "UPDATE coord_runs SET spec=(SELECT spec FROM coord_runs WHERE run_id='load-1023')",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO coord_notices(run_id,version,kind,summary) VALUES('load-1023',2,'summary','fresh')",[]).unwrap();
+            // Match SQLite's enqueue time to the simulated retry clock.
+            conn.execute(
+                "UPDATE coord_notice_queue SET due=?1 WHERE run_id='load-1023'",
+                [now + 60],
+            )
+            .unwrap();
+        }
+        for _ in 0..14 {
+            assert_eq!(sweep(now + 60).await, 64);
+        }
+        let fresh_published = || async {
+            store
+                .conn
+                .lock()
+                .await
+                .query_row(
+                    "SELECT published FROM coord_notices WHERE run_id='load-1023' AND version=2",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap()
+        };
+        assert!(!fresh_published().await);
+        assert_eq!(sweep(now + 60).await, 41);
+        assert!(fresh_published().await);
+        assert_eq!(sweep(now + 60).await, 0);
+        assert_eq!(sweep(now + 180).await, 64);
+        assert_eq!(sweep(now + 180).await, 1);
+        assert_eq!(sweep(now + 180).await, 0);
+        assert!(store.pending_notices().await.unwrap().is_empty());
+        assert_eq!(count.load(Ordering::SeqCst), 1026);
+    }
+
     async fn notice_recovery(case: Recovery) {
         use crate::gateway::session_store::file_backend::{
             FileSessionStore, FileSessionStoreConfig, FAIL_NOTICE_CREATE,
@@ -923,15 +1239,22 @@ mod tests {
                 },
                 ChannelState::new(8),
                 count.clone(),
+                case == Recovery::Timeout,
             )))
             .await;
         let cell = Arc::new(tokio::sync::OnceCell::new());
         assert!(cell.set(channels).is_ok());
+        let capacity_now = TaskScheduler::now_epoch() + 60;
         for pass in 0..if file { 3 } else { 2 } {
             let sqlite = (!file).then(|| {
                 Arc::new(
                     SqliteSessionStore::new(SqliteSessionStoreConfig {
                         db_path: dir.path().join("sessions.db"),
+                        max_messages: if case == Recovery::Capacity {
+                            2048
+                        } else {
+                            SqliteSessionStoreConfig::default().max_messages
+                        },
                         compaction_keep: 1,
                         ..Default::default()
                     })
@@ -995,7 +1318,29 @@ mod tests {
             scheduler.runtime.set(Arc::downgrade(&runtime)).unwrap();
             let store =
                 SqliteCoordTaskStore::new(Connection::open(dir.path().join("coord.db")).unwrap());
-            if pass == 0 {
+            if case == Recovery::Authority && pass == 1 {
+                // The roster is valid again. Only the transient failure can resume.
+                let conn = store.conn.lock().await;
+                conn.execute("UPDATE coord_runs SET spec=(SELECT spec FROM coord_runs WHERE run_id='healthy') WHERE run_id='revoked'",[]).unwrap();
+                assert_eq!(conn.query_row("SELECT count(*) FROM coord_notices WHERE run_id='revoked' AND published=0 AND superseded_by=3",[],|r|r.get::<_,usize>(0)).unwrap(),2);
+                drop(conn);
+                scheduler
+                    .deliver_pending_notices_with_clock(|| capacity_now + 300)
+                    .await
+                    .unwrap();
+                let history = sessions.get_history(&key, None).await.unwrap();
+                assert_eq!(history.len(), 4);
+                assert!(history[2].content.contains("temporary"));
+                assert_eq!(history[3].content, super::AUTHORITY_TEXT);
+                assert_eq!(count.load(Ordering::SeqCst), 2);
+                assert!(store
+                    .due_notices(capacity_now + 600, super::NOTICE_BATCH)
+                    .await
+                    .unwrap()
+                    .is_empty());
+                return;
+            }
+            if pass == 0 || case == Recovery::Capacity {
                 let (mut spec, mut steps) = request(&team, "receipt");
                 spec.origin.user = user.into();
                 spec.origin.session = key.to_key_string();
@@ -1027,6 +1372,64 @@ mod tests {
                     ]))
                 });
                 spec.snapshot["access"] = json!({"legacy":true,"owner":row.owner_user_id,"scope":row.scope_id,"directory":directory,"roster":roster});
+                if case == Recovery::Authority {
+                    spec.kind = RunKind::Swarm;
+                    let conn = store.conn.lock().await;
+                    for id in ["revoked", "temporary", "healthy"] {
+                        conn.execute("INSERT INTO coord_workflow_runs VALUES(?1,x'01')", [id])
+                            .unwrap();
+                        conn.execute(
+                            "INSERT INTO coord_runs VALUES(?1,'load','local',?1,?2)",
+                            rusqlite::params![id, serde_json::to_string(&spec).unwrap()],
+                        )
+                        .unwrap();
+                    }
+                    conn.execute_batch("UPDATE coord_runs SET spec=json_set(spec,'$.snapshot.access.roster','revoked') WHERE run_id='revoked';
+                        INSERT INTO coord_notices(run_id,version,kind,summary) VALUES
+                        ('revoked',2,'summary','secret'),('revoked',3,'authority','not trusted'),('temporary',2,'authority','not trusted');").unwrap();
+                    drop(conn);
+                    let session_db = Connection::open(dir.path().join("sessions.db")).unwrap();
+                    session_db.execute_batch("CREATE TRIGGER temporary_failure BEFORE INSERT ON messages WHEN NEW.content LIKE '%temporary%' BEGIN SELECT RAISE(ABORT,'unavailable'); END;").unwrap();
+                    scheduler
+                        .deliver_pending_notices_with_clock(|| capacity_now)
+                        .await
+                        .unwrap();
+                    let history = sessions.get_history(&key, None).await.unwrap();
+                    assert_eq!(history.len(), 2);
+                    assert!(history[0].content.contains("healthy"));
+                    assert_eq!(history[1].content, super::AUTHORITY_TEXT);
+                    assert_eq!(count.load(Ordering::SeqCst), 1);
+                    session_db
+                        .execute_batch("DROP TRIGGER temporary_failure")
+                        .unwrap();
+                    continue;
+                }
+                if case == Recovery::Capacity {
+                    capacity_pass(&store, &scheduler, &spec, &count, capacity_now, pass).await;
+                    if pass == 0 {
+                        // Drop this runtime and reopen both on-disk stores before retry.
+                        continue;
+                    }
+                    let history = sessions.get_history(&key, None).await.unwrap();
+                    assert_eq!(history.len(), 1026);
+                    let mut expected = (0..1024)
+                        .map(|i| (format!("load-{i:04}"), 1))
+                        .collect::<std::collections::HashSet<_>>();
+                    expected.extend([("load-0000".into(), 2), ("load-1023".into(), 2)]);
+                    for message in &history {
+                        let id = message.metadata.as_ref().unwrap()["notice_id"]
+                            .as_str()
+                            .unwrap();
+                        let reference = super::RunRef::from_message_id(id).unwrap();
+                        assert!(expected.remove(&(reference.run_id, reference.version)));
+                    }
+                    assert!(expected.is_empty());
+                    assert_eq!(
+                        history.last().unwrap().content,
+                        "second\n外部渠道送达状态未知"
+                    );
+                    return;
+                }
                 let receipt = db
                     .commit_run(&spec, vec![steps.pop().unwrap()])
                     .await
@@ -1099,6 +1502,22 @@ mod tests {
                         assert_eq!(store.pending_notices().await.unwrap().len(), 1);
                         assert_eq!(sessions.get_history(&key, None).await.unwrap().len(), 1);
                         assert_eq!(count.load(Ordering::SeqCst), 0);
+                    } else if case == Recovery::Timeout {
+                        let start = tokio::time::Instant::now();
+                        scheduler.deliver_pending_notices().await.unwrap();
+                        assert!(start.elapsed() >= std::time::Duration::from_secs(30));
+                        assert_eq!(count.load(Ordering::SeqCst), 1);
+                        assert_eq!(store.pending_notices().await.unwrap().len(), 1);
+                        assert_eq!(
+                            store
+                                .conn
+                                .lock()
+                                .await
+                                .query_row("SELECT refused FROM coord_notice_queue", [], |r| r
+                                    .get::<_, i64>(0))
+                                .unwrap(),
+                            0
+                        );
                     } else if case == Recovery::FileLegacy {
                         let id = notices[0].key();
                         sessions
@@ -1144,7 +1563,14 @@ mod tests {
                 // Drop the transcript before the coordination acknowledgement.
                 sessions.truncate_messages(&key, 0).await.unwrap();
             } else {
-                scheduler.deliver_pending_notices().await.unwrap();
+                if matches!(case, Recovery::FileRetry | Recovery::Timeout) {
+                    scheduler
+                        .deliver_pending_notices_with_clock(|| TaskScheduler::now_epoch() + 5)
+                        .await
+                        .unwrap();
+                } else {
+                    scheduler.deliver_pending_notices().await.unwrap();
+                }
                 let pending = store.pending_notices().await.unwrap();
                 if room {
                     // Stopping Tasks also parks the still-open step. Neither the
@@ -1170,7 +1596,7 @@ mod tests {
                 );
                 assert_eq!(
                     sessions.get_history(&key, None).await.unwrap().len(),
-                    usize::from(case == Recovery::Sqlite)
+                    usize::from(matches!(case, Recovery::Sqlite | Recovery::Timeout))
                 );
             }
             runtime.stop().await.unwrap();

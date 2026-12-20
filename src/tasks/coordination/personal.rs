@@ -1647,6 +1647,9 @@ mod tests {
                 session_db
                     .execute_batch("DROP TRIGGER fail_notice")
                     .unwrap();
+                // Advance only the failed delivery's deadline, leaving authorization intact.
+                let queue = Connection::open(dir.join("coord.db")).unwrap();
+                assert_eq!(queue.execute("UPDATE coord_notice_queue SET due=unixepoch() WHERE run_id=?1 AND refused=0 AND failures=1",[&receipt.run_id]).unwrap(),1);
                 check_notice().await;
                 assert!(calls.try_recv().is_err());
             }

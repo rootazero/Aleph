@@ -744,6 +744,16 @@ templates declare, no reviewer carries an edit tool, nothing globs `team_*`.
 - **停止回复**　`teams.chat.cancel` 按本轮广播的运行编号取消。暂停任务和审核步骤使用[独立的团队操作](GATEWAY.md#teams-workspace--团队工作台)。
 - **系统通知**　`GroupChatBroadcaster::post_system` 发布事件并尝试写入团队消息库。[旧工作流结算](../../src/tasks/coordination/scheduler/settle.rs)保留原投递分支。新运行从[持久通知表](../../src/tasks/coordination/store/delivery.rs)重放，群聊投递先校验来源再写历史。[房间归属](../../src/workflow/launch.rs)与团队授权快照分别保存。[消息路由](../../src/gateway/session_store/chat_route.rs)区分普通发言与澄清回答。来源校验失败时通知保留待重试状态。
 
+#### 运行通知重试
+
+[调度器](../../src/tasks/coordination/scheduler.rs)每轮从 [SQLite 通知队列](../../src/tasks/coordination/store/delivery.rs)按到期时间和入队顺序读取至多 64 条。`coord_notices` 保留快照和发布历史，`coord_notice_queue` 只登记每个运行最早仍需投递的版本。确认发布与推进队首在同一事务完成，同一轮可用剩余名额处理后续版本。队列仍有到期项时调度器再次唤醒。首次升级从未发布版本补齐队首，重启沿用原截止时间。
+
+每次投递都重查能力、来源与目标权限。授权或目的地不可用时，从 60 秒开始退避。存储、解码和超时等错误从 5 秒开始。连续同类失败的间隔翻倍，最高 300 秒，错误类别切换时重新计时。这是下次允许尝试的时间，实际处理要等调度器收到信号或周期唤醒。单次异步投递超时为 30 秒。持续拒绝会保留该运行的队首和后续版本，权限恢复后按顺序继续。其他运行可以独立推进。
+
+如果当前团队名单与启动快照明确不符，且同一运行已有更高版本的授权暂停通知，旧普通通知按版本依次被取代。`superseded_by` 记录取代它的授权通知版本，原快照与 `published=0` 保留。重启或权限恢复后也不补发。授权暂停仍独立检查原会话访问权，只使用固定脱敏文案。存储错误、暂时停用和发送结果未知均不会触发取代。
+
+本地收据仍按通知编号去重。外部渠道结果未知时，已有收据的通知重放只补本地确认，不再外发。可用 `cargo test --locked -p alephcore --lib tasks::coordination::store::delivery -- --nocapture` 复查迁移、重启、收据和积压测试。`notice_capacity` 用可控时钟推进重试，输出的每轮耗时由 `Instant` 实测。
+
 #### History replay fidelity
 
 [历史读取](../../src/gateway/handlers/teams/tasks.rs)从最近 1,000 行开始，保留普通消息和无指定收件人的记录，排除发给特定成员的非对话通知。可见记录不足 200 条且仍有更早的消息时，读取窗口按四倍扩大，上限 64,000 行。返回最近至多 200 条，按时间正序排列。达到扫描上限时，较早的可见消息仍可能缺失。Core 为每行标注 `user`、`agent` 或 `system`。
