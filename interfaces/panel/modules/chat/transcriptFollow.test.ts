@@ -140,6 +140,39 @@ test("downward dragging can finish near the bottom without a later scroll report
   expect(follow.following()).toBe(false);
 });
 
+test("an upward scroll on a stable layout interrupts following without a drag signal", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(258);
+  follow.layout(1071, 813);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(false);
+});
+
+test("a delayed clamp to a transient bottom keeps following only for that report", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(258);
+  follow.layout(1071, 813);
+  follow.layout(1044, 813);
+  follow.layout(1071, 813);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(true);
+  follow.observe(scroll(258, 258), false);
+  expect(follow.following()).toBe(true);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(false);
+});
+
+test("an upward drag to a transient bottom still interrupts following", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(258);
+  follow.layout(1044, 813);
+  follow.layout(1071, 813);
+  follow.interrupt();
+  follow.observe(scroll(231, 258), false);
+  follow.endDrag(258);
+  expect(follow.following()).toBe(false);
+});
+
 test("a reflow ahead of a pending scroll does not turn its reply into an upward gesture", () => {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));
