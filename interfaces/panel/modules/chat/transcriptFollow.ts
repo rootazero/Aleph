@@ -15,6 +15,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     velocity = 0;
   }
   let lastWrite: number | undefined;
+  let pendingClamp: number | undefined;
   let startEnd = 0;
   let closestGap = Infinity;
 
@@ -24,11 +25,13 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     closestGap = Infinity;
     pause();
     lastWrite = undefined;
+    pendingClamp = undefined;
   }
 
   function resume(end = offset, pendingJump = false) {
     following = true;
     offset = target = Math.max(0, end);
+    pendingClamp = undefined;
     pause();
     // A virtual list can report zero between replacing rows and applying scrollToEnd.
     lastWrite = pendingJump ? target : undefined;
@@ -41,7 +44,9 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     pause,
     layout(contentHeight: number, viewportHeight: number) {
       if (!following) return false;
-      target = Math.max(0, contentHeight - viewportHeight);
+      const end = Math.max(0, contentHeight - viewportHeight);
+      if (lastWrite === undefined && target === offset && end < offset) pendingClamp = end;
+      target = end;
       return target !== (lastWrite ?? offset);
     },
     endDrag(start: number) {
@@ -58,7 +63,10 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       // correction and its offset correction describe the same viewport.
       const stableEnd = Math.abs(end - target) <= POSITION_EPSILON;
       const wentUp = stableEnd && next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON;
-      if (following && wentUp && lastWrite === undefined) interrupt();
+      // The native clamp can arrive after layout has already restored the original bottom.
+      const delayedClamp = target === offset && pendingClamp !== undefined && Math.abs(next - pendingClamp) <= POSITION_EPSILON;
+      pendingClamp = undefined;
+      if (following && wentUp && lastWrite === undefined && !delayedClamp) interrupt();
       // A growing list can move the anchor without closing the distance to the end.
       if (!following) {
         const gap = end - next;
