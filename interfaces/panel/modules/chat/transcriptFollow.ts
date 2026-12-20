@@ -15,7 +15,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     velocity = 0;
   }
   let lastWrite: number | undefined;
-  let pendingClamp: number | undefined;
+  let pendingAnchor: { end: number; next: number; returnTo?: number } | undefined;
   let startEnd = 0;
   let closestGap = Infinity;
 
@@ -25,13 +25,13 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     closestGap = Infinity;
     pause();
     lastWrite = undefined;
-    pendingClamp = undefined;
+    pendingAnchor = undefined;
   }
 
   function resume(end = offset, pendingJump = false) {
     following = true;
     offset = target = Math.max(0, end);
-    pendingClamp = undefined;
+    pendingAnchor = undefined;
     pause();
     // A virtual list can report zero between replacing rows and applying scrollToEnd.
     lastWrite = pendingJump ? target : undefined;
@@ -45,7 +45,11 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     layout(contentHeight: number, viewportHeight: number) {
       if (!following) return false;
       const end = Math.max(0, contentHeight - viewportHeight);
-      if (lastWrite === undefined && target === offset && end < offset) pendingClamp = end;
+      // Layout can return to its original end before native anchor reports arrive.
+      if (lastWrite === undefined && end !== target && end !== pendingAnchor?.end) {
+        if (end > target) pendingAnchor = { end: target, next: offset + (end - target), returnTo: offset };
+        else pendingAnchor = target === offset ? { end: target, next: end } : undefined;
+      }
       target = end;
       return target !== (lastWrite ?? offset);
     },
@@ -63,10 +67,11 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       // correction and its offset correction describe the same viewport.
       const stableEnd = Math.abs(end - target) <= POSITION_EPSILON;
       const wentUp = stableEnd && next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON;
-      // The native clamp can arrive after layout has already restored the original bottom.
-      const delayedClamp = target === offset && pendingClamp !== undefined && Math.abs(next - pendingClamp) <= POSITION_EPSILON;
-      pendingClamp = undefined;
-      if (following && wentUp && lastWrite === undefined && !delayedClamp) interrupt();
+      const correction = stableEnd && pendingAnchor?.end === target && Math.abs(next - pendingAnchor.next) <= POSITION_EPSILON;
+      pendingAnchor = correction && pendingAnchor?.returnTo !== undefined
+        ? { end: target, next: pendingAnchor.returnTo }
+        : undefined;
+      if (following && wentUp && lastWrite === undefined && !correction) interrupt();
       // A growing list can move the anchor without closing the distance to the end.
       if (!following) {
         const gap = end - next;
@@ -94,6 +99,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       const gap = (remaining + slope * dt) * decay;
       velocity = (velocity + slope * dt / FOLLOW_TIME_MS) * decay;
       const next = gap <= POSITION_EPSILON || remaining <= 0 ? target : target - gap;
+      pendingAnchor = undefined;
       lastWrite = next;
       writeOffset(next);
       if (next === target) pause();
