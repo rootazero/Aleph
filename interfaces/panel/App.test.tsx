@@ -21051,7 +21051,10 @@ test("thinking_picker pending save is single and refusal preserves the confirmed
   await save;
   await app.waitFor("Revision changed");
   expect(app.shows("Reasoning · Low")).toBe(true);
+  // The refusal is visible before the new revision is available for a retry.
+  await app.waitUntil(() => app.enabled("label:Reasoning High"));
   await app.keyboard.press("enter");
+  await app.waitUntil(() => rpcCalls(app, "sessions.patch") === 1);
   expect(rpcParams(app, "sessions.patch")[0].revision).toBe("changed");
   expect(rpcCalls(app, "thinking.set")).toBe(1);
   expect(rpcCalls(app, "chat.send")).toBe(0);
