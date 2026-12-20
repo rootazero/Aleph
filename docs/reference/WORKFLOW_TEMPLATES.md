@@ -209,3 +209,9 @@ malformed templates before they ever reach disk.
 `review: true` 让成功的 Agent 步骤进入 `WaitingReview`，等待审核结论。通过 `workflow_step_review` 或 [Panel 团队工作台](../../interfaces/panel/modules/Teams.tsx)审核。下游依赖继续等待。`Clarify` 和 `Collect` 在模板校验时拒绝该标记。
 
 [群聊输入框](../../interfaces/panel/modules/chat/TeamConversation.tsx)支持完整命令。[运行接口](../../src/gateway/handlers/coordination.rs)提供 `workflow.pending`、`workflow.confirm`、`workflow.list_runs`、`workflow.status` 和 `workflow.control`。模板保存与读取仍通过 `workflow` 工具执行。`Clarify` 暂停后，发起人可在原私聊或群聊的[运行活动](../../interfaces/panel/modules/chat/RunActivity.tsx)中选择选项或输入回答。回答成功后下游步骤继续按依赖调度。运行记录、群聊通知与已知限制见[实测](../superpowers/runs/2026-12-16-workflow-execution.md)。
+
+### 私聊运行活动 / Private run activity
+
+[Panel 刷新](../../interfaces/panel/modules/chat/readActivity.ts)每次读取 `teams.list`，再并发调用 Workflow 和 Swarm 各自的 `pending`、`list_runs`。有可见团队时传入 `session` 与 `include_teams: true`。Core 按发起人和会话查询，再校验原会话、团队状态、所有者和项目范围。结果包含个人运行和该私聊显式指定团队的运行，排除团队窗口。刷新时重新授权，失去权限的记录移除。团队窗口仍按 `team_id` 读取。
+
+A successful aggregate response carries `includes_teams: true`. Only successful reads without this marker need the legacy per-team fallback. Each capability keeps its own admission checks. A transient Workflow read failure preserves unanswered retries with their original request IDs until a fresh authorized snapshot resolves them.

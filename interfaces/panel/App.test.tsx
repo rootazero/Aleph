@@ -17457,19 +17457,21 @@ for (const room of [false, true]) {
   });
 }
 
-for (const room of [false, true]) for (const code of [-32090, -32603]) {
-  test(`TeamsRunActivity WorkflowAnswer binds numeric choice and recovers lost snapshot (${code}) in ${room ? "team" : "private"} chat`, async () => {
+for (const target of ["private", "team", "private team"]) for (const code of [-32090, -32603]) {
+  const room = target === "team";
+  const combined = target === "private team";
+  test(`TeamsRunActivity WorkflowAnswer binds numeric choice and recovers lost snapshot (${code}) in ${target} chat`, async () => {
     const method = room ? "teams.chat.send" : "chat.send";
     const scope = room ? { team_id: "blue" } : { session_key: "s-1" };
     let read = "available";
     let sends = 0;
     const { handlers } = chatGateway({
-      "teams.list": () => ({ teams: room ? [{ id: "blue", name: "Blue team" }] : [] }),
+      "teams.list": () => ({ teams: room || combined ? [{ id: "blue", name: "Blue team" }] : [] }),
       "teams.chat.history": () => ({ items: [] }),
       "workflow.list_runs": () => read === "offline" ? new FixtureRefusal("Read failed", code)
         : read === "revoked" ? new FixtureRefusal("Access denied", -32008)
-        : { runs: read === "empty" ? [] : [{ kind: "workflow", name: "Numbers", run_id: "one",
-          session: room ? "agent:main:team_chat:blue" : "s-1", team_id: room ? "blue" : undefined,
+        : { includes_teams: combined, runs: read === "empty" ? [] : [{ kind: "workflow", name: "Numbers", run_id: "one",
+          session: room ? "agent:main:team_chat:blue" : "s-1", team_id: room || combined ? "blue" : undefined,
           steps: [{ step_id: "ask", task_id: "num", subject: "Pick", owner: "__clarify__", status: "paused",
             clarification: { question: "Which number?", choices: ["2", "6"], room } }] }] },
       "workflow.pending": () => ({ pending: [] }), "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
@@ -17522,3 +17524,23 @@ for (const room of [false, true]) for (const code of [-32090, -32603]) {
     expect(rpcCalls(app, method)).toBe(5);
   });
 }
+
+test("TeamsRunActivity reads all private targets once and filters foreign rows", async () => {
+  const teams = Array.from({ length: 16 }, (_, i) => ({ id: `team-${i}`, name: `Team ${i}` }));
+  const row = { kind: "workflow", session: "s-1", team_id: "team-15", steps: [], name: "Private activity", run_id: "private" };
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams }),
+    "workflow.list_runs": () => ({ includes_teams: true, runs: [row,
+      { ...row, team_id: "lost", name: "Lost team" }, { ...row, session: "other", name: "Other session" }] }),
+    "workflow.pending": () => ({ includes_teams: true, pending: [] }),
+    "swarm.list_runs": () => ({ includes_teams: true, runs: [] }),
+    "swarm.pending": () => ({ includes_teams: true, pending: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Workflow · Private activity · private");
+  for (const method of ["workflow.list_runs", "workflow.pending", "swarm.list_runs", "swarm.pending"]) {
+    expect(rpcParams(app, method)).toEqual([{ session: "s-1", include_teams: true }]);
+  }
+  expect(app.shows("Workflow · Lost team · private")).toBe(false);
+  expect(app.shows("Workflow · Other session · private")).toBe(false);
+});

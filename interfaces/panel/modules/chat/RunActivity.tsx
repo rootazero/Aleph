@@ -4,22 +4,9 @@ import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from ".
 import { newIdempotencyKey } from "../chatIdempotency";
 import { taskStatusLabel } from "../teamTasks";
 
-type Kind = "workflow" | "swarm";
-type Question = { question: string; choices: string[]; room: boolean };
+import { readActivity, type Activity, type Question, type Target } from "./readActivity";
+
 type AnswerPayload = { message: string; request_id: string; reply_choice_index?: number };
-type Step = { clarification?: Question; step_id: string; task_id: string; subject: string; owner?: string; status: string; result?: string; review_id?: string; require_grounding?: boolean };
-type Activity = {
-  kind: Kind; session: string; parent_run?: string; team_id?: string; pending_id?: string; run_id?: string; request_id: string;
-  preview?: { destination: string; completion: string; actors: string[]; reviews: string[]; composition: string[] };
-  proposal?: { step: string; name: string; input: string; token: string; budget?: { rounds: number; dispatches: number } };
-  controls?: { request_id: string }[];
-  can_pause?: boolean; can_resume?: boolean;
-  name?: string; goal?: string; request?: { input?: string; args?: Record<string, string>; role_mapping?: Record<string, string> }; steps: Step[];
-  budget?: [string, number, number][] | { rounds: number; dispatches: number };
-  swarm?: { state: string; reason?: string; feedback?: string; summary?: string; rounds_left: number; dispatches_left: number };
-};
-type Target = { id: string; name: string };
-const kinds: Kind[] = ["workflow", "swarm"];
 
 export function RunActivity(props: {
   sdk: PanelSdk; session: string; team?: Target; receipt?: string; chinese: () => boolean; revision: number;
@@ -51,42 +38,12 @@ export function RunActivity(props: {
     const current = () => !disposed && ticket === read && sdk.active() && scope === sdk.connectionScope();
     if (!sdk.active() || sdk.connection().state !== "connected") return;
     try {
-      let teams = props.team ? [props.team] : [];
-      let failed = false;
-      let teamsUnknown = false;
-      const unread = new Set<string | undefined>();
-      if (!props.team) {
-        try {
-          teams = (await sdk.invokeOnConnection("teams.list") as { teams: Target[] }).teams;
-          if (!Array.isArray(teams)) throw new Error("Missing team snapshot");
-        } catch (error) { teams = []; failed = true; teamsUnknown = transient(error); }
-      }
-      if (!current()) return;
-      const groups = props.team ? [props.team.id] : [undefined, ...teams.map(team => team.id)];
-      const snapshots: Activity[][] = [];
-      // A private conversation may explicitly target a team. Bound RPC concurrency to one target.
-      for (const id of groups) {
-        if (!current()) return;
-        snapshots.push(...await Promise.all(kinds.flatMap(kind => ["pending", "list_runs"].map(async op => {
-          try {
-            const result = await sdk.invokeOnConnection(`${kind}.${op}`, address(id)) as { pending?: Activity[]; runs?: Activity[] };
-            const items = op === "pending" ? result.pending : result.runs;
-            if (!Array.isArray(items)) throw new Error("Missing activity snapshot");
-            // Core normalizes the session key segments. The original team ID is a separate field.
-            return items.filter(row => row.kind === kind && (row.team_id ?? undefined) === id &&
-              (props.team ? /^agent:[^:]+:team_chat:[^:]+$/.test(row.session) : row.session === props.session) &&
-              (op === "pending" ? !!row.pending_id : !!row.run_id));
-          } catch (error) {
-            if (kind === "workflow" && op === "list_runs" && transient(error)) unread.add(id);
-            // A host without this capability has no activity surface for it.
-            if (!(error instanceof RpcError && error.code === -32601)) failed = true;
-            return [];
-          }
-        }))));
-      }
-      if (!current()) return;
+      const snapshot = await readActivity((method, params) => sdk.invokeOnConnection(method, params),
+        props.session, props.team, current, error => error instanceof RpcError && error.code === -32601
+          ? "missing" : transient(error) ? "transient" : "denied");
+      if (!snapshot || !current()) return;
+      const { teams, next, failed, unread, teamsUnknown } = snapshot;
       targets = teams;
-      const next = snapshots.flat();
       for (const [key, { team }] of retries) {
         if (unread.has(team) || (team && teamsUnknown)) continue;
         if (!next.some(row => row.kind === "workflow" && row.steps.some(step => step.status === "paused" &&

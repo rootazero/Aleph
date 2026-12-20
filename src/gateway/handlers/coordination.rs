@@ -298,13 +298,19 @@ async fn execute(
     };
     let user = visibility::ambient_principal().ok_or_else(denied)?;
     let team = p["team_id"].as_str();
-    let _team_lease = if team.is_some() {
+    let session = p["session"].as_str();
+    let include_teams = p["include_teams"] == true && matches!(op, "pending" | "list_runs");
+    if include_teams && (team.is_some() || session.is_none_or(str::is_empty)) {
+        return Err(denied());
+    }
+    let _team_lease = if team.is_some() || include_teams {
         tasks.admit_template().await?
     } else {
         None
     };
     let query = match op {
-        "pending" => RunQuery::Pending,
+        "pending" => session.map_or(RunQuery::Pending, |s| RunQuery::SessionPending(s.into())),
+        "list_runs" => session.map_or(RunQuery::Runs, |s| RunQuery::SessionRuns(s.into())),
         "confirm" => RunQuery::Confirmation(p["pending_id"].as_str().ok_or_else(denied)?.into()),
         "status" if p["run_id"].is_null() => {
             RunQuery::Request(p["request_id"].as_str().ok_or_else(denied)?.into())
@@ -325,6 +331,18 @@ async fn execute(
         }
         let Some(root) = root_spec(&records, spec) else {
             continue;
+        };
+        let team = if include_teams {
+            // The aggregate is private-session only. Reuse the single-target checks below.
+            if root.snapshot.get("room_command").is_some() {
+                continue;
+            }
+            match &spec.target {
+                RunTarget::Team { team_id, .. } => Some(team_id.as_str()),
+                RunTarget::Personal { .. } => None,
+            }
+        } else {
+            team
         };
         match &spec.target {
             RunTarget::Team { team_id, .. } if Some(team_id.as_str()) == team => {
@@ -536,6 +554,8 @@ async fn execute(
         }
     }
     match op {
+        "pending" if include_teams => Ok(json!({"pending":rows,"includes_teams":true})),
+        "list_runs" if include_teams => Ok(json!({"runs":rows,"includes_teams":true})),
         "pending" => Ok(json!({"pending":rows})),
         "list_runs" => Ok(json!({"runs":rows})),
         _ => Err(denied()),
@@ -934,6 +954,26 @@ mod tests {
                 let list = rpc("workflow.list_runs", json!({"session":session}))
                     .await
                     .unwrap();
+                let all = rpc(
+                    "workflow.list_runs",
+                    json!({"session":session,"include_teams":true}),
+                )
+                .await
+                .unwrap();
+                assert_eq!(all["includes_teams"], true);
+                assert_eq!(all["runs"], list["runs"]);
+                assert_eq!(
+                    rpc(
+                        "workflow.list_runs",
+                        json!({"session":"other","include_teams":true})
+                    )
+                    .await
+                    .unwrap()["runs"],
+                    json!([])
+                );
+                assert!(rpc("workflow.pending", json!({"include_teams":true}))
+                    .await
+                    .is_err());
                 let row = &list["runs"][0];
                 assert_eq!(row["run_id"], child_id);
                 assert_eq!(row["parent_run"], id);

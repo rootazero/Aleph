@@ -8,6 +8,7 @@ import runpy
 import shutil
 import sqlite3
 import statistics
+import subprocess
 import threading
 import time
 from contextlib import closing, contextmanager
@@ -752,6 +753,17 @@ def clarification(binary, root, model, report):
     return True
 
 
+def measure_activity(address, session, expected, count, mode='normal'):
+    samples = json.loads(subprocess.check_output([
+        'node', str(Path(__file__).with_name('activity.mjs')), address, session, expected, str(count), mode,
+    ], timeout=60))
+    ms = [sample['ms'] for sample in samples]
+    methods = samples[0]['methods']
+    assert all(sample['methods'] == methods and sample['ids'] == samples[0]['ids'] for sample in samples)
+    return dict(teams=count, calls=len(methods), methods=methods, ids=samples[0]['ids'],
+                ms=ms, median=statistics.median(ms))
+
+
 def controlled(binary, out, model, report):
     helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'subagents/provider_lifecycle.py'))
     worker = next(binary.parent.glob('aleph-providers/subagents/qa-collaboration/aleph-subagents-provider*'))
@@ -871,27 +883,12 @@ def controlled(binary, out, model, report):
         )
         teams = [team]
         report['refresh'] = []
-        for count in (1, 4):
+        for count in (1, 4, 16):
             while len(teams) < count:
                 teams.append(rpc('teams.create', name=f'QA team {len(teams)}', leader_id='main')['team_id'])
-            samples = []
-            for _ in range(5):
-                start = time.monotonic()
-                # RunActivity reads one team at a time with four concurrent RPCs.
-                directory = rpc('teams.list')['teams']
-                assert len(directory) == count
-                for item in [None, *directory]:
-                    params = dict(session=session)
-                    if item:
-                        params['team_id'] = item['id']
-                    rpc(
-                        ['workflow.pending', 'workflow.list_runs', 'swarm.pending', 'swarm.list_runs'],
-                        **params,
-                    )
-                samples.append(round((time.monotonic() - start) * 1000, 2))
-            report['refresh'].append(
-                dict(teams=count, calls=1 + 4 * (count + 1), ms=samples, median=statistics.median(samples))
-            )
+            snapshot = measure_activity(address, session, report['explicit_team']['run_id'], count)
+            assert snapshot['calls'] == 5 and receipt['run_id'] not in snapshot['ids']
+            report['refresh'].append(snapshot)
         report['open_active'] = opened(pid)
         report['history'] = rpc('teams.chat.history', team_id=team)['items']
     with gateway_run(binary, out / 'restart', model, first) as (address, home, pid), client(address) as rpc:

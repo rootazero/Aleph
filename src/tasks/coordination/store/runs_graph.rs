@@ -526,6 +526,17 @@ pub(super) async fn records(
     // A scoped read still needs every ancestor for origin and grant checks.
     let mut args = vec![user];
     let sql = match &query {
+        RunQuery::SessionRuns(session) => {
+            args.push(session);
+            // Parent runs share the same origin, even across Workflow and Swarm.
+            "SELECT run_id,spec FROM coord_runs WHERE principal=?1 AND session=?2 ORDER BY rowid DESC"
+        }
+        RunQuery::SessionPending(session) => {
+            args.push(session);
+            "SELECT NULL,preview FROM coord_launch_requests WHERE principal=?1 AND session=?2
+            AND state='pending' AND confirmed_at IS NULL AND expires_at>unixepoch()
+            AND preview IS NOT NULL ORDER BY rowid DESC"
+        }
         RunQuery::Pending => {
             "SELECT NULL,preview FROM coord_launch_requests WHERE principal=?1
             AND state='pending' AND confirmed_at IS NULL AND expires_at>unixepoch()
@@ -778,13 +789,33 @@ mod task14_round1 {
             )
             .unwrap();
         let mut unrelated = spec.clone();
+        unrelated.origin.session = "another".into();
         unrelated.request_id = "unrelated".into();
         unrelated.authorization_digest = "other".into();
+        unrelated.snapshot["panel_command"] = json!(true);
         db.record_launch(&unrelated, LaunchAction::Prepare)
             .await
             .unwrap();
+        assert!(db
+            .run_records(
+                "alice",
+                RunQuery::SessionPending(spec.origin.session.clone())
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        let pending = db
+            .run_records(
+                "alice",
+                RunQuery::SessionPending(unrelated.origin.session.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].spec.request_id, unrelated.request_id);
         db.commit_run(&unrelated, vec![]).await.unwrap();
         for query in [
+            RunQuery::SessionRuns(spec.origin.session.clone()),
             RunQuery::Run(id.clone()),
             RunQuery::Request(spec.request_id.clone()),
             RunQuery::Confirmation(spec.authorization_digest),
