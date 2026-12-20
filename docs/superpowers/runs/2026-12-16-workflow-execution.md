@@ -1,6 +1,6 @@
 # 多智能体协作运行记录
 
-2026 年 12 月 20 日在 `codex/workflow-execution` 复验。共享项目成员在普通对话后启动动态协作的回归已修复。**真实模型自主选角仍未验证**，没有明确授权的回环服务，不能凭受控结果签署全部验收通过。
+2026 年 12 月 20 日在 `codex/workflow-execution` 复验。共享项目成员在普通对话后启动动态协作的回归已修复。后续专项通过已授权回环服务完成[真实模型选角复验](#真实模型选角复验)。
 
 ## 检出和复现
 
@@ -59,7 +59,7 @@ git diff --check 687f4b1e72
 | 固定和动态编排 | 固定模板按预定三路执行并汇总。早期服务夹具仅按步骤数提案。当前默认文件和 SQLite 各用同一目标跑两次，协调器读取 `researcher` 已完成步骤的 `result`。收到 `4,6` 时追加 `verify`，验证后摘要为 `QA_CONFLICT_REVIEWED`。收到 `4,4` 时直接汇总为 `QA_AGREEMENT`。两个后端合计十轮提案。库内另有 `swarm_adapts_once_to_conflicting_evidence`。`swarm_last_credit_is_atomic`、`nested_runs_stay_in_scope_charge_ancestors_and_reject_recursion`、`panel_reviews_approved_personal_swarm_child_workflow` 通过。冲突样本剩余轮数和派发数分别为 5 和 6，一致样本分别为 6 和 7。 |
 | 预算和跨团队隔离 | `budget_pause_survives_restart`、`swarm_real_runtime_feedback_supersedes_in_flight_model`、`swarm_real_runtime_no_notice_to_reassigned_session` 通过。双用户各自连接，第二人通过合成配对票据验证身份，个人运行和团队目录、团队运行泄露记录共 0。未在真实模型下走完预算追加。 |
 | 私聊、预览和命令 | 直接命令返回真实运行。`private_swarm_reconnect_confirm_and_budget_receipt`、`personal_preview_rejects_role_replacement_and_cancelled_parent` 通过。重连以同一请求编号重发群聊命令只建一张图。未以真实模型触发预览。 |
-| 角色发现和选择 | 受控模型逐个调用 `subagent`，`default`、`coder`、`explore`、`researcher`、`plan`、`verify`、`loop-auditor` 的 `agent_type` 均与子会话身份相同，工具状态非空且全部成功。两种模式均分别记录选角和执行是否成功。[回归测试](../../../qa/team_coordination/test_collaboration.py)覆盖选角正确但工具失败、无状态和混合状态。混合批次和项目覆盖由 `role_boundaries_survive_batch`、`role_catalog_matches_dispatch_in_project_errors_and_schema` 验证。真实模型入口因没有明确授权的服务端口与模型名退出，七题实测 0，不能评价自主选择。 |
+| 角色发现和选择 | 受控模型逐个调用 `subagent`，`default`、`coder`、`explore`、`researcher`、`plan`、`verify`、`loop-auditor` 的 `agent_type` 均与子会话身份相同，工具状态非空且全部成功。两种模式均分别记录选角和执行是否成功。[回归测试](../../../qa/team_coordination/test_collaboration.py)覆盖选角正确但工具失败、无状态和混合状态。混合批次和项目覆盖由 `role_boundaries_survive_batch`、`role_catalog_matches_dispatch_in_project_errors_and_schema` 验证。早期受控演练没有接入真实模型，后续独立选角结果见文末。 |
 | 三路并行与汇总 | 真实伴随进程并发执行 `explore`、`plan`、`verify`。响应屏障处三项均为 `in_progress`，汇总为 `pending`。释放后按声明顺序连接三段结果，团队目录仍为空。私聊 `bc2788d7-90f9-49f6-b9aa-d914af28a861` 重启后有启动和摘要各一条。 |
 | 无代理步骤 | 个人、群聊、指定团队的 `Collect` 均在真实入口完成。`collect_edges_are_real_dependencies_cycle`、`collect_preserves_source_order_repetitions_and_empty_text` 通过。另从个人及新团队入口启动 `Clarify` 后接 `Collect`，两边均显示前者暂停、后者等待。两个入口都收到问题，回答后完成汇总，重启后核对投递和普通消息重放。失败来源和归约规则由库测试验证。 |
 | 成员绑定与兼容 | 未指定绑定的旧文件按成员处理。指定团队的 `main` 与汇总完成。`launch_round1_confirmed_loop_survives_pause_and_restart`、`legacy_materialization_keeps_one_settlement_path` 通过。旧版两个运行查询均返回 `-32601`。旧库正向读取成功，反向演练见上。未在真实服务中遍历全部模板往返、`/loop` 跟踪和外部执行器组合。 |
@@ -121,3 +121,21 @@ git diff --check 687f4b1e72
 使用 16 MiB 线程栈执行 `cargo test --locked -p alephcore --lib -- admin_stop_approved admin_stop_nested runtime_stop_tests nested_runs_stay_in_scope task14_round1 --test-threads=4`，26 项通过。随后四线程 Core 全量 22,422 项通过，0 失败，45 项忽略，耗时 916.24 秒。
 
 重新构建服务和子代理组件后，受控协作耗时 33.23 秒，含辅助调用共 88 次，13 个通知版本各投递一次，越权记录为零。两个生命周期脚本均通过。专项窗口由 Rust 测试在实际存储和调度调用之间确定性插入停用操作，服务演练没有在进程外捕获该竞态，未验证真实模型自主选角。
+
+## 真实模型选角复验
+
+2026 年 12 月 20 日，`codex/gpt-6.3-astra` 在 `0a3e7ee91f` 首测显式命中 4/7，整轮 38.08 秒。`default`、`researcher`、`verify` 均省略 `agent_type`，实际创建 `default`。七题工具状态均成功。默认角色即使碰巧正确，省略参数也计为未命中。
+
+更新生产工具说明和可选角色契约后，用同一回环服务及原合成题连续启动三轮，每题独立网关和临时身份。三轮各 7/7，整轮分别为 38.78、39.15、38.77 秒。每题均只有一次选角请求，模型 `agent_type` 和实际创建角色均为首列，工具状态均为两条 `succeeded`。下表为模型 HTTP 往返秒数，21 次中位数 3.61 秒。整轮还包括网关启停和派发，复验期间并行编译 Core，耗时不用于推断性能变化。
+
+| 角色 | 第一轮 | 第二轮 | 第三轮 |
+| --- | ---: | ---: | ---: |
+| default | 3.47 | 2.82 | 2.78 |
+| coder | 3.48 | 3.92 | 4.02 |
+| explore | 3.89 | 3.61 | 3.25 |
+| researcher | 3.73 | 3.57 | 3.42 |
+| plan | 4.37 | 4.40 | 4.36 |
+| verify | 3.35 | 3.45 | 4.16 |
+| loop-auditor | 3.79 | 3.77 | 3.42 |
+
+真实模型只收到合成委派请求和生产 `subagent` 工具定义。真实服务执行派发并创建子会话，子执行回复由夹具控制。每轮 `result.json` 留存 `model_inputs`、`request_seconds`、`actual`、`status`，`tool-0.json` 至 `tool-6.json` 留存所发工具定义。未测真实子执行质量、其他模型或未见任务，重复同一组样本无法保证未来命中率。

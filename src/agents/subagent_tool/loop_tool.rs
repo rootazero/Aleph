@@ -39,19 +39,14 @@ impl SubagentTool {
     /// `executor::INJECTED_TOOL_DESCRIPTIONS`; a literal in that table would
     /// only move the drift one layer up, hence the const.
     pub(crate) const DESCRIPTION: &'static str =
-        "Delegate tasks to autonomous sub-agents. For simple single tasks, use 'task'. \
-         For complex goals that can be broken into independent sub-tasks, use 'batch_tasks' \
-         to launch multiple sub-agents in parallel. By default (run_in_background=false), \
-         a single task waits for its result; a batch waits for all rows until a bounded \
-         deadline. If that deadline wins, the batch returns status 'batch_partial' with \
-         completed results plus 'unfinished' rows, and cancels then aborts any unfinished \
-         child tasks. Set run_in_background=true for background execution: a single task \
-         returns request_id, while a batch returns request_ids, for later polling. Background \
-         completions are announced back to you proactively as a system message — no need to \
-         poll. When you must block on a specific result before continuing, use 'wait' \
-         (request_id): it parks until that sub-agent finishes or a bounded window elapses, \
-         costing ONE call instead of repeated check_status polls. check_status/list remain \
-         available for on-demand inspection.";
+        "Delegate to autonomous sub-agents. For every run, explicitly set agent_type to the \
+         best role for the work, including general tasks. Use task for one assignment or \
+         batch_tasks for independent parallel work. Choose a role per row or share one at \
+         the top level. Foreground runs wait for results. At the batch deadline, batch_partial \
+         includes completed results and unfinished rows, whose children are cancelled then \
+         aborted. run_in_background=true returns request_id or batch request_ids immediately. \
+         Completions are announced automatically. To block, use wait instead of polling \
+         check_status. Use list to recover background IDs.";
 
     /// The argument schema, hoisted for the same reason as [`Self::DESCRIPTION`]
     /// and additionally because it cannot be a const: `json!` builds a `Value`
@@ -62,13 +57,28 @@ impl SubagentTool {
     /// `subagent` is in `default_core_tools()`, so progressive disclosure never
     /// collapses this schema — it ships in full beside the description.
     pub(crate) fn schema_value() -> Value {
+        let registry = crate::agents::AgentRegistry::with_builtins();
+        Self::schema_for_roles(registry.spawnable_roles(None))
+    }
+
+    fn schema_for_roles(roles: Vec<AgentDef>) -> Value {
+        let ids: Vec<_> = roles.iter().map(|role| &role.id).collect();
+        let mut guidance = String::from("Explicitly choose the best role for the requested work.");
+        for role in &roles {
+            let usage = role
+                .when_to_use
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&role.description);
+            guidance.push_str(&format!("\n{}: {}", role.id, usage));
+        }
         json!({
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
                     "enum": ["run", "check_status", "wait", "cancel", "list", "send_message", "read_inbox"],
-                    "description": "The action to perform. Defaults to 'run' (or 'check_status' if only request_id is provided). 'wait' blocks (event-driven, no busy-poll) until a background sub-agent finishes or the bounded 'timeout_secs' window elapses — pass 'request_id' to wait on one, or 'request_ids' to wait for whichever of a set finishes first. It returns the completed result in ONE call, or status 'still_running' so you can wait again. Re-issue the same 'request_ids' to take the next completion; status 'all_delivered' means the fan-out is drained. 'cancel' interrupts a still-running background sub-agent identified by request_id. 'list' is a DIRECTORY of this session's background sub-agents (running and recently-finished) with their request_ids and one-line outcomes — use it to recover a request_id you no longer hold, then 'check_status' for the full result text."
+                    "description": "Defaults to run, or check_status with request_id alone. wait blocks until completion or timeout_secs (still_running). cancel interrupts a background request. list shows this session's running and recently finished requests with IDs and outcomes. Use check_status for full results."
                 },
                 "task": {
                     "type": "string",
@@ -76,7 +86,7 @@ impl SubagentTool {
                 },
                 "batch_tasks": {
                     "type": "array",
-                    "description": "Array of independent sub-tasks to execute in parallel. Use this when the overall goal can be decomposed into multiple independent sub-tasks. Each item can specify its own task, agent_type, model, and timeout_secs. By default (run_in_background=false), the batch waits for every row until a bounded deadline; if the deadline wins, it returns status 'batch_partial' with completed results and unfinished rows, then cancels and aborts unfinished children. Set run_in_background=true for fire-and-forget execution; the response carries request_ids for later polling.",
+                    "description": "Independent tasks in parallel. Each row can override agent_type, model and timeout_secs. Foreground waits until completion or batch_partial at deadline. Background returns request_ids.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -86,7 +96,8 @@ impl SubagentTool {
                             },
                             "agent_type": {
                                 "type": "string",
-                                "description": "Agent type for this sub-task. Inherits from top-level agent_type if not set."
+                                "enum": ids,
+                                "description": "Choose by the top-level agent_type guide. Omit to inherit the shared role."
                             },
                             "model": {
                                 "type": "string",
@@ -102,7 +113,8 @@ impl SubagentTool {
                 },
                 "agent_type": {
                     "type": "string",
-                    "description": "Select a role from available_agents. Defaults to 'default'."
+                    "enum": ids,
+                    "description": guidance
                 },
                 "model": {
                     "type": "string",
@@ -139,7 +151,7 @@ impl SubagentTool {
                 "request_ids": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "For 'wait' only: a set of background request_ids to wait on. 'wait' returns as soon as the FIRST one that has not already been returned to you finishes, so you drain a fan-out by re-issuing the SAME request_ids until you get status 'all_delivered'. Use 'request_id' instead to wait on a single sub-agent."
+                    "description": "wait for the first undelivered completion. Repeat with the same IDs until all_delivered. For one child use request_id."
                 },
                 "team_name": {
                     "type": "string",
@@ -170,17 +182,12 @@ impl LoopTool for SubagentTool {
     }
 
     fn schema(&self) -> Value {
-        let mut schema = Self::schema_value();
         let root = crate::projects::current_project_root();
-        let ids = self
-            .agent_resolution
-            .agent_registry
-            .spawnable_agent_ids(root.as_deref());
-        schema["properties"]["agent_type"]["description"] = json!(format!(
-            "Role (default: default). Available: {}. Each batch item can override it.",
-            ids.join(", ")
-        ));
-        schema
+        Self::schema_for_roles(
+            self.agent_resolution
+                .agent_registry
+                .spawnable_roles(root.as_deref()),
+        )
     }
 
     /// Resolve an `agent_type` to an `AgentDef`, or build the `ToolResult::Error`

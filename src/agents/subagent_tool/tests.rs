@@ -3485,9 +3485,19 @@ async fn role_catalog_matches_dispatch_in_project_errors_and_schema() {
             panic!("unknown role accepted")
         };
         assert!(error.contains("only-a"), "{error}");
-        assert!(tool.schema()["properties"]["agent_type"]
-            .to_string()
-            .contains("only-a"));
+        let properties = &tool.schema()["properties"];
+        let role = &properties["agent_type"];
+        let choices = role["enum"].as_array().expect("spawnable roles");
+        assert!(choices.contains(&json!("only-a")));
+        assert!(!choices.contains(&json!("main")));
+        let guidance = role["description"].as_str().unwrap();
+        assert!(guidance.contains("only-a") && guidance.contains("inspect"));
+        assert!(!guidance.contains("body"));
+        assert_eq!(
+            properties["batch_tasks"]["items"]["properties"]["agent_type"]["enum"],
+            role["enum"]
+        );
+        assert!(tool.description().contains("agent_type"));
     })
     .await;
     assert!(!tool.schema().to_string().contains("only-a"));

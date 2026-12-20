@@ -133,6 +133,7 @@ class Model(fixture['Model']):
             if s.live:
                 # Forward only the synthetic task and the actual delegation schema.
                 tool = next(t for t in req['tools'] if t['name'] == 'subagent')
+                save(s.tool_path, tool)
                 port, model = s.live
                 payload = dict(
                     model=model,
@@ -140,6 +141,7 @@ class Model(fixture['Model']):
                     tools=[tool],
                     max_tokens=1024,
                 )
+                started = time.monotonic()
                 with closing(HTTPConnection('127.0.0.1', port, timeout=60)) as conn:
                     conn.request(
                         'POST',
@@ -157,6 +159,8 @@ class Model(fixture['Model']):
                         for b in json.load(response)['content']
                         if b['type'] == 'tool_use' and b['name'] == 'subagent'
                     ]
+                s.sample['request_seconds'].append(time.monotonic() - started)
+                s.sample['model_inputs'].extend(c['input'] for c in choices)
                 if len(choices) != 1:
                     s.live_error = f'Expected one delegation, got {len(choices)}'
                     self.send_error(502)
@@ -1017,7 +1021,8 @@ def live(server, out, report):
                     gateway_run(binary, out / f'case-{i}', model) as (address, home, _),
                     client(address) as rpc,
                 ):
-                    sample = dict(expected=expected, task=task)
+                    model.tool_path = out / f'tool-{i}.json'
+                    model.sample = sample = dict(expected=expected, task=task, request_seconds=[], model_inputs=[])
                     report['cases'].append(sample)
                     try:
                         sample.update(delegate(rpc, model, home, task))

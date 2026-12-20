@@ -66,6 +66,10 @@ The background agent tracker publishes run-tree activity for admitted background
 
 `agent_type` resolves through **`AgentRegistry::resolve_spawnable()`**, not `resolve()`. The two are not interchangeable and the gap was a real privilege escalation: the prompt-side catalog of delegatable agents filters on `mode == SubAgent`, while `resolve()` does not, so `agent_type="main"` resolved the builtin Primary definition and the child ran with `allowed_tools: ["*"]` — the exact set the sub-agent registry exists to withhold. Verified reproducible before the fix. All **four** spawn faces go through `resolve_spawnable()`: single `run`, a `batch_tasks` row, batch inheritance, and the MoA aggregator. A new spawn face that resolves its own agent type is a new instance of this bug.
 
+单项委派时模型应显式指定 `agent_type`，普通任务也应写出适用的通用角色。批量可指定共用角色，逐行覆盖。工具从当前项目的 `spawnable_roles()` 快照生成两个字段的可选值，顶层说明列出角色用途。旧调用仍可省略，批量行先继承顶层设置，未指定时沿用原有回退。执行时重新解析权限。
+
+The model should explicitly select `agent_type` for single delegations, including general work. A batch may share a role and override it per row. Both fields list choices from the current project's `spawnable_roles()` snapshot, with selection guidance on the top-level field. Legacy callers can omit the field. Rows inherit the batch selection before the existing fallback applies. Dispatch rechecks authorization.
+
 ### Surviving a daemon restart (2026-08-08)
 
 `BackgroundAgentTracker` is process memory. Background children are additionally mirrored to disk by **`src/agents/background_persistence.rs`**, so a restart no longer erases them:

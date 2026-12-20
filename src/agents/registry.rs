@@ -525,9 +525,8 @@ pub fn builtin_agents() -> Vec<AgentDef> {
         AgentDef::new("loop-auditor", AgentMode::SubAgent)
             .with_description("Independent-context evidence collector for governance loops")
             .with_when_to_use(
-                "When an audit/watcher governance turn needs independently gathered \
-                 evidence: run anchor probes, re-measure claimed numbers, verify a \
-                 reviewed deliverable against reality. Read-and-measure only.",
+                "Audit recurring governance loops in fresh context. Re-measure claims and \
+                 collect independent evidence. Read-and-measure only.",
             )
             .with_context_mode(ContextMode::Fresh)
             .with_allowed_tool_sets(vec!["READ_ONLY".into()])
@@ -556,7 +555,7 @@ pub fn builtin_agents() -> Vec<AgentDef> {
         AgentDef::new("researcher", AgentMode::SubAgent)
             .with_description("Web and document research specialist")
             .with_when_to_use(
-                "When you need to search the web, fetch URLs, or gather external information",
+                "Gather, compare and cite evidence from supplied documents or external sources",
             )
             .with_prompt_sections(vec!["researcher_protocol".into()])
             .with_allowed_tools(vec![
@@ -587,7 +586,9 @@ pub fn builtin_agents() -> Vec<AgentDef> {
         // verify must not install/mutate; denied_tools short-circuits the "*" wildcard.
         AgentDef::new("verify", AgentMode::SubAgent)
             .with_description("Adversarial verification specialist")
-            .with_when_to_use("When you need to independently verify that work was done correctly")
+            .with_when_to_use(
+                "Independently test a deliverable against requirements and report defects",
+            )
             .with_prompt_sections(vec!["verify_protocol".into()])
             .with_allowed_tools(vec!["*".into()])
             .with_denied_tools(vec![
