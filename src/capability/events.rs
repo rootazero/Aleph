@@ -21,6 +21,7 @@ pub enum CapabilityEventType {
     Created,
     Activated,
     Invoked,
+    CollaborationChanged,
     Revoked,
     ConstraintViolation,
     PolicyViolation,
@@ -57,6 +58,11 @@ pub enum CapabilityEvent {
         operation: String,
         handler_result: HandlerResult,
     },
+    CollaborationChanged {
+        id: CapabilityId,
+        operation: String,
+        change: String,
+    },
     CapabilityRevoked {
         id: CapabilityId,
         reason: String,
@@ -82,6 +88,7 @@ impl CapabilityEvent {
             Self::CapabilityCreated { id, .. }
             | Self::CapabilityActivated { id, .. }
             | Self::CapabilityInvoked { id, .. }
+            | Self::CollaborationChanged { id, .. }
             | Self::CapabilityRevoked { id, .. }
             | Self::ConstraintViolation { id, .. }
             | Self::PolicyViolation { id, .. }
@@ -94,6 +101,7 @@ impl CapabilityEvent {
             Self::CapabilityCreated { .. } => CapabilityEventType::Created,
             Self::CapabilityActivated { .. } => CapabilityEventType::Activated,
             Self::CapabilityInvoked { .. } => CapabilityEventType::Invoked,
+            Self::CollaborationChanged { .. } => CapabilityEventType::CollaborationChanged,
             Self::CapabilityRevoked { .. } => CapabilityEventType::Revoked,
             Self::ConstraintViolation { .. } => CapabilityEventType::ConstraintViolation,
             Self::PolicyViolation { .. } => CapabilityEventType::PolicyViolation,
@@ -235,12 +243,26 @@ impl EventSubscription {
 pub struct ScopedEventSubscription {
     subscription: EventSubscription,
     scope: TrustedEventScope,
+    pub(crate) source: Option<super::collaboration::SubscriptionLease>,
 }
 impl ScopedEventSubscription {
     pub async fn recv(&mut self) -> Result<Arc<CapabilityEventRecord>, EventError> {
         loop {
-            let record = self.subscription.recv().await?;
+            let record = if let Some(source) = &mut self.source {
+                source.validate()?;
+                tokio::select! {
+                    biased;
+                    _=source.retired.cancelled()=>return Err(EventError::Closed),
+                    _=source.changes.recv()=>return Err(EventError::Closed),
+                    record=self.subscription.recv()=>record?,
+                }
+            } else {
+                self.subscription.recv().await?
+            };
             if self.scope.admits(&record).await {
+                if let Some(source) = &self.source {
+                    source.validate()?;
+                }
                 return Ok(record);
             }
         }
@@ -327,6 +349,7 @@ impl InMemoryEventStream {
     ) -> ScopedEventSubscription {
         ScopedEventSubscription {
             subscription: self.subscribe(filter),
+            source: None,
             scope,
         }
     }

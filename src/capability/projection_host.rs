@@ -1036,6 +1036,58 @@ impl ProjectionHost {
         Arc::clone(&self.inner.facade)
     }
 
+    /// Publish only phase-two handlers, retaining the Gateway as their owner.
+    pub async fn mount_collaboration(
+        &self,
+        handlers: &mut crate::gateway::handlers::HandlerRegistry,
+        subagents: &crate::gateway::subagents::SubagentsCapability,
+        config: &crate::config::types::ExecutionConfig,
+    ) -> Result<(), crate::capability::provider_registry::ProviderRegistryError> {
+        use super::collaboration::{ingress, set_enabled};
+        let facade = self.facade();
+        let _change = facade.collaboration.change.lock().await;
+        facade.prepare_replacement().await?;
+        let _publish = self
+            .inner
+            .publish
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(crate::capability::provider_registry::ProviderRegistryError::CollaborationMountRequired);
+        }
+        handlers.bind_collaboration_facade(&facade);
+        for (registration, enabled) in [
+            (
+                crate::tasks::coordination::capability::registration(ingress("tasks")),
+                config.tasks_enabled,
+            ),
+            (
+                crate::group_chat::capability::registration(ingress("group_chat")),
+                config.group_chat_enabled,
+            ),
+            (
+                crate::teams::capability::registration(ingress("teams")),
+                config.teams_enabled,
+            ),
+            (
+                crate::workflow::capability::registration(ingress("workflow")),
+                config.workflow_enabled,
+            ),
+            (
+                crate::swarm::capability::registration(ingress("swarm")),
+                config.swarm_enabled,
+            ),
+            (subagents.provider_registration(), config.subagents_enabled),
+        ] {
+            if !enabled {
+                set_enabled(&registration.provider, false);
+            }
+            facade.publish_collaboration(handlers, registration)?;
+        }
+        facade.restore_collaboration()?;
+        Ok(())
+    }
+
     /// The mounted facade's one bounded observation source (not metadata changes).
     pub fn event_stream(&self) -> Arc<crate::capability::events::InMemoryEventStream> {
         self.inner.facade.event_stream()
@@ -1883,6 +1935,7 @@ fn withdraw_resources(inner: &HostInner, bindings: &[RegistrationToken]) {
 fn request_local_close(inner: &Arc<HostInner>) {
     let _publish = inner.publish.lock().unwrap_or_else(PoisonError::into_inner);
     if !inner.closed.swap(true, Ordering::SeqCst) {
+        inner.facade.close_collaboration();
         let mounted = inner
             .channels
             .lock()
@@ -1971,6 +2024,9 @@ fn start_shutdown(inner: &Arc<HostInner>) {
                 Some(task) => task.await.is_err(),
                 None => false,
             };
+            let _change = owned.facade.collaboration.change.lock().await;
+            let drain_failed = owned.facade.drain_withdrawn().await.is_err();
+            let source_failed = source_failed || drain_failed;
             let outcome = ProjectionShutdownOutcome {
                 source_joined: !(source_failed || channel_failed),
                 applier_joined: !applier_failed,
@@ -2257,6 +2313,7 @@ fn deliver_close(inner: &HostInner) {
     if inner.closed.swap(true, Ordering::SeqCst) {
         return;
     }
+    inner.facade.close_collaboration();
     let registry_cut = inner.registry.published_request_projection();
 
     if !inner.default_consumer.is_closed() {

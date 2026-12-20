@@ -9,7 +9,39 @@
 //! a recovered literal is decided one layer up, in [`super::scan`] and
 //! [`super`].
 
-/// Blank every JS comment (`//` to end of line, `/* … */`) so the bare scan
+/// Only consider a slash in expression-start position, never division after a value.
+fn regex_can_start(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    match prefix.chars().next_back() {
+        None | Some('=' | ':' | '(' | '[' | '{' | ',' | ';' | '!' | '?' | '&' | '|' | '>') => true,
+        _ => {
+            prefix
+                .rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                .next()
+                == Some("return")
+        }
+    }
+}
+
+/// Consume a regex body up to its unescaped closing slash outside a character class.
+fn regex_body_len(chars: impl Iterator<Item = char>) -> Option<usize> {
+    let mut escaped = false;
+    let mut in_class = false;
+    for (index, c) in chars.enumerate() {
+        match c {
+            '\n' | '\r' => return None,
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '/' if !in_class => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Blank regex bodies and every JS comment (`//` to end of line, `/* … */`) so the bare scan
 /// sees only code. String-aware, so a `//` inside a prompt survives untouched.
 /// Comment bodies become spaces and newlines are preserved, keeping the line
 /// structure the rest of the scan reads.
@@ -67,6 +99,17 @@ pub(super) fn blank_comments(src: &str) -> String {
                         break;
                     }
                     prev_star = d == '*';
+                }
+            }
+            '/' if regex_can_start(&out) => {
+                // Keep the delimiters so the literal cannot become a data value.
+                out.push('/');
+                if let Some(len) = regex_body_len(chars.clone()) {
+                    for _ in chars.by_ref().take(len) {
+                        out.push(' ');
+                    }
+                    chars.next();
+                    out.push('/');
                 }
             }
             _ => out.push(c),
@@ -331,6 +374,111 @@ pub(super) fn skip_value(chars: &[char], start: usize) -> usize {
     i
 }
 
+fn identifier_end(chars: &[char], mut i: usize) -> usize {
+    while chars
+        .get(i)
+        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    {
+        i += 1;
+    }
+    i
+}
+
+const INVALID_META: &str = "cannot determine workflow binding from malformed meta declaration";
+
+/// Locate a module-level `const meta = { ... }` in comment-blanked source.
+fn meta_object_start(chars: &[char]) -> Result<Option<usize>, &'static str> {
+    let mut i = 0;
+    let mut depth = 0usize;
+    while let Some(&c) = chars.get(i) {
+        match c {
+            '\'' | '"' | '`' => {
+                i = read_literal_at(chars, i).ok_or(INVALID_META)?.1;
+                continue;
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1).ok_or(INVALID_META)?,
+            _ if depth == 0 => {
+                let end = identifier_end(chars, i);
+                if chars
+                    .get(i..end)
+                    .ok_or(INVALID_META)?
+                    .iter()
+                    .copied()
+                    .eq("const".chars())
+                {
+                    let name = first_non_ws(chars, end);
+                    let after = identifier_end(chars, name);
+                    let eq = first_non_ws(chars, after);
+                    let open = first_non_ws(chars, eq + 1);
+                    if chars
+                        .get(name..after)
+                        .ok_or(INVALID_META)?
+                        .iter()
+                        .copied()
+                        .eq("meta".chars())
+                        && chars.get(eq) == Some(&'=')
+                        && chars.get(open) == Some(&'{')
+                    {
+                        return Ok(Some(open + 1));
+                    }
+                }
+                i = end.max(i + 1);
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if depth == 0 {
+        Ok(None)
+    } else {
+        Err(INVALID_META)
+    }
+}
+
+/// Read only direct `binding:` properties. An explicit non-data value is
+/// invalid, whereas absence preserves the legacy member binding.
+pub(super) fn meta_binding(src: &str) -> Result<Option<serde_json::Value>, &'static str> {
+    let chars: Vec<_> = src.chars().collect();
+    let Some(mut i) = meta_object_start(&chars)? else {
+        return Ok(None);
+    };
+    let mut binding = None;
+    loop {
+        i = first_non_ws(&chars, i);
+        let end = skip_value(&chars, i);
+        let field = chars.get(i..end).ok_or(INVALID_META)?;
+        let (key, next) = match field.first() {
+            Some('\'' | '"') => read_literal_at(field, 0).ok_or(INVALID_META)?,
+            _ => {
+                let next = identifier_end(field, 0);
+                (
+                    field
+                        .get(..next)
+                        .ok_or(INVALID_META)?
+                        .iter()
+                        .collect::<String>(),
+                    next,
+                )
+            }
+        };
+        let pos = first_non_ws(field, next);
+        if key == "binding" && field.get(pos) == Some(&':') {
+            let value = crate::workflow::interop::consts::parse_js_data(field, pos + 1)
+                .filter(|(_, next)| first_non_ws(field, *next) == field.len())
+                .map(|(value, _)| value)
+                .ok_or("invalid workflow binding literal")?;
+            binding = Some(value);
+        }
+        match chars.get(end).ok_or(INVALID_META)? {
+            '}' => return Ok(binding),
+            ',' => i = end + 1,
+            _ => return Err(INVALID_META),
+        }
+    }
+}
+
 /// Blank out the contents of every string literal (`'`, `"`, `` ` ``) so a
 /// downstream keyword scan sees only the code skeleton, never prompt text.
 /// Quote delimiters and surrounding code are preserved; an escaped quote
@@ -366,6 +514,41 @@ pub(super) fn strip_string_literals(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meta_binding_distinguishes_missing_properties_from_scan_errors() {
+        assert_eq!(meta_binding("const meta = { name: 'old' }"), Ok(None));
+        assert!(meta_binding("const meta = {binding: 'roles'").is_err());
+        assert!(meta_binding(") const meta = {binding: 'roles'}").is_err());
+    }
+
+    #[test]
+    fn regex_literals_hide_delimiters_without_consuming_division_or_comments() {
+        let src = r#"const n = 12 / 2 / 3; /* / */ const re = /[)'"/]\/end/g; const meta = { binding: 'roles' }"#;
+        let blanked = blank_comments(src);
+        assert!(blanked.contains("12 / 2 / 3"));
+        assert_eq!(
+            meta_binding(&blanked).unwrap(),
+            Some(serde_json::json!("roles"))
+        );
+    }
+
+    #[test]
+    fn meta_binding_skips_nested_declarations_and_expression_arguments() {
+        let src = r#"
+            function local() { const meta = {binding: 'roles'} }
+            const metadata = {binding: 'roles'};
+            export const meta = { a: foo(1, {binding: 'roles'}), b: [1, 2], 'binding': 'members' }
+        "#;
+        assert_eq!(
+            meta_binding(src).unwrap(),
+            Some(serde_json::json!("members"))
+        );
+        assert_eq!(
+            meta_binding("const other = {binding: 'roles'}").unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn strip_string_literals_blanks_bodies_keeps_skeleton() {

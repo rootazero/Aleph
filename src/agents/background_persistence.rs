@@ -175,6 +175,10 @@ pub struct PersistedRun {
     /// Terminal outcome label from the tracker, when it settled normally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    /// Exact supervised output only. A masked or truncated activity trail
+    /// cannot be used to settle a workflow after restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dispatch_output: Option<String>,
     /// File name (NOT a path) of the activity trail inside this run's
     /// directory. Stored as a name so the record stays valid when `ALEPH_HOME`
     /// moves; resolve it with [`Self::partial_result_path`].
@@ -625,6 +629,7 @@ impl BackgroundRunStore {
             generation,
             ended_ms: None,
             outcome: None,
+            dispatch_output: None,
             partial_result_file: Some(RESULT_FILE.to_string()),
             announce_attempts: 0,
             announced_boot: None,
@@ -674,7 +679,7 @@ impl BackgroundRunStore {
         generation: Option<aleph_protocol::subagents_provider::GenerationId>,
         outcome: &str,
         final_text: &str,
-        suppress_notice: bool,
+        supervised: bool,
     ) -> std::io::Result<()> {
         let Some(dir) = self.store_dir() else {
             return match generation {
@@ -697,7 +702,15 @@ impl BackgroundRunStore {
         record.phase = RunPhase::Settled;
         record.ended_ms = Some(now_ms());
         record.outcome = Some(outcome.to_string());
-        if suppress_notice {
+        if supervised
+            && generation.is_some()
+            && outcome == "completed"
+            && final_text.chars().count() <= MAX_LINE_CHARS
+            && MASKER.mask(final_text) == final_text
+        {
+            record.dispatch_output = Some(final_text.to_owned());
+        }
+        if supervised || matches!(outcome, "cancelled" | "effect_outcome_unknown") {
             record.announced_boot = record.ended_ms;
         }
         if !final_text.trim().is_empty() {
@@ -1112,6 +1125,34 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_generation_keeps_activity_without_dispatch_output() {
+        let store = BackgroundRunStore::default();
+        let dir = tempfile::tempdir().unwrap();
+        store.enable_for_test(dir.path().to_path_buf());
+        let generation = Some(aleph_protocol::subagents_provider::GenerationId {
+            core_instance: uuid::Uuid::new_v4(),
+            sequence: 1,
+        });
+        let root = "agent:a:peer:owner";
+        store
+            .record_intent("ordinary", root, "work", "default", generation, false)
+            .unwrap();
+        store
+            .record_terminal(
+                "ordinary",
+                generation,
+                "completed",
+                "ordinary result",
+                false,
+            )
+            .unwrap();
+        let row = store.lookup("ordinary", Some(root)).unwrap();
+        assert!(row.record.dispatch_output.is_none());
+        assert!(row.partial_result.contains("ordinary result"));
+        assert!(row.record.announced_boot.is_none());
+    }
+
+    #[test]
     fn supervised_dispatch_has_one_durable_identity_and_no_recovery_notice() {
         use aleph_protocol::subagents_provider::GenerationId;
 
@@ -1161,6 +1202,7 @@ mod tests {
         assert_eq!(row.record.request_id, settled);
         assert_eq!(settled_label(&row.record), "completed");
         assert!(row.partial_result.contains("native result"));
+        assert_eq!(row.record.dispatch_output.as_deref(), Some("native result"));
         assert_eq!(
             settled_label(&restarted.lookup(&interrupted, Some(root)).unwrap().record),
             "interrupted_by_restart",

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::session::boundary_repair::repair_and_close_abandoned;
+use crate::session::boundary_repair::repair_abandoned_attempt;
 use crate::session::service::{SessionError, SessionId};
 use crate::session::store::SessionEventStore;
 use crate::sync_primitives::Arc;
@@ -16,10 +16,10 @@ use crate::tasks::coordination::{
 };
 
 use super::select::{is_dispatcher_managed, is_stale_review, is_zombie, orphan_reset_status};
-use super::TeamDispatcher;
-use crate::teams::dispatcher::MAX_TASK_RECOVERIES;
+use super::TaskScheduler;
+use super::MAX_TASK_RECOVERIES;
 
-impl TeamDispatcher {
+impl TaskScheduler {
     /// Force-fail tasks that have been `InProgress` for longer than
     /// `zombie_ttl_secs` and are not running in this process.
     ///
@@ -39,10 +39,13 @@ impl TeamDispatcher {
 
         let in_progress = match self
             .coord_store
-            .list_team_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::InProgress),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::InProgress),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -57,7 +60,7 @@ impl TeamDispatcher {
         let now = Self::now_epoch();
 
         for task in in_progress {
-            if !is_zombie(&task, &running, now, zombie_ttl) {
+            if task.claim_id.is_some() || !is_zombie(&task, &running, now, zombie_ttl) {
                 continue;
             }
             let elapsed = now.saturating_sub(task.started_at.unwrap_or(now));
@@ -75,14 +78,8 @@ impl TeamDispatcher {
         }
     }
 
-    /// Reset in-progress tasks this process is not running back to `Pending`.
-    ///
-    /// On a fresh start nothing is in the `running` set, so every leftover
-    /// `InProgress` task from a previous process is reclaimed and rescheduled.
-    ///
-    /// Pairs with [`Self::reclaim_zombies`] — that one runs first and catches
-    /// the subset that has been `InProgress` past `zombie_ttl_secs` (those go
-    /// straight to `Failed` instead of bouncing back to `Pending`).
+    /// Reconcile claimed attempts by dispatch evidence before handling legacy
+    /// rows without an attempt ID. Only the legacy path uses age-based recovery.
     ///
     /// Two things this pass is NOT allowed to do silently:
     ///
@@ -90,7 +87,7 @@ impl TeamDispatcher {
     ///   it is not the task's fault) and the reset re-stamps `started_at`, so
     ///   `zombie_ttl_secs` never sees the age accumulate. A task that reliably
     ///   kills its worker was therefore re-dispatched without any bound.
-    ///   [`MAX_TASK_RECOVERIES`](crate::teams::dispatcher::MAX_TASK_RECOVERIES)
+    ///   [`MAX_TASK_RECOVERIES`](super::MAX_TASK_RECOVERIES)
     ///   is that bound; past it the task is failed terminally **with the
     ///   reason spelled out**, because this is the first path from which
     ///   [`fail_task`](Self::fail_task) is reachable at boot — the settle sweep
@@ -105,10 +102,13 @@ impl TeamDispatcher {
     pub(super) async fn reclaim_orphaned(self: &Arc<Self>) {
         let in_progress = match self
             .coord_store
-            .list_team_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::InProgress),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::InProgress),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -122,6 +122,26 @@ impl TeamDispatcher {
         for task in in_progress {
             if !is_dispatcher_managed(&task) {
                 continue; // leave team_delegate-owned tasks alone
+            }
+            if task.claim_id.is_some() {
+                if !self.available(
+                    task.metadata.get("workflow_run_id").is_some(),
+                    task.team_id.is_none(),
+                ) {
+                    continue;
+                }
+                if !self
+                    .running
+                    .lock()
+                    .await
+                    .get(&task.id)
+                    .is_some_and(|(_, id)| Some(id) == task.claim_id.as_ref())
+                {
+                    if let Err(error) = self.recover_dispatch(task).await {
+                        tracing::warn!(%error,"dispatcher: dispatch reconciliation failed");
+                    }
+                }
+                continue;
             }
             if running_ids.contains(&task.id) {
                 continue; // this process is actively running it
@@ -220,7 +240,10 @@ impl TeamDispatcher {
     /// wired, an attempt that left nothing behind — are silent, so a
     /// deployment without an event store reclaims quietly (and is listed as
     /// such in `session::store::SESSION_EVENT_STORE_READERS`).
-    async fn repair_and_stamp_orphan(self: &Arc<Self>, task: &CoordTask) -> bool {
+    pub(in crate::tasks::coordination) async fn repair_and_stamp_orphan(
+        &self,
+        task: &CoordTask,
+    ) -> bool {
         let Some(owner) = task.owner.as_deref() else {
             return true;
         };
@@ -232,7 +255,13 @@ impl TeamDispatcher {
             crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
             &task.id,
         );
-        let summary = match repair_crashed_attempt(store.as_ref(), &session).await {
+        let summary = match repair_crashed_attempt(
+            store.as_ref(),
+            &session,
+            task.claim_id.as_ref().map(|id| id.as_str()),
+        )
+        .await
+        {
             Ok(Some(summary)) => summary,
             Ok(None) => return true,
             Err(SessionError::ReplayInProgress) => return false,
@@ -286,10 +315,13 @@ impl TeamDispatcher {
 
         let waiting = match self
             .coord_store
-            .list_team_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::WaitingReview),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::WaitingReview),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -343,17 +375,125 @@ impl TeamDispatcher {
         }
     }
 
+    pub(in crate::tasks::coordination) async fn member_running(
+        &self,
+        claim: &crate::tasks::coordination::ClaimId,
+    ) -> bool {
+        self.context
+            .execution_adapter()
+            .get_status(claim.as_str())
+            .await
+            .is_some_and(|status| {
+                status.run_id == claim.as_str()
+                    && matches!(
+                        status.state,
+                        crate::gateway::execution_engine::RunState::Running
+                    )
+            })
+    }
+
+    /// Adopt an executor already in flight. The watcher owns its slot until
+    /// actual exit, including the interval between cancellation and shutdown.
+    pub(in crate::tasks::coordination) async fn track_recovered(
+        self: &Arc<Self>,
+        task: &crate::tasks::coordination::ClaimedTask,
+        session: Option<String>,
+    ) {
+        use tokio_util::{sync::CancellationToken, task::TaskTracker};
+        let id = task.id.clone();
+        let claim = task.claim_id().clone();
+        let attempt = (id.clone(), claim.clone());
+        let mut running = self.running.lock().await;
+        if running.contains_key(&id) {
+            return;
+        }
+        running.insert(
+            id.clone(),
+            (task.owner.clone().unwrap_or_default(), claim.clone()),
+        );
+        let permit = self.semaphore.clone().try_acquire_owned().ok();
+        let cancel = session.as_ref().map(|_| CancellationToken::new());
+        let token = cancel.clone();
+        let scheduler = self.clone();
+        let completion = TaskTracker::new();
+        let child = completion.spawn(async move {
+            let _permit = permit;
+            if let (Some(session), Some(cancel)) = (session, token) {
+                let tracker = scheduler.context.subagents().tracker();
+                let scope = Some(session.as_str());
+                let dispatch = claim.as_str();
+                let mut stopping = false;
+                while tracker.running_meta(dispatch, scope).is_some() {
+                    tokio::select! {
+                        _ = cancel.cancelled(), if !stopping => {
+                            stopping = true;
+                            tracker.cancel_in_scope(dispatch, scope);
+                        },
+                        _ = tracker.wait(dispatch, scope, std::time::Duration::from_secs(30)) => {},
+                    }
+                }
+            } else {
+                while scheduler.member_running(&claim).await {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+            let mut running = scheduler.running.lock().await;
+            if running
+                .get(&id)
+                .is_some_and(|(_, current)| *current == claim)
+            {
+                running.remove(&id);
+            }
+            drop(running);
+            scheduler.signal();
+        });
+        self.track_child(
+            task.metadata.get("workflow_run_id").is_some(),
+            task.metadata.get("swarm_run_id").is_some(),
+            Some(attempt),
+            completion,
+            child,
+            cancel,
+            true,
+        );
+    }
+
     /// Close interrupted runs by run ID, including runs on terminal tasks.
     /// The sweep runs before this turn claims new work. Workers register their
     /// attempt IDs before spawning and clear those entries after settlement.
     pub(super) async fn abandon_orphaned_runs(self: &Arc<Self>) {
-        let live: Vec<String> = self
+        let mut live: Vec<String> = self
             .running
             .lock()
             .await
             .values()
             .map(|(_, id)| id.as_str().to_owned())
             .collect();
+        // A temporarily unavailable executor or a failed recovery read must
+        // leave the run available for the next reconciliation pass.
+        let active = match self
+            .coord_store
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::InProgress),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error,"dispatcher: cannot verify active claims");
+                return;
+            }
+        };
+        live.extend(
+            active
+                .into_iter()
+                .filter(is_dispatcher_managed)
+                .filter_map(|t| t.claim_id.map(|id| id.0)),
+        );
         match self.coord_store.abandon_orphaned_runs(&live).await {
             Ok(0) => {}
             Ok(n) => {
@@ -390,6 +530,17 @@ impl TeamDispatcher {
                 }
             };
             if should_stop {
+                if let Some(token) = self
+                    .children
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .find(|child| child.attempt.as_ref().is_some_and(|(_, id)| id == &claim))
+                    .and_then(|child| child.personal.clone())
+                {
+                    token.cancel();
+                    continue;
+                }
                 match self
                     .context
                     .execution_adapter()
@@ -430,10 +581,13 @@ impl TeamDispatcher {
 
         let paused = match self
             .coord_store
-            .list_team_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::Paused),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::Paused),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -453,6 +607,12 @@ impl TeamDispatcher {
             else {
                 continue; // delivered (awaiting answer) or manually paused
             };
+            // A durable notice retries independently, without charging another claim.
+            match self.coord_store.task_run(&task.id).await {
+                Ok(Some(spec)) if !spec.authorization_digest.is_empty() => continue,
+                Err(_) => continue,
+                Ok(_) => (),
+            }
             if now.saturating_sub(pending_at) < REDELIVERY_GRACE_SECS {
                 continue; // possibly a live delivery on this very tick
             }
@@ -513,10 +673,13 @@ impl TeamDispatcher {
 
         let paused = match self
             .coord_store
-            .list_team_tasks(CoordTaskFilter {
-                status: Some(CoordTaskStatus::Paused),
-                ..Default::default()
-            })
+            .select_tasks(
+                CoordTaskFilter {
+                    status: Some(CoordTaskStatus::Paused),
+                    ..Default::default()
+                },
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
             .await
         {
             Ok(t) => t,
@@ -553,7 +716,7 @@ impl TeamDispatcher {
     }
 }
 
-/// Free predicate for [`TeamDispatcher::fail_unanswered_clarify`] — a row is
+/// Free predicate for [`TaskScheduler::fail_unanswered_clarify`] — a row is
 /// eligible to be failed for no-answer timeout iff it carries the
 /// `clarify_delivered_at` stamp AND that stamp is at least `grace_secs`
 /// seconds in the past. Rows without the stamp are either still in the
@@ -595,8 +758,11 @@ pub(super) fn should_fail_unanswered_clarify(
 pub(super) async fn repair_crashed_attempt(
     store: &dyn SessionEventStore,
     session: &SessionId,
+    dispatch_id: Option<&str>,
 ) -> Result<Option<String>, SessionError> {
-    let report = repair_and_close_abandoned(store, session).await?;
+    let Some(report) = repair_abandoned_attempt(store, session, dispatch_id).await? else {
+        return Ok(None);
+    };
     if report.deferred > 0 {
         return Err(SessionError::ReplayInProgress);
     }
@@ -769,6 +935,67 @@ mod crashed_attempt_tests {
     /// silently) and an open `RunStarted` (every later boot re-classifies the
     /// session `Interrupted`).
     #[tokio::test]
+    async fn task10_round1_claimed_orphan_repairs_and_keeps_summary() {
+        use crate::tasks::coordination::{
+            recovery::tests::{claim, reopen},
+            CoordTaskStatus, CoordTaskStore,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sqlite");
+        let db = reopen(&path).await;
+        let sent = claim(&db).await;
+        assert!(db.begin_dispatch(&sent).await.unwrap());
+        let store: Arc<dyn SessionEventStore> = crate::session::store::install_test_event_store();
+        let sid = crate::routing::session_key::SessionKey::task(
+            "worker",
+            crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+            &sent.id,
+        );
+        seed(
+            &store,
+            &sid,
+            &[
+                SessionEvent::RunStarted {
+                    workspace_evidence: None,
+                    run_id: sent.claim_id().as_str().into(),
+                    at: 10,
+                    project_root: None,
+                    envelope: None,
+                    telecom_provenance:
+                        crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+                },
+                assistant("read the spec, starting the edit"),
+                SessionEvent::ToolCallRequested {
+                    identity: None,
+                    turn_id: TurnId::new_v4(),
+                    call_id: "c1".into(),
+                    name: "file_write".into(),
+                    input: serde_json::json!({}),
+                    at: 30,
+                },
+            ],
+        )
+        .await;
+
+        drop(db);
+        let db = reopen(&path).await;
+        let (scheduler, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(dir.path(), db.clone()).await;
+        scheduler.dispatch_once().await;
+        let events = store.load_all_events(&sid).await.unwrap();
+        assert!(events
+            .iter()
+            .any(|r| matches!(&r.event,SessionEvent::ToolError{call_id,..} if call_id=="c1")));
+        assert!(events.iter().any(|r|matches!(&r.event,SessionEvent::RunFinished{run_id,..} if run_id==sent.claim_id().as_str())));
+        assert_eq!(
+            db.get_task(&sent.id).await.unwrap().unwrap().status,
+            CoordTaskStatus::Paused
+        );
+        let runs = db.list_task_runs(&sent.id).await.unwrap();
+        let summary = runs[0].summary.as_deref().unwrap();
+        assert!(summary.contains("outcome is unknown") && summary.contains("read the spec"));
+    }
+    #[tokio::test]
     async fn a_crashed_member_run_is_repaired_closed_and_summarised() {
         let (store, sid) = store_and_session();
         seed(
@@ -797,7 +1024,7 @@ mod crashed_attempt_tests {
         )
         .await;
 
-        let summary = repair_crashed_attempt(store.as_ref(), &sid)
+        let summary = repair_crashed_attempt(store.as_ref(), &sid, None)
             .await
             .expect("legal log")
             .expect("the attempt left something behind");
@@ -867,7 +1094,7 @@ mod crashed_attempt_tests {
         .await;
 
         assert_eq!(
-            repair_crashed_attempt(store.as_ref(), &sid)
+            repair_crashed_attempt(store.as_ref(), &sid, None)
                 .await
                 .expect("legal log"),
             None

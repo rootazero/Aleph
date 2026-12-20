@@ -15,6 +15,7 @@ pub mod member_provision;
 pub mod messages;
 pub mod notifier;
 pub mod plans;
+pub(crate) mod room_session;
 pub mod run_mode;
 pub mod scoped;
 pub mod sessions;
@@ -32,6 +33,7 @@ pub use broadcast::BroadcastConfig;
 pub use dispatcher::{DispatcherConfig, TeamDispatcher};
 pub use events::{EventLogStore, SqliteEventLogStore, TeamEventLogger};
 pub use notifier::TeamNotifier;
+pub(crate) use scoped::{task_access, visible_tasks, TaskAccess};
 pub use scoped::{task_team_reachable, team_visible, ScopedTeamStore};
 pub mod usage;
 pub(crate) mod usage_run;
@@ -172,3 +174,5 @@ mod agent_axis_census {
         }
     }
 }
+
+pub(crate) mod capability;

@@ -81,6 +81,9 @@ task_local! {
     /// a client crashes.
     pub static CALLER_CONN_ID: Option<String>;
 
+    /// Durable legacy receipts need a fresh namespace even when a peer address is reused.
+    pub(crate) static ROOM_REQUEST_SCOPE: uuid::Uuid;
+
     /// The user id the originating connection **proved** (server-side), as
     /// opposed to [`CALLER_USER`], which also carries the implicit-owner
     /// compat identity (credential-less loopback, legacy shared token, an

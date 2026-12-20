@@ -21,6 +21,9 @@ pub(crate) mod archive;
 mod clarify;
 mod comments;
 mod crud;
+pub(super) use crud::claim_with_admission;
+pub(crate) use crud::workflow_task_id;
+pub(crate) mod delivery;
 mod deps;
 pub mod dispatch;
 mod helpers;
@@ -30,8 +33,10 @@ mod locks;
 mod observation;
 mod row_decode;
 mod runs;
+mod runs_graph;
 mod schema;
 mod settlement;
+mod swarm;
 mod workflow_settlement;
 
 #[cfg(test)]
@@ -57,8 +62,9 @@ use helpers::{now_epoch, summarize};
 // SqliteCoordTaskStore
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct SqliteCoordTaskStore {
-    workflow_changed: tokio::sync::Notify,
+    workflow_changed: Arc<tokio::sync::Notify>,
     conn: Arc<Mutex<Connection>>,
     bus: Option<Arc<crate::gateway::event_bus::GatewayEventBus>>,
 }
@@ -68,7 +74,7 @@ impl SqliteCoordTaskStore {
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
-            workflow_changed: tokio::sync::Notify::new(),
+            workflow_changed: Arc::default(),
             conn: Arc::new(Mutex::new(conn)),
             bus: None,
         }
@@ -216,8 +222,10 @@ impl SqliteCoordTaskStore {
     pub async fn migrate(&self) -> crate::error::Result<()> {
         let conn = self.conn.lock().await;
         schema::migrate(&conn)?;
+        swarm::migrate(&conn)?;
         observation::migrate(&conn)?;
         dispatch::migrate(&conn)?;
+        delivery::migrate(&conn)?;
         settlement::migrate(&conn)
     }
 }
@@ -228,7 +236,7 @@ impl SqliteCoordTaskStore {
 
 #[async_trait]
 impl CoordTaskStore for SqliteCoordTaskStore {
-    async fn workflow_questions(
+    async fn scoped_workflow_questions(
         &self,
         root: &str,
         principal: &str,
@@ -291,6 +299,28 @@ impl CoordTaskStore for SqliteCoordTaskStore {
             crud::TaskListWindow::Run(root, run),
         )
         .await
+    }
+
+    async fn control_swarm(
+        &self,
+        control: &super::child_run::VerifiedControl,
+    ) -> crate::error::Result<serde_json::Value> {
+        self.apply_control(control).await
+    }
+    async fn record_launch(
+        &self,
+        spec: &super::run::RunSpec,
+        action: super::run::LaunchAction,
+    ) -> crate::error::Result<Option<super::run::RunReceipt>> {
+        runs_graph::record_launch(self, spec, action).await
+    }
+
+    async fn commit_run(
+        &self,
+        spec: &super::run::RunSpec,
+        steps: Vec<super::run::StepDraft>,
+    ) -> crate::error::Result<super::run::RunReceipt> {
+        runs_graph::commit_run(self, spec, steps).await
     }
 
     async fn create_workflow_tasks(
@@ -454,6 +484,14 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::control_task(self, id, control).await
     }
 
+    async fn claim_scheduled_task(
+        &self,
+        selected: &CoordTask,
+        claim: ScheduledClaim,
+    ) -> crate::error::Result<Option<super::ClaimedTask>> {
+        crud::claim_scheduled_task(self, selected, claim).await
+    }
+
     async fn claim_scoped(
         &self,
         scope: &TaskScope,
@@ -463,12 +501,83 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::claim_scoped_at(self, scope, selected, claim, now_epoch()).await
     }
 
+    async fn begin_dispatch(&self, claim: &super::ClaimedTask) -> crate::error::Result<bool> {
+        runs::begin_dispatch(self, claim).await
+    }
+    async fn dispatch_evidence(
+        &self,
+        claim: &super::ClaimedTask,
+    ) -> crate::error::Result<super::recovery::DispatchEvidence> {
+        runs::dispatch_evidence(self, claim).await
+    }
+    async fn record_dispatch_result(
+        &self,
+        claim: &super::ClaimedTask,
+        outcome: &super::ScheduledRunOutcome,
+    ) -> crate::error::Result<bool> {
+        runs::record_dispatch_result(self, claim, outcome).await
+    }
+
     async fn settle_scheduled_run(
         &self,
         claim: &super::ClaimedTask,
         outcome: super::ScheduledRunOutcome,
     ) -> crate::error::Result<super::SettlementDisposition> {
         crud::settle_scheduled_run(self, claim, outcome).await
+    }
+
+    async fn workflow_questions(
+        &self,
+        user: &str,
+        session: &str,
+        receipt: Option<&str>,
+    ) -> crate::error::Result<Vec<(super::run::RunSpec, CoordTask)>> {
+        runs_graph::workflow_questions(self, user, session, receipt).await
+    }
+    async fn run_records(
+        &self,
+        user: &str,
+        query: super::run::RunQuery,
+    ) -> crate::error::Result<Vec<super::run::RunRecord>> {
+        runs_graph::records(self, user, query).await
+    }
+    async fn control_run(
+        &self,
+        user: &str,
+        id: &str,
+        request: &str,
+        action: super::run::RunControl,
+    ) -> crate::error::Result<()> {
+        runs_graph::control(self, user, id, request, action).await
+    }
+    async fn team_run_refs(&self, team: &str) -> crate::error::Result<Vec<delivery::RunRef>> {
+        let db = self.conn.lock().await;
+        let mut stmt=db.prepare("SELECT s.run_id,coalesce((SELECT max(version) FROM coord_notices n WHERE n.run_id=s.run_id),0),s.step_id,s.task_id FROM coord_run_steps s JOIN coord_tasks t ON t.id=s.task_id WHERE t.team_id=?1").map_err(helpers::db_err)?;
+        let rows = stmt
+            .query_map([team], |r| {
+                Ok(delivery::RunRef {
+                    run_id: r.get(0)?,
+                    version: r.get(1)?,
+                    step_id: r.get(2)?,
+                    task_id: r.get(3)?,
+                })
+            })
+            .map_err(helpers::db_err)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(helpers::db_err)
+    }
+
+    async fn task_run(&self, id: &str) -> crate::error::Result<Option<super::run::RunSpec>> {
+        let conn = self.conn.lock().await;
+        runs_graph::task_run(&conn, id)
+    }
+    async fn select_tasks(
+        &self,
+        filter: CoordTaskFilter,
+        selection: super::run::TaskSelection,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        let conn = self.conn.lock().await;
+        crud::select_tasks(&conn, filter, &selection)
     }
 
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>> {

@@ -3,6 +3,7 @@
 //! `MessageProjector` from `session_events`. No dual-read branch is needed —
 //! both classes read the same `messages` table.
 
+pub mod chat_route;
 pub mod error;
 pub mod file_backend;
 pub mod hook_transcripts;
@@ -95,6 +96,15 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<thinking::ThinkingSnapshot, SessionStoreError> {
         Err(SessionStoreError::Unsupported)
     }
+    async fn chat_route(
+        &self,
+        _session: &str,
+        _change: chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<chat_route::ChatRoute> {
+        Err(crate::error::AlephError::invalid_input(
+            "Chat routing unavailable",
+        ))
+    }
 
     #[doc(hidden)]
     fn supports_shell_session_guard(&self) -> bool {
@@ -140,6 +150,16 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<Vec<SessionMetadata>, SessionStoreError>;
     async fn delete_session(&self, key: &SessionKey) -> Result<DeleteResult, SessionStoreError>;
     async fn reset_session(&self, key: &SessionKey) -> Result<bool, SessionStoreError>;
+
+    /// Commit a durable receipt before an external send. Only the first writer
+    /// may send, even if compaction has removed the original transcript row.
+    async fn append_notice_once(
+        &self,
+        _key: &SessionKey,
+        _msg: MessageRecord,
+    ) -> Result<bool, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
+    }
 
     async fn append_message(
         &self,
@@ -429,10 +449,20 @@ pub trait SessionStore: Send + Sync {
     /// autonomous-goal continuation hook to enforce a goal's token budget
     /// against the live session counter. Default `Ok(None)` — backends without
     /// token accounting leave the budget unenforced (iteration and deadline caps
-    /// still apply), so only the SQLite-backed store needs to override this.
+    /// still apply). Both file and SQLite stores override this.
     async fn get_total_tokens(&self, key: &SessionKey) -> Result<Option<u64>, SessionStoreError> {
         let _ = key;
         Ok(None)
+    }
+    /// A coordinator call has no chat projection row to stamp.
+    async fn bill_coordination(
+        &self,
+        _key: &SessionKey,
+        _bill: RunBill,
+    ) -> Result<(), SessionStoreError> {
+        Err(SessionStoreError::DatabaseError(
+            "Coordination usage accounting unavailable".into(),
+        ))
     }
     /// The file holding this session's transcript, when this store keeps one
     /// and it exists — what a Claude Code hook is handed as `transcript_path`
@@ -2326,6 +2356,35 @@ mod transcript_order_tests {
 
     fn recorded_order() -> Vec<String> {
         RECORDED.iter().map(|(c, _)| (*c).to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn both_backends_preserve_notice_receipts_after_truncate_and_reopen() {
+        for open in [
+            file_store as fn(&TempDir) -> Arc<dyn SessionStore>,
+            sqlite_store,
+        ] {
+            let temp = TempDir::new().unwrap();
+            let db = open(&temp);
+            db.get_or_create(&key()).await.unwrap();
+            assert!(db
+                .append_notice_once(&key(), row("receipt", T_OLD))
+                .await
+                .unwrap());
+            assert_eq!(contents(&db).await, ["receipt"]);
+            db.truncate_messages(&key(), 0).await.unwrap();
+            drop(db);
+            let db = open(&temp);
+            assert!(!db
+                .append_notice_once(&key(), row("receipt", T_OLD))
+                .await
+                .unwrap());
+            assert!(contents(&db).await.is_empty());
+            assert!(db
+                .append_notice_once(&key(), row("next", T_NEW))
+                .await
+                .unwrap());
+        }
     }
 
     #[tokio::test]

@@ -28,6 +28,7 @@ use crate::gateway::session_store::types::{
 /// which is exactly the failure the struct replaced positional arguments to
 /// avoid.
 pub(crate) struct NewMessage<'a> {
+    pub notice_id: Option<String>,
     pub role: &'a str,
     pub content: &'a str,
     pub metadata: Option<&'a str>,
@@ -169,6 +170,7 @@ impl SessionManager {
         self.add_message_full(
             key,
             NewMessage {
+                notice_id: None,
                 role,
                 content,
                 metadata: None,
@@ -184,6 +186,7 @@ impl SessionManager {
             },
         )
         .await
+        .map(|(id, _)| id)
     }
 
     /// Full insert — includes the two tool-tracking columns added in Task 1 and
@@ -196,10 +199,11 @@ impl SessionManager {
         &self,
         key: &SessionKey,
         msg: NewMessage<'_>,
-    ) -> Result<i64, SessionManagerError> {
+    ) -> Result<(i64, bool), SessionManagerError> {
         // Exhaustive destructuring: a field added to `NewMessage` is a compile
         // error here rather than a value that silently never reaches the INSERT.
         let NewMessage {
+            notice_id,
             role,
             content,
             metadata,
@@ -261,7 +265,7 @@ impl SessionManager {
         let tool_name = tool_name.map(str::to_owned);
         let max_messages = self.config.max_messages;
         let insert_key = key_str.clone();
-        let (message_id, needs_compaction) = self
+        let (message_id, needs_compaction, inserted) = self
             .query_blocking(move |conn| {
                 let key_str = insert_key;
 
@@ -278,6 +282,33 @@ impl SessionManager {
                     SessionManagerError::DatabaseError(format!("Begin tx failed: {e}"))
                 })?;
 
+                if let Some(notice) = notice_id {
+                    // The receipt and message must roll back together on any insert error.
+                    let changed = tx
+                        .execute(
+                            "INSERT INTO session_notice_receipts(session_key,notice_id)
+                         VALUES(?1,?2) ON CONFLICT DO NOTHING",
+                            params![key_str, notice],
+                        )
+                        .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+                    if changed == 0 {
+                        return Ok((0, false, false));
+                    }
+                    // Adopt a message persisted before receipts were introduced.
+                    let already_written: bool = tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM messages WHERE session_key=?1
+                         AND json_valid(metadata) AND json_extract(metadata,'$.notice_id')=?2)",
+                            params![key_str, notice],
+                            |row| row.get(0),
+                        )
+                        .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+                    if already_written {
+                        tx.commit()
+                            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+                        return Ok((0, false, false));
+                    }
+                }
                 if let Some(seq) = source_seq {
                     if let Some(id) = tx
                         .query_row(
@@ -288,7 +319,7 @@ impl SessionManager {
                         .optional()
                         .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
                     {
-                        return Ok((id, false));
+                        return Ok((id, false, false));
                     }
                 }
 
@@ -419,7 +450,7 @@ impl SessionManager {
                     )
                     .unwrap_or(0);
 
-                Ok((message_id, count as usize > max_messages))
+                Ok((message_id, count as usize > max_messages, true))
             })
             .await?; // Lock released before compaction and notification.
 
@@ -427,9 +458,11 @@ impl SessionManager {
             self.compact_session(key).await?;
         }
 
-        self.emit_session_updated(&key_str);
+        if inserted {
+            self.emit_session_updated(&key_str);
+        }
 
-        Ok(message_id)
+        Ok((message_id, inserted))
     }
 
     /// Get session history

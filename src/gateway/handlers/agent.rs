@@ -271,8 +271,8 @@ fn accept_message_with(
     retry: Option<&str>,
     key: impl FnOnce() -> Option<[u8; 32]>,
 ) -> Result<AcceptedMessage, String> {
-    use crate::workflow::admission::{parse_command, UserTurn};
-    let command = parse_command(&request.input).map_err(|e| e.to_string())?;
+    use crate::workflow::admission::{parse_message, UserTurn};
+    let command = parse_message(&request.input).map_err(|e| e.to_string())?;
     let unavailable = || {
         if retry.is_some() || command.is_some() {
             Err("Workflow requires a verified user and an authorized root session.".to_owned())
@@ -317,6 +317,9 @@ fn accept_message_with(
     let turn = UserTurn::from_authenticated(proof, retry, &key).map_err(|e| e.to_string())?;
     Ok(AcceptedMessage(Some(Arc::new(turn))))
 }
+
+#[cfg(test)]
+mod workflow_history_tests;
 
 #[cfg(test)]
 mod admission_tests {

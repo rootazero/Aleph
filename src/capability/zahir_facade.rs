@@ -272,11 +272,12 @@ impl ConstraintFactsSource for SpecialPolicyFacts {
 
 /// The one live [`Zahir`] implementation.
 pub struct ZahirFacade {
+    pub(super) collaboration: super::collaboration::Lifecycle,
     adapter: ToolBackendAdapter,
-    provider_adapter: ProviderBackendAdapter,
+    pub(super) provider_adapter: ProviderBackendAdapter,
     browser: Option<crate::capability::browser_source::BrowserCapabilitySource>,
     voice: Option<std::sync::Weak<crate::gateway::voice::provider::VoiceProviderSupervisor>>,
-    tree: Arc<OwnershipTree>,
+    pub(super) tree: Arc<OwnershipTree>,
     memory: Option<Arc<MemoryRuntime>>,
     policy: Arc<crate::capability::policy::PolicyEngine>,
     specials: CapabilityHandlerRegistry,
@@ -303,6 +304,7 @@ impl ZahirFacade {
     ) -> Arc<Self> {
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
+            collaboration: Default::default(),
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: None,
             voice: None,
@@ -351,6 +353,7 @@ impl ZahirFacade {
     ) -> Arc<Self> {
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
+            collaboration: Default::default(),
             provider_adapter: ProviderBackendAdapter::new(ProviderRegistry::new()),
             browser: None,
             voice: None,
@@ -424,6 +427,7 @@ impl ZahirFacade {
         }
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
+            collaboration: Default::default(),
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: browser.cloned(),
             mcp_source: OnceLock::new(),
@@ -461,6 +465,7 @@ impl ZahirFacade {
             .expect("memory provider must be registered once");
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
+            collaboration: Default::default(),
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: None,
             voice: None,
@@ -1672,16 +1677,6 @@ impl ZahirFacade {
         }
     }
 
-    /// Mount the passive lifecycle descriptor for the authorized Subagents ingress.
-    pub fn register_subagents_provider(
-        &self,
-        capability: &crate::gateway::subagents::SubagentsCapability,
-    ) -> Result<(), crate::capability::provider_registry::ProviderRegistryError> {
-        self.provider_adapter
-            .registry
-            .register(capability.provider_registration())
-    }
-
     /// Register the lifecycle handle once in the mounted provider registry.
     /// Diagnostic and discovery calls remain passive while the handle is cold.
     pub fn register_mcp_source(
@@ -1823,6 +1818,13 @@ impl ZahirFacade {
         reference: &Reference,
         entry: &crate::capability::provider_registry::ProviderEntry,
     ) -> Result<BackendLease, ResolveError> {
+        if entry.collaboration.is_some()
+            && (self.adapter.registry.is_closed()
+                || entry.visibility != reference.visibility
+                || !self.collaboration_visible(entry))
+        {
+            return Err(ResolveError::NotVisible);
+        }
         if self.adapter.registry.is_closed() && entry.resource_binding.is_some() {
             return Err(ResolveError::Unknown);
         }
@@ -1918,6 +1920,11 @@ impl ZahirFacade {
             };
         }
         let entry = self.provider_entry_for_lease(lease)?;
+        if entry.collaboration.is_some()
+            && (self.adapter.registry.is_closed() || !self.collaboration_visible(&entry))
+        {
+            return Err(ResolveError::StaleProvider);
+        }
         if entry.resource_binding.as_ref().is_some_and(|binding| {
             self.adapter.registry.is_closed()
                 || entry.visibility != lease.descriptor.visibility
@@ -2130,7 +2137,11 @@ impl ZahirFacade {
         let sandbox = crate::sandbox::provider::capability_id();
         let open = !self.adapter.registry.is_closed();
         let mut capabilities = self.provider_adapter.registry.map_entries(|entry| {
-            let visible = if entry.resource_binding.is_some() {
+            let visible = if entry.collaboration.is_some() {
+                open && entry.visibility == scope.visibility
+                    && self.collaboration_visible(entry)
+                    && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
+            } else if entry.resource_binding.is_some() {
                 open && self.owned_resource_visible(entry, scope)
             } else {
                 ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
@@ -2508,7 +2519,21 @@ impl Zahir for ZahirFacade {
         crate::capability::events::ScopedEventSubscription,
         crate::capability::events::EventError,
     > {
-        Ok(self.events.subscribe_scoped(scope, filter))
+        let source = filter
+            .resource
+            .as_ref()
+            .filter(|id| {
+                id.namespace == "aleph/agents"
+                    && matches!(
+                        id.name.as_str(),
+                        "tasks" | "teams" | "group_chat" | "workflow" | "swarm" | "subagents"
+                    )
+            })
+            .map(|id| self.collaboration_subscription(id.clone()))
+            .transpose()?;
+        let mut subscription = self.events.subscribe_scoped(scope, filter);
+        subscription.source = source;
+        Ok(subscription)
     }
 
     fn descriptor_revision(&self, reference: &Reference) -> Option<CapabilityRevision> {
@@ -2594,6 +2619,13 @@ impl Zahir for ZahirFacade {
         let mut descriptor = if let Some(entry) = tool_entry {
             project_tool_entry(entry.entry())
         } else if let Some(entry) = self.provider_adapter.entry(&reference.id) {
+            if entry.collaboration.is_some()
+                && (self.adapter.registry.is_closed()
+                    || entry.visibility != reference.visibility
+                    || !self.collaboration_visible(&entry))
+            {
+                return None;
+            }
             if let Some(binding) = entry.resource_binding.as_ref() {
                 if entry.visibility != reference.visibility || self.adapter.registry.is_closed() {
                     return None;

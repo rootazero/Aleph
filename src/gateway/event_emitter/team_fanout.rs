@@ -88,7 +88,12 @@ pub fn publish_team_event(team_id: &str, suffix: &str, data: Value) {
 
 /// [`publish_team_event`] against an explicit bus (used by the emitter, which
 /// holds its own handle, and by tests that build a local bus).
-fn publish_team_event_on(bus: &GatewayEventBus, team_id: &str, suffix: &str, data: Value) {
+pub(crate) fn publish_team_event_on(
+    bus: &GatewayEventBus,
+    team_id: &str,
+    suffix: &str,
+    data: Value,
+) {
     let topic = format!("team.{team_id}.{suffix}");
     if aleph_protocol::team_topic::team_topic_id(&topic) != Some(team_id)
         || data

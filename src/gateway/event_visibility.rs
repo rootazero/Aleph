@@ -850,12 +850,11 @@ pub fn session_identity_of(topic: &str, data: Option<&Value>) -> SessionIdentity
 
 /// Mirrors `streaming/relay.rs`'s `StreamRegistry` hygiene: a hard capacity
 /// cap plus insertion-order (FIFO) eviction, so a long-uptime process with
-/// many runs/sessions/teams never grows any of these caches unbounded. The
+/// many runs/sessions never grows any of these caches unbounded. The
 /// eviction rule itself is `utils::fifo_cache::remember`; only the caps live
 /// with their owners.
 const MAX_TRACKED_RUNS: usize = 4096;
 const MAX_CACHED_SESSION_OWNERS: usize = 4096;
-const MAX_CACHED_TEAM_OWNERS: usize = 4096;
 
 #[derive(Default)]
 struct RunIndex {
@@ -926,35 +925,11 @@ struct OwnershipCache {
     generation: u64,
 }
 
-/// Cached team→(owner, scope) stamps for [`SessionIdentity::ByTeamId`].
-///
-/// The value is the team row's `owner_user_id`/`scope_id` pair VERBATIM, so
-/// `(None, None)` here means a legacy/unstamped team — which reads as the
-/// operator's through `visibility::owner_or_legacy` and ADMITS them. An id
-/// that could not be resolved at all (absent team, store error) is
-/// deliberately not stored: there is no invalidation hook on this cache, so a
-/// cached "unresolvable" would outlive its cause. It is denied per frame and
-/// re-resolved on the next one, exactly like an absent session row.
-///
-/// A team's owner and scope are stamped once in
-/// `SqliteTeamStore::create_team` and no `TeamStore` method rewrites either,
-/// which is what makes the pair cacheable for the process lifetime.
-#[derive(Default)]
-struct TeamOwnerCache {
-    order: VecDeque<String>,
-    map: HashMap<String, (Option<String>, Option<String>)>,
-}
-
-/// Process-shared (via `GatewaySharedState`/`ConnectionContext`, one
-/// instance for the whole gateway) run→session seed plus session→owner and
-/// team→owner caches backing [`session_identity_of`]'s
-/// `ByRunId`/`BySessionKey`/`ByTeamId` resolution. See the module doc for the
-/// full design rationale.
+/// Shared run and session index. Team delivery always checks live ownership.
 #[derive(Default)]
 pub struct EventVisibilityIndex {
     runs: RwLock<RunIndex>,
     owners: RwLock<OwnershipCache>,
-    team_owners: RwLock<TeamOwnerCache>,
     terminal: std::sync::OnceLock<std::sync::Weak<crate::gateway::pty::manager::PtyManager>>,
 }
 
@@ -1114,6 +1089,8 @@ impl EventVisibilityIndex {
             return false;
         }
         match audience {
+            // A subscriber without a TeamStore cannot establish team visibility.
+            EventAudience::Team { .. } => false,
             EventAudience::OperatorOnly => caller_role == Some("operator"),
             EventAudience::Principal(principal) => {
                 if principal.user_id() != user {
@@ -1155,6 +1132,16 @@ impl EventVisibilityIndex {
                 ) else {
                     return false;
                 };
+                if let crate::capability::event_audience::EventAudience::Team { team_id } =
+                    &audience
+                {
+                    let Some(user) = caller_user.filter(|u| !u.trim().is_empty()) else {
+                        return false;
+                    };
+                    return matches!(caller_role, Some("member" | "operator"))
+                        && teams.is_some()
+                        && self.team_admits(team_id, user, teams).await;
+                }
                 self.capability_audience_admits(&audience, caller_user, caller_role, store)
                     .await
             }
@@ -1493,10 +1480,6 @@ impl EventVisibilityIndex {
     /// that goes through [`owner_or_legacy`] — the same single authority
     /// `session_visible_to` reaches on the RPC path.
     ///
-    /// The team's `(owner, scope)` PAIR is cached, never a verdict; the caller
-    /// is applied to it on every call, so this can never hold a stale
-    /// per-caller verdict.
-    ///
     /// The store handle is the ownership-scoped `ScopedTeamStore` (the only one
     /// boot publishes). Its filter is ambient — `scope::ambient_owner()` — and
     /// this runs on the socket's own delivery task, which is outside every
@@ -1511,47 +1494,19 @@ impl EventVisibilityIndex {
         caller: &str,
         teams: Option<&Arc<dyn TeamStore>>,
     ) -> bool {
-        if let Some((owner, scope)) = {
-            let inner = self.team_owners.read().await;
-            inner.map.get(team_id).cloned()
-        } {
-            return crate::gateway::visibility::owner_and_scope_visible_to(
-                owner.as_deref(),
-                scope.as_deref(),
-                caller,
-            );
-        }
-
         // No team database wired ⇒ nothing can answer "whose team is this".
         let Some(store) = teams else {
             return false;
         };
         let (owner, scope) = match store.get_team(team_id).await {
             Ok(Some(team)) => (team.owner_user_id, team.scope_id),
-            // Absent (deleted mid-fan-out, or an id from a producer this
-            // deployment does not have) or a store error: deny this frame and
-            // re-resolve on the next, never cache the denial (see
-            // `TeamOwnerCache`).
             Ok(None) | Err(_) => return false,
         };
-        self.cache_team_owner(team_id.to_string(), owner.clone(), scope.clone())
-            .await;
         crate::gateway::visibility::owner_and_scope_visible_to(
             owner.as_deref(),
             scope.as_deref(),
             caller,
         )
-    }
-
-    async fn cache_team_owner(
-        &self,
-        team_id: String,
-        owner: Option<String>,
-        scope: Option<String>,
-    ) {
-        let mut inner = self.team_owners.write().await;
-        let TeamOwnerCache { order, map } = &mut *inner;
-        remember(order, map, team_id, (owner, scope), MAX_CACHED_TEAM_OWNERS);
     }
 
     /// Drop the cached ownership / scope for `session_key` so the next
@@ -1590,11 +1545,6 @@ impl EventVisibilityIndex {
     #[cfg(test)]
     async fn tracked_run_count(&self) -> usize {
         self.runs.read().await.map.len()
-    }
-
-    #[cfg(test)]
-    async fn cached_team_count(&self) -> usize {
-        self.team_owners.read().await.map.len()
     }
 }
 
@@ -2631,6 +2581,36 @@ mod tests {
         .id
     }
 
+    #[tokio::test]
+    async fn collaboration_sources_follow_registration_team_audience_requires_current_visibility() {
+        let (sessions, _dir) = test_store();
+        let sessions: Arc<dyn SessionStore> = Arc::new(sessions);
+        let teams = team_store().await;
+        let team_id = create_team(&teams, Some("u-alice"), "Alice team").await;
+        let data = serde_json::json!({"audience":crate::capability::event_audience::EventAudience::Team{team_id}});
+        let index = EventVisibilityIndex::new();
+        for (user, role, stores, expected) in [
+            ("u-alice", "member", Some(&teams), true),
+            ("u-bob", "operator", Some(&teams), false),
+            ("u-alice", "guest", Some(&teams), false),
+            ("u-alice", "member", None, false),
+        ] {
+            assert_eq!(
+                index
+                    .event_admits_for(
+                        "capability.event",
+                        Some(&data),
+                        Some(user),
+                        Some(role),
+                        &sessions,
+                        stores
+                    )
+                    .await,
+                expected
+            );
+        }
+    }
+
     /// The leak this arm closes: `team.<id>.message` carries a member agent's
     /// deliverable text verbatim, and every one of these topics used to fall
     /// through `session_identity_of`'s catch-all to `Global` — delivered to
@@ -2744,9 +2724,18 @@ mod tests {
         );
     }
 
-    /// Fail-closed, and NOT latched: an id that resolves to nothing is denied
-    /// per frame and never written to the cache, which has no invalidation
-    /// hook anyone could call.
+    #[tokio::test]
+    async fn run_access_is_scoped_on_every_surface_after_team_deletion() {
+        let teams = team_store().await;
+        let team = create_team(&teams, Some("u-alice"), "Ephemeral").await;
+        let index = EventVisibilityIndex::new();
+        assert!(index.team_admits(&team, "u-alice", Some(&teams)).await);
+        teams.disband_team(&team).await.unwrap();
+        teams.delete_team(&team).await.unwrap();
+        assert!(!index.team_admits(&team, "u-alice", Some(&teams)).await);
+        assert!(!index.team_admits(&team, "u-alice", None).await);
+    }
+
     #[tokio::test]
     async fn an_unresolvable_team_denies_everyone_and_is_not_cached() {
         let (sessions, _temp) = test_store();
@@ -2770,14 +2759,6 @@ mod tests {
                 "an unresolvable team must fail closed for {caller:?}"
             );
         }
-        assert_eq!(
-            index.cached_team_count().await,
-            0,
-            "an unresolvable id must not be cached — the cache has nothing to \
-             invalidate it with"
-        );
-
-        // ...while a team that DOES resolve is cached exactly once.
         let topic = format!("team.{real}.message");
         assert!(
             index
@@ -2803,7 +2784,6 @@ mod tests {
                 )
                 .await
         );
-        assert_eq!(index.cached_team_count().await, 1);
     }
 
     /// No team database wired ⇒ no resolver ⇒ no delivery. Denies even the
@@ -3154,8 +3134,8 @@ mod tests {
                 "publish_team_event(",
             ),
             (
-                "src/teams/dispatcher/schedule/settle.rs",
-                include_str!("../teams/dispatcher/schedule/settle.rs"),
+                "src/tasks/coordination/scheduler/settle.rs",
+                include_str!("../tasks/coordination/scheduler/settle.rs"),
                 "publish_team_event(",
             ),
             (

@@ -1,5 +1,6 @@
 //! SQLite-backed snapshot persistence.
 
+use crate::tasks::coordination::runtime::{CoordRuntime, StoreConnection};
 use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::Mutex;
 
@@ -11,10 +12,16 @@ use crate::sync_primitives::Arc;
 /// `crate::tasks::coordination::SqliteCoordTaskStore`; both operate on
 /// `coord_team_snapshots` rows in the same database file.
 pub struct SqliteSnapshotStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: StoreConnection,
 }
 
 impl SqliteSnapshotStore {
+    pub fn deferred(runtime: &Arc<CoordRuntime>) -> Self {
+        Self {
+            conn: StoreConnection::Snapshots(runtime.clone()),
+        }
+    }
+
     /// Wrap an existing tokio-mutexed connection.
     ///
     /// This deliberately mirrors `SqliteCoordTaskStore::new(Connection)` so
@@ -22,7 +29,9 @@ impl SqliteSnapshotStore {
     /// the same boot path. The schema is created via the coord-task store's
     /// `migrate` (which now adds `coord_team_snapshots`).
     pub const fn new_from_shared(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+        Self {
+            conn: StoreConnection::Open(conn),
+        }
     }
 
     /// Convenience for tests — opens an in-memory db, runs the coord-task
@@ -53,7 +62,7 @@ impl SqliteSnapshotStore {
         })?;
         let size = body.len();
 
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         conn.execute(
             r#"
             INSERT INTO coord_team_snapshots (id, team_id, tag, created_at, size_bytes, payload)
@@ -68,7 +77,7 @@ impl SqliteSnapshotStore {
     /// List snapshots for a team (or all teams when `team_id` is None),
     /// newest first.
     pub async fn list(&self, team_id: Option<&str>) -> Result<Vec<SnapshotMeta>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let rows: Result<Vec<SnapshotMeta>> = match team_id {
             Some(tid) => conn
                 .prepare_cached(
@@ -106,7 +115,7 @@ impl SqliteSnapshotStore {
         &self,
         snapshot_id: &str,
     ) -> Result<Option<(SnapshotMeta, TeamSnapshotPayload)>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let row: Option<(SnapshotMeta, String)> = conn
             .prepare_cached(
                 r#"
@@ -143,7 +152,7 @@ impl SqliteSnapshotStore {
 
     /// Delete a snapshot by id. Idempotent — returns Ok even if not present.
     pub async fn delete(&self, snapshot_id: &str) -> Result<bool> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let affected = conn
             .execute(
                 "DELETE FROM coord_team_snapshots WHERE id = ?1",
@@ -155,7 +164,7 @@ impl SqliteSnapshotStore {
 
     /// Hard-delete all snapshots for a team. Returns rows deleted.
     pub async fn delete_team_snapshots(&self, team_id: &str) -> Result<usize> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let n = conn
             .execute(
                 "DELETE FROM coord_team_snapshots WHERE team_id = ?1",

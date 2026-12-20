@@ -252,6 +252,14 @@ fn secret_refusal(channel_id: &str) -> String {
     )
 }
 
+pub(crate) fn ask_author<'a>(
+    deps: &'a ClarificationDeps,
+    author: &str,
+    request: ClarificationRequest,
+) -> futures::future::BoxFuture<'a, Result<AskOutcome>> {
+    Box::pin(super::session::REQUIRED_AUTHOR.scope(author.to_owned(), ask(deps, request)))
+}
+
 /// Register `request` for the current turn, deliver it, and park until the
 /// human has answered every question (or the wait times out).
 ///
@@ -467,7 +475,7 @@ pub async fn ask(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::clarification::{ClarificationQuestion, ClarificationRequest};
     use crate::gateway::channel::{
@@ -479,13 +487,13 @@ mod tests {
 
     /// A registered transport, so `deps.channels.get(..)` answers `Some` — the
     /// only thing the secret refusal reads.
-    struct RegisteredChannel {
+    pub(crate) struct RegisteredChannel {
         info: ChannelInfo,
         state: ChannelState,
     }
 
     impl RegisteredChannel {
-        fn new(id: &str) -> Self {
+        pub(crate) fn new(id: &str) -> Self {
             Self {
                 info: ChannelInfo {
                     id: ChannelId::new(id),

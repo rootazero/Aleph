@@ -68,7 +68,7 @@ impl Binding {
             return Ok(None);
         };
         if route.is_some_and(|expected| {
-            super::launch::notification_origin(&session).as_ref() != Some(expected)
+            super::session_launch::notification_origin(&session).as_ref() != Some(expected)
         }) {
             return Ok(None);
         }

@@ -99,7 +99,13 @@ pub(super) fn prepare(
     // replay would hide settlement or skip the fresh session and lease checks.
     let uses_core_receipt = matches!(
         req.method.as_str(),
-        DESKTOP_ACT_METHOD | DESKTOP_BATCH_METHOD | "research.update"
+        DESKTOP_ACT_METHOD
+            | DESKTOP_BATCH_METHOD
+            | "workflow.confirm"
+            | "workflow.control"
+            | "swarm.confirm"
+            | "swarm.control"
+            | "research.update"
     );
     let raw_key = req
         .params

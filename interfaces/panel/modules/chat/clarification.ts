@@ -43,7 +43,7 @@ export function useClarification(sdk: PanelSdk, session: () => string | null, ch
     if (!key || disposed || !sdk.active() || sdk.connection().state !== "connected") return;
     const current = () => !disposed && sdk.active() && session() === key && ticket === read;
     try {
-      const result = await sdk.invoke("clarification.pending") as { pending: Pending[] };
+      const result = await sdk.invokeOnConnection("clarification.pending") as { pending: Pending[] };
       if (!current()) return;
       const next = result.pending.find((entry) => entry.session_key === key && entry.request_id &&
         Number.isInteger(entry.answered) && entry.answered >= 0 && entry.answered < entry.questions.length &&
@@ -73,6 +73,8 @@ export function useClarification(sdk: PanelSdk, session: () => string | null, ch
 
   effect(() => {
     session();
+    sdk.connection().subject;
+    sdk.connection().state;
     untracked(() => {
       batch(() => {
         clear();

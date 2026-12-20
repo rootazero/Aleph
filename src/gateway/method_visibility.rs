@@ -699,6 +699,16 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("teams.delete", Treatment::KeyChecked),
     ("teams.usage", Treatment::KeyChecked),
     ("teams.chat.send", Treatment::KeyChecked),
+    ("workflow.list_runs", Treatment::KeyChecked),
+    ("workflow.status", Treatment::KeyChecked),
+    ("workflow.pending", Treatment::KeyChecked),
+    ("workflow.confirm", Treatment::KeyChecked),
+    ("workflow.control", Treatment::KeyChecked),
+    ("swarm.list_runs", Treatment::KeyChecked),
+    ("swarm.status", Treatment::KeyChecked),
+    ("swarm.pending", Treatment::KeyChecked),
+    ("swarm.confirm", Treatment::KeyChecked),
+    ("swarm.control", Treatment::KeyChecked),
     // Addressed by the fan-out tree's `run_id`, resolved to its team through
     // the Core’s fan-out ownership index before the shared `gate_team`.
     ("teams.chat.cancel", Treatment::KeyChecked),

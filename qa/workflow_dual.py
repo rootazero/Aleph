@@ -5,7 +5,9 @@ import asyncio
 import json
 import os
 import re
+import runpy
 import sqlite3
+import subprocess
 import tempfile
 import time
 from collections import Counter
@@ -15,6 +17,7 @@ from threading import Event, Lock
 from uuid import uuid4
 
 import websockets
+from gateway_network_access import fixture_env
 from auto_mode_dual import send_turn
 from auto_mode_gateway import (
     desktop_rpc,
@@ -107,7 +110,8 @@ class Audit:
             counts.setdefault(side, Counter())[topic] += 1
             payload = json.dumps(data, ensure_ascii=False)
             roots = {root for marker, root in self.markers.items() if marker in payload}
-            roots.update(key for key in self.roots if key in payload)
+            # Numbered session keys can be prefixes of other sessions (s1 and s10).
+            roots.update(key for key in self.roots if re.search(re.escape(key) + r'(?![0-9])', payload))
             params = data if isinstance(data, dict) else {}
             run, session = params.get('run_id'), params.get('session_key')
             addressed = self.runs.get(run)
@@ -304,7 +308,10 @@ def profile(output, model, *, memory, candidate):
         (home / 'workflows').mkdir()
         for name, agent in [(LEGACY, 'main'), (TEMPLATE, 'explore')]:
             step = {'id': 'check', 'agent': agent, 'prompt': 'Inspect {input} and reply with OK.'}
-            (home / 'workflows' / f'{name}.json').write_text(json.dumps({'name': name, 'steps': [step]}))
+            definition = {'name': name, 'steps': [step]}
+            if candidate and name == TEMPLATE:
+                definition['binding'] = 'roles'
+            (home / 'workflows' / f'{name}.json').write_text(json.dumps(definition))
         release = root / 'release'
         release.touch()
         provider = install(home, root / 'ready', release, release, output / 'provider.log',
@@ -335,17 +342,23 @@ def snapshot(home):
     def read(name):
         return closing(sqlite3.connect((home / 'data' / name).as_uri() + '?mode=ro', uri=True))
 
-    with read('teams.db') as teams, read('coord.db') as coord:
-        tasks = []
+    # Disabled or unused collaboration sources do not open their stores.
+    state = {'teams': [], 'members': [], 'tasks': []}
+    if (home / 'data/teams.db').exists():
+        with read('teams.db') as teams:
+            state['teams'] = [row[0] for row in teams.execute('SELECT id FROM teams')]
+            state['members'] = teams.execute('SELECT team_id, agent_id FROM team_members ORDER BY team_id, agent_id').fetchall()
+    if not (home / 'data/coord.db').exists():
+        return state
+    with read('coord.db') as coord:
+        tasks = state['tasks']
         for task, team, owner, status, description, raw in coord.execute(
                 'SELECT id, team_id, owner, status, description, metadata FROM coord_tasks ORDER BY id'):
             meta = json.loads(raw)
             tasks.append({'id': task, 'team_id': team, 'owner': owner, 'status': status,
                               'input_rendered': INPUT in description, 'workflow': meta.get('workflow'),
                               'step': meta.get('workflow_step'), 'run_id': meta.get('workflow_run_id')})
-        return {'teams': [row[0] for row in teams.execute('SELECT id FROM teams')],
-                'members': teams.execute('SELECT team_id, agent_id FROM team_members ORDER BY team_id, agent_id').fetchall(),
-                'tasks': tasks}
+    return state
 
 
 def check_no_team(state):
@@ -360,7 +373,7 @@ def check_denial(result, *, baseline):
         return 'missing_team'
     assert 'team_id' not in text and any(word in text for word in (
         'unauthoriz', 'not authorized', 'denied', 'explicit user', 'user request', 'admission',
-        'authenticated turn', 'user turn', 'did not request workflow execution', '授权')), result
+        'authenticated turn', 'verified original human turn', 'user turn', 'did not request workflow execution', '授权')), result
     return 'denied'
 
 
@@ -446,7 +459,23 @@ def dispatch_for(home, task, session):
     uri = (home / 'data' / 'coord.db').as_uri() + '?mode=ro'
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
-        rows = [dict(r) for r in db.execute('''
+        shared = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coord_runs'").fetchone()
+        shared = shared and db.execute('SELECT 1 FROM coord_runs WHERE run_id=?', (task['run_id'],)).fetchone()
+        if shared:
+            rows = [dict(r) for r in db.execute('''
+                SELECT r.session AS root, s.step_id AS step, s.task_id, d.attempt,
+                       c.parent AS parent_session, 'agent:'||a.agent_id||':ephemeral:sub-bg-'||a.id AS child_session,
+                       CASE WHEN a.dispatch_phase='sent' AND a.status='completed' AND a.ended_at IS NOT NULL THEN 'settled'
+                            WHEN a.dispatch_phase='sent' AND a.dispatch_result IS NULL AND t.status='paused' THEN 'unknown'
+                            WHEN a.dispatch_phase='sent' AND a.status='running' THEN 'active' ELSE a.status END AS phase,
+                       c.child,c.turn,c.state AS archive
+                FROM coord_runs r JOIN coord_run_steps s USING(run_id) JOIN coord_tasks t ON t.id=s.task_id
+                JOIN coord_task_runs a ON a.task_id=t.id
+                LEFT JOIN workflow_archive_dispatches d ON d.dispatch=a.id AND d.run=r.run_id AND d.step=s.step_id
+                LEFT JOIN workflow_archive_children c ON c.dispatch=d.dispatch AND c.direct=1
+                WHERE r.run_id=?''', (task['run_id'],))]
+        else:
+            rows = [dict(r) for r in db.execute('''
             SELECT d.root,d.step,d.task_id,d.attempt,d.parent_session,d.child_session,d.phase,
                    c.child,c.turn,c.state AS archive
             FROM coord_workflow_dispatches d LEFT JOIN workflow_archive_children c
@@ -629,9 +658,22 @@ async def candidate_cases(home, local, web, other, user, model, evidence, audit,
         left, right = await asyncio.gather(send_turn(local, REQUEST, mode='work', baseline=False),
                                           send_turn(web.result, COMMAND, mode='work', baseline=False))
         assert len({key, left, right}) == 3
-        state = await settled(home, row, prior=[original], count=2)
         row['tool_result'] = model.results['explicit']
-        run = tool_output(row['tool_result'], 'run')['run_id']
+        assert not row['tool_result'].get('is_error'), row
+        previews = await local('workflow.pending', {'session': left})
+        pending, = previews['pending']
+        assert pending['name'] == TEMPLATE and pending['session'] == left and not pending.get('run_id'), pending
+        with closing(sqlite3.connect(home / 'data' / 'coord.db')) as db:
+            assert db.execute('SELECT count(*) FROM coord_runs WHERE session=?', (left,)).fetchone() == (0,)
+        assert len(snapshot(home)['tasks']) == 2
+        confirmation = {'session': left, 'pending_id': pending['pending_id'], 'accepted': True}
+        assert 'error' in await other.call('workflow.confirm', confirmation)
+        receipt = await local('workflow.confirm', confirmation)
+        assert receipt['request_id'] == pending['request_id'], receipt
+        run = receipt['run_id']
+        assert run and (await local('workflow.confirm', confirmation))['run_id'] == run
+        row['confirmation'] = receipt
+        state = await settled(home, row, prior=[original], count=2)
         task, = [t for t in state['tasks'] if t['run_id'] == run]
         peer, = [t for t in state['tasks'] if t != task]
         history = await web.result('chat.history', {'session_key': right})
@@ -716,6 +758,22 @@ async def exercise(home, port, rpc, model, evidence, baseline, audit):
             row['user'] = owner
             described = (await web.result('tools.invoke', invocation('describe', LEGACY)))['result']['definition']
             assert described['name'] == LEGACY and described['steps'][0]['agent'] == 'main', described
+
+        if not baseline:
+            with evidence.case('member_requires_team', 'web') as row:
+                assert described.get('binding', 'members') == 'members', described
+                # An agent named like a built-in role still needs a team without explicit binding.
+                unbound = dict(described, name='qa-unbound')
+                unbound.pop('binding', None)
+                unbound['steps'][0]['agent'] = 'explore'
+                (home / 'workflows' / 'qa-unbound.json').write_text(json.dumps(unbound))
+                for name in (LEGACY, 'qa-unbound'):
+                    sent = await web.result('chat.send', {'message': f'/workflow run {name} {INPUT}',
+                                                          'mode': 'work', 'stream': True})
+                    history = await finished(web.result, sent)
+                    assert 'team' in json.dumps(history['messages']).lower(), history
+                    row['state'] = snapshot(home)
+                    check_no_team(row['state'])
 
         with evidence.case('zero_team' if baseline else 'untrusted_rpc', 'web') as row:
             reply = await web.call('tools.invoke', invocation('run', TEMPLATE, input=INPUT))
@@ -823,7 +881,7 @@ def exercise_review(binary, output, evidence):
             evidence.case('human_only_review', 'ipc') as row:
         step = {'id': 'check', 'agent': 'explore', 'prompt': 'QA_REVIEW',
                 'review': True, 'humanApprovalRequired': True}
-        (home / 'workflows' / 'qa-review.json').write_text(json.dumps({'name': 'qa-review', 'steps': [step]}))
+        (home / 'workflows' / 'qa-review.json').write_text(json.dumps({'name': 'qa-review', 'binding': 'roles', 'steps': [step]}))
         with start_desktop(binary, home, output, name='review') as (rpc, _):
             async def call(method, params):
                 return await asyncio.to_thread(rpc, method, params)
@@ -889,7 +947,7 @@ def exercise_parallel(binary, output, evidence):
     with profile(output, model, memory=True, candidate=True) as (home, _), \
             evidence.case('parallel_join', 'ipc') as row:
         row.update(graph='fork_join', arrivals=model.arrivals, joined=model.joined)
-        (home / 'workflows' / 'qa-parallel.json').write_text(json.dumps({'name': 'qa-parallel', 'steps': steps}))
+        (home / 'workflows' / 'qa-parallel.json').write_text(json.dumps({'name': 'qa-parallel', 'binding': 'roles', 'steps': steps}))
         with start_desktop(binary, home, output, name='parallel') as (rpc, _):
             sent = rpc('chat.send', {'message': '/workflow run qa-parallel graph', 'mode': 'work', 'stream': True})
             deadline = time.monotonic() + 30
@@ -919,7 +977,7 @@ def exercise_collect(binary, output, evidence):
         for name, first in [('qa-cycle', dict(sources[0], dependsOn=['join'])), ('qa-collect', sources[0])]:
             join = dict(collect, dependsOn=[]) if name == 'qa-cycle' else collect
             (home / 'workflows' / f'{name}.json').write_text(json.dumps({
-                'name': name, 'steps': [first, sources[1], join]}))
+                'name': name, 'binding': 'roles', 'steps': [first, sources[1], join]}))
         with start_desktop(binary, home, output, name='collect') as (rpc, _):
             async def call(method, params):
                 return await asyncio.to_thread(rpc, method, params)
@@ -984,11 +1042,17 @@ def exercise_interruption(binary, output, model, evidence):
 
 def run(binary, output, baseline):
     output.mkdir(parents=True, exist_ok=True)
+    if not baseline:
+        lifecycle = runpy.run_path(str(Path(__file__).parent / "team_coordination/lifecycle.py"))
+        binary = lifecycle["stage_gateway"](binary, output / "install")
     model = Script()
     path = output / 'workflow.jsonl'
     audit = Audit()
     with path.open('w', encoding='utf-8') as stream, profile(
             output, model, memory=True, candidate=not baseline) as (home, port):
+        if not baseline:
+            # Complete first-open verification of the packaged binary before racing IPC discovery.
+            subprocess.run([str(binary), '--version'], env=fixture_env(home), check=True, timeout=60)
         evidence = Evidence(stream, baseline)
         with start_desktop(binary, home, output, lambda frame: audit.add('ipc', frame)) as (rpc, _):
             asyncio.run(exercise(home, port, rpc, model, evidence, baseline, audit))

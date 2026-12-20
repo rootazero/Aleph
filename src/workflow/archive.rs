@@ -53,7 +53,7 @@ impl Index {
 type Policy = Arc<dyn Fn() -> futures::future::BoxFuture<'static, bool> + Send + Sync>;
 
 pub struct WorkflowArchive {
-    db: Arc<AsyncMutex<Connection>>,
+    db: RwLock<Weak<AsyncMutex<Connection>>>,
     service: Weak<dyn SessionService>,
     enabled: Policy,
     registry: Arc<MemoryExtensionRegistry>,
@@ -68,7 +68,7 @@ pub struct WorkflowArchive {
 #[async_trait::async_trait]
 impl WorkflowMemoryObserver for WorkflowArchive {
     async fn deleted(&self, generation: &str) -> Result<()> {
-        store::deleted(&*self.db.lock().await, generation)
+        store::deleted(&*self.database()?.lock_owned().await, generation)
     }
 
     fn captures(&self, session: Option<&str>) -> bool {
@@ -90,6 +90,14 @@ impl SessionEventObserver for WorkflowArchive {
 }
 
 impl WorkflowArchive {
+    fn database(&self) -> Result<Arc<AsyncMutex<Connection>>> {
+        self.db
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+            .ok_or_else(|| AlephError::other("Workflow archive unavailable"))
+    }
+
     pub async fn attach_session_observer(
         service: &Arc<dyn SessionService>,
         db: Arc<AsyncMutex<Connection>>,
@@ -124,9 +132,17 @@ impl WorkflowArchive {
         for (child, turn) in store::children(&*db.lock().await)? {
             index.add(child, turn);
         }
+        // The session service survives a Tasks restart. Rebind the observer
+        // without retaining the previous generation's SQLite connection.
+        if let Some(archive) = slot.get() {
+            *archive.db.write().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&db);
+            *archive.index.write().unwrap_or_else(|e| e.into_inner()) = index;
+            archive.recover_children();
+            return Ok(());
+        }
         let (send, mut receive) = mpsc::unbounded_channel();
         let archive = Arc::new(Self {
-            db,
+            db: RwLock::new(Arc::downgrade(&db)),
             service: Arc::downgrade(service),
             enabled,
             registry,
@@ -166,17 +182,20 @@ impl WorkflowArchive {
                 }
             }
         });
-        for key in &archive
+        archive.recover_children();
+        Ok(())
+    }
+    fn recover_children(&self) {
+        for key in &self
             .index
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .children
         {
             if let Some(child) = SessionId::parse(key) {
-                archive.queue(&child);
+                self.queue(&child);
             }
         }
-        Ok(())
     }
 
     pub(crate) fn get(service: &dyn SessionService) -> Option<&Arc<Self>> {
@@ -230,8 +249,19 @@ impl WorkflowArchive {
         }
         let key = child.to_key_string();
         let turn = turn.to_string();
-        let registered =
-            store::register(&*self.db.lock().await, root, request, parent, &key, &turn)?;
+        let database = match self.database() {
+            Ok(database) => database,
+            Err(_) if parent.is_none() => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let registered = store::register(
+            &*database.lock_owned().await,
+            root,
+            request,
+            parent,
+            &key,
+            &turn,
+        )?;
         if registered {
             self.index
                 .write()
@@ -247,7 +277,12 @@ impl WorkflowArchive {
         offset: usize,
         len: usize,
     ) -> Result<()> {
-        store::task_range(&*self.db.lock().await, &child.to_key_string(), offset, len)
+        store::task_range(
+            &*self.database()?.lock_owned().await,
+            &child.to_key_string(),
+            offset,
+            len,
+        )
     }
 
     pub(crate) async fn journal_failed(&self, child: &SessionId) {
@@ -258,7 +293,8 @@ impl WorkflowArchive {
             .unwrap_or_else(|e| e.into_inner())
             .insert(child.clone());
         self.queue(child);
-        if let Err(error) = self.persist_gap(&*self.db.lock().await, child) {
+        let Ok(db) = self.database() else { return };
+        if let Err(error) = self.persist_gap(&*db.lock_owned().await, child) {
             tracing::warn!(%error, %child, "Workflow journal failure will be recorded on retry");
         }
     }
@@ -285,7 +321,7 @@ impl WorkflowArchive {
         let _guard = self.writer.lock().await;
         let key = child.to_key_string();
         let info = {
-            let db = self.db.lock().await;
+            let db = self.database()?.lock_owned().await;
             self.persist_gap(&db, child)?;
             store::lineage(&db, &key)?
                 .ok_or_else(|| AlephError::other("unregistered workflow child"))?
@@ -298,13 +334,13 @@ impl WorkflowArchive {
         }
         match self.replay(child, &info).await {
             Ok(state @ (ArchiveState::Disabled | ArchiveState::Deleted)) => {
-                store::stop(&*self.db.lock().await, &info.run, state)?;
+                store::stop(&*self.database()?.lock_owned().await, &info.run, state)?;
                 Ok(Some(state))
             }
             Err(error) => {
                 tracing::warn!(%error, child=%key, "Workflow archive write failed");
                 store::checkpoint(
-                    &*self.db.lock().await,
+                    &*self.database()?.lock_owned().await,
                     &key,
                     info.next_seq,
                     ArchiveState::Failed,
@@ -335,7 +371,7 @@ impl WorkflowArchive {
             .map_err(|e| AlephError::other(e.to_string()))?;
         if !rows.is_empty() {
             store::checkpoint(
-                &*self.db.lock().await,
+                &*self.database()?.lock_owned().await,
                 &info.child,
                 info.next_seq,
                 ArchiveState::Pending,
@@ -372,7 +408,12 @@ impl WorkflowArchive {
         } else {
             ArchiveState::Saved
         };
-        store::checkpoint(&*self.db.lock().await, &info.child, next, state)
+        store::checkpoint(
+            &*self.database()?.lock_owned().await,
+            &info.child,
+            next,
+            state,
+        )
     }
 
     async fn save(

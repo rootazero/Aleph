@@ -86,6 +86,13 @@ pub fn parse_workflow_js(src: &str) -> Result<ImportOutcome> {
     if trimmed.starts_with('{') {
         let manifest: WorkflowManifest = serde_json::from_str(trimmed)
             .map_err(|e| AlephError::invalid_input(format!("manifest JSON parse failed: {e}")))?;
+        if manifest
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, crate::workflow::WorkflowStepKind::Swarm { .. }))
+        {
+            manifest.validate()?;
+        }
         return Ok(ImportOutcome {
             manifest,
             dropped: Vec::new(),
@@ -117,6 +124,13 @@ pub fn parse_workflow_js(src: &str) -> Result<ImportOutcome> {
             };
             AlephError::invalid_input(format!("embedded @aleph-workflow parse failed: {e}{hint}"))
         })?;
+        if manifest
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, crate::workflow::WorkflowStepKind::Swarm { .. }))
+        {
+            manifest.validate()?;
+        }
         return Ok(ImportOutcome {
             manifest,
             dropped: Vec::new(),
@@ -260,6 +274,13 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
             "no @aleph-workflow block and no `meta.name` found; cannot import",
         )
     })?;
+    // A whole-file fallback could silently rebind a legacy workflow to roles.
+    let binding = lexer::meta_binding(src)
+        .map_err(AlephError::invalid_input)?
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|err| AlephError::invalid_input(format!("invalid workflow binding: {err}")))?
+        .unwrap_or_default();
     let description = meta_field("description").unwrap_or_default();
     let when_to_use = meta_field("whenToUse").unwrap_or_default();
 
@@ -494,6 +515,7 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
 
     Ok(ImportOutcome {
         manifest: WorkflowManifest {
+            binding,
             name,
             description,
             when_to_use,
@@ -612,6 +634,142 @@ await agent('the real step')
         assert!(out.manifest.steps[0].prompt.contains("the real step"));
     }
 
+    #[test]
+    fn bare_binding_ignores_unrelated_properties_and_text() {
+        use crate::workflow::def::WorkflowBinding;
+        for src in [
+            "const options = { binding: 'roles' }; export const meta = { name: 'legacy', phases: makePhases() }",
+            "export const meta = { name: 'legacy', phases: makePhases() }; const options = { binding: 'invalid' }",
+            "export const meta = { name: 'legacy', nested: {binding: 'roles'}, phases: makePhases() }",
+            "export const meta = { name: 'legacy', phases: makePhases({ binding: 'invalid' }) }",
+            "/* binding: 'roles' */ export const meta = { name: 'legacy', phases: makePhases() } // binding: 'roles'",
+            r#"const text = "export const meta = {binding: 'roles'}"; export const meta = { name: 'legacy', phases: makePhases() }"#,
+            "export const meta = { name: 'legacy', description: `binding: 'roles'`, phases: makePhases() }",
+            "export const meta = { name: 'legacy', rebinding: 'roles', phases: makePhases() }",
+        ] {
+            let out = parse_workflow_js(&format!("{src}\nawait agent('first step')")).unwrap();
+            assert_eq!(out.manifest.binding, WorkflowBinding::Members, "{src}");
+        }
+    }
+
+    #[test]
+    fn bare_binding_uses_only_explicit_meta_literal_alongside_expressions() {
+        use crate::workflow::def::WorkflowBinding;
+        use crate::workflow::interop::export::render_workflow_js;
+        let src = r#"
+const options = { binding: 'members' }
+export const meta = {
+    name: 'mixed', phases: makePhases({binding: 'wrong'}, [1, 2]),
+    description: "a, } binding: 'members'", "binding" /* key */ : 'roles', extra: other()
+}
+await agent('first step')
+"#;
+        let manifest = parse_workflow_js(src).unwrap().manifest;
+        assert_eq!(manifest.binding, WorkflowBinding::Roles);
+        let js = render_workflow_js(&manifest);
+        for source in [js.as_str(), &js[js.find("export const meta").unwrap()..]] {
+            assert_eq!(
+                parse_workflow_js(source).unwrap().manifest.binding,
+                WorkflowBinding::Roles
+            );
+        }
+    }
+
+    fn check_manifest_binding(embed: bool) {
+        use crate::workflow::def::WorkflowBinding::{Members, Roles};
+        let import = |binding: &str| {
+            let json = format!(
+                r#"{{"name":"legacy",{binding}"steps":[{{"id":"one","agent":"a","prompt":"work"}}]}}"#
+            );
+            if embed {
+                parse_workflow_js(&format!(
+                    "{EMBED_PREFIX}{json}{EMBED_SUFFIX}\nawait agent('work')"
+                ))
+            } else {
+                parse_workflow_js(&json)
+            }
+        };
+        for (field, expected) in [
+            ("", Members),
+            (r#""binding":"members","#, Members),
+            (r#""binding":"roles","#, Roles),
+        ] {
+            assert_eq!(import(field).unwrap().manifest.binding, expected);
+        }
+        for value in [
+            r#"{"roles":null}"#,
+            r#"{"members":null}"#,
+            "null",
+            r#""Roles""#,
+            "false",
+        ] {
+            assert!(
+                import(&format!(r#""binding":{value},"#)).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_manifest_binding_requires_lowercase_strings() {
+        check_manifest_binding(false);
+    }
+
+    #[test]
+    fn embedded_manifest_binding_requires_lowercase_strings() {
+        check_manifest_binding(true);
+    }
+
+    #[test]
+    fn bare_binding_rejects_enum_objects() {
+        for value in [
+            "{ roles: null }",
+            "{ members: null }",
+            "'Roles'",
+            "'MEMBERS'",
+        ] {
+            for phases in ["[]", "makePhases()"] {
+                let src = format!("export const meta = {{ name: 'legacy', binding: {value}, phases: {phases} }}\nawait agent('first step')");
+                let err =
+                    parse_workflow_js(&src).expect_err("only lowercase strings bind a workflow");
+                assert!(err.to_string().contains("binding"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn bare_binding_survives_unrelated_regex_literals() {
+        use crate::workflow::def::WorkflowBinding;
+        for src in [
+            "const pattern = /[)]/\nexport const meta = { name: 'mixed', binding: 'roles' }",
+            "export const meta = { name: 'mixed', binding: 'roles' }\nconst pattern = /[)]/",
+            "export const meta = { name: 'mixed', pattern: /[},)]/, binding: 'roles' }",
+            "export const meta = { name: 'mixed', binding: 'roles', pattern: /[)]/ }",
+            r#"const p = /a\/[)'"/]/gi; const q = 8 / 2; export const meta = {name:'mixed', phases: dynamic(), binding:'roles'}"#,
+        ] {
+            let out = parse_workflow_js(&format!("{src}\nawait agent('first step')")).unwrap();
+            assert_eq!(out.manifest.binding, WorkflowBinding::Roles, "{src}");
+        }
+    }
+
+    #[test]
+    fn bare_binding_scan_failure_does_not_default_to_members() {
+        let src = "export const meta = {name: 'mixed', binding: 'roles', phases: makePhases()\nawait agent('first step')";
+        let err = parse_workflow_js(src).unwrap_err();
+        assert!(err.to_string().contains("binding"), "{err}");
+    }
+
+    #[test]
+    fn bare_binding_rejects_invalid_explicit_meta_values() {
+        for value in ["'other'", "''", "false", "null", "'roles' + suffix"] {
+            for phases in ["[]", "makePhases()"] {
+                let src = format!("export const meta = {{name: 'bad', binding: {value}, phases: {phases}}}\nawait agent('first step')");
+                let err = parse_workflow_js(&src).unwrap_err();
+                assert!(err.to_string().contains("binding"), "{err}");
+            }
+        }
+    }
+
     /// `meta.name` used to be found by grepping the whole raw source for
     /// `"name:"`, so hoisting a schema const above the meta block — the
     /// engineering format's own convention — made the scan land on a schema
@@ -649,6 +807,7 @@ await agent('deploy to prod', { "phase": "Ship", review: true, timeoutSecs: 900 
 
     fn sample_manifest() -> WorkflowManifest {
         WorkflowManifest {
+            binding: Default::default(),
             name: "rep".into(),
             description: "demo".into(),
             when_to_use: "use it".into(),
@@ -779,6 +938,7 @@ const r = await pipeline(items, s1, s2)
         // A prompt containing ` */` (glob/regex/C-comment) must NOT truncate the
         // embed block; export escapes it as `*\/`, import parses it back.
         let original = WorkflowManifest {
+            binding: Default::default(),
             name: "scan".into(),
             description: "look in src/**/*.rs */ etc".into(),
             when_to_use: String::new(),
@@ -1035,6 +1195,7 @@ await agent('fix more')
         // `[...].join("\n")` array — export and import are symmetric even
         // without the header.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "ml".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1135,6 +1296,7 @@ await agent('fix more')
         // a prompt-only skeleton — the persisted manifest silently lost label /
         // model / phase / schema / isolation / agentType.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "sym".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1439,6 +1601,7 @@ await agent('fix more')
         // prove the bounded data parser reads Aleph's own JSON output back on the
         // bare path (JSON is a subset of the accepted grammar) — no regression.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "js".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1486,6 +1649,7 @@ await agent('fix more')
         // `schema: "…"` and must survive a header-stripped re-import via the
         // string arm rather than vanishing (the residual P7 hole, now closed).
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "ss".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1615,6 +1779,7 @@ await agent('fix more')
         // *shape*, not just the prompts. Before this, the bare path collapsed the
         // diamond into a 4-step linear chain, silently serialising the workflow.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "dia".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1755,6 +1920,7 @@ await agent('fix more')
         // Before this, the bare path silently dropped the clarify step, so a
         // header-stripped export re-imported as a different (gate-less) workflow.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "deploy".into(),
             description: String::new(),
             when_to_use: String::new(),
@@ -1875,6 +2041,7 @@ await agent('write it up')
         // End to end over the two faces: render, drop the header line, re-scan.
         use crate::workflow::interop::export::render_workflow_js;
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "wf".into(),
             description: "d".into(),
             when_to_use: "always".into(),

@@ -1795,8 +1795,7 @@ mod tests {
         let db = base.join(INDEX_DB_NAME);
         std::fs::create_dir(&db).unwrap();
         assert!(store.index().is_none());
-        std::fs::remove_dir(&db).unwrap();
-        // This store remembers the open failure even after the directory is repaired.
+        // Keep SQLite unavailable through both failure cases.
         let saved = apply("diskonly");
         assert!(store.index().is_none());
         assert!(!saved.text.contains("ctx_search"));
@@ -1813,6 +1812,16 @@ mod tests {
         assert!(failed.persisted_path.is_none());
         assert!(!failed.text.is_empty() && failed.text.len() < body.len());
         assert!(!failed.text.contains("file_read") && !failed.text.contains("ctx_search"));
+
+        std::fs::remove_dir(&db).unwrap();
+        assert!(store.index().is_some());
+        let recovered = apply("recovered");
+        assert_eq!(
+            std::fs::read_to_string(recovered.persisted_path.unwrap()).unwrap(),
+            body
+        );
+        assert!(recovered.text.contains("ctx_search"));
+        assert!(!store.search("alphabet", 1).is_empty());
     }
 
     /// Build a test store rooted in a scratch directory instead of ~/.aleph/.

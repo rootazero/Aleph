@@ -171,6 +171,16 @@ pub fn save_at(dir: &Path, manifest: &WorkflowManifest) -> Result<PathBuf> {
     manifest.validate()?;
     ensure_dir_at(dir)?;
     let final_path = resolve_path_at(dir, &manifest.name);
+    if final_path
+        .try_exists()
+        .map_err(|error| AlephError::config(error.to_string()))?
+        && load_at(dir, &manifest.name)?.binding != manifest.binding
+    {
+        return Err(AlephError::invalid_input(format!(
+            "workflow '{}' already has a different binding; save the validated conversion under a new name",
+            manifest.name
+        )));
+    }
     let body = serde_json::to_string_pretty(manifest)
         .map_err(|e| AlephError::config(format!("workflow serialise failed: {e}")))?;
 
@@ -323,6 +333,7 @@ mod tests {
 
     fn sample(name: &str) -> WorkflowManifest {
         WorkflowManifest {
+            binding: Default::default(),
             name: name.into(),
             description: "demo".into(),
             when_to_use: String::new(),

@@ -473,6 +473,7 @@ mod tests {
                 generation: None,
                 ended_ms: Some(2),
                 outcome: Some("failed".into()),
+                dispatch_output: None,
                 partial_result_file: None,
                 announce_attempts: 1,
                 announced_boot: None,

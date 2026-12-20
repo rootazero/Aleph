@@ -323,6 +323,10 @@ pub async fn handle_chat_send_with_engine<P, R>(
         Arc<alephcore::gateway::telecom::lifecycle_tools::TelecomLifecycleService>,
     >,
     run_manager: Arc<AgentRunManager>,
+    questions: (
+        Option<Arc<dyn alephcore::teams::TeamStore>>,
+        Arc<dyn alephcore::tasks::coordination::CoordTaskStore>,
+    ),
 ) -> alephcore::gateway::JsonRpcResponse
 where
     P: alephcore::thinker::ProviderRegistry + 'static,
@@ -351,8 +355,9 @@ where
             return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error)
         }
     };
-    let decoded: ChatSendParams = match request.params {
-        Some(Value::Object(map)) => match serde_json::from_value(Value::Object(map)) {
+    let reply = request.params.as_ref().unwrap_or(&Value::Null);
+    let decoded: ChatSendParams = match reply {
+        Value::Object(_) => match serde::Deserialize::deserialize(reply) {
             Ok(p) => p,
             Err(e) => {
                 return alephcore::gateway::JsonRpcResponse::error(
@@ -426,178 +431,235 @@ where
         return alephcore::gateway::visibility::not_found_response(request.id);
     }
 
-    // Resolve agent from session_key (which now encodes the correct agent_id)
-    let resolved_agent_id = session_key.agent_id().to_string();
-
-    let agent = {
-        let agent_opt = agent_registry.get(&resolved_agent_id).await;
-        match agent_opt.or(agent_registry.get_default().await) {
-            Some(a) => a,
-            None => {
-                return alephcore::gateway::JsonRpcResponse::error(
-                    request.id,
-                    INTERNAL_ERROR,
-                    "No default agent available",
-                );
+    let route_store = session_manager.clone();
+    let route_session = session_key_str.clone();
+    let rpc_id = request.id.clone();
+    let send = |replay_answer| async move {
+        if let (Some(teams), None, 0) = (
+            questions.0.as_deref(),
+            queue_mode.as_ref(),
+            attachment_count,
+        ) {
+            match alephcore::gateway::handlers::coordination::workflow_answer(
+                replay_answer,
+                reply,
+                &params.input,
+                &session_key_str,
+                None,
+                teams,
+                questions.1.as_ref(),
+                session_manager.as_ref(),
+            )
+            .await
+            {
+                Ok(Some(answer)) => {
+                    return alephcore::gateway::JsonRpcResponse::success(
+                        request.id,
+                        json!({
+                            "session_key": session_key_str, "run_id": answer["run_id"], "streaming": false,
+                            "queue_controls": queue_controls, "workflow_answer": answer,
+                        }),
+                    )
+                }
+                Ok(None) => (),
+                Err(error) => {
+                    return alephcore::gateway::JsonRpcResponse::error(
+                        request.id,
+                        INVALID_PARAMS,
+                        error.to_string(),
+                    )
+                }
             }
+        } else if replay_answer || reply.get("reply_to_task_id").is_some() {
+            return alephcore::gateway::JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "Workflow answer unavailable",
+            );
         }
-    };
 
-    // Create emitter for streaming events, respecting output_mode config
-    let (output_mode, locale, busy_cfg) = {
-        let cfg = app_config.read().await;
-        let behavior = cfg.behavior.as_ref();
-        let mode_str = behavior.map_or("typewriter", |b| b.output_mode.as_str());
-        (
-            alephcore::gateway::OutputMode::from_config(mode_str),
-            alephcore::gateway::i18n::Locale::from_config(cfg.general.language.as_deref()),
-            alephcore::gateway::busy_queue::BusyQueueConfig::from_execution(&cfg.execution),
-        )
-    };
-    let emitter = Arc::new(GatewayEventEmitter::with_output_mode(
-        event_bus.clone(),
-        output_mode,
-    ));
+        // Resolve agent from session_key (which now encodes the correct agent_id)
+        let resolved_agent_id = session_key.agent_id().to_string();
 
-    // `chat.send` IS `agent.run` since 7d88f469e: the params already ARE the
-    // canonical struct, so the projection is identity except for the one
-    // deliberate gate this surface keeps — a caller-supplied `peer_id` must
-    // not cross from the chat surface into session identity (Panel has no
-    // per-user peer IDs). Everything else — attachments, the model picker,
-    // the voice pin, the project_root gate and the surface/authorization
-    // metadata — is honored identically on this real-`ExecutionEngine` path
-    // and on the Simulated-fallback `AgentRunManager::start_run` by the one
-    // shared builder.
-    let run_params = AgentRunParams {
-        peer_id: None, // Panel has no per-user peer IDs
-        ..params
-    };
-    let stream = run_params.stream;
-    let slash_input = run_params.input.clone();
-    let mut run_request =
-        match alephcore::gateway::handlers::agent::build_run_request_with_services(
-            run_id.clone(),
-            &session_key,
-            run_params,
-            Some(&app_config),
-            Some(&session_manager),
-            agent.config(),
-            telecom_lifecycle.as_ref(),
-            Some(&event_bus),
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(e) => return build_run_error_response(request.id, e),
+        let agent = {
+            let agent_opt = agent_registry.get(&resolved_agent_id).await;
+            match agent_opt.or(agent_registry.get_default().await) {
+                Some(a) => a,
+                None => {
+                    return alephcore::gateway::JsonRpcResponse::error(
+                        request.id,
+                        INTERNAL_ERROR,
+                        "No default agent available",
+                    );
+                }
+            }
         };
 
-    if queue_mode.is_some() && run_request.attachments.len() != attachment_count {
-        return alephcore::gateway::JsonRpcResponse::error(
-            request.id,
-            INVALID_PARAMS,
-            "A draft attachment could not be decoded.",
-        );
-    }
+        // Create emitter for streaming events, respecting output_mode config
+        let (output_mode, locale, busy_cfg) = {
+            let cfg = app_config.read().await;
+            let behavior = cfg.behavior.as_ref();
+            let mode_str = behavior.map_or("typewriter", |b| b.output_mode.as_str());
+            (
+                alephcore::gateway::OutputMode::from_config(mode_str),
+                alephcore::gateway::i18n::Locale::from_config(cfg.general.language.as_deref()),
+                alephcore::gateway::busy_queue::BusyQueueConfig::from_execution(&cfg.execution),
+            )
+        };
+        let emitter = Arc::new(GatewayEventEmitter::with_output_mode(
+            event_bus.clone(),
+            output_mode,
+        ));
 
-    // Publish the addressed session before acknowledging success. The request
-    // scope is derived from the same metadata used by the queued engine, so
-    // the returned incumbent is the canonical ownership record rather than a
-    // second readiness flag.
-    let metadata =
-        match alephcore::gateway::execution_engine::prepare_session_for_run(&agent, &run_request)
+        // `chat.send` IS `agent.run` since 7d88f469e: the params already ARE the
+        // canonical struct, so the projection is identity except for the one
+        // deliberate gate this surface keeps — a caller-supplied `peer_id` must
+        // not cross from the chat surface into session identity (Panel has no
+        // per-user peer IDs). Everything else — attachments, the model picker,
+        // the voice pin, the project_root gate and the surface/authorization
+        // metadata — is honored identically on this real-`ExecutionEngine` path
+        // and on the Simulated-fallback `AgentRunManager::start_run` by the one
+        // shared builder.
+        let run_params = AgentRunParams {
+            peer_id: None, // Panel has no per-user peer IDs
+            ..params
+        };
+        let stream = run_params.stream;
+        let slash_input = run_params.input.clone();
+        let mut run_request =
+            match alephcore::gateway::handlers::agent::build_run_request_with_services(
+                run_id.clone(),
+                &session_key,
+                run_params,
+                Some(&app_config),
+                Some(&session_manager),
+                agent.config(),
+                telecom_lifecycle.as_ref(),
+                Some(&event_bus),
+            )
             .await
+            {
+                Ok(r) => r,
+                Err(e) => return build_run_error_response(request.id, e),
+            };
+
+        if queue_mode.is_some() && run_request.attachments.len() != attachment_count {
+            return alephcore::gateway::JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "A draft attachment could not be decoded.",
+            );
+        }
+
+        // Publish the addressed session before acknowledging success. The request
+        // scope is derived from the same metadata used by the queued engine, so
+        // the returned incumbent is the canonical ownership record rather than a
+        // second readiness flag.
+        let metadata = match alephcore::gateway::execution_engine::prepare_session_for_run(
+            &agent,
+            &run_request,
+        )
+        .await
         {
             Ok(metadata) if alephcore::gateway::visibility::session_visible(&metadata) => metadata,
             Ok(_) => return alephcore::gateway::visibility::not_found_response(request.id),
             Err(_) => return session_preparation_error_response(request.id),
         };
-    let _ = metadata;
-    let slash_workspace = run_request
-        .workspace_path()
-        .map(std::path::Path::to_path_buf);
-    engine
-        .stamp_slash_mode_in_workspace(
-            &slash_input,
-            &mut run_request.metadata,
-            slash_workspace.as_deref(),
-            agent.id(),
-        )
-        .await;
+        let _ = metadata;
+        let slash_workspace = run_request
+            .workspace_path()
+            .map(std::path::Path::to_path_buf);
+        engine
+            .stamp_slash_mode_in_workspace(
+                &slash_input,
+                &mut run_request.metadata,
+                slash_workspace.as_deref(),
+                agent.id(),
+            )
+            .await;
 
-    let accepted = match alephcore::gateway::handlers::agent::accept_message(
-        &run_request,
-        &metadata,
-        retry.as_deref(),
-    ) {
-        Ok(message) => message,
-        Err(error) => {
-            return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error)
-        }
-    };
-    let message_id = accepted.message_id();
-    accepted
-        .scope(async {
-            // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
-            if let Some(mode) = queue_mode {
-                if let Err(error) = spawn_panel_draft(
-                    engine,
-                    run_request,
-                    agent,
-                    emitter,
-                    busy_cfg,
-                    locale,
-                    mode,
-                    interrupt_run_id.as_deref(),
-                    run_only.then_some(run_manager.as_ref()),
-                    shell_owners,
+        let accepted = match alephcore::gateway::handlers::agent::accept_message(
+            &run_request,
+            &metadata,
+            retry.as_deref(),
+        ) {
+            Ok(message) => message,
+            Err(error) => {
+                return alephcore::gateway::JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    error,
                 )
-                .await
-                {
-                    return alephcore::gateway::JsonRpcResponse::error(
-                        request.id,
-                        INVALID_PARAMS,
-                        error,
+            }
+        };
+        let message_id = accepted.message_id();
+        accepted
+            .scope(async {
+                // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
+                if let Some(mode) = queue_mode {
+                    if let Err(error) = spawn_panel_draft(
+                        engine,
+                        run_request,
+                        agent,
+                        emitter,
+                        busy_cfg,
+                        locale,
+                        mode,
+                        interrupt_run_id.as_deref(),
+                        run_only.then_some(run_manager.as_ref()),
+                        shell_owners,
+                    )
+                    .await
+                    {
+                        return alephcore::gateway::JsonRpcResponse::error(
+                            request.id,
+                            INVALID_PARAMS,
+                            error,
+                        );
+                    }
+                } else if run_only {
+                    spawn_queued_chat_run(
+                        engine.clone(),
+                        run_request,
+                        agent,
+                        emitter,
+                        busy_cfg,
+                        locale,
+                        "Chat run",
+                        &run_manager,
+                        shell_owners,
+                    )
+                    .await;
+                } else {
+                    spawn_panel_queued_run(
+                        engine.clone(),
+                        run_request,
+                        agent,
+                        emitter,
+                        busy_cfg,
+                        locale,
+                        "Chat run",
+                        shell_owners,
                     );
                 }
-            } else if run_only {
-                spawn_queued_chat_run(
-                    engine.clone(),
-                    run_request,
-                    agent,
-                    emitter,
-                    busy_cfg,
-                    locale,
-                    "Chat run",
-                    &run_manager,
-                    shell_owners,
-                )
-                .await;
-            } else {
-                spawn_panel_queued_run(
-                    engine.clone(),
-                    run_request,
-                    agent,
-                    emitter,
-                    busy_cfg,
-                    locale,
-                    "Chat run",
-                    shell_owners,
-                );
-            }
 
-            // Auto-topic generation is now handled by ExecutionEngine on first message
+                // Auto-topic generation is now handled by ExecutionEngine on first message
 
-            // Return immediate response
-            let result = ChatSendResult {
-                message_id,
-                run_id,
-                session_key: session_key_str,
-                streaming: stream,
-                queue_controls,
-            };
+                // Return immediate response
+                let result = ChatSendResult {
+                    message_id,
+                    run_id,
+                    session_key: session_key_str,
+                    streaming: stream,
+                    queue_controls,
+                };
 
-            alephcore::gateway::JsonRpcResponse::success(request.id, json!(result))
-        })
+                alephcore::gateway::JsonRpcResponse::success(request.id, json!(result))
+            })
+            .await
+    };
+    alephcore::gateway::handlers::coordination::ChatOrigin::Personal(route_store.as_ref())
+        .dispatch(rpc_id, reply, &route_session, None, send)
         .await
 }
 

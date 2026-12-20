@@ -52,6 +52,7 @@ pub(crate) mod topic;
 mod trace_sink_adapter;
 mod turn_memory;
 mod turn_mode;
+pub(crate) use turn_mode::is_human_turn;
 pub(crate) use turn_mode::{mark_user_turn, TaskMode};
 mod turn_model;
 mod turn_permissions;

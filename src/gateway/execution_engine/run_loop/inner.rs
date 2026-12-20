@@ -95,7 +95,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     return;
                 };
                 let selected = directory.as_ref().and_then(|d| d.selection.as_ref());
-                let Some(partition) = crate::workflow::launch::archive_partition(
+                let Some(partition) = crate::workflow::session_launch::archive_partition(
                     agent.id(),
                     turn.scope(),
                     project_scoped,
@@ -106,7 +106,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 };
                 let _ = turn
                     .launch_context
-                    .set(crate::workflow::launch::LaunchContext {
+                    .set(crate::workflow::session_launch::LaunchContext {
                         archive: (partition, enabled),
                         agents,
                         sessions,
@@ -642,7 +642,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     None,
                 )
                 .await?;
-            tool.launch_supervised(dispatch_id, input, cancel)
+            let pin = request
+                .metadata
+                .get("workflow_role_pin")
+                .map(|value| serde_json::from_str(value))
+                .transpose()
+                .map_err(|_| ExecutionError::Failed("Invalid workflow role".into()))?;
+            tool.launch_supervised(dispatch_id, input, pin.as_ref(), cancel)
                 .await
                 .map_err(|error| match error {
                     BackgroundLaunchError::BeforeDispatch(reason) => ExecutionError::Failed(reason),
@@ -1600,6 +1606,17 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             )
             .with_user_grant(super::super::LiveUserTurn::grant(request))
             .with_session_mode(session_mode)
+            .with_workflow_parent(self.orchestrator.get().and_then(|owner| {
+                crate::workflow::launch::ParentTurn::from_request(
+                    request,
+                    run_id,
+                    false,
+                    cancel_token.clone(),
+                    agent.session_store(),
+                    owner.session_service.clone(),
+                    owner.agent_registry.clone(),
+                )
+            }))
             .with_remote_clarification(chat_cancellation);
             let tool_service = tool_service
                 .with_shell_ingress(shell_ingress.clone())

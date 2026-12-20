@@ -32,7 +32,7 @@ pub fn is_team_session(key: &SessionKey) -> bool {
     matches!(
         key,
         SessionKey::Task { task_type, .. }
-            if task_type == TEAM_CHAT_TASK_TYPE || task_type == TEAM_TASK_TASK_TYPE
+            if super::room_session::is_chat_type(task_type) || task_type == TEAM_TASK_TASK_TYPE
     )
 }
 

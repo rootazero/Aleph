@@ -1,14 +1,4 @@
-//! Autonomous team task dispatcher.
-//!
-//! Event-driven, in-process scheduler that drives a team's coordination-task
-//! DAG to completion. When a task is created or completes, the dispatcher is
-//! signalled; it then claims every now-runnable task and launches its owner
-//! agent — no polling, no separate processes.
-//!
-//! This is a *dumb loop* (R10): it performs **no reasoning**. Task
-//! decomposition, routing, and assignment are the leader LLM's job, expressed
-//! by creating `coord_tasks` rows with `blocked_by` edges. The dispatcher only
-//! mechanically executes what the DAG already says is runnable.
+//! Team member execution and compatibility exports for coordination callers.
 
 pub mod acp_bridge;
 pub mod clarify;
@@ -17,270 +7,430 @@ pub mod output_contract;
 pub mod runner;
 pub mod schedule;
 
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
-
-use tokio::sync::{Mutex, Notify, Semaphore};
-
-use crate::gateway::channel_registry::ChannelRegistry;
-use crate::gateway::context::GatewayContext;
-use crate::sync_primitives::Arc;
-use crate::tasks::coordination::{ClaimId, CoordTaskId, CoordTaskStore};
-use crate::teams::artifacts::ArtifactStore;
-use crate::teams::context::TeamInboxContextProvider;
-use crate::teams::store::TeamStore;
-
+pub use crate::tasks::coordination::scheduler::{
+    DispatcherConfig, TaskScheduler as TeamDispatcher, MAX_TASK_RECOVERIES,
+};
 pub use acp_bridge::{AcpMemberRef, ACP_MEMBER_PREFIX};
 pub(crate) use runner::execute_member_task;
 pub use runner::{MemberDispatchTarget, MemberRunOutcome, MemberRunStatus};
 pub use schedule::{is_dispatcher_managed, MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 
-/// How many times a task may be recovered from a **crash** (its worker
-/// vanished mid-run and `reclaim_orphaned` looped it back to `Pending`)
-/// before the dispatcher gives up and fails it terminally.
-///
-/// Distinct from [`DispatcherConfig::default_max_retries`], which bounds
-/// *clean* attempt failures. A crash orphan deliberately spends no retry
-/// budget, and `reclaim_orphaned` re-stamps `started_at` on every
-/// re-dispatch — so `zombie_ttl_secs` can never see the age accumulate and a
-/// task that reliably kills its worker was re-dispatched without any bound at
-/// all. Counted by
-/// [`recovery_abandons_since`](crate::tasks::coordination::retry::recovery_abandons_since),
-/// which shares the `retry_budget_reset_at` anchor, so an operator hard-retry
-/// re-arms this ceiling exactly as it re-arms the retry ladder.
-///
-/// `2` mirrors the reference implementation's `MAX_RECOVERIES`: two free
-/// recoveries, terminal on the third crash. `0` fails the first crash orphan.
-///
-/// Deliberately a constant rather than a [`DispatcherConfig`] field: the boot
-/// site builds that struct with an exhaustive literal in the `aleph-server`
-/// bin crate, so a new field cannot be added from here without editing it.
-/// See the parked follow-up in the round report.
-pub const MAX_TASK_RECOVERIES: u32 = 2;
+#[cfg(test)]
+pub(crate) mod lifecycle_tests {
+    use super::*;
+    use crate::gateway::context::GatewayContext;
+    use crate::gateway::{execution_engine::ExecutionError, ExecutionAdapter};
+    use crate::sync_primitives::Arc;
+    use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStore};
+    use crate::tasks::coordination::{NewCoordTask, Priority, ScheduledClaim};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Tunables for the dispatcher loop.
-#[derive(Debug, Clone)]
-pub struct DispatcherConfig {
-    /// Maximum number of member tasks executing concurrently.
-    pub max_concurrent: usize,
-    /// A task lock older than this (seconds) is considered stale.
-    pub lock_ttl_secs: u64,
-    /// Per-task execution timeout (seconds).
-    pub task_timeout_secs: u64,
-    /// Fallback wake interval (seconds) — catches any missed signal.
-    pub fallback_tick_secs: u64,
-    /// A task that has been `InProgress` for longer than this (seconds) and is
-    /// not running in this process is declared a **zombie** and force-failed.
-    /// Acts as a safety net for the rare window where a worker process dies
-    /// after the `run_task` spawn but before the outcome-recording code runs —
-    /// in that case `reclaim_orphaned` would loop it back to Pending forever.
-    ///
-    /// Inspired by `ClawTeam`'s `list_zombie_agents(max_hours=2.0)`. Default
-    /// is generous (2 hours) — set lower for short-task workloads, but never
-    /// below `task_timeout_secs` or healthy long-running tasks get clobbered.
-    pub zombie_ttl_secs: u64,
-    /// Maximum concurrent tasks a *single owner* (agent / ACP member) may hold
-    /// at once. `0` disables the hard cap.
-    ///
-    /// Independent of [`Self::max_concurrent`], which bounds the **process**.
-    /// This bounds each **agent** so one owner cannot monopolise the whole
-    /// concurrency pool and starve other team members — the multi-agent
-    /// fairness guarantee. Maps to openclaw's per-lane `maxConcurrent` and
-    /// hermes' per-source limit, where each owner is a lane.
-    ///
-    /// Note: even with the hard cap disabled (`0`), the scheduler still applies
-    /// **load-balanced round-robin** across owners so freed slots prefer the
-    /// least-busy agent — see `select_schedulable`.
-    pub max_per_owner: usize,
-    /// Default number of times a task whose attempt fails (cleanly `Failed` or
-    /// `Timeout`) is automatically re-dispatched before being marked terminally
-    /// `Failed`. A per-task `max_retries` in the task metadata overrides this.
-    ///
-    /// On a retry the task is reset to `Pending`; the next tick re-claims it and
-    /// the hand-off builder injects the prior attempts as recovery context, so
-    /// the resuming member resumes instead of cold-starting (R9 — *how* to
-    /// recover lives in the prompt; this is only the mechanical ceiling).
-    ///
-    /// `0` reproduces the pre-enhancement behaviour (first failure is terminal).
-    /// Default `2` = up to **3 total attempts**, mirroring `ClawTeam`'s bounded
-    /// retry. Zombies (a worker that vanished, caught by [`Self::zombie_ttl_secs`])
-    /// never retry — they have already exhausted their budget.
-    pub default_max_retries: u32,
-    /// Base delay (seconds) for **exponential retry backoff**. The delay before
-    /// the Nth retry is `base * 2^(N-1)`, capped at [`Self::retry_backoff_cap_secs`]
-    /// (see [`backoff_secs`](crate::tasks::coordination::retry::backoff_secs)).
-    ///
-    /// Without backoff a reset task is re-claimed on the very next tick and a
-    /// transient failure (rate-limit / overload) spends the whole retry budget
-    /// in milliseconds. `0` disables backoff (immediate re-dispatch — the
-    /// pre-enhancement behaviour). Default `5`.
-    pub retry_backoff_base_secs: u64,
-    /// Upper bound (seconds) on a single retry's backoff delay, so exponential
-    /// growth cannot push a re-dispatch arbitrarily far out. Default `120`.
-    pub retry_backoff_cap_secs: u64,
-}
-
-impl Default for DispatcherConfig {
-    fn default() -> Self {
-        Self {
-            max_concurrent: 4,
-            lock_ttl_secs: 900,
-            task_timeout_secs: 600,
-            fallback_tick_secs: 60,
-            zombie_ttl_secs: 7200, // 2 hours — same threshold ClawTeam uses
-            // 0 = no hard per-owner cap; load-balanced round-robin still
-            // spreads slots across owners regardless of this value.
-            max_per_owner: 0,
-            // Up to 3 total attempts (initial + 2 retries) before FailedFinal.
-            default_max_retries: 2,
-            // Exponential backoff: 5s, 10s, 20s, … capped at 2 minutes. Spaces
-            // retries so a transient provider error can clear before re-attempt.
-            retry_backoff_base_secs: 5,
-            retry_backoff_cap_secs: 120,
+    #[derive(Default)]
+    pub(crate) struct Adapter(
+        pub AtomicUsize,
+        std::sync::OnceLock<(
+            Arc<dyn CoordTaskStore>,
+            crate::tasks::coordination::ClaimedTask,
+        )>,
+        pub std::sync::OnceLock<Result<crate::tasks::coordination::SettlementDisposition, String>>,
+        tokio::sync::Notify,
+    );
+    #[async_trait::async_trait]
+    impl ExecutionAdapter for Adapter {
+        async fn execute(
+            &self,
+            _: crate::gateway::execution_engine::RunRequest,
+            _: Arc<crate::gateway::agent_instance::AgentInstance>,
+            _: Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync>,
+        ) -> Result<(), ExecutionError> {
+            self.3.notified().await;
+            Ok(())
+        }
+        async fn cancel(&self, _: &str) -> Result<(), ExecutionError> {
+            if let Some((store, claim)) = self.1.get() {
+                use crate::tasks::coordination::*;
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let result = store
+                    .settle_scheduled_run(
+                        claim,
+                        ScheduledRunOutcome {
+                            status: TaskRunStatus::Abandoned,
+                            summary: None,
+                            error: Some("cancelled".into()),
+                            update: CoordTaskUpdate {
+                                status: Some(CoordTaskStatus::Cancelled),
+                                ..Default::default()
+                            },
+                        },
+                    )
+                    .await
+                    .map_err(|error| error.to_string());
+                self.2.set(result).unwrap();
+                return Ok(());
+            }
+            match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(ExecutionError::Failed("cancel unavailable".into())),
+                1 => Err(ExecutionError::RunNotFound("late registration".into())),
+                _ => Ok(()),
+            }
+        }
+        async fn get_status(&self, _: &str) -> Option<crate::gateway::execution_engine::RunStatus> {
+            None
+        }
+        async fn active_run_count(&self) -> usize {
+            0
         }
     }
-}
-
-/// Autonomous DAG dispatcher for team coordination tasks.
-pub struct TeamDispatcher {
-    pub(crate) coord_store: Arc<dyn CoordTaskStore>,
-    pub(crate) team_store: Arc<dyn TeamStore>,
-    pub(crate) artifact_store: Option<Arc<dyn ArtifactStore>>,
-    pub(crate) inbox_provider: Option<Arc<TeamInboxContextProvider>>,
-    pub(crate) context: GatewayContext,
-    pub(crate) projects: Arc<crate::projects::ProjectStore>,
-    pub(crate) config: DispatcherConfig,
-    pub(crate) signal: Arc<Notify>,
-    pub(crate) semaphore: Arc<Semaphore>,
-    /// In-flight attempts indexed by task for scheduling and recovery.
-    running: Arc<Mutex<HashMap<CoordTaskId, (String, ClaimId)>>>,
-    /// Workflow run ids whose terminal origin-channel notification has been
-    /// attempted this process (see `schedule::settle`). In-memory claim for
-    /// the send window; the durable `workflow_notified` metadata marker makes
-    /// delivery once-only across restarts. Pruned each sweep to runs still
-    /// live-and-unnotified so it stays bounded.
-    pub(crate) notified_workflow_runs: Arc<Mutex<HashSet<String>>>,
-    /// Channel registry used to reach a workflow run's originating channel:
-    /// delivers a `clarify` step's question, and pushes a settled run's
-    /// terminal summary (`schedule::settle`). Held as a `OnceCell` because the
-    /// registry is injected after the dispatcher is constructed (the same
-    /// deferred-injection the tool registry uses). Unset / unfilled → clarify
-    /// steps fail with a clear reason rather than stalling the DAG, and the
-    /// settle sweep stays silent.
-    pub(crate) channels: Option<Arc<tokio::sync::OnceCell<Arc<ChannelRegistry>>>>,
-}
-
-impl TeamDispatcher {
-    /// Construct a dispatcher. `signal` is shared with `task_create` so a newly
-    /// created task wakes the loop immediately.
-    pub fn new(
-        coord_store: Arc<dyn CoordTaskStore>,
-        team_store: Arc<dyn TeamStore>,
-        artifact_store: Option<Arc<dyn ArtifactStore>>,
-        inbox_provider: Option<Arc<TeamInboxContextProvider>>,
-        context: GatewayContext,
-        projects: Arc<crate::projects::ProjectStore>,
-        config: DispatcherConfig,
-        signal: Arc<Notify>,
-    ) -> Self {
-        let semaphore = Arc::new(Semaphore::new(config.max_concurrent));
-        Self {
-            coord_store,
-            team_store,
-            artifact_store,
-            inbox_provider,
+    pub(crate) async fn dispatcher(
+        dir: &std::path::Path,
+        store: Arc<dyn CoordTaskStore>,
+    ) -> (Arc<TeamDispatcher>, Arc<Adapter>) {
+        use crate::gateway::session_store::sqlite_backend::{
+            SqliteSessionStore, SqliteSessionStoreConfig,
+        };
+        let adapter = Arc::new(Adapter::default());
+        let context = GatewayContext::new(
+            Arc::new(
+                SqliteSessionStore::new(SqliteSessionStoreConfig {
+                    db_path: dir.join("sessions.db"),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            Arc::new(crate::gateway::AgentRegistry::new()),
+            adapter.clone(),
+            Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
+        );
+        let teams =
+            crate::teams::SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let dispatcher = Arc::new(TeamDispatcher::new(
+            store,
+            Some(Arc::new(teams)),
+            None,
+            None,
             context,
-            projects,
-            config,
-            signal,
-            semaphore,
-            running: Arc::new(Mutex::new(HashMap::new())),
-            notified_workflow_runs: Arc::new(Mutex::new(HashSet::new())),
-            channels: None,
+            Arc::new(crate::projects::ProjectStore::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
+            Default::default(),
+            Default::default(),
+        ));
+        (dispatcher, adapter)
+    }
+    pub(crate) async fn running(dispatcher: &Arc<TeamDispatcher>) -> String {
+        track_member(dispatcher, None, true).await
+    }
+    pub(crate) async fn settling_member(
+        dispatcher: &Arc<TeamDispatcher>,
+        adapter: &Adapter,
+        workflow: bool,
+    ) -> String {
+        track_member(dispatcher, Some(adapter), workflow).await
+    }
+    async fn track_member(
+        dispatcher: &Arc<TeamDispatcher>,
+        adapter: Option<&Adapter>,
+        workflow: bool,
+    ) -> String {
+        let store = &dispatcher.coord_store;
+        let task = store
+            .create_task(NewCoordTask {
+                team_id: Some("T".into()),
+                subject: "active".into(),
+                description: String::new(),
+                owner: Some("worker".into()),
+                priority: Priority::Normal,
+                blocked_by: vec![],
+                metadata: if workflow {
+                    serde_json::json!({"workflow_run_id":"test"})
+                } else {
+                    serde_json::json!({})
+                },
+            })
+            .await
+            .unwrap();
+        let claim = store
+            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some(adapter) = adapter {
+            assert!(adapter.1.set((store.clone(), claim.clone())).is_ok());
+        }
+        dispatcher
+            .running
+            .lock()
+            .await
+            .insert(task.id.clone(), ("worker".into(), claim.claim_id().clone()));
+        let completion = tokio_util::task::TaskTracker::new();
+        let child = completion.spawn(std::future::pending());
+        dispatcher.track(
+            workflow,
+            Some((task.id.clone(), claim.claim_id().clone())),
+            completion,
+            child,
+        );
+        task.id
+    }
+    #[tokio::test]
+    async fn collaboration_round1_cancel_retry_keeps_running_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            crate::tasks::coordination::store::SqliteCoordTaskStore::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            ),
+        );
+        store.migrate().await.unwrap();
+        let (d, _) = dispatcher(dir.path(), store.clone()).await;
+        let id = running(&d).await;
+        for _ in 0..2 {
+            assert!(d.drain(true).await.is_err());
+            assert!(d.running.lock().await.contains_key(&id));
+        }
+        d.drain(true).await.unwrap();
+        assert!(d.running.lock().await.is_empty());
+    }
+
+    async fn member_fixture(
+        dir: &std::path::Path,
+    ) -> (
+        Arc<TeamDispatcher>,
+        Arc<Adapter>,
+        Arc<SqliteCoordTaskStore>,
+        String,
+    ) {
+        use crate::gateway::agent_instance::AgentInstanceConfig;
+        use crate::teams::types::{NewTeam, NewTeamMember};
+        let store = Arc::new(SqliteCoordTaskStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        store.migrate().await.unwrap();
+        let (dispatcher, adapter) = dispatcher(dir, store.clone()).await;
+        // Skip the two cancellation failures exercised by the drain tests.
+        adapter.0.store(2, Ordering::SeqCst);
+        let teams = dispatcher.team_store.as_ref().unwrap();
+        let team = teams
+            .create_team(NewTeam {
+                name: "idle".into(),
+                description: String::new(),
+                leader_id: "lead".into(),
+            })
+            .await
+            .unwrap();
+        for id in ["legacy", "revoked"] {
+            teams
+                .add_member(NewTeamMember::for_agent(team.id.clone(), id, "member"))
+                .await
+                .unwrap();
+        }
+        dispatcher
+            .context
+            .agent_registry()
+            .register_config(
+                AgentInstanceConfig {
+                    agent_id: "legacy".into(),
+                    workspace: dir.join("workspace"),
+                    agent_dir: dir.join("agent"),
+                    ..Default::default()
+                },
+                dispatcher.context.session_store().clone(),
+            )
+            .await;
+        (dispatcher, adapter, store, team.id)
+    }
+
+    #[tokio::test]
+    async fn one_scheduler_preserves_fairness_on_real_loop_wakeups() {
+        // Other tests publish to the process-wide GlobalBus concurrently.
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        tokio::time::pause();
+        for (timer, event) in [(true, false), (false, true), (true, true)] {
+            check_loop_wakeup(timer, event).await;
         }
     }
 
-    /// Wire the channel-registry cell so workflow `clarify` steps can deliver
-    /// their question to the user's originating channel once the registry is
-    /// injected. Without it, clarify steps fail fast (the rest of the dispatcher
-    /// is unaffected).
-    pub fn with_clarify_delivery(
-        mut self,
-        channels: Arc<tokio::sync::OnceCell<Arc<ChannelRegistry>>>,
-    ) -> Self {
-        self.channels = Some(channels);
-        self
-    }
+    async fn check_loop_wakeup(timer: bool, event: bool) {
+        use crate::event::{AlephEvent, GlobalBus};
+        use futures::{stream::FuturesUnordered, StreamExt};
+        use std::time::Duration;
+        use tokio::time::{advance, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let (dispatcher, _adapter, store, team_id) = member_fixture(tmp.path()).await;
+        let stop = tokio_util::sync::CancellationToken::new();
+        // FuturesUnordered only polls the loop again if its waker fired. Driving
+        // the queue here keeps both sources ready until the same select poll.
+        let mut worker = FuturesUnordered::new();
+        worker.push(tokio::task::unconstrained(
+            dispatcher.clone().run_loop(stop.clone()),
+        ));
+        let start = Instant::now();
+        let tick = Duration::from_secs(dispatcher.config.fallback_tick_secs);
+        assert!(futures::poll!(worker.next()).is_pending());
 
-    /// Wake the dispatch loop for one tick.
-    pub fn signal(&self) {
-        self.signal.notify_one();
-    }
-
-    /// Subscribe the dispatch loop to coordination-task transition events on
-    /// the `GlobalBus`, so ANY status write — builtin tool, panel RPC, review
-    /// verdict (`workflow_step_review` approve/retry/skip), admin control
-    /// (`team_task_control` resume/retry), clarify answer — wakes the loop
-    /// immediately. Before this, only the two tools that held the raw signal
-    /// (`task_create`, `workflow run`) were event-driven; every other
-    /// unblocking transition waited for the fallback tick (up to 60s of dead
-    /// time per review verdict in a gated pipeline), contradicting the module
-    /// doc's "no polling" promise. An idle wake is a cheap no-op tick, so no
-    /// filtering by transition kind is needed (R10 — mechanical, no
-    /// judgement). Call once after [`Self::spawn_loop`]; the subscription
-    /// lives for the process lifetime (the bus holds it, no RAII guard).
-    pub fn subscribe_task_events(self: &Arc<Self>) {
-        use crate::event::{EventFilter, EventType, GlobalBus};
-        let signal = Arc::clone(&self.signal);
-        tokio::spawn(async move {
-            // The id is a handle, not a guard: this subscription lives for the
-            // process, so the id is bound only to say that on purpose.
-            let _sub_id = GlobalBus::global()
-                .subscribe_async(
-                    EventFilter::new(vec![
-                        EventType::TeamTaskAssigned,
-                        EventType::TeamTaskUpdated,
-                        EventType::TeamTaskCompleted,
-                        EventType::TeamTaskFailed,
-                        // A disbanded team's tasks are still claimable from the
-                        // dispatcher's perspective — the team row goes to
-                        // `disbanded` but the task rows are untouched, and
-                        // the dispatcher would happily run a phantom-team
-                        // task for the rest of the run. Surface the disband
-                        // here so the dispatcher reacts at the next tick.
-                        EventType::TeamDisbanded,
-                    ]),
-                    move |_event| {
-                        signal.notify_one();
+        // Bypass create_task's assignment/update broadcasts only for fixture setup.
+        let id = "after-first-tick";
+        store.connection_handle().lock().await.execute(
+            r#"INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at)
+               VALUES (?1, ?2, 'queued', '', 'pending', 'legacy', 'normal', '{"managed_by":"dispatcher"}', 1)"#,
+            [id, &team_id],
+        ).unwrap();
+        // Negative control: a queued row alone must not trigger a second dispatch.
+        advance(tick / 2).await;
+        assert!(futures::poll!(worker.next()).is_pending());
+        assert!(store.list_task_runs(id).await.unwrap().is_empty());
+        if timer {
+            advance(tick / 2 + Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+        }
+        if event {
+            GlobalBus::global()
+                .broadcast(
+                    "coord_task_store",
+                    id,
+                    AlephEvent::TeamTaskAssigned {
+                        team_id,
+                        task_id: id.into(),
+                        assignee_id: "legacy".into(),
                     },
                 )
                 .await;
-            tracing::info!(
-                "TeamDispatcher subscribed to task transition events (event-driven wake)"
-            );
-        });
+        }
+        assert_eq!(
+            Instant::now() - start,
+            if timer {
+                tick + Duration::from_millis(1)
+            } else {
+                tick / 2
+            }
+        );
+        assert!(futures::poll!(std::pin::pin!(dispatcher.signal.notified())).is_pending());
+        assert!(futures::poll!(worker.next()).is_pending());
+        let distinct_claims = store.list_task_runs(id).await.unwrap().len();
+        assert_eq!(distinct_claims, 1, "timer={timer}, event={event}");
+        stop.cancel();
+        assert_eq!(worker.next().await, Some(()));
+        dispatcher.drain(false).await.unwrap();
     }
 
-    /// Spawn the background dispatch loop. Returns immediately.
-    ///
-    /// The loop blocks until signalled or until the fallback interval elapses.
-    /// Because `Notify` stores one permit, a signal raised while a tick is in
-    /// flight is never lost.
-    pub fn spawn_loop(self: Arc<Self>) {
-        tokio::spawn(async move {
-            tracing::info!(
-                max_concurrent = self.config.max_concurrent,
-                "TeamDispatcher loop started"
-            );
-            // Reconcile orphaned in-progress tasks left by a prior process.
-            self.dispatch_once().await;
+    #[tokio::test]
+    async fn one_scheduler_preserves_fairness_across_member_wakeups() {
+        use crate::tasks::coordination::CoordTaskStatus;
+        let tmp = tempfile::tempdir().unwrap();
+        let (dispatcher, adapter, store, team_id) = member_fixture(tmp.path()).await;
+        let teams = dispatcher.team_store.as_ref().unwrap();
+        let create = |owner: &str, priority| NewCoordTask {
+            team_id: Some(team_id.clone()),
+            subject: owner.into(),
+            description: String::new(),
+            owner: Some(owner.into()),
+            priority,
+            blocked_by: vec![],
+            metadata: serde_json::json!({"managed_by":"dispatcher"}),
+        };
+        let gone = store
+            .create_task(create("revoked", Priority::Critical))
+            .await
+            .unwrap();
+        let legacy = store
+            .create_task(create("legacy", Priority::Low))
+            .await
+            .unwrap();
+        teams.remove_member(&team_id, "revoked").await.unwrap();
+        let busy = dispatcher
+            .semaphore
+            .acquire_many(dispatcher.semaphore.available_permits() as u32 - 1)
+            .await
+            .unwrap();
+        dispatcher.dispatch_once().await;
+        assert_eq!(
+            store.get_task(&gone.id).await.unwrap().unwrap().status,
+            CoordTaskStatus::Failed
+        );
+        assert!(store.list_task_runs(&gone.id).await.unwrap().is_empty());
+        assert_eq!(store.list_task_runs(&legacy.id).await.unwrap().len(), 1);
+        // Project the current attempt's reply before the adapter reports success.
+        let dispatch = store
+            .get_task(&legacy.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .claim_id
+            .unwrap();
+        let session = crate::routing::session_key::SessionKey::task(
+            "legacy",
+            crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+            &legacy.id,
+        );
+        let sessions = dispatcher.context.session_store();
+        sessions.get_or_create(&session).await.unwrap();
+        sessions
+            .append_message(
+                &session,
+                crate::gateway::session_store::types::MessageRecord {
+                    id: dispatch.as_str().into(),
+                    role: "assistant".into(),
+                    content: "legacy result".into(),
+                    timestamp: 1,
+                    metadata: Some(serde_json::json!({"run_id":dispatch.as_str()})),
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    tool_call_id: None,
+                    tool_name: None,
+                },
+            )
+            .await
+            .unwrap();
+        // Finish through the real member execution and settlement path.
+        adapter.3.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                tokio::select! {
-                    _ = self.signal.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(self.config.fallback_tick_secs)) => {}
+                let current = store.get_task(&legacy.id).await.unwrap().unwrap();
+                if current.status == CoordTaskStatus::Completed {
+                    assert_eq!(current.result.as_deref(), Some("legacy result"));
+                    break;
                 }
-                self.dispatch_once().await;
+                dispatcher.signal.notified().await;
             }
-        });
+        })
+        .await
+        .expect("legacy member task did not settle");
+        drop(busy);
+        let race = store
+            .create_task(create("legacy", Priority::Normal))
+            .await
+            .unwrap();
+        tokio::join!(dispatcher.dispatch_once(), dispatcher.dispatch_once());
+        let distinct_claims = store.list_task_runs(&race.id).await.unwrap().len();
+        assert_eq!(distinct_claims, 1);
+
+        let unavailable = store
+            .create_task(create("legacy", Priority::High))
+            .await
+            .unwrap();
+        let runtime = crate::tasks::coordination::runtime::CoordRuntime::new(
+            Some(tmp.path().join("cold")),
+            Arc::new(crate::gateway::event_bus::GatewayEventBus::new()),
+        );
+        runtime.install_dispatcher(&dispatcher);
+        dispatcher.dispatch_once().await;
+        assert!(store
+            .list_task_runs(&unavailable.id)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            store
+                .get_task(&unavailable.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            CoordTaskStatus::Pending
+        );
+        assert!(!tmp.path().join("cold").exists());
+        dispatcher.drain(false).await.unwrap();
     }
 }

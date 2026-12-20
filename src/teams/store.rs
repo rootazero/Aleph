@@ -5,6 +5,7 @@
 
 use crate::sync_primitives::Arc;
 
+use crate::tasks::coordination::runtime::{CoordRuntime, StoreConnection};
 use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::Mutex;
@@ -164,21 +165,30 @@ pub trait TeamStore: Send + Sync {
 // ---------------------------------------------------------------------------
 
 pub struct SqliteTeamStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: StoreConnection,
 }
 
 impl SqliteTeamStore {
+    pub fn deferred(runtime: &Arc<CoordRuntime>) -> Self {
+        Self {
+            conn: StoreConnection::Teams(runtime.teams()),
+        }
+    }
+
     /// Create a new store wrapping the given connection.
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: StoreConnection::Open(Arc::new(Mutex::new(conn))),
         }
     }
 
     /// Run schema migration — creates the `teams` and `team_members` tables.
     pub async fn migrate(&self) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
+        Self::migrate_connection(&conn)
+    }
+    pub(crate) fn migrate_connection(conn: &Connection) -> crate::error::Result<()> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(db_err)?;
 
@@ -284,7 +294,7 @@ impl SqliteTeamStore {
     /// the ownership gate and would otherwise have to be rewritten wholesale.
     #[cfg(test)]
     pub async fn insert_team_with_id(&self, id: &str, name: &str) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         conn.execute(
             "INSERT INTO teams (id, name, description, leader_id, status, created_at) \
              VALUES (?1, ?2, '', 'leader', 'active', ?3)",
@@ -419,7 +429,7 @@ impl TeamStore for SqliteTeamStore {
         // personal/legacy, which is the correct ruling for a team created
         // outside any room.
         let scope_id = crate::scope::current_scope().map(|attr| attr.scope.render());
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_epoch();
 
@@ -497,7 +507,7 @@ impl TeamStore for SqliteTeamStore {
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_epoch();
         {
-            let mut conn = self.conn.lock().await;
+            let mut conn = self.conn.lock().await?;
             let tx = conn.transaction().map_err(db_err)?;
             tx.execute(
                 "INSERT INTO teams (id, name, description, leader_id, status, created_at, owner_user_id, scope_id, name_auto) VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7, ?8)",
@@ -536,7 +546,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn get_team(&self, id: &str) -> crate::error::Result<Option<Team>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, name, description, leader_id, status, created_at, disbanded_at, protocol, owner_user_id, scope_id FROM teams WHERE id = ?1",
@@ -548,7 +558,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn get_team_by_name(&self, name: &str) -> crate::error::Result<Option<Team>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, name, description, leader_id, status, created_at, disbanded_at, protocol, owner_user_id, scope_id FROM teams WHERE name = ?1",
@@ -560,7 +570,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn list_teams(&self) -> crate::error::Result<Vec<TeamSummary>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let mut stmt = conn
             .prepare_cached(
@@ -588,7 +598,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn disband_team(&self, id: &str) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now = now_epoch();
 
         // Only disband active teams — prevents overwriting disbanded_at on re-disband
@@ -625,7 +635,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn delete_team(&self, id: &str) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Only disbanded teams may be deleted
         let status: Option<String> = conn
@@ -656,7 +666,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn add_member(&self, input: NewTeamMember) -> crate::error::Result<TeamMember> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Reject adding members to disbanded teams
         let status: Option<String> = conn
@@ -744,7 +754,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn get_members(&self, team_id: &str) -> crate::error::Result<Vec<TeamMember>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let members = conn
             .prepare_cached(
@@ -760,7 +770,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn remove_member(&self, team_id: &str, agent_id: &str) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Check team exists and is active
         let team = conn
@@ -816,7 +826,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn get_agent_teams(&self, agent_id: &str) -> crate::error::Result<Vec<TeamSummary>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Single query: find teams where agent is leader or member, with counts
         let mut stmt = conn
@@ -851,7 +861,7 @@ impl TeamStore for SqliteTeamStore {
         team_id: &str,
         protocol: Option<String>,
     ) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         // Normalize empty/whitespace-only input to NULL so "clear" and "blank"
         // are the same state — the handoff builder treats both as no protocol.
         let normalized = protocol.and_then(|p| {
@@ -887,7 +897,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn rename_team(&self, id: &str, name: &str) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         // Only rename active teams — mirrors disband_team / add_member status guard
         let affected = conn
             .execute(
@@ -912,7 +922,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn set_name_auto(&self, id: &str, value: bool) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let affected = conn
             .execute(
                 "UPDATE teams SET name_auto = ?1 WHERE id = ?2",
@@ -926,7 +936,7 @@ impl TeamStore for SqliteTeamStore {
     }
 
     async fn take_auto_name_flag(&self, id: &str) -> crate::error::Result<bool> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let affected = conn
             .execute(
                 "UPDATE teams SET name_auto = 0 WHERE id = ?1 AND name_auto = 1",
@@ -955,7 +965,7 @@ mod tests {
     #[tokio::test]
     async fn roster_creation_rolls_back_on_member_failure() {
         let store = setup_store().await;
-        store.conn.lock().await.execute_batch(
+        store.conn.lock().await.unwrap().execute_batch(
             "CREATE TRIGGER fail_roster_member BEFORE INSERT ON team_members WHEN NEW.agent_id = 'fail' BEGIN SELECT RAISE(ABORT, 'member failure'); END;"
         ).unwrap();
         assert!(store
@@ -970,7 +980,7 @@ mod tests {
             )
             .await
             .is_err());
-        let conn = store.conn.lock().await;
+        let conn = store.conn.lock().await.unwrap();
         for table in ["teams", "team_members"] {
             let count: i64 = conn
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -1118,7 +1128,7 @@ mod tests {
 
         // Add a member
         {
-            let conn = store.conn.lock().await;
+            let conn = store.conn.lock().await.unwrap();
             let now = now_epoch();
             conn.execute(
                 "INSERT INTO team_members (team_id, agent_id, role, joined_at) VALUES (?1, ?2, ?3, ?4)",
@@ -1175,7 +1185,7 @@ mod tests {
             .unwrap();
 
         {
-            let conn = store.conn.lock().await;
+            let conn = store.conn.lock().await.unwrap();
             let now = now_epoch();
             conn.execute(
                 "INSERT INTO team_members (team_id, agent_id, role, joined_at) VALUES (?1, ?2, ?3, ?4)",
@@ -1221,7 +1231,7 @@ mod tests {
             .unwrap();
 
         {
-            let conn = store.conn.lock().await;
+            let conn = store.conn.lock().await.unwrap();
             let now = now_epoch();
             conn.execute(
                 "INSERT INTO team_members (team_id, agent_id, role, joined_at) VALUES (?1, ?2, ?3, ?4)",

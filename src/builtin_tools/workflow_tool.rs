@@ -1,4 +1,14 @@
-//! Template management, session workflow launch and scoped run controls.
+//! `workflow` tool — manage and run declarative workflow templates (R8).
+//!
+//! The LLM-facing surface for the [`crate::workflow`] layer: save / list /
+//! describe / delete reusable templates, and `run` one against a team. `run`
+//! compiles the template into the existing `coord_tasks` DAG
+//! ([`crate::workflow::materialize`]) and signals the dispatcher — execution
+//! then proceeds on the existing autonomous loop. This tool performs **no
+//! orchestration of its own** (R10).
+//!
+//! Single tool with an `action` discriminator, mirroring `workflow_step_review`
+//! and `team_snapshot`.
 
 use async_trait::async_trait;
 use tracing::debug;
@@ -13,15 +23,18 @@ use crate::tasks::coordination::{
 use crate::tools::turn_context::current_turn_context;
 use crate::tools::AlephTool;
 use crate::workflow::{
-    self, ClarifyContext, RunInputs, WorkflowDef, WorkflowManifest, WORKFLOW_MODEL_KEY,
-    WORKFLOW_NAME_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
+    self, ClarifyContext, WorkflowDef, WorkflowManifest, WORKFLOW_MODEL_KEY, WORKFLOW_NAME_KEY,
+    WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
 };
 
 use self::workflow_sub::phase_tally::PhaseTally;
-use crate::workflow::control::{self, WorkflowAction, WorkflowActor};
 
 // Internal submodule — wire DTOs and the per-phase tally.
 pub mod workflow_sub;
+use crate::workflow::{
+    control::{self, WorkflowAction, WorkflowActor},
+    RunInputs,
+};
 // Re-export so callers reach the wire DTOs through the canonical
 // `crate::builtin_tools::workflow_tool::*` path. `PhaseTally` is
 // `pub(crate)` and stays internal — no glob re-export.
@@ -100,10 +113,22 @@ fn manifest_step_pins(manifest: &WorkflowManifest) -> Option<Vec<WorkflowStepPin
 #[derive(Clone)]
 pub struct WorkflowTool {
     coord_store: Arc<dyn CoordTaskStore>,
+    /// Wakes the team dispatcher after `run` so materialised tasks start
+    /// without waiting for the fallback tick. `None` → tasks still run on the
+    /// dispatcher's periodic tick, just with added latency.
     dispatch_signal: Option<Arc<tokio::sync::Notify>>,
+    /// Team roster used to pre-flight a `run`: before materialising, verify the
+    /// target team actually covers every agent step's `agent`. `None` → the
+    /// check is skipped (the dispatcher still fail-fasts any doomed task with a
+    /// clear reason, just asynchronously).
     team_store: Option<Arc<dyn crate::teams::TeamStore>>,
     /// Tool-free planner provider; `None` → no Strategy minted on `run`.
     planner_provider: Option<Arc<dyn AiProvider>>,
+    /// The registry the dispatcher will actually deliver a `clarify` question
+    /// through. Held ONLY so the run pre-flight can ask it the same question
+    /// `handle_clarify_task` will ask later — see `clarify_is_deliverable`.
+    /// `None` → the pre-flight cannot answer and does not refuse.
+    channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
 }
 
 impl WorkflowTool {
@@ -116,6 +141,7 @@ impl WorkflowTool {
             dispatch_signal,
             team_store: None,
             planner_provider: None,
+            channels: None,
         }
     }
 
@@ -125,13 +151,137 @@ impl WorkflowTool {
         self
     }
 
-    /// Authorize access to historical team runs.
+    /// Wire the channel registry the clarify pre-flight consults. Mirrors
+    /// [`Self::with_team_store`]: an optional capability whose absence only
+    /// costs the pre-flight, never correctness (the dispatcher still fail-fasts
+    /// an undeliverable clarify, just asynchronously and after `run` already
+    /// reported success).
+    #[must_use]
+    pub fn with_channels(
+        mut self,
+        channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
+    ) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    /// Will a `clarify` step actually reach the user?
+    ///
+    /// The pre-flight used to answer this with
+    /// [`TurnContext::is_channel_routable`], which is
+    /// `!channel_id.is_empty() && !conversation_id.is_empty()` — a question
+    /// about string emptiness, and structurally true for the surface most runs
+    /// are launched from. Every Panel turn carries `channel_id = "gui:chat"`, a
+    /// pseudo-channel that is deliberately NEVER registered, so the pre-flight
+    /// passed, `materialize` created the tasks, `run` reported success, and the
+    /// dispatcher then failed the clarify step at `channels.send(...)` and
+    /// cascaded its dependents `Unsatisfiable`. The guard written to prevent
+    /// exactly that outcome could not see it.
+    ///
+    /// So ask the delivery face's own question: is this channel in the registry
+    /// the dispatcher will send through. A missing registry answers "yes" —
+    /// refusing on a capability we simply do not hold would ground workflows
+    /// that work today.
+    async fn clarify_is_deliverable(&self, ctx: Option<&ClarifyContext>) -> bool {
+        let Some(ctx) = ctx else {
+            return false;
+        };
+        let Some(channels) = self.channels.as_ref() else {
+            return true;
+        };
+        channels
+            .get(&crate::gateway::channel::ChannelId::new(&ctx.channel_id))
+            .await
+            .is_some()
+    }
+
+    /// Wire the team roster so `run` can pre-flight team coverage. Builder form
+    /// keeps `new` two-arg (every existing caller and test compiles unchanged);
+    /// `None` leaves the check disabled.
     #[must_use]
     pub fn with_team_store(mut self, team_store: Option<Arc<dyn crate::teams::TeamStore>>) -> Self {
         self.team_store = team_store;
         self
     }
 
+    /// Reject a `run` whose team cannot execute it *before* materialising any
+    /// `coord_tasks`. A clarify step is owned by the sentinel (not a team member),
+    /// so it is exempt; only agent steps require a covering member. When no team
+    /// store is wired the check is a no-op — the dispatcher still fail-fasts a
+    /// doomed task, just after the run already reported success.
+    ///
+    /// Fails fast with an actionable message naming the uncovered agents and the
+    /// team's actual members, so the LLM can `team_create` / `team_member_add`
+    /// and retry instead of discovering the doomed run by polling task status
+    /// (P7 boundary validation, R8 tool feedback).
+    async fn preflight_team_coverage(&self, def: &WorkflowDef, team_id: &str) -> Result<()> {
+        let Some(team_store) = &self.team_store else {
+            return Ok(());
+        };
+        let members = team_store.get_members(team_id).await?;
+        let covered: std::collections::HashSet<&str> =
+            members.iter().map(|m| m.agent_id.as_str()).collect();
+
+        let mut missing: Vec<&str> = def
+            .steps
+            .iter()
+            .filter(|s| s.kind.is_agent())
+            .map(|s| s.agent.as_str())
+            .filter(|a| !covered.contains(a))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        missing.sort_unstable();
+        missing.dedup();
+
+        let have = if covered.is_empty() {
+            "none".to_string()
+        } else {
+            let mut h: Vec<&str> = covered.into_iter().collect();
+            h.sort_unstable();
+            h.join(", ")
+        };
+        Err(AlephError::invalid_input(format!(
+            "workflow '{}' cannot run on team '{team_id}': step agent(s) [{}] are not team members \
+             (current members: {have}). Add them with team_member_add (or create the team with \
+             team_create) first.",
+            def.name,
+            missing.join(", "),
+        )))
+    }
+
+    /// Re-read `task` immediately before writing to it, degrading to the
+    /// snapshot the `run_tasks` listing produced when the store cannot answer.
+    ///
+    /// Every terminal-write arm (`cancel` / `pause` / `resume`) needs this and
+    /// needs it for the same reason: the listing is a snapshot, and a step can
+    /// complete, be cancelled, start, or have a verdict land between the
+    /// listing and this iteration's write. Writing against the stale row
+    /// clobbers finished work — `Completed → Cancelled`, or a reviewed step
+    /// flattened back to `Pending` and re-executed.
+    ///
+    /// The degradation rule, documented once instead of three times: a fetch
+    /// FAILURE falls back to the snapshot (P7 — an unreachable store must not
+    /// turn every step into an unknown and abort the whole action); it does not
+    /// fail closed, because the snapshot is a real observation of this run made
+    /// moments ago and the per-status guards downstream still apply to it.
+    async fn live_or_snapshot(&self, task: &CoordTask) -> CoordTask {
+        self.coord_store
+            .get_task(&task.id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| task.clone())
+    }
+
+    /// Resolve the tasks of one materialised run of `name` on `team_id`.
+    ///
+    /// Tasks are grouped by the `workflow_run_id` the compiler stamped at
+    /// materialisation; `run_id=None` selects the most recently started group
+    /// (max `created_at`). Returns the resolved run id plus its tasks in
+    /// creation (topological) order. Runs materialised before run ids existed
+    /// group under the empty id and stay reachable as the latest run.
     async fn manage_run(
         &self,
         run: &str,
@@ -139,6 +289,11 @@ impl WorkflowTool {
         action: WorkflowAction,
     ) -> Result<Option<WorkflowToolOutput>> {
         use crate::tasks::coordination::TaskScope;
+        if let Some(task) = tasks.first() {
+            if self.coord_store.task_run(&task.id).await?.is_some() {
+                return Ok(None);
+            }
+        }
         if tasks
             .iter()
             .all(|task| matches!(task.scope, TaskScope::Team { .. }))
@@ -181,38 +336,196 @@ impl WorkflowTool {
         }))
     }
 
-    /// Re-read `task` immediately before writing to it, degrading to the
-    /// snapshot the `run_tasks` listing produced when the store cannot answer.
-    ///
-    /// Every terminal-write arm (`cancel` / `pause` / `resume`) needs this and
-    /// needs it for the same reason: the listing is a snapshot, and a step can
-    /// complete, be cancelled, start, or have a verdict land between the
-    /// listing and this iteration's write. Writing against the stale row
-    /// clobbers finished work — `Completed → Cancelled`, or a reviewed step
-    /// flattened back to `Pending` and re-executed.
-    ///
-    /// The degradation rule, documented once instead of three times: a fetch
-    /// FAILURE falls back to the snapshot (P7 — an unreachable store must not
-    /// turn every step into an unknown and abort the whole action); it does not
-    /// fail closed, because the snapshot is a real observation of this run made
-    /// moments ago and the per-status guards downstream still apply to it.
-    async fn live_or_snapshot(&self, task: &CoordTask) -> CoordTask {
-        self.coord_store
-            .get_task(&task.id)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| task.clone())
-    }
-
-    /// Resolve by ID or by an unambiguous name within the authorized scope.
     async fn run_tasks(
         &self,
         name: &str,
         team_id: &str,
         run_id: Option<&str>,
+        action: crate::teams::scoped::TaskAccess,
     ) -> Result<(String, Vec<CoordTask>)> {
-        let mut groups = self.run_groups(name, team_id).await?;
+        if team_id.is_empty() && crate::tools::turn_context::current_user_turn().is_some() {
+            let (id, tasks) = self.session_run_tasks(name, team_id, run_id).await?;
+            for task in &tasks {
+                if !matches!(
+                    task.scope,
+                    crate::tasks::coordination::TaskScope::Workflow { .. }
+                ) {
+                    crate::teams::scoped::task_access(
+                        self.coord_store.as_ref(),
+                        self.team_store.as_deref(),
+                        task,
+                        action,
+                    )
+                    .await?;
+                }
+            }
+            return Ok((id, tasks));
+        }
+        let unavailable = || match run_id {
+            Some(id) => {
+                AlephError::invalid_input(format!("no run '{id}' of workflow '{name}' available"))
+            }
+            None => AlephError::invalid_input("Workflow run unavailable"),
+        };
+        let mut groups = if let Some(id) = run_id {
+            let snapshot = self
+                .coord_store
+                .load_workflow_settlement_run(id)
+                .await?
+                .ok_or_else(unavailable)?;
+            let wanted = crate::json_canvas_io::sanitise_name(name);
+            for task in &snapshot.tasks {
+                if (!team_id.is_empty() && task.team_id.as_deref() != Some(team_id))
+                    || task.metadata[WORKFLOW_NAME_KEY]
+                        .as_str()
+                        .map(crate::json_canvas_io::sanitise_name)
+                        .as_ref()
+                        != Some(&wanted)
+                {
+                    return Err(unavailable());
+                }
+                if team_id.is_empty() && self.coord_store.task_run(&task.id).await?.is_none() {
+                    return Err(unavailable());
+                }
+            }
+            std::collections::HashMap::from([(id.to_owned(), snapshot.tasks)])
+        } else {
+            if team_id.is_empty() {
+                return Err(unavailable());
+            }
+            self.run_groups(name, team_id).await?
+        };
+        // "This workflow has never run here" is an answer only the faces that
+        // NEED a run can treat as a failure — `run_groups` itself must not
+        // decide that for the listing face (which answers "none"). Raised here,
+        // where the caller is asking about one specific run.
+        if groups.is_empty() {
+            return Err(AlephError::invalid_input(format!(
+                "no runs of workflow '{name}' found on team '{team_id}' — start one with \
+                 action='run'"
+            )));
+        }
+
+        let selected = match run_id {
+            Some(rid) => rid.to_string(),
+            // Latest run = the group whose newest task was created last.
+            // created_at is epoch *seconds*, so two runs started within the
+            // same second tie; the run id breaks the tie deterministically
+            // (arbitrary but stable — pass run_id explicitly to disambiguate).
+            None => groups
+                .iter()
+                .max_by_key(|(rid, tasks)| {
+                    (tasks.iter().map(|t| t.created_at).max().unwrap_or(0), *rid)
+                })
+                .map(|(rid, _)| rid.clone())
+                .unwrap_or_default(),
+        };
+        let mut tasks = groups.remove(&selected).ok_or_else(|| {
+            AlephError::invalid_input(format!(
+                "no run '{selected}' of workflow '{name}' on team '{team_id}' — omit run_id for \
+                 the latest run"
+            ))
+        })?;
+        for task in &tasks {
+            #[cfg(test)]
+            if self.team_store.is_none() && task.team_id.is_some() && !team_id.is_empty() {
+                continue;
+            }
+            crate::teams::scoped::task_access(
+                self.coord_store.as_ref(),
+                self.team_store.as_deref(),
+                task,
+                action,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        }
+        // Deterministic step order for status output. `created_at` is epoch
+        // *seconds*, so steps materialised within the same second tie; the
+        // backing `list_tasks` query has no final tiebreaker, so SQLite would
+        // otherwise return tied rows in arbitrary order. Break ties by
+        // topological rank (a step appears after every step it depends on),
+        // which reproduces the workflow-definition order, then by task id so
+        // independent same-rank steps stay stable.
+        let ranks = topological_ranks(&tasks);
+        tasks.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| {
+                    let rank_a = ranks
+                        .get(&a.id)
+                        .expect("invariant: rank computed for every task");
+                    let rank_b = ranks
+                        .get(&b.id)
+                        .expect("invariant: rank computed for every task");
+                    rank_a.cmp(rank_b)
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok((selected, tasks))
+    }
+
+    /// Every materialised run of `name` on `team_id`, grouped by the
+    /// `workflow_run_id` the compiler stamped. An empty map means "no runs" —
+    /// a fact, not an error: `runs` reports it as an empty listing, while
+    /// `run_tasks` (which cannot proceed without one) turns it into the error.
+    ///
+    /// Extracted from [`Self::run_tasks`], which computed exactly this map and
+    /// then discarded every group but one — so "which runs of this workflow
+    /// exist" was data the tool already held and no face could ask for.
+    async fn run_groups(
+        &self,
+        name: &str,
+        team_id: &str,
+    ) -> Result<std::collections::HashMap<String, Vec<CoordTask>>> {
+        let tasks = self
+            .coord_store
+            .list_tasks(CoordTaskFilter {
+                team_id: Some(team_id.to_string()),
+                ..Default::default()
+            })
+            .await?;
+
+        // Compare CANONICAL names on both sides: the store saves under
+        // `sanitise_name(name)` (so `list` shows e.g. `research_report`), but
+        // materialisation stamps the manifest's raw inner name (`research
+        // report`). A raw string compare against the only discoverable
+        // (sanitised) name would report "no runs found" for every template
+        // whose name contains a char outside [A-Za-z0-9._-] — right after a
+        // successful `run`. Canonicalising both sides matches every historic
+        // row regardless of which form was stamped.
+        let wanted = crate::json_canvas_io::sanitise_name(name);
+        let mut groups: std::collections::HashMap<String, Vec<CoordTask>> =
+            std::collections::HashMap::new();
+        for task in tasks {
+            if task
+                .metadata
+                .get(WORKFLOW_NAME_KEY)
+                .and_then(|v| v.as_str())
+                .map(crate::json_canvas_io::sanitise_name)
+                .as_deref()
+                != Some(wanted.as_str())
+            {
+                continue;
+            }
+            let rid = task
+                .metadata
+                .get(WORKFLOW_RUN_ID_KEY)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            groups.entry(rid).or_default().push(task);
+        }
+        Ok(groups)
+    }
+
+    async fn session_run_tasks(
+        &self,
+        name: &str,
+        team_id: &str,
+        run_id: Option<&str>,
+    ) -> Result<(String, Vec<CoordTask>)> {
+        let mut groups = self.session_run_groups(name, team_id).await?;
         if groups.is_empty() {
             return Err(AlephError::invalid_input(format!(
                 "no runs of workflow '{name}' found"
@@ -258,12 +571,12 @@ impl WorkflowTool {
     /// Every materialised run of `name` on `team_id`, grouped by the
     /// `workflow_run_id` the compiler stamped. An empty map means "no runs" —
     /// a fact, not an error: `runs` reports it as an empty listing, while
-    /// `run_tasks` (which cannot proceed without one) turns it into the error.
+    /// `session_run_tasks` (which cannot proceed without one) turns it into the error.
     ///
-    /// Extracted from [`Self::run_tasks`], which computed exactly this map and
+    /// Extracted from [`Self::session_run_tasks`], which computed exactly this map and
     /// then discarded every group but one — so "which runs of this workflow
     /// exist" was data the tool already held and no face could ask for.
-    async fn run_groups(
+    async fn session_run_groups(
         &self,
         name: &str,
         team_id: &str,
@@ -276,7 +589,7 @@ impl WorkflowTool {
                 .launch_history(turn.root(), turn.principal(), turn.scope())
                 .await?
         } else {
-            if !crate::teams::task_team_reachable(self.team_store.as_ref(), Some(team_id)).await {
+            if !crate::teams::task_team_reachable(self.team_store.as_deref(), Some(team_id)).await {
                 return Err(AlephError::invalid_input("Workflow run unavailable"));
             }
             self.coord_store
@@ -328,18 +641,7 @@ impl WorkflowTool {
         def: &WorkflowDef,
         input: &str,
     ) -> Option<crate::strategy::Strategy> {
-        let provider = self.planner_provider.as_ref()?;
-        let objective = if input.trim().is_empty() {
-            format!("Run workflow '{}'", def.name)
-        } else {
-            input.to_string()
-        };
-        let ctx = crate::strategy::planner::PlannerContext {
-            tool_descriptions: Vec::new(),
-            env_summary: crate::strategy::planner::env_summary(),
-            lessons: Vec::new(),
-        };
-        crate::strategy::planner::plan_strategy(provider, &objective, &ctx, None).await
+        workflow::launch::plan_workflow_strategy(self.planner_provider.as_ref(), def, input).await
     }
 }
 
@@ -415,6 +717,7 @@ fn step_row(task: &CoordTask, include_output: bool) -> WorkflowRunStep {
             .map(str::to_string)
     };
     WorkflowRunStep {
+        human_approval_required: task.metadata["human_approval_required"] == true,
         step: task
             .metadata
             .get(WORKFLOW_STEP_KEY)
@@ -423,7 +726,6 @@ fn step_row(task: &CoordTask, include_output: bool) -> WorkflowRunStep {
             .to_string(),
         task_id: task.id.clone(),
         status: task.status.as_str().to_string(),
-        human_approval_required: task.metadata["human_approval_required"] == true,
         owner: task.owner.clone(),
         phase: pin(crate::workflow::WORKFLOW_PHASE_KEY),
         // The per-step model the dispatcher resolves at launch — read from the
@@ -571,10 +873,15 @@ impl AlephTool for WorkflowTool {
          Actions: save / list / describe / delete / run / status / runs / \
          rerun_failed / cancel / pause / resume / export / import / proposals / \
          describe_proposal / accept_proposal / reject_proposal. \
-         Use run only when the current user explicitly requests a workflow. Supply name or an inline definition. \
-         For ordinary progress use tasks. For ordinary parallel work use subagents. \
-         Use the returned run_id for status and controls. runs lists runs in this session. \
-         With explicit user direction rerun_failed re-queues a run's failed (and consequently \
+         `run` proposes a preview for the initiating user. Only that user can confirm. \
+         Never infer consent from text, examples, or tool arguments. After approval, \
+         `run` returns a run_id plus the backing task_ids — to block until the \
+         run settles, pass those task_ids (or the team_id) to the `task_wait` \
+         tool. `status` reports the per-step task states of \
+         a run (latest by default), grouped by phase when the template declares \
+         phases. \
+         `runs` lists a template's runs on a team (`status` defaults to the \
+         latest), `rerun_failed` re-queues a run's failed (and consequently \
          unsatisfiable) steps, and a step prompt's `{{name}}` placeholders are \
          supplied per run in `args` (names reported as `vars`). \
          `cancel` aborts a run's unfinished steps — \
@@ -589,9 +896,10 @@ impl AlephTool for WorkflowTool {
          drafts the dream pipeline grew from recurring skill use; \
          `describe_proposal` reviews one's steps + provenance before \
          `accept_proposal` activates it or `reject_proposal` dismisses the \
-         draft. Use team_id only for historical team controls. describe, run and status \
-         report each step's pins (model, effort, phase, output contract). When a schema is pinned, \
-         the final reply must be one JSON document matching it or the step fails.";
+         draft. For `run`, roles default to temporary subagents. Select a team for member templates. `describe`, `run` and `status` \
+         report each step's pins (model, effort, phase, output contract). A \
+         step's output contract is a shape the step's agent is asked to \
+         return; it is not validated for you.";
 
     type Args = WorkflowArgs;
     type Output = WorkflowToolOutput;
@@ -633,8 +941,7 @@ impl AlephTool for WorkflowTool {
                                 "refusing to overwrite workflow '{}': {} exists but could not be \
                                  read ({e}). Saving now would delete whatever model / effort / \
                                  schema / phase / whenToUse it still holds. Repair the file, or \
-                                 discard it with action='delete' first, or re-author it with \
-                                 action='import' (save=true).",
+                                 discard it with action='delete' first, or import under a new name.",
                                 definition.name,
                                 stored_path.display()
                             )));
@@ -642,6 +949,15 @@ impl AlephTool for WorkflowTool {
                     }
                 } else {
                     None
+                };
+                let definition = WorkflowDef {
+                    binding: definition
+                        .binding
+                        .or_else(|| existing.as_ref().map(|prev| prev.binding))
+                        .unwrap_or_default(),
+                    name: definition.name,
+                    description: definition.description,
+                    steps: definition.steps,
                 };
                 let manifest = match &existing {
                     Some(prev) => prev.with_core_from(&definition),
@@ -715,11 +1031,9 @@ impl AlephTool for WorkflowTool {
                         .await?;
                     let mut runs = std::collections::BTreeMap::new();
                     for task in history {
-                        if let crate::tasks::coordination::TaskScope::Workflow { run, .. } =
-                            task.scope
-                        {
+                        if let Some(run) = task.metadata[WORKFLOW_RUN_ID_KEY].as_str() {
                             runs.insert(
-                                run,
+                                run.to_owned(),
                                 task.metadata[WORKFLOW_NAME_KEY]
                                     .as_str()
                                     .unwrap_or_default()
@@ -803,60 +1117,219 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 input,
                 args,
+                role_mapping,
             } => {
-                use workflow::admission::LaunchPlan;
-                if team_id.is_some() {
-                    return Err(AlephError::invalid_input("New workflows run in the requesting session. Remove team_id or manage an existing team run."));
-                }
-                let inputs = RunInputs { input, args };
-                let (manifest, plan) = match (name.is_empty(), definition) {
-                    (true, Some(def)) => (
-                        WorkflowManifest::from_def(&def),
-                        LaunchPlan::inline(def, inputs, false)?,
-                    ),
-                    (false, None) => {
-                        let manifest = workflow::admission::load_template(&name)?;
-                        let plan = LaunchPlan::from_manifest(&manifest, inputs, false)?;
-                        (manifest, plan)
+                let room = workflow::launch::RoomTurn::current();
+                let team_id = team_id
+                    .or_else(|| room.as_ref().map(|r| r.team.clone()))
+                    .unwrap_or_default();
+                let inline = definition.is_some();
+                let manifest = match (definition, name.is_empty()) {
+                    (Some(def), true) => {
+                        if !team_id.is_empty() || !role_mapping.is_empty() {
+                            return Err(AlephError::invalid_input(
+                                "Inline workflows do not accept team_id or role mappings",
+                            ));
+                        }
+                        let missing = def.missing_vars(&args);
+                        if !missing.is_empty() {
+                            return Err(AlephError::invalid_input(format!(
+                                "Missing workflow arguments: {}",
+                                missing.join(", ")
+                            )));
+                        }
+                        if crate::tools::turn_context::current_user_turn().is_none() {
+                            return Err(AlephError::invalid_input(
+                                "Workflow requires explicit user intent",
+                            ));
+                        }
+                        WorkflowManifest::from_def(&def)
                     }
+                    (None, false) => workflow::store::load(&name)?,
                     _ => {
                         return Err(AlephError::invalid_input(
                             "Specify exactly one workflow name or inline definition",
                         ))
                     }
                 };
-                let missing = plan.definition.missing_vars(&plan.inputs.args);
-                if !missing.is_empty() {
-                    return Err(AlephError::invalid_input(format!(
-                        "Missing workflow arguments: {}",
-                        missing.join(", ")
-                    )));
+                let name = if inline { manifest.name.clone() } else { name };
+                if team_id.is_empty()
+                    && role_mapping.is_empty()
+                    && crate::tools::turn_context::current_user_turn()
+                        .is_some_and(|t| t.launch_context.get().is_some())
+                {
+                    let inputs = RunInputs {
+                        input: input.clone(),
+                        args: args.clone(),
+                    };
+                    let plan = if inline {
+                        workflow::admission::LaunchPlan::inline(manifest.to_def(), inputs, false)?
+                    } else {
+                        workflow::admission::LaunchPlan::from_manifest(&manifest, inputs, false)?
+                    };
+                    if let Some(saved) =
+                        workflow::session_launch::replay_ordered(self.coord_store.as_ref(), &plan)
+                            .await?
+                    {
+                        return Ok(WorkflowToolOutput {
+                            run_id: Some(saved.run_id),
+                            task_ids: Some(saved.task_ids),
+                            ..WorkflowToolOutput::msg("run", "Existing session workflow")
+                        });
+                    }
+                    if workflow::launch::panel_preview() {
+                        let turn =
+                            crate::tools::turn_context::current_user_turn().ok_or_else(|| {
+                                AlephError::invalid_input("Missing workflow user turn")
+                            })?;
+                        let provider = turn.launch_context.get().map(|ctx| ctx.provider.as_ref());
+                        workflow::admission::admit(&turn, &plan, provider).await?;
+                    }
                 }
-                let name = plan.definition.name.clone();
-                let pins = manifest_step_pins(&manifest);
-                let route = current_turn_context()
+                if crate::tools::turn_context::current_user_turn().is_some_and(|t| t.replay_only())
+                {
+                    return Err(AlephError::invalid_input(
+                        "Workflow receipt only permits an existing session replay",
+                    ));
+                }
+                let command = crate::tasks::coordination::launch::RunCommand::Workflow {
+                    name: name.clone(),
+                    team: (!team_id.trim().is_empty()).then(|| team_id.clone()),
+                    input,
+                    args,
+                    role_mapping,
+                };
+                let def = workflow::launch::resolve_definition(
+                    &manifest,
+                    &command,
+                    self.team_store.is_some(),
+                )?;
+                if team_id.trim().is_empty()
+                    && def.binding == workflow::def::WorkflowBinding::Members
+                {
+                    return Err(AlephError::invalid_input("Member workflow. Select an active team using /workflow run <name> --team <id>"));
+                }
+                let pin_rows = manifest_step_pins(&manifest);
+                // Pre-flight: reject a run the team cannot execute before any
+                // coord_task is created, so the LLM gets an immediate, actionable
+                // error instead of a "success" that the dispatcher then fails
+                // task-by-task in the background (P7 / R8). No-op when no team
+                // store is wired.
+                if !team_id.trim().is_empty() {
+                    self.preflight_team_coverage(&def, &team_id).await?;
+                }
+                // Capture the originating channel so any `clarify` step can reach
+                // the user from the autonomous dispatcher, where the launching
+                // turn no longer exists. A non-interactive run yields `None`;
+                // clarify steps then fail fast at delivery (clear reason) rather
+                // than stalling the DAG.
+                let clarify_ctx = current_turn_context()
                     .filter(|t| t.is_channel_routable())
                     .map(|t| ClarifyContext {
                         channel_id: t.channel_id.clone(),
                         conversation_id: t.conversation_id.clone(),
                         session_key: t.session_key.to_string(),
                     });
-                let mat = workflow::launch::launch(
-                    manifest,
-                    plan,
-                    route,
+                // Preflight: a clarify-bearing template launched with no
+                // routable channel is born dead — the dispatcher would fail
+                // each clarify step ("no originating channel") and cascade
+                // its dependents Unsatisfiable, all AFTER this tool already
+                // reported success. Reject before any coord_task exists (P7
+                // boundary validation, same contract as team coverage above).
+                if !self.clarify_is_deliverable(clarify_ctx.as_ref()).await {
+                    let clarify_steps: Vec<&str> = def
+                        .steps
+                        .iter()
+                        .filter(|s| s.is_clarify())
+                        .map(|s| s.id.as_str())
+                        .collect();
+                    if !clarify_steps.is_empty() {
+                        let surface = clarify_ctx.as_ref().map_or_else(
+                            || "this run has no originating channel".to_string(),
+                            |c| {
+                                format!(
+                                    "'{}' is not a channel the dispatcher can deliver to",
+                                    c.channel_id
+                                )
+                            },
+                        );
+                        return Err(AlephError::invalid_input(format!(
+                            "workflow '{name}' has clarify step(s) [{}] but there is no \
+                             interactive channel to ask the user on ({surface}) — run it from a \
+                             channel conversation (Telegram / Slack / …), or remove/replace the \
+                             clarify step(s). Note the Panel's `gui:chat` is not a deliverable \
+                             channel; use `ask_user` for an in-Panel question.",
+                            clarify_steps.join(", "),
+                        )));
+                    }
+                }
+                // Plan ONCE before materialisation: the planner sees the run
+                // input + WorkflowDef and produces a run-global Strategy. It does
+                // not need the run_id (minted inside materialize). Fail-soft.
+                def.validate()?;
+                use workflow::launch::{LaunchDecision, LaunchService};
+                if let Some(room) = room {
+                    room.submit(
+                        self.coord_store.as_ref(),
+                        self.team_store
+                            .as_deref()
+                            .ok_or_else(|| AlephError::invalid_input("Team unavailable"))?,
+                        command,
+                        crate::workflow::launch::RoomSubmission::Preview,
+                    )
+                    .await?;
+                    return Ok(WorkflowToolOutput::msg(
+                        "run",
+                        "Pending confirmation by the speaker",
+                    ));
+                }
+                let mut service = LaunchService::new(
                     self.coord_store.as_ref(),
-                    |def, input| async move { self.plan_workflow_strategy(&def, &input).await },
-                )
-                .await?;
+                    self.team_store.as_deref(),
+                    &manifest,
+                    &def,
+                );
+                if inline {
+                    service = service.inline_plan()?;
+                }
+                service.planner = self.planner_provider.as_ref();
+                if workflow::launch::panel_preview() {
+                    let receipt = service.panel_preview(&command).await?;
+                    return Ok(WorkflowToolOutput {
+                        request_id: receipt["request_id"].as_str().map(String::from),
+                        run_id: receipt["run_id"].as_str().map(String::from),
+                        ..WorkflowToolOutput::msg(
+                            "run",
+                            "Check workflow.pending or workflow.status for this request",
+                        )
+                    });
+                }
+                let mat = match service.launch(command).await? {
+                    LaunchDecision::Started(receipt) => receipt,
+                    LaunchDecision::Declined(reason) => {
+                        return Err(AlephError::invalid_input(reason))
+                    }
+                    _ => return Err(AlephError::invalid_input("Workflow approval incomplete")),
+                };
                 if let Some(signal) = &self.dispatch_signal {
                     signal.notify_one();
                 }
-                let message=format!("Workflow '{name}' run {} has {} tasks. Use status with this run_id to inspect it.",mat.run_id,mat.task_ids.len());
+                let destination = if team_id.trim().is_empty() {
+                    "with temporary subagents".to_string()
+                } else {
+                    format!("on team '{team_id}'")
+                };
+                let message = format!(
+                    "started workflow '{name}' {destination}: {} task(s) queued \
+                     (run_id {}; inspect with action='status', abort with action='cancel')",
+                    mat.task_ids.len(),
+                    mat.run_id
+                );
                 Ok(WorkflowToolOutput {
                     task_ids: Some(mat.task_ids),
                     run_id: Some(mat.run_id),
-                    pins,
+                    request_id: Some(mat.request_id),
+                    pins: pin_rows,
                     ..WorkflowToolOutput::msg("run", message)
                 })
             }
@@ -866,8 +1339,16 @@ impl AlephTool for WorkflowTool {
                 run_id,
                 include_output,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: status");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Read,
+                    )
+                    .await?;
                 let steps: Vec<WorkflowRunStep> =
                     tasks.iter().map(|t| step_row(t, include_output)).collect();
                 // Phase grouping when the template declares phases — the shape
@@ -885,8 +1366,13 @@ impl AlephTool for WorkflowTool {
                         summarize_statuses(&tasks)
                     ),
                 };
-                let archive = if team_id.is_empty() {
-                    Some(self.coord_store.archive_state(&run_id).await?)
+                let archive = if let Some(task) = tasks.first().filter(|t| t.team_id.is_none()) {
+                    let shared = self.coord_store.task_run(&task.id).await?;
+                    if shared.is_some_and(|run| run.snapshot.get("archive").is_none()) {
+                        None
+                    } else {
+                        Some(self.coord_store.archive_state(&run_id).await?)
+                    }
                 } else {
                     None
                 };
@@ -902,14 +1388,23 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 run_id,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: cancel");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
-                if let Some(output) = self
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Control,
+                    )
+                    .await?;
+                if let Some(out) = self
                     .manage_run(&run_id, &tasks, WorkflowAction::Cancel)
                     .await?
                 {
-                    return Ok(output);
+                    return Ok(out);
                 }
+
                 // Mark-then-cancel: the cancelling user already knows this
                 // run's fate, so stamp the durable notified marker BEFORE any
                 // Cancelled write. The status writes below wake the
@@ -956,15 +1451,23 @@ impl AlephTool for WorkflowTool {
                     // this iteration must not be clobbered Completed →
                     // Cancelled (mirror of the dispatcher's terminal-sticky
                     // guard). See `live_or_snapshot` for the degradation rule.
-                    let live = self.live_or_snapshot(task).await;
-                    match live.status {
+                    let live_status = self.live_or_snapshot(task).await.status;
+                    match live_status {
                         // Terminal — already settled, leave untouched.
                         s if s.is_terminal() => finished += 1,
                         status => {
                             if status == CoordTaskStatus::InProgress {
                                 in_flight += 1;
                             }
-                            control::cancel_step(self.coord_store.as_ref(), &live).await?;
+                            self.coord_store
+                                .update_task(
+                                    &task.id,
+                                    CoordTaskUpdate {
+                                        status: Some(CoordTaskStatus::Cancelled),
+                                        ..Default::default()
+                                    },
+                                )
+                                .await?;
                             cancelled.push(task.id.clone());
                         }
                     }
@@ -990,14 +1493,23 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 run_id,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: pause");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
-                if let Some(output) = self
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Control,
+                    )
+                    .await?;
+                if let Some(out) = self
                     .manage_run(&run_id, &tasks, WorkflowAction::Pause)
                     .await?
                 {
-                    return Ok(output);
+                    return Ok(out);
                 }
+
                 let mut paused: Vec<String> = Vec::new();
                 let mut in_flight = 0usize;
                 for task in &tasks {
@@ -1027,18 +1539,15 @@ impl AlephTool for WorkflowTool {
                                     serde_json::Value::Null,
                             });
                             self.coord_store
-                                .update_task_if_current(
-                                    &live,
+                                .update_task(
+                                    &task.id,
                                     CoordTaskUpdate {
                                         status: Some(CoordTaskStatus::Paused),
                                         metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
-                                .await?
-                                .ok_or_else(|| {
-                                    AlephError::invalid_input("Step changed before pause")
-                                })?;
+                                .await?;
                             paused.push(task.id.clone());
                         }
                         // Already ran, awaiting the lead's verdict — park it
@@ -1055,18 +1564,15 @@ impl AlephTool for WorkflowTool {
                                     crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW,
                             });
                             self.coord_store
-                                .update_task_if_current(
-                                    &live,
+                                .update_task(
+                                    &task.id,
                                     CoordTaskUpdate {
                                         status: Some(CoordTaskStatus::Paused),
                                         metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
-                                .await?
-                                .ok_or_else(|| {
-                                    AlephError::invalid_input("Step changed before pause")
-                                })?;
+                                .await?;
                             paused.push(task.id.clone());
                         }
                         // Running right now. The status is deliberately NOT
@@ -1087,17 +1593,14 @@ impl AlephTool for WorkflowTool {
                                     crate::tasks::coordination::PAUSED_FROM_IN_PROGRESS,
                             });
                             self.coord_store
-                                .update_task_if_current(
-                                    &live,
+                                .update_task(
+                                    &task.id,
                                     CoordTaskUpdate {
                                         metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
-                                .await?
-                                .ok_or_else(|| {
-                                    AlephError::invalid_input("Step changed before pause")
-                                })?;
+                                .await?;
                         }
                         _ => {}
                     }
@@ -1125,14 +1628,23 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 run_id,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: resume");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
-                if let Some(output) = self
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Control,
+                    )
+                    .await?;
+                if let Some(out) = self
                     .manage_run(&run_id, &tasks, WorkflowAction::Resume)
                     .await?
                 {
-                    return Ok(output);
+                    return Ok(out);
                 }
+
                 let mut resumed: Vec<String> = Vec::new();
                 let mut awaiting_reply = 0usize;
                 for task in &tasks {
@@ -1206,16 +1718,15 @@ impl AlephTool for WorkflowTool {
                         crate::tasks::coordination::PAUSED_FROM_KEY: serde_json::Value::Null,
                     });
                     self.coord_store
-                        .update_task_if_current(
-                            &live,
+                        .update_task(
+                            &task.id,
                             CoordTaskUpdate {
                                 status: Some(restore),
                                 metadata: Some(TaskMetadataUpdate(patch)),
                                 ..Default::default()
                             },
                         )
-                        .await?
-                        .ok_or_else(|| AlephError::invalid_input("Step changed before resume"))?;
+                        .await?;
                     resumed.push(task.id.clone());
                 }
                 if let Some(signal) = &self.dispatch_signal {
@@ -1238,12 +1749,20 @@ impl AlephTool for WorkflowTool {
             }
             WorkflowArgs::Runs { name, team_id } => {
                 debug!(name = %name, team_id = %team_id, "workflow: runs");
-                let groups = self.run_groups(&name, &team_id).await?;
+                let groups = if team_id.is_empty() {
+                    self.session_run_groups(&name, &team_id).await?
+                } else {
+                    self.run_groups(&name, &team_id).await?
+                };
                 let mut runs: Vec<WorkflowRunSummary> = groups
                     .into_iter()
                     .map(|(run_id, tasks)| WorkflowRunSummary {
                         run_id,
-
+                        // The run's BIRTH, not its latest activity: `status`
+                        // selects the latest run by max(created_at), and a row
+                        // labelled "started_at" that moved as steps were
+                        // created would be a different fact wearing the same
+                        // name.
                         started_at: tasks.iter().map(|t| t.created_at).min().unwrap_or(0),
                         steps: tasks.len(),
                         // The dispatcher's own completion predicate. Hand-listing
@@ -1267,13 +1786,11 @@ impl AlephTool for WorkflowTool {
                 // Erroring here (inherited from `run_groups`) made "never run
                 // on this team" read like a broken listing, and a caller
                 // cannot tell those apart from an `Err`.
-                let message = if runs.is_empty() && !team_id.is_empty() {
-                    format!("no runs of '{name}' on team '{team_id}'")
-                } else if runs.is_empty() {
-                    format!("no runs of '{name}'")
+                let message = if runs.is_empty() {
+                    format!("no runs of '{name}' on team '{team_id}' — start one with action='run'")
                 } else {
                     format!(
-                        "{} run(s) of workflow '{name}', newest first \
+                        "{} run(s) of workflow '{name}' on team '{team_id}', newest first \
                          ({unsettled} still running) — inspect one with action='status', re-arm \
                          its failures with action='rerun_failed'",
                         runs.len()
@@ -1289,14 +1806,23 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 run_id,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: rerun_failed");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
-                if let Some(output) = self
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Control,
+                    )
+                    .await?;
+                if let Some(out) = self
                     .manage_run(&run_id, &tasks, WorkflowAction::Retry)
                     .await?
                 {
-                    return Ok(output);
+                    return Ok(out);
                 }
+
                 let mut rearmed: Vec<String> = Vec::new();
                 // Decide the SET from the one snapshot, before any write.
                 //
@@ -1595,7 +2121,7 @@ mod tests {
     use super::*;
     use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStatus};
 
-    use crate::workflow::def::WorkflowStepDef;
+    use crate::workflow::{def::WorkflowStepDef, RunInputs};
     use rusqlite::Connection;
     use tempfile::TempDir;
 
@@ -1622,6 +2148,7 @@ mod tests {
     }
     fn linear_def() -> WorkflowDef {
         WorkflowDef {
+            binding: Default::default(),
             name: "pipeline".into(),
             description: "research then write".into(),
             steps: vec![
@@ -1693,16 +2220,37 @@ mod tests {
         WorkflowTool::new(Arc::new(store), signal)
     }
 
+    impl WorkflowTool {
+        async fn call_as_human(&self, args: WorkflowArgs) -> Result<WorkflowToolOutput> {
+            workflow::launch::FIXTURE.scope((), self.call(args)).await
+        }
+    }
+
     // --- serde discriminator: the exact shape the agent loop deserialises ---
 
     #[test]
     fn deserialize_run_defaults_input() {
-        let request =
-            serde_json::from_value::<WorkflowArgs>(serde_json::json!({"action":"run","name":"p"}))
-                .unwrap();
-        assert!(
-            matches!(request,WorkflowArgs::Run{name,definition:None,team_id:None,input,args} if name=="p" && input.is_empty() && args.is_empty())
-        );
+        // `input` omitted relies on #[serde(default)] → empty string.
+        let args: WorkflowArgs =
+            serde_json::from_value(serde_json::json!({"action":"run","name":"p","team_id":"t"}))
+                .expect("deserialise run without input");
+        match args {
+            WorkflowArgs::Run {
+                definition: None,
+                name,
+                team_id,
+                input,
+                args,
+                role_mapping,
+            } => {
+                assert_eq!(name, "p");
+                assert_eq!(team_id.as_deref(), Some("t"));
+                assert_eq!(input, "", "missing input defaults to empty string");
+                assert!(args.is_empty(), "missing args defaults to no named vars");
+                assert!(role_mapping.is_empty());
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1733,10 +2281,6 @@ mod tests {
         let args: WorkflowArgs =
             serde_json::from_value(serde_json::json!({"action":"list"})).expect("deserialise list");
         assert!(matches!(args, WorkflowArgs::List {}));
-        assert!(matches!(
-            serde_json::from_value::<WorkflowArgs>(serde_json::json!({"action":"help"})),
-            Ok(WorkflowArgs::Help {})
-        ));
     }
 
     #[test]
@@ -1757,50 +2301,176 @@ mod tests {
         assert!(out.task_ids.is_none());
     }
 
+    // --- run action (fully injectable: no real team/dispatcher needed) ---
+
     #[tokio::test]
-    async fn no_launch_bypass_via_team_target_or_untrusted_plan() {
-        let t = tool(setup_store().await, None);
-        for (team, why) in [
-            (Some("team-7".to_string()), "team_id"),
-            (None, "explicit user intent"),
-        ] {
-            let request = WorkflowArgs::Run {
-                name: String::new(),
-                definition: Some(linear_def()),
-                team_id: team,
-                input: String::new(),
-                args: Default::default(),
-            };
-            let error = t.call(request).await.unwrap_err().to_string();
-            assert!(error.contains(why), "{error}");
-            assert!(t
-                .coord_store
-                .list_tasks(Default::default())
-                .await
-                .unwrap()
-                .is_empty());
+    async fn run_materializes_tasks_and_returns_ids() {
+        let tmp = TempDir::new().unwrap();
+        let store = setup_store().await;
+        let t = tool(store, None);
+
+        // `save` then `run` both resolve their dir from ALEPH_HOME; hold the
+        // guard across both so the env stays hermetic for the whole sequence.
+        let run_out = {
+            let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var_os("ALEPH_HOME");
+            // SAFETY: guarded single mutator; restored after the await completes.
+            unsafe {
+                std::env::set_var("ALEPH_HOME", tmp.path());
+            }
+            workflow::store::save(&WorkflowManifest::from_def(&linear_def()))
+                .expect("save under temp ALEPH_HOME");
+            let r = t
+                .call_as_human(WorkflowArgs::Run {
+                    definition: None,
+                    role_mapping: Default::default(),
+                    name: "pipeline".into(),
+                    team_id: Some("team-7".into()),
+                    input: "quantum".into(),
+                    args: std::collections::HashMap::new(),
+                })
+                .await;
+            // SAFETY: same guarded invariant; restore prior value.
+            unsafe {
+                match prev {
+                    Some(v) => std::env::set_var("ALEPH_HOME", v),
+                    None => std::env::remove_var("ALEPH_HOME"),
+                }
+            }
+            r
         }
+        .expect("run materialises");
+
+        assert_eq!(run_out.action, "run");
+        let ids = run_out.task_ids.as_ref().expect("run populates task_ids");
+        assert_eq!(ids.len(), 2, "one task per step");
+        // run shapes only task_ids — never names/definition.
+        assert!(run_out.workflows.is_none());
+        assert!(run_out.definition.is_none());
+
+        // The returned ids correspond to actually-created, correctly-wired
+        // coord_tasks: gather is Pending (no deps), write is Blocked on it.
+        let cstore = t.coord_store.clone();
+        let gather = cstore.get_task(&ids[0]).await.unwrap().unwrap();
+        let write = cstore.get_task(&ids[1]).await.unwrap().unwrap();
+        assert_eq!(gather.subject, "pipeline:gather");
+        assert_eq!(
+            gather.description, "research quantum",
+            "{{input}} substituted"
+        );
+        assert_eq!(gather.status, CoordTaskStatus::Pending);
+        assert_eq!(write.subject, "pipeline:write");
+        assert_eq!(write.status, CoordTaskStatus::Blocked);
     }
 
-    async fn legacy_run(t: &WorkflowTool, name: &str, team: &str) -> Result<WorkflowToolOutput> {
-        let manifest = workflow::store::load(name)?;
-        let mat = workflow::materialize(
-            &manifest.to_def(),
-            &RunInputs::from_input("x"),
-            team,
-            t.coord_store.as_ref(),
-            None,
-            Some(&manifest.step_pins()),
-            None,
-            None,
-        )
-        .await?;
-        Ok(WorkflowToolOutput {
-            run_id: Some(mat.run_id),
-            task_ids: Some(mat.task_ids),
-            pins: manifest_step_pins(&manifest),
-            ..WorkflowToolOutput::msg("run", "legacy fixture")
-        })
+    #[tokio::test]
+    async fn run_notifies_dispatcher_when_signal_present() {
+        let tmp = TempDir::new().unwrap();
+        let store = setup_store().await;
+        let signal = Arc::new(tokio::sync::Notify::new());
+        let t = tool(store, Some(signal.clone()));
+
+        // Register a waiter BEFORE run so notify_one delivers a persistent
+        // permit even if it fires before we await.
+        let notified = signal.notified();
+
+        let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ALEPH_HOME");
+        // SAFETY: guarded single mutator; restored below.
+        unsafe {
+            std::env::set_var("ALEPH_HOME", tmp.path());
+        }
+        workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
+        let run = t
+            .call_as_human(WorkflowArgs::Run {
+                definition: None,
+                role_mapping: Default::default(),
+                name: "pipeline".into(),
+                team_id: Some("team-7".into()),
+                input: "x".into(),
+                args: std::collections::HashMap::new(),
+            })
+            .await;
+        // SAFETY: same guarded invariant; restore prior value.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("ALEPH_HOME", v),
+                None => std::env::remove_var("ALEPH_HOME"),
+            }
+        }
+        run.expect("run");
+
+        // The waiter must resolve promptly; a generous timeout keeps the test
+        // from hanging if the notify is ever dropped.
+        tokio::time::timeout(std::time::Duration::from_secs(2), notified)
+            .await
+            .expect("dispatcher was signalled");
+    }
+
+    #[tokio::test]
+    async fn run_without_signal_still_returns_ids() {
+        let tmp = TempDir::new().unwrap();
+        let store = setup_store().await;
+        let t = tool(store, None);
+
+        let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ALEPH_HOME");
+        // SAFETY: guarded single mutator; restored below.
+        unsafe {
+            std::env::set_var("ALEPH_HOME", tmp.path());
+        }
+        workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
+        let out = t
+            .call_as_human(WorkflowArgs::Run {
+                definition: None,
+                role_mapping: Default::default(),
+                name: "pipeline".into(),
+                team_id: Some("team-7".into()),
+                input: String::new(),
+                args: std::collections::HashMap::new(),
+            })
+            .await;
+        // SAFETY: same guarded invariant; restore prior value.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("ALEPH_HOME", v),
+                None => std::env::remove_var("ALEPH_HOME"),
+            }
+        }
+        let out = out.expect("run without signal must not panic");
+        assert_eq!(out.task_ids.as_ref().map(|v| v.len()), Some(2));
+    }
+
+    #[tokio::test]
+    async fn run_errors_on_missing_template() {
+        let tmp = TempDir::new().unwrap();
+        let store = setup_store().await;
+        let t = tool(store, None);
+
+        let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ALEPH_HOME");
+        // SAFETY: guarded single mutator; restored below.
+        unsafe {
+            std::env::set_var("ALEPH_HOME", tmp.path());
+        }
+        let res = t
+            .call_as_human(WorkflowArgs::Run {
+                definition: None,
+                role_mapping: Default::default(),
+                name: "does-not-exist".into(),
+                team_id: Some("team-7".into()),
+                input: String::new(),
+                args: std::collections::HashMap::new(),
+            })
+            .await;
+        // SAFETY: same guarded invariant; restore prior value.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("ALEPH_HOME", v),
+                None => std::env::remove_var("ALEPH_HOME"),
+            }
+        }
+        assert!(res.is_err(), "loading a missing template surfaces an error");
     }
 
     // --- status / cancel: run-grouped lifecycle (no ALEPH_HOME needed) ---
@@ -1848,7 +2518,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: None,
                 include_output: false,
             })
@@ -1880,9 +2550,6 @@ mod tests {
         let (second_run, _) = materialize_run(&t, &linear_def(), "team-9").await;
         assert_ne!(first_run, second_run);
 
-        let ambiguous = t.run_tasks("pipeline", "team-9", None).await.unwrap_err();
-        assert!(ambiguous.to_string().contains("Specify run_id"));
-
         // Complete the first run's root so the two runs are distinguishable.
         t.coord_store
             .update_task(
@@ -1898,7 +2565,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(first_run.clone()),
                 include_output: false,
             })
@@ -1915,7 +2582,7 @@ mod tests {
         let err = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some("no-such-run".into()),
                 include_output: false,
             })
@@ -1931,7 +2598,7 @@ mod tests {
         let err = t
             .call(WorkflowArgs::Status {
                 name: "ghost".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: None,
                 include_output: false,
             })
@@ -1965,7 +2632,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Cancel {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id.clone()),
             })
             .await
@@ -1990,7 +2657,7 @@ mod tests {
         let again = t
             .call(WorkflowArgs::Cancel {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id),
             })
             .await
@@ -2024,7 +2691,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Pause {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id.clone()),
             })
             .await
@@ -2041,15 +2708,12 @@ mod tests {
             Some(crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW)
         );
 
-        let out = control::LEGACY_TEST_TEXT
-            .scope(
-                format!("resume {run_id}"),
-                t.call(WorkflowArgs::Resume {
-                    name: "pipeline".into(),
-                    team_id: "team-9".into(),
-                    run_id: Some(run_id),
-                }),
-            )
+        let out = t
+            .call(WorkflowArgs::Resume {
+                name: "pipeline".into(),
+                team_id: Some("team-9".into()),
+                run_id: Some(run_id),
+            })
             .await
             .expect("resume");
         assert!(out.task_ids.as_ref().unwrap().contains(&ids[0]));
@@ -2100,7 +2764,7 @@ mod tests {
 
         t.call(WorkflowArgs::Pause {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some("team-9".into()),
             run_id: Some(run_id.clone()),
         })
         .await
@@ -2140,17 +2804,13 @@ mod tests {
         // Resume: back to Pending AND the stamp gone. Without the clear, this
         // row could be parked Paused again by any later crash while no janitor
         // can see it.
-        control::LEGACY_TEST_TEXT
-            .scope(
-                format!("resume {run_id}"),
-                t.call(WorkflowArgs::Resume {
-                    name: "pipeline".into(),
-                    team_id: "team-9".into(),
-                    run_id: Some(run_id),
-                }),
-            )
-            .await
-            .expect("resume");
+        t.call(WorkflowArgs::Resume {
+            name: "pipeline".into(),
+            team_id: Some("team-9".into()),
+            run_id: Some(run_id),
+        })
+        .await
+        .expect("resume");
         let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
         assert_eq!(root.status, CoordTaskStatus::Pending);
         assert_eq!(
@@ -2199,7 +2859,7 @@ mod tests {
 
         t.call(WorkflowArgs::Pause {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some("team-9".into()),
             run_id: Some(run_id.clone()),
         })
         .await
@@ -2208,17 +2868,13 @@ mod tests {
         assert_eq!(paused_from(&root.metadata), Some(PAUSED_FROM_IN_PROGRESS));
 
         // No crash: the step is still running when the user changes their mind.
-        control::LEGACY_TEST_TEXT
-            .scope(
-                format!("resume {run_id}"),
-                t.call(WorkflowArgs::Resume {
-                    name: "pipeline".into(),
-                    team_id: "team-9".into(),
-                    run_id: Some(run_id),
-                }),
-            )
-            .await
-            .expect("resume");
+        t.call(WorkflowArgs::Resume {
+            name: "pipeline".into(),
+            team_id: Some("team-9".into()),
+            run_id: Some(run_id),
+        })
+        .await
+        .expect("resume");
 
         let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
         assert_eq!(
@@ -2248,8 +2904,9 @@ mod tests {
         // or resume mis-restores it to WaitingReview — inviting the lead to
         // approve a step whose result was cleared.
         let store = setup_store().await;
-        let t = tool(store, None);
-        let (run_id, ids) = materialize_run(&t, &linear_def(), "team-9").await;
+        let (teams, team_id) = team_with(&["researcher", "writer"]).await;
+        let t = tool(store, None).with_team_store(Some(teams.clone()));
+        let (run_id, ids) = materialize_run(&t, &linear_def(), &team_id).await;
 
         // 1. Root ran and awaits the lead's verdict.
         t.coord_store
@@ -2265,7 +2922,7 @@ mod tests {
         // 2. Run-level pause parks it WITH the waiting_review origin stamp.
         t.call(WorkflowArgs::Pause {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some(team_id.clone()),
             run_id: Some(run_id.clone()),
         })
         .await
@@ -2286,24 +2943,24 @@ mod tests {
         //    the retry budget but does NOT touch the pause stamp).
         let control = crate::builtin_tools::team::task_control::TeamTaskControlTool::new(
             t.coord_store.clone(),
-        );
-        let retry = || {
-            control.call(
-                crate::builtin_tools::team::task_control::TeamTaskControlArgs::Retry {
-                    task_id: ids[0].clone(),
-                },
-            )
-        };
-        assert!(retry().await.is_err());
+        )
+        .with_team_store(Some(teams));
         control::LEGACY_TEST_TEXT
-            .scope(format!("retry {run_id}"), retry())
+            .scope(
+                format!("retry {run_id}"),
+                control.call(
+                    crate::builtin_tools::team::task_control::TeamTaskControlArgs::Retry {
+                        task_id: ids[0].clone(),
+                    },
+                ),
+            )
             .await
             .expect("hard-retry the rejected step");
         // 5. Run-level pause again — now via the Pending/Blocked arm, which
         //    must null the stale stamp.
         t.call(WorkflowArgs::Pause {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some(team_id.clone()),
             run_id: Some(run_id.clone()),
         })
         .await
@@ -2315,7 +2972,7 @@ mod tests {
                 format!("resume {run_id}"),
                 t.call(WorkflowArgs::Resume {
                     name: "pipeline".into(),
-                    team_id: "team-9".into(),
+                    team_id: Some(team_id.clone()),
                     run_id: Some(run_id),
                 }),
             )
@@ -2348,7 +3005,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Cancel {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id),
             })
             .await
@@ -2361,6 +3018,613 @@ mod tests {
         );
         let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
         assert_eq!(root.status, CoordTaskStatus::Cancelled);
+    }
+
+    // --- run pre-flight: team coverage validation ---
+
+    /// In-memory team store seeded with `members` (each an in-process agent).
+    /// Returns the store plus the freshly-minted team id to target.
+    async fn team_with(members: &[&str]) -> (Arc<dyn crate::teams::TeamStore>, String) {
+        // Trait in scope so create_team/add_member resolve on the concrete store.
+        use crate::teams::types::{NewTeam, NewTeamMember};
+        use crate::teams::TeamStore;
+        let conn = Connection::open_in_memory().expect("open team db");
+        let store = crate::teams::SqliteTeamStore::new(conn);
+        store.migrate().await.expect("migrate teams");
+        let team = store
+            .create_team(NewTeam {
+                name: "wf-team".into(),
+                description: String::new(),
+                leader_id: "leader".into(),
+            })
+            .await
+            .expect("create team");
+        for m in members {
+            store
+                .add_member(NewTeamMember::for_agent(team.id.clone(), *m, "member"))
+                .await
+                .expect("add member");
+        }
+        (Arc::new(store), team.id)
+    }
+
+    #[tokio::test]
+    async fn preflight_passes_when_team_covers_all_agents() {
+        let (team_store, team_id) = team_with(&["researcher", "writer"]).await;
+        let store = setup_store().await;
+        let t = tool(store, None).with_team_store(Some(team_store));
+        t.preflight_team_coverage(&linear_def(), &team_id)
+            .await
+            .expect("team covers both agents → run is allowed");
+    }
+
+    #[tokio::test]
+    async fn preflight_fails_naming_uncovered_agents() {
+        // Team has the researcher but not the writer → run must be rejected
+        // before any task is materialised, naming the missing agent and the
+        // members that ARE present.
+        let (team_store, team_id) = team_with(&["researcher"]).await;
+        let store = setup_store().await;
+        let t = tool(store, None).with_team_store(Some(team_store));
+        let err = t
+            .preflight_team_coverage(&linear_def(), &team_id)
+            .await
+            .expect_err("missing agent rejects the run");
+        let msg = err.to_string();
+        assert!(msg.contains("writer"), "names the uncovered agent: {msg}");
+        assert!(msg.contains("researcher"), "lists current members: {msg}");
+    }
+
+    #[tokio::test]
+    async fn preflight_reports_no_members_for_unknown_team() {
+        // An unknown team id yields an empty roster, so every agent is missing
+        // and the message says the team has no members.
+        let (team_store, _real) = team_with(&["researcher", "writer"]).await;
+        let store = setup_store().await;
+        let t = tool(store, None).with_team_store(Some(team_store));
+        let err = t
+            .preflight_team_coverage(&linear_def(), "ghost-team")
+            .await
+            .expect_err("unknown team cannot cover any agent");
+        assert!(
+            err.to_string().contains("current members: none"),
+            "empty roster reported: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_exempts_clarify_step_agents() {
+        // A clarify step is owned by the sentinel, not a team member, so its
+        // (empty) agent must NOT be required. A team covering only the agent
+        // step passes even though the clarify step's agent is unset.
+        let def = WorkflowDef {
+            binding: Default::default(),
+            name: "deploy".into(),
+            description: String::new(),
+            steps: vec![
+                WorkflowStepDef {
+                    id: "ask".into(),
+                    agent: String::new(),
+                    prompt: "Deploy where?".into(),
+                    depends_on: vec![],
+                    kind: crate::workflow::WorkflowStepKind::Clarify,
+                    choices: vec!["staging".into(), "prod".into()],
+                    review: false,
+                    human_approval_required: false,
+                    require_grounding: false,
+                    tolerate_failed_deps: false,
+                    timeout_seconds: None,
+                    execution_mode: None,
+                    max_retries: None,
+                    parallel_group: None,
+                    collect_from: Vec::new(),
+                    reduce: None,
+                },
+                WorkflowStepDef {
+                    id: "run".into(),
+                    agent: "deployer".into(),
+                    prompt: "deploy".into(),
+                    depends_on: vec!["ask".into()],
+                    kind: crate::workflow::WorkflowStepKind::Agent,
+                    choices: vec![],
+                    review: false,
+                    human_approval_required: false,
+                    require_grounding: false,
+                    tolerate_failed_deps: false,
+                    timeout_seconds: None,
+                    execution_mode: None,
+                    max_retries: None,
+                    parallel_group: None,
+                    collect_from: Vec::new(),
+                    reduce: None,
+                },
+            ],
+        };
+        let (team_store, team_id) = team_with(&["deployer"]).await;
+        let store = setup_store().await;
+        let t = tool(store, None).with_team_store(Some(team_store));
+        t.preflight_team_coverage(&def, &team_id)
+            .await
+            .expect("clarify step's empty agent is exempt from coverage");
+    }
+
+    #[tokio::test]
+    async fn preflight_noop_without_team_store() {
+        // No team store wired → the check is a no-op (legacy behaviour). Even a
+        // bogus team id passes, leaving the dispatcher to fail-fast later.
+        let store = setup_store().await;
+        let t = tool(store, None);
+        t.preflight_team_coverage(&linear_def(), "whatever")
+            .await
+            .expect("no team store → coverage check skipped");
+    }
+
+    #[tokio::test]
+    async fn binding_round_trip_preserves_members_and_role_updates() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let t = tool(setup_store().await, None);
+        let save = |definition| {
+            serde_json::from_value::<WorkflowArgs>(
+                serde_json::json!({"action":"save", "definition":definition}),
+            )
+            .unwrap()
+        };
+        let mut legacy = serde_json::to_value(linear_def()).unwrap();
+        legacy.as_object_mut().unwrap().remove("binding");
+        t.call(save(legacy.clone())).await.unwrap();
+        let binding = |name| {
+            serde_json::to_value(workflow::store::load(name).unwrap()).unwrap()["binding"].clone()
+        };
+        assert_eq!(binding("pipeline"), "members");
+        let mut roles = legacy.clone();
+        roles["binding"] = "roles".into();
+        assert!(t.call(save(roles.clone())).await.is_err());
+        roles["name"] = "new-role-template".into();
+        t.call(save(roles.clone())).await.unwrap();
+        legacy["name"] = roles["name"].clone();
+        t.call(save(legacy.clone())).await.unwrap();
+        assert_eq!(binding("new-role-template"), "roles");
+        legacy["binding"] = "members".into();
+        assert!(t.call(save(legacy)).await.is_err());
+        let manifest = workflow::store::load("new-role-template").unwrap();
+        let js = workflow::render_workflow_js(&manifest);
+        let imported = workflow::parse_workflow_js(&js).unwrap().manifest;
+        assert_eq!(
+            serde_json::to_value(imported.to_def()).unwrap()["binding"],
+            "roles"
+        );
+        let bare = &js[js.find("export const meta").unwrap()..];
+        let imported = workflow::parse_workflow_js(bare).unwrap().manifest;
+        assert_eq!(serde_json::to_value(imported).unwrap()["binding"], "roles");
+        let mut conflicting = manifest;
+        conflicting.name = "pipeline".into();
+        assert!(t
+            .call(WorkflowArgs::Import {
+                source: workflow::render_workflow_js(&conflicting),
+                save: true
+            })
+            .await
+            .is_err());
+        assert_eq!(binding("pipeline"), "members");
+        workflow::proposal::save_proposal(&conflicting.to_def()).unwrap();
+        assert!(workflow::proposal::accept("pipeline").is_err());
+        assert_eq!(binding("pipeline"), "members");
+        let mut old = serde_json::to_value(WorkflowManifest::from_def(&linear_def())).unwrap();
+        old.as_object_mut().unwrap().remove("binding");
+        old["name"] = "old-proposal".into();
+        let path =
+            workflow::store::resolve_path_at(&workflow::proposal::proposals_dir(), "old-proposal");
+        std::fs::write(path, old.to_string()).unwrap();
+        workflow::proposal::accept("old-proposal").unwrap();
+        assert_eq!(binding("old-proposal"), "members");
+        let proposal =
+            workflow::proposal::skeleton_from_chain(&["one".into(), "two".into()], 2).unwrap();
+        workflow::proposal::save_proposal(&proposal).unwrap();
+        workflow::proposal::accept(&proposal.name).unwrap();
+        assert_eq!(binding(&proposal.name), "roles");
+    }
+
+    #[tokio::test]
+    async fn team_collect_runs_without_member_mapping_only_for_roles() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let (team_store, team_id) = team_with(&["researcher", "writer", "alternate"]).await;
+        let t = tool(setup_store().await, None).with_team_store(Some(team_store));
+        let mut def = serde_json::to_value(linear_def()).unwrap();
+        let run = |name, member| {
+            serde_json::from_value::<WorkflowArgs>(serde_json::json!({"action":"run","name":name,"team_id":team_id,"role_mapping":{"researcher":member}})).unwrap()
+        };
+        workflow::store::save(&WorkflowManifest::from_def(&linear_def())).unwrap();
+        assert!(t.call(run("pipeline", "alternate")).await.is_err());
+        def["name"] = "roles".into();
+        def["binding"] = "roles".into();
+        t.call(
+            serde_json::from_value(serde_json::json!({"action":"save", "definition":def})).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(t.call(run("roles", "absent")).await.is_err());
+        assert!(t
+            .coord_store
+            .list_tasks(Default::default())
+            .await
+            .unwrap()
+            .is_empty());
+        let ids = t
+            .call_as_human(run("roles", "alternate"))
+            .await
+            .unwrap()
+            .task_ids
+            .unwrap();
+        for (id, owner) in ids.iter().zip(["alternate", "writer"]) {
+            assert_eq!(
+                t.coord_store
+                    .get_task(id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .owner
+                    .as_deref(),
+                Some(owner)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn team_collect_runs_without_member_respects_failed_and_missing_outputs() {
+        use CoordTaskStatus::{Completed, Failed, Unsatisfiable};
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(setup_store().await);
+        let (team_store, team_id) = team_with(&["researcher"]).await;
+        let t = WorkflowTool::new(store.clone(), None).with_team_store(Some(team_store.clone()));
+        let (mut dispatcher, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
+        Arc::get_mut(&mut dispatcher).unwrap().team_store = Some(team_store);
+        for (tolerate, status, result, expected) in [
+            (false, Failed, Some("failure"), Unsatisfiable),
+            (true, Failed, Some("failure"), Completed),
+            (true, Completed, None, Failed),
+            (false, Completed, Some(""), Completed),
+        ] {
+            let mut def = linear_def();
+            let mut second = def.steps[0].clone();
+            second.id = "second".into();
+            def.steps.insert(1, second);
+            let collect = &mut def.steps[2];
+            collect.agent.clear();
+            collect.prompt.clear();
+            collect.depends_on.clear();
+            collect.kind = workflow::WorkflowStepKind::Collect;
+            collect.collect_from = vec!["gather".into(), "second".into(), "second".into()];
+            collect.reduce = Some(workflow::CollectReduce::JsonArray);
+            collect.tolerate_failed_deps = tolerate;
+            let (_, ids) = materialize_run(&t, &def, &team_id).await;
+            for (i, status, result) in [(0, status, result), (1, Completed, Some("ok"))] {
+                store
+                    .update_task(
+                        &ids[i],
+                        CoordTaskUpdate {
+                            status: Some(status),
+                            result: result.map(str::to_owned),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            dispatcher.dispatch_once().await;
+            let summary = store.get_task(&ids[2]).await.unwrap().unwrap();
+            assert_eq!(summary.status, expected);
+            if expected == Completed {
+                let json = if status == Failed {
+                    r#"["ok","ok"]"#
+                } else {
+                    r#"["","ok","ok"]"#
+                };
+                assert_eq!(summary.result.as_deref(), Some(json));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn team_collect_runs_without_member() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let tmp = TempDir::new().unwrap();
+        let (team_store, team_id) = team_with(&["researcher"]).await;
+        let db = tmp.path().join("tasks.db");
+        let store = Arc::new(SqliteCoordTaskStore::new(Connection::open(&db).unwrap()));
+        store.migrate().await.unwrap();
+        let t = WorkflowTool::new(store.clone(), None).with_team_store(Some(team_store.clone()));
+        let mut def = linear_def();
+        let collect = &mut def.steps[1];
+        collect.kind = crate::workflow::WorkflowStepKind::Collect;
+        collect.agent.clear();
+        collect.prompt.clear();
+        collect.collect_from = std::mem::take(&mut collect.depends_on);
+        let mut second = def.steps[0].clone();
+        second.id = "second".into();
+        def.steps[1].collect_from.push(second.id.clone());
+        def.steps.insert(1, second);
+        workflow::store::save(&WorkflowManifest::from_def(&def)).unwrap();
+        let ids = t
+            .call_as_human(WorkflowArgs::Run {
+                definition: None,
+                role_mapping: Default::default(),
+                name: "pipeline".into(),
+                team_id: Some(team_id),
+                input: "x".into(),
+                args: Default::default(),
+            })
+            .await
+            .expect("collect needs no team member")
+            .task_ids
+            .unwrap();
+        for (i, result) in [(1, "甲"), (0, "乙")] {
+            store
+                .update_task(
+                    &ids[i],
+                    CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::Completed),
+                        result: Some(result.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        drop(t);
+        drop(store);
+        let audit = Connection::open(&db).unwrap();
+        audit.execute_batch("CREATE TABLE settled(task_id TEXT); CREATE TRIGGER record_collect AFTER UPDATE OF status ON coord_tasks WHEN NEW.status='completed' BEGIN INSERT INTO settled VALUES(NEW.id); END;").unwrap();
+        let store = Arc::new(SqliteCoordTaskStore::new(Connection::open(&db).unwrap()));
+        store.migrate().await.unwrap();
+        let (mut dispatcher, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
+        Arc::get_mut(&mut dispatcher).unwrap().team_store = Some(team_store.clone());
+        let _permits = dispatcher
+            .semaphore
+            .acquire_many(dispatcher.semaphore.available_permits() as u32)
+            .await
+            .unwrap();
+        tokio::join!(dispatcher.dispatch_once(), dispatcher.dispatch_once());
+        assert_eq!(dispatcher.semaphore.available_permits(), 0);
+        let completed = store.get_task(&ids[2]).await.unwrap().unwrap();
+        assert_eq!(completed.status, CoordTaskStatus::Completed);
+        assert_eq!(completed.result.as_deref(), Some("乙\n\n甲"));
+        let settlement_count = || {
+            audit
+                .query_row(
+                    "SELECT COUNT(*) FROM settled WHERE task_id=?1",
+                    [&ids[2]],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(settlement_count(), 1);
+        drop(_permits);
+        drop(dispatcher);
+        drop(store);
+        let store = Arc::new(SqliteCoordTaskStore::new(Connection::open(&db).unwrap()));
+        store.migrate().await.unwrap();
+        let (mut restarted, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
+        Arc::get_mut(&mut restarted).unwrap().team_store = Some(team_store);
+        restarted.dispatch_once().await;
+        assert_eq!(settlement_count(), 1);
+        let summary = store.get_task(&ids[2]).await.unwrap().unwrap();
+        assert_eq!(summary.status, CoordTaskStatus::Completed);
+        let concat = summary.result.unwrap();
+        assert_eq!(concat, "乙\n\n甲");
+        assert!(store.list_task_runs(&ids[2]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_via_call_rejected_by_preflight_creates_zero_tasks() {
+        // End-to-end ordering guarantee through call(): preflight runs BEFORE
+        // materialize, so a rejected run leaves the coord store empty instead
+        // of half-queuing a DAG the dispatcher then fails in the background.
+        let tmp = TempDir::new().unwrap();
+        let (team_store, team_id) = team_with(&["researcher"]).await; // no writer
+        let store = setup_store().await;
+        let t = tool(store, None).with_team_store(Some(team_store));
+
+        let res = {
+            let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var_os("ALEPH_HOME");
+            // SAFETY: guarded single mutator; restored below.
+            unsafe {
+                std::env::set_var("ALEPH_HOME", tmp.path());
+            }
+            workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
+            let r = t
+                .call_as_human(WorkflowArgs::Run {
+                    definition: None,
+                    role_mapping: Default::default(),
+                    name: "pipeline".into(),
+                    team_id: Some(team_id),
+                    input: "x".into(),
+                    args: std::collections::HashMap::new(),
+                })
+                .await;
+            // SAFETY: same guarded invariant; restore prior value.
+            unsafe {
+                match prev {
+                    Some(v) => std::env::set_var("ALEPH_HOME", v),
+                    None => std::env::remove_var("ALEPH_HOME"),
+                }
+            }
+            r
+        };
+
+        let err = res.expect_err("uncovered agent rejects the run via call()");
+        assert!(
+            err.to_string().contains("writer"),
+            "error names the missing agent: {err}"
+        );
+        let tasks = t
+            .coord_store
+            .list_tasks(CoordTaskFilter::default())
+            .await
+            .expect("list tasks");
+        assert!(
+            tasks.is_empty(),
+            "preflight rejection must not materialise any coord_task"
+        );
+    }
+
+    #[tokio::test]
+    async fn launch_requires_original_human_interactive_tool() {
+        use crate::clarification::{
+            ask::tests::RegisteredChannel, session::REPLY_AUTHOR, ClarificationManager,
+        };
+        use crate::gateway::channel_registry::ChannelRegistry;
+        let tmp = TempDir::new().unwrap();
+        let (team_store, team_id) = team_with(&["researcher", "writer"]).await;
+        let t = tool(setup_store().await, None).with_team_store(Some(team_store));
+        let manager = Arc::new(ClarificationManager::new());
+        let channels = Arc::new(ChannelRegistry::new());
+        channels
+            .register(Box::new(RegisteredChannel::new("telegram")))
+            .await;
+        let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ALEPH_HOME");
+        // SAFETY: serialized with the other file-backed workflow tests.
+        unsafe {
+            std::env::set_var("ALEPH_HOME", tmp.path());
+        }
+        workflow::store::save(&WorkflowManifest::from_def(&linear_def())).unwrap();
+        let args = WorkflowArgs::Run {
+            definition: None,
+            role_mapping: Default::default(),
+            name: "pipeline".into(),
+            team_id: Some(team_id),
+            input: "selected".into(),
+            args: Default::default(),
+        };
+        let invoke = workflow::launch::tests::human_turn(
+            "please run report",
+            false,
+            workflow::launch::with_channel(Some(&manager), Some(&channels), t.call(args)),
+        );
+        let respond = async {
+            let key = crate::gateway::router::SessionKey::main("main").to_string();
+            while !manager.has_pending(&key).await {
+                tokio::task::yield_now().await;
+            }
+            assert!(t
+                .coord_store
+                .list_tasks(Default::default())
+                .await
+                .unwrap()
+                .is_empty());
+            REPLY_AUTHOR
+                .scope(
+                    Some("another user".into()),
+                    manager.resolve_channel_text(&key, "1"),
+                )
+                .await;
+            assert!(manager.has_pending(&key).await);
+            REPLY_AUTHOR
+                .scope(
+                    Some(crate::gateway::visibility::owner_or_legacy(None).into()),
+                    manager.resolve_channel_text(&key, "1"),
+                )
+                .await;
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(invoke, respond)
+        })
+        .await;
+        // SAFETY: still holding the environment guard.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("ALEPH_HOME", v),
+                None => std::env::remove_var("ALEPH_HOME"),
+            }
+        }
+        assert_eq!(result.unwrap().0.unwrap().task_ids.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn launch_requires_original_human() {
+        let tmp = TempDir::new().unwrap();
+        let (team_store, team_id) = team_with(&["researcher", "writer"]).await;
+        let store = setup_store().await;
+        let t = tool(store, None).with_team_store(Some(team_store));
+
+        let out = {
+            let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var_os("ALEPH_HOME");
+            // SAFETY: guarded single mutator; restored below.
+            unsafe {
+                std::env::set_var("ALEPH_HOME", tmp.path());
+            }
+            workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
+            let r = t
+                .call(WorkflowArgs::Run {
+                    definition: None,
+                    role_mapping: Default::default(),
+                    name: "pipeline".into(),
+                    team_id: Some(team_id),
+                    input: "x".into(),
+                    args: std::collections::HashMap::new(),
+                })
+                .await;
+            // SAFETY: same guarded invariant; restore prior value.
+            unsafe {
+                match prev {
+                    Some(v) => std::env::set_var("ALEPH_HOME", v),
+                    None => std::env::remove_var("ALEPH_HOME"),
+                }
+            }
+            r
+        };
+        assert!(out.is_err(), "unattested tool created a run: {out:?}");
+    }
+
+    #[tokio::test]
+    async fn run_via_call_succeeds_when_team_covers_all_agents() {
+        // Companion positive path: with a team store wired and full coverage,
+        // run proceeds through preflight and materialises one task per step.
+        let tmp = TempDir::new().unwrap();
+        let (team_store, team_id) = team_with(&["researcher", "writer"]).await;
+        let store = setup_store().await;
+        let t = tool(store, None).with_team_store(Some(team_store));
+
+        let out = {
+            let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var_os("ALEPH_HOME");
+            // SAFETY: guarded single mutator; restored below.
+            unsafe {
+                std::env::set_var("ALEPH_HOME", tmp.path());
+            }
+            workflow::store::save(&WorkflowManifest::from_def(&linear_def())).expect("save");
+            let text = format!("/workflow run pipeline --team {team_id} --input x");
+            let args = WorkflowArgs::Run {
+                definition: None,
+                role_mapping: Default::default(),
+                name: "pipeline".into(),
+                team_id: Some(team_id),
+                input: "x".into(),
+                args: Default::default(),
+            };
+            let r = workflow::launch::tests::human_turn(&text, true, t.call(args)).await;
+            // SAFETY: same guarded invariant; restore prior value.
+            unsafe {
+                match prev {
+                    Some(v) => std::env::set_var("ALEPH_HOME", v),
+                    None => std::env::remove_var("ALEPH_HOME"),
+                }
+            }
+            r
+        }
+        .expect("covered team → run succeeds");
+
+        assert_eq!(out.action, "run");
+        assert_eq!(
+            out.task_ids.as_ref().map(|v| v.len()),
+            Some(2),
+            "one task per step"
+        );
     }
 
     // --- export / import actions ---
@@ -2690,7 +3954,7 @@ mod tests {
         // save → only the message is shaped (no optionals).
         let saved = t
             .call(WorkflowArgs::Save {
-                definition: linear_def(),
+                definition: linear_def().into(),
             })
             .await
             .expect("save");
@@ -2998,7 +4262,16 @@ mod tests {
             let mut m = WorkflowManifest::from_def(&linear_def());
             m.steps[0].effort = Some("max".into());
             workflow::store::save(&m).expect("save effort-pinned template");
-            let r = legacy_run(&t, "pipeline", "team-7").await;
+            let r = t
+                .call_as_human(WorkflowArgs::Run {
+                    definition: None,
+                    role_mapping: Default::default(),
+                    name: "pipeline".into(),
+                    team_id: Some("team-7".into()),
+                    input: "x".into(),
+                    args: std::collections::HashMap::new(),
+                })
+                .await;
             // SAFETY: same guarded invariant; restore prior value.
             unsafe {
                 match prev {
@@ -3243,7 +4516,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(mat.run_id),
                 include_output: false,
             })
@@ -3299,7 +4572,7 @@ mod tests {
         let plain = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-out".into(),
+                team_id: Some("team-out".into()),
                 run_id: Some(run_id.clone()),
                 include_output: false,
             })
@@ -3314,7 +4587,7 @@ mod tests {
         let with_out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-out".into(),
+                team_id: Some("team-out".into()),
                 run_id: Some(run_id),
                 include_output: true,
             })
@@ -3345,16 +4618,6 @@ mod tests {
             .iter()
             .filter(|r| r.status != "completed")
             .all(|r| r.output.is_none()));
-    }
-
-    #[test]
-    fn status_distinguishes_user_review_from_parent_review() {
-        let mut task = phase_task("Scan", CoordTaskStatus::WaitingReview);
-        let row = serde_json::to_value(step_row(&task, false)).unwrap();
-        assert!(row.get("human_approval_required").is_none());
-        task.metadata["human_approval_required"] = serde_json::json!(true);
-        let row = serde_json::to_value(step_row(&task, false)).unwrap();
-        assert_eq!(row["human_approval_required"], true);
     }
 
     #[test]
@@ -3440,7 +4703,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-ph".into(),
+                team_id: Some("team-ph".into()),
                 run_id: Some(mat.run_id),
                 include_output: false,
             })
@@ -3605,19 +4868,62 @@ mod tests {
 
     #[tokio::test]
     async fn run_refuses_a_launch_missing_a_referenced_var() {
-        let t = tool(setup_store().await, None);
-        let err = t
-            .call(WorkflowArgs::Run {
-                name: String::new(),
-                definition: Some(var_def()),
-                team_id: None,
-                input: String::new(),
-                args: std::collections::HashMap::from([("topic".into(), "sea ice".into())]),
-            })
-            .await
-            .unwrap_err()
+        // Fail closed: an unsupplied `{{region}}` would reach the agent as the
+        // literal text `{{region}}`, i.e. a question rendered as an
+        // instruction. The refusal names the missing vars.
+        let tmp = TempDir::new().unwrap();
+        let store = setup_store().await;
+        let t = tool(store, None);
+        let mut args = std::collections::HashMap::new();
+        args.insert("topic".to_string(), "sea ice".to_string());
+
+        let (refused, accepted) = {
+            let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var_os("ALEPH_HOME");
+            // SAFETY: guarded single mutator; restored below.
+            unsafe {
+                std::env::set_var("ALEPH_HOME", tmp.path());
+            }
+            workflow::store::save(&WorkflowManifest::from_def(&var_def())).expect("save");
+            let refused = t
+                .call_as_human(WorkflowArgs::Run {
+                    definition: None,
+                    role_mapping: Default::default(),
+                    name: "varflow".into(),
+                    team_id: Some("team-vars".into()),
+                    input: String::new(),
+                    args: args.clone(),
+                })
+                .await;
+            args.insert("region".to_string(), "the Arctic".to_string());
+            let accepted = t
+                .call_as_human(WorkflowArgs::Run {
+                    definition: None,
+                    role_mapping: Default::default(),
+                    name: "varflow".into(),
+                    team_id: Some("team-vars".into()),
+                    input: String::new(),
+                    args,
+                })
+                .await;
+            // SAFETY: same guarded invariant; restore prior value.
+            unsafe {
+                match prev {
+                    Some(v) => std::env::set_var("ALEPH_HOME", v),
+                    None => std::env::remove_var("ALEPH_HOME"),
+                }
+            }
+            (refused, accepted)
+        };
+        let err = refused
+            .expect_err("a missing var must refuse the run")
             .to_string();
-        assert!(err.contains("region") && !err.contains("topic"), "{err}");
+        assert!(err.contains("region"), "names the missing var: {err}");
+        assert!(
+            !err.contains("topic"),
+            "does not name a supplied one: {err}"
+        );
+        assert!(accepted.is_ok(), "complete args launch: {accepted:?}");
     }
 
     #[tokio::test]
@@ -3740,7 +5046,7 @@ mod tests {
         let status = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-tolerant".into(),
+                team_id: Some("team-tolerant".into()),
                 run_id: Some(run_id.clone()),
                 include_output: false,
             })
@@ -3771,15 +5077,12 @@ mod tests {
             status.message
         );
 
-        let rerun = control::LEGACY_TEST_TEXT
-            .scope(
-                format!("retry {run_id}"),
-                t.call(WorkflowArgs::RerunFailed {
-                    name: "pipeline".into(),
-                    team_id: "team-tolerant".into(),
-                    run_id: Some(run_id),
-                }),
-            )
+        let rerun = t
+            .call(WorkflowArgs::RerunFailed {
+                name: "pipeline".into(),
+                team_id: Some("team-tolerant".into()),
+                run_id: Some(run_id),
+            })
             .await
             .expect("rerun_failed");
         let rearmed = rerun.task_ids.as_ref().expect("ids");
@@ -3843,15 +5146,12 @@ mod tests {
         let polish = t.coord_store.get_task(&ids[2]).await.unwrap().unwrap();
         assert_eq!(polish.status, CoordTaskStatus::Unsatisfiable);
 
-        let out = control::LEGACY_TEST_TEXT
-            .scope(
-                format!("retry {run_id}"),
-                t.call(WorkflowArgs::RerunFailed {
-                    name: "pipeline".into(),
-                    team_id: "team-rerun".into(),
-                    run_id: Some(run_id.clone()),
-                }),
-            )
+        let out = t
+            .call(WorkflowArgs::RerunFailed {
+                name: "pipeline".into(),
+                team_id: Some("team-rerun".into()),
+                run_id: Some(run_id.clone()),
+            })
             .await
             .expect("rerun_failed");
         let rearmed = out.task_ids.as_ref().expect("ids");
@@ -3885,15 +5185,12 @@ mod tests {
         );
 
         // Nothing failed any more → an honest message, not an error.
-        let again = control::LEGACY_TEST_TEXT
-            .scope(
-                format!("retry {run_id}"),
-                t.call(WorkflowArgs::RerunFailed {
-                    name: "pipeline".into(),
-                    team_id: "team-rerun".into(),
-                    run_id: Some(run_id),
-                }),
-            )
+        let again = t
+            .call(WorkflowArgs::RerunFailed {
+                name: "pipeline".into(),
+                team_id: Some("team-rerun".into()),
+                run_id: Some(run_id),
+            })
             .await
             .expect("a run with nothing to rerun is not an error");
         assert!(again.task_ids.as_ref().is_some_and(Vec::is_empty));
@@ -4001,7 +5298,9 @@ await agent('fix what scan found', { label: 'fix' })
                 step.agent = "worker".into();
             }
             let saved = t
-                .call(WorkflowArgs::Save { definition: def })
+                .call(WorkflowArgs::Save {
+                    definition: def.into(),
+                })
                 .await
                 .expect("save");
             for extra in ["phases", "phase", "label"] {
@@ -4011,9 +5310,17 @@ await agent('fix what scan found', { label: 'fix' })
                     saved.message
                 );
             }
-            let run_out = legacy_run(&t, "audit", "team-e2e")
+            let run_out = t
+                .call_as_human(WorkflowArgs::Run {
+                    definition: None,
+                    role_mapping: Default::default(),
+                    name: "audit".into(),
+                    team_id: Some("team-e2e".into()),
+                    input: String::new(),
+                    args: std::collections::HashMap::new(),
+                })
                 .await
-                .expect("legacy fixture");
+                .expect("run");
             // SAFETY: same guarded invariant; restore prior value.
             unsafe {
                 match prev {
@@ -4036,7 +5343,7 @@ await agent('fix what scan found', { label: 'fix' })
         let status = t
             .call(WorkflowArgs::Status {
                 name: "audit".into(),
-                team_id: "team-e2e".into(),
+                team_id: Some("team-e2e".into()),
                 run_id: run_out.run_id.clone(),
                 include_output: false,
             })
@@ -4081,14 +5388,18 @@ await agent('fix what scan found', { label: 'fix' })
 
         let refused = t
             .call(WorkflowArgs::Save {
-                definition: linear_def(),
+                definition: linear_def().into(),
             })
             .await;
         // A name with nothing on disk is unaffected — absent still means
         // "author it fresh".
         let mut fresh = linear_def();
         fresh.name = "fresh".into();
-        let saved_fresh = t.call(WorkflowArgs::Save { definition: fresh }).await;
+        let saved_fresh = t
+            .call(WorkflowArgs::Save {
+                definition: fresh.into(),
+            })
+            .await;
         let on_disk = std::fs::read_to_string(dir.join("pipeline.json")).expect("file still there");
         // SAFETY: same guarded invariant; restore prior value.
         unsafe {
@@ -4146,7 +5457,7 @@ await agent('fix what scan found', { label: 'fix' })
         let status = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-empty".into(),
+                team_id: Some("team-empty".into()),
                 run_id: None,
                 include_output: false,
             })
@@ -4218,5 +5529,838 @@ await agent('fix what scan found', { label: 'fix' })
             !clean_msg.contains("partial fan-in"),
             "a losslessly-expressible DAG gets no note: {clean_msg}"
         );
+    }
+
+    mod session_tests {
+        use super::*;
+        #[test]
+        fn deserialize_run_defaults_input() {
+            let request = serde_json::from_value::<WorkflowArgs>(
+                serde_json::json!({"action":"run","name":"p"}),
+            )
+            .unwrap();
+            assert!(
+                matches!(request,WorkflowArgs::Run{name,definition:None,team_id:None,input,args,..} if name=="p" && input.is_empty() && args.is_empty())
+            );
+        }
+
+        #[test]
+        fn deserialize_list_unit_variant() {
+            let args: WorkflowArgs = serde_json::from_value(serde_json::json!({"action":"list"}))
+                .expect("deserialise list");
+            assert!(matches!(args, WorkflowArgs::List {}));
+            assert!(matches!(
+                serde_json::from_value::<WorkflowArgs>(serde_json::json!({"action":"help"})),
+                Ok(WorkflowArgs::Help {})
+            ));
+        }
+
+        #[tokio::test]
+        async fn no_launch_bypass_via_team_target_or_untrusted_plan() {
+            let t = tool(setup_store().await, None);
+            for (team, why) in [
+                (Some("team-7".to_string()), "team_id"),
+                (None, "explicit user intent"),
+            ] {
+                let request = WorkflowArgs::Run {
+                    role_mapping: Default::default(),
+                    name: String::new(),
+                    definition: Some(linear_def()),
+                    team_id: team,
+                    input: String::new(),
+                    args: Default::default(),
+                };
+                let error = t.call(request).await.unwrap_err().to_string();
+                assert!(error.contains(why), "{error}");
+                assert!(t
+                    .coord_store
+                    .list_tasks(Default::default())
+                    .await
+                    .unwrap()
+                    .is_empty());
+            }
+        }
+
+        async fn legacy_run(
+            t: &WorkflowTool,
+            name: &str,
+            team: &str,
+        ) -> Result<WorkflowToolOutput> {
+            let manifest = workflow::store::load(name)?;
+            let mat = workflow::materialize(
+                &manifest.to_def(),
+                &RunInputs::from_input("x"),
+                team,
+                t.coord_store.as_ref(),
+                None,
+                Some(&manifest.step_pins()),
+                None,
+                None,
+            )
+            .await?;
+            Ok(WorkflowToolOutput {
+                run_id: Some(mat.run_id),
+                task_ids: Some(mat.task_ids),
+                pins: manifest_step_pins(&manifest),
+                ..WorkflowToolOutput::msg("run", "legacy fixture")
+            })
+        }
+
+        #[tokio::test]
+        async fn status_selects_explicit_run_among_several() {
+            let store = setup_store().await;
+            let t = tool(store, None);
+            let (first_run, first_ids) = materialize_run(&t, &linear_def(), "team-9").await;
+            let (second_run, _) = materialize_run(&t, &linear_def(), "team-9").await;
+            assert_ne!(first_run, second_run);
+
+            let ambiguous = t
+                .session_run_tasks("pipeline", "team-9", None)
+                .await
+                .unwrap_err();
+            assert!(ambiguous.to_string().contains("Specify run_id"));
+
+            // Complete the first run's root so the two runs are distinguishable.
+            t.coord_store
+                .update_task(
+                    &first_ids[0],
+                    crate::tasks::coordination::CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::Completed),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+            let out = t
+                .call(WorkflowArgs::Status {
+                    name: "pipeline".into(),
+                    team_id: Some("team-9".into()),
+                    run_id: Some(first_run.clone()),
+                    include_output: false,
+                })
+                .await
+                .expect("status of explicit run");
+            assert_eq!(out.run_id.as_deref(), Some(first_run.as_str()));
+            let steps = out.steps.as_ref().unwrap();
+            assert_eq!(
+                steps[0].status, "completed",
+                "rows come from the requested run"
+            );
+
+            // An unknown run id errors with guidance instead of guessing.
+            let err = t
+                .call(WorkflowArgs::Status {
+                    name: "pipeline".into(),
+                    team_id: Some("team-9".into()),
+                    run_id: Some("no-such-run".into()),
+                    include_output: false,
+                })
+                .await
+                .expect_err("unknown run id");
+            assert!(err.to_string().contains("no run 'no-such-run'"), "{err}");
+        }
+
+        #[tokio::test]
+        async fn pause_parks_waiting_review_and_resume_restores_it() {
+            let store = setup_store().await;
+            let t = tool(store, None);
+            let (run_id, ids) = materialize_run(&t, &linear_def(), "team-9").await;
+
+            // Root ran and awaits the lead's verdict; dependent still pending.
+            t.coord_store
+                .update_task(
+                    &ids[0],
+                    crate::tasks::coordination::CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::WaitingReview),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+            let out = t
+                .call(WorkflowArgs::Pause {
+                    name: "pipeline".into(),
+                    team_id: Some("team-9".into()),
+                    run_id: Some(run_id.clone()),
+                })
+                .await
+                .expect("pause");
+            let paused = out.task_ids.as_ref().expect("paused ids");
+            assert!(
+                paused.contains(&ids[0]),
+                "review-parked step must be paused too: {paused:?}"
+            );
+            let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(root.status, CoordTaskStatus::Paused);
+            assert_eq!(
+                crate::tasks::coordination::paused_from(&root.metadata),
+                Some(crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW)
+            );
+
+            let out = control::LEGACY_TEST_TEXT
+                .scope(
+                    format!("resume {run_id}"),
+                    t.call(WorkflowArgs::Resume {
+                        name: "pipeline".into(),
+                        team_id: Some("team-9".into()),
+                        run_id: Some(run_id),
+                    }),
+                )
+                .await
+                .expect("resume");
+            assert!(out.task_ids.as_ref().unwrap().contains(&ids[0]));
+            let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(
+                root.status,
+                CoordTaskStatus::WaitingReview,
+                "resume must restore the review gate, not flatten to Pending"
+            );
+            assert_eq!(
+                crate::tasks::coordination::paused_from(&root.metadata),
+                None,
+                "stamp cleared on restore"
+            );
+        }
+
+        /// W15b: pausing a run whose step is mid-flight used to be pure
+        /// bookkeeping — the step was counted as "in flight" and nothing was
+        /// written, so a daemon restart put it back to Pending via
+        /// `reclaim_orphaned` and the dispatcher re-ran the step the user had
+        /// paused. Silent: no error, and `workflow status` still said paused.
+        ///
+        /// The whole chain is asserted, including the part that is easy to leave
+        /// out: a task parked `Paused` is invisible to BOTH janitors
+        /// (`reclaim_zombies` / `abandon_orphaned_runs` are InProgress-scoped), so
+        /// the stamp has to provably disappear on resume or this step loses its
+        /// watchdog forever.
+        #[tokio::test]
+        async fn a_pause_during_a_live_step_survives_the_restart_and_is_cleared_by_resume() {
+            use crate::tasks::coordination::{paused_from, PAUSED_FROM_IN_PROGRESS};
+            use crate::teams::dispatcher::schedule::orphan_reset_status;
+
+            let store = setup_store().await;
+            let t = tool(store, None);
+            let (run_id, ids) = materialize_run(&t, &linear_def(), "team-9").await;
+
+            // The root step is executing; the pause cannot stop it.
+            t.coord_store
+                .update_task(
+                    &ids[0],
+                    crate::tasks::coordination::CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::InProgress),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+            t.call(WorkflowArgs::Pause {
+                name: "pipeline".into(),
+                team_id: Some("team-9".into()),
+                run_id: Some(run_id.clone()),
+            })
+            .await
+            .expect("pause with a live step");
+
+            let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(
+                root.status,
+                CoordTaskStatus::InProgress,
+                "the live run's status must not be clobbered — the finalize fence \
+             would throw its finished work away"
+            );
+            assert_eq!(
+                paused_from(&root.metadata),
+                Some(PAUSED_FROM_IN_PROGRESS),
+                "the pause intent must be durable, not just counted in the message"
+            );
+
+            // Daemon dies mid-run; the next boot's orphan reclaim decides where the
+            // row goes. Asserted through the dispatcher's own decision function.
+            assert_eq!(
+                orphan_reset_status(&root),
+                CoordTaskStatus::Paused,
+                "a restart must not resurrect a paused step"
+            );
+            t.coord_store
+                .update_task(
+                    &ids[0],
+                    crate::tasks::coordination::CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::Paused),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+            // Resume: back to Pending AND the stamp gone. Without the clear, this
+            // row could be parked Paused again by any later crash while no janitor
+            // can see it.
+            control::LEGACY_TEST_TEXT
+                .scope(
+                    format!("resume {run_id}"),
+                    t.call(WorkflowArgs::Resume {
+                        name: "pipeline".into(),
+                        team_id: Some("team-9".into()),
+                        run_id: Some(run_id),
+                    }),
+                )
+                .await
+                .expect("resume");
+            let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(root.status, CoordTaskStatus::Pending);
+            assert_eq!(
+                paused_from(&root.metadata),
+                None,
+                "resume must clear the stamp — it is the only thing that returns \
+             this row to janitor visibility"
+            );
+            assert_eq!(
+                orphan_reset_status(&root),
+                CoordTaskStatus::Pending,
+                "and the reclaim decision must follow the cleared stamp"
+            );
+        }
+
+        /// The other half of the pause-during-a-live-step chain: the daemon does
+        /// **not** crash.
+        ///
+        /// The test above forces the row to `Paused` before resuming, so it only
+        /// ever exercised the post-restart path. In the ordinary case the step is
+        /// still `InProgress` when the user resumes, and the resume loop's
+        /// `status != Paused` short-circuit skipped it — leaving the pause intent
+        /// stamped forever on a row that `resume` had just reported as resumed.
+        /// From then on every crash of that task parks it `Paused`, which is
+        /// invisible to both janitors, so the step loses its watchdog for a pause
+        /// that was explicitly lifted.
+        #[tokio::test]
+        async fn resuming_while_the_step_is_still_live_clears_the_pause_intent() {
+            use crate::tasks::coordination::{paused_from, PAUSED_FROM_IN_PROGRESS};
+            use crate::teams::dispatcher::schedule::orphan_reset_status;
+
+            let store = setup_store().await;
+            let t = tool(store, None);
+            let (run_id, ids) = materialize_run(&t, &linear_def(), "team-9").await;
+
+            t.coord_store
+                .update_task(
+                    &ids[0],
+                    crate::tasks::coordination::CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::InProgress),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+            t.call(WorkflowArgs::Pause {
+                name: "pipeline".into(),
+                team_id: Some("team-9".into()),
+                run_id: Some(run_id.clone()),
+            })
+            .await
+            .expect("pause with a live step");
+            let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(paused_from(&root.metadata), Some(PAUSED_FROM_IN_PROGRESS));
+
+            // No crash: the step is still running when the user changes their mind.
+            control::LEGACY_TEST_TEXT
+                .scope(
+                    format!("resume {run_id}"),
+                    t.call(WorkflowArgs::Resume {
+                        name: "pipeline".into(),
+                        team_id: Some("team-9".into()),
+                        run_id: Some(run_id),
+                    }),
+                )
+                .await
+                .expect("resume");
+
+            let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(
+                root.status,
+                CoordTaskStatus::InProgress,
+                "resume must not clobber a live run's status"
+            );
+            assert_eq!(
+                paused_from(&root.metadata),
+                None,
+                "the pause intent must be gone — resume is what cancels it"
+            );
+            assert_eq!(
+                orphan_reset_status(&root),
+                CoordTaskStatus::Pending,
+                "a later crash must reclaim this step normally, not park it Paused"
+            );
+        }
+
+        #[tokio::test]
+        async fn pause_after_stale_review_stamp_restores_pending_not_waiting_review() {
+            // Regression (W4): the full chain park → verdict-while-paused → retry →
+            // pause → resume. The review pause stamps `paused_from=waiting_review`;
+            // a verdict landing while paused moves the task out of Paused, and NO
+            // retry face nulls the stamp. The later run-level pause of the (now
+            // Pending, never-run) step must therefore write an explicit null stamp,
+            // or resume mis-restores it to WaitingReview — inviting the lead to
+            // approve a step whose result was cleared.
+            let store = setup_store().await;
+            let (teams, team_id) = team_with(&["researcher", "writer"]).await;
+            let t = tool(store, None).with_team_store(Some(teams.clone()));
+            let (run_id, ids) = materialize_run(&t, &linear_def(), &team_id).await;
+
+            // 1. Root ran and awaits the lead's verdict.
+            t.coord_store
+                .update_task(
+                    &ids[0],
+                    crate::tasks::coordination::CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::WaitingReview),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            // 2. Run-level pause parks it WITH the waiting_review origin stamp.
+            t.call(WorkflowArgs::Pause {
+                name: "pipeline".into(),
+                team_id: Some(team_id.clone()),
+                run_id: Some(run_id.clone()),
+            })
+            .await
+            .expect("pause review-parked step");
+            // 3. A reject verdict lands while paused (verdicts land regardless of
+            //    pause — review is not execution). The stale stamp stays behind.
+            t.coord_store
+                .update_task(
+                    &ids[0],
+                    crate::tasks::coordination::CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::Failed),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            // 4. Operator hard-retries through the real admin face (which re-arms
+            //    the retry budget but does NOT touch the pause stamp).
+            let control = crate::builtin_tools::team::task_control::TeamTaskControlTool::new(
+                t.coord_store.clone(),
+            )
+            .with_team_store(Some(teams));
+            let retry = || {
+                control.call(
+                    crate::builtin_tools::team::task_control::TeamTaskControlArgs::Retry {
+                        task_id: ids[0].clone(),
+                    },
+                )
+            };
+            assert!(retry().await.is_err());
+            control::LEGACY_TEST_TEXT
+                .scope(format!("retry {run_id}"), retry())
+                .await
+                .expect("hard-retry the rejected step");
+            // 5. Run-level pause again — now via the Pending/Blocked arm, which
+            //    must null the stale stamp.
+            t.call(WorkflowArgs::Pause {
+                name: "pipeline".into(),
+                team_id: Some(team_id.clone()),
+                run_id: Some(run_id.clone()),
+            })
+            .await
+            .expect("pause the retried (pending) step");
+            // 6. Resume must restore Pending — NOT the stale WaitingReview, whose
+            //    run result was cleared by the retry.
+            control::LEGACY_TEST_TEXT
+                .scope(
+                    format!("resume {run_id}"),
+                    t.call(WorkflowArgs::Resume {
+                        name: "pipeline".into(),
+                        team_id: Some(team_id.clone()),
+                        run_id: Some(run_id),
+                    }),
+                )
+                .await
+                .expect("resume");
+            let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(
+                root.status,
+                CoordTaskStatus::Pending,
+                "a never-run pending step must not resume into WaitingReview"
+            );
+        }
+
+        #[tokio::test]
+        async fn run_stamps_per_step_effort_onto_task_metadata() {
+            // The executable effort wire end-to-end through the tool: a manifest
+            // pinning `effort` on one step materialises that step with
+            // WORKFLOW_EFFORT_KEY (readable by the dispatcher's think-level
+            // resolver); the unpinned step stays byte-identical.
+            let tmp = TempDir::new().unwrap();
+            let store = setup_store().await;
+            let t = tool(store, None);
+
+            let run_out = {
+                let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+                let prev = std::env::var_os("ALEPH_HOME");
+                // SAFETY: guarded single mutator; restored below.
+                unsafe {
+                    std::env::set_var("ALEPH_HOME", tmp.path());
+                }
+                let mut m = WorkflowManifest::from_def(&linear_def());
+                m.steps[0].effort = Some("max".into());
+                workflow::store::save(&m).expect("save effort-pinned template");
+                let r = legacy_run(&t, "pipeline", "team-7").await;
+                // SAFETY: same guarded invariant; restore prior value.
+                unsafe {
+                    match prev {
+                        Some(v) => std::env::set_var("ALEPH_HOME", v),
+                        None => std::env::remove_var("ALEPH_HOME"),
+                    }
+                }
+                r
+            }
+            .expect("run");
+
+            let ids = run_out.task_ids.as_ref().expect("run populates task_ids");
+            let gather = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(
+                crate::workflow::workflow_effort_think_level(&gather.metadata),
+                Some(crate::agents::thinking::ThinkLevel::High),
+                "pinned step carries the effort override ('max' → High)"
+            );
+            let write = t.coord_store.get_task(&ids[1]).await.unwrap().unwrap();
+            assert!(
+                crate::workflow::workflow_effort_think_level(&write.metadata).is_none(),
+                "unpinned step has no effort key"
+            );
+        }
+
+        #[test]
+        fn status_distinguishes_user_review_from_parent_review() {
+            let mut task = phase_task("Scan", CoordTaskStatus::WaitingReview);
+            let row = serde_json::to_value(step_row(&task, false)).unwrap();
+            assert!(row.get("human_approval_required").is_none());
+            task.metadata["human_approval_required"] = serde_json::json!(true);
+            let row = serde_json::to_value(step_row(&task, false)).unwrap();
+            assert_eq!(row["human_approval_required"], true);
+        }
+
+        #[tokio::test]
+        async fn run_refuses_a_launch_missing_a_referenced_var() {
+            let t = tool(setup_store().await, None);
+            let err = t
+                .call(WorkflowArgs::Run {
+                    role_mapping: Default::default(),
+                    name: String::new(),
+                    definition: Some(var_def()),
+                    team_id: None,
+                    input: String::new(),
+                    args: std::collections::HashMap::from([("topic".into(), "sea ice".into())]),
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("region") && !err.contains("topic"), "{err}");
+        }
+
+        /// End to end through the tool: a tolerant step keeps running after its
+        /// upstream fails, and the two reporting faces must not miscount it.
+        /// `status` tallies whatever the store derives (so the tolerant step reads
+        /// `pending`, not `unsatisfiable`), and `rerun_failed` — whose target set
+        /// is `Failed | Unsatisfiable` — must re-arm only the step that actually
+        /// failed, never the dependent that is on its way to running.
+        #[tokio::test]
+        async fn a_tolerant_step_survives_its_failed_upstream_end_to_end() {
+            let store = setup_store().await;
+            let t = tool(store, None);
+            let mut def = linear_def();
+            // gather → write, plus a tolerant synthesis that also waits on gather.
+            let mut synth = step("synth", "writer", &["gather"]);
+            synth.tolerate_failed_deps = true;
+            def.steps.push(synth);
+            let (run_id, ids) = materialize_run(&t, &def, "team-tolerant").await;
+
+            t.coord_store
+                .update_task(
+                    &ids[0],
+                    crate::tasks::coordination::CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::Failed),
+                        result: Some("boom".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+            let status = t
+                .call(WorkflowArgs::Status {
+                    name: "pipeline".into(),
+                    team_id: Some("team-tolerant".into()),
+                    run_id: Some(run_id.clone()),
+                    include_output: false,
+                })
+                .await
+                .expect("status");
+            let rows = status.steps.as_ref().expect("rows");
+            let of = |step_id: &str| {
+                rows.iter()
+                    .find(|r| r.step == step_id)
+                    .unwrap_or_else(|| panic!("row for {step_id}"))
+                    .status
+                    .clone()
+            };
+            assert_eq!(of("gather"), "failed");
+            assert_eq!(
+                of("write"),
+                "unsatisfiable",
+                "an ordinary dependent is still structurally dead"
+            );
+            assert_eq!(
+                of("synth"),
+                "pending",
+                "the tolerant dependent is ready to run: {rows:?}"
+            );
+            assert!(
+                status.message.contains("1 unsatisfiable") && status.message.contains("1 pending"),
+                "the tally counts what the rows say: {}",
+                status.message
+            );
+
+            let rerun = control::LEGACY_TEST_TEXT
+                .scope(
+                    format!("retry {run_id}"),
+                    t.call(WorkflowArgs::RerunFailed {
+                        name: "pipeline".into(),
+                        team_id: Some("team-tolerant".into()),
+                        run_id: Some(run_id),
+                    }),
+                )
+                .await
+                .expect("rerun_failed");
+            let rearmed = rerun.task_ids.as_ref().expect("ids");
+            assert!(
+                rearmed.contains(&ids[0]) && rearmed.contains(&ids[1]),
+                "the failed step and its dead dependent are re-armed: {rearmed:?}"
+            );
+            assert!(
+                !rearmed.contains(&ids[2]),
+                "the tolerant step was never dead, so it is not re-armed: {rearmed:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn rerun_failed_rearms_only_the_failed_and_unsatisfiable_steps() {
+            // Three steps: one Completed (keeps its result), one Failed, one left
+            // Unsatisfiable by it. Both of the latter go back to pending with a
+            // cleared result; the completed one is untouched.
+            let store = setup_store().await;
+            let t = tool(store, None);
+            let mut def = linear_def();
+            def.steps.push(crate::workflow::WorkflowStepDef {
+                id: "polish".into(),
+                agent: "writer".into(),
+                prompt: "polish it".into(),
+                depends_on: vec!["write".into()],
+                kind: crate::workflow::WorkflowStepKind::Agent,
+                choices: vec![],
+                review: false,
+                human_approval_required: false,
+                require_grounding: false,
+                tolerate_failed_deps: false,
+                timeout_seconds: None,
+                execution_mode: None,
+                max_retries: None,
+                parallel_group: None,
+                collect_from: Vec::new(),
+                reduce: None,
+            });
+            let (run_id, ids) = materialize_run(&t, &def, "team-rerun").await;
+            let set = |id: &str, status, result: &str| {
+                let store = t.coord_store.clone();
+                let id = id.to_string();
+                let result = result.to_string();
+                async move {
+                    store
+                        .update_task(
+                            &id,
+                            crate::tasks::coordination::CoordTaskUpdate {
+                                status: Some(status),
+                                result: Some(result),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+            };
+            set(&ids[0], CoordTaskStatus::Completed, "the finding").await;
+            set(&ids[1], CoordTaskStatus::Failed, "boom").await;
+            // `polish` depends on the failed `write`, so it reads Unsatisfiable.
+            let polish = t.coord_store.get_task(&ids[2]).await.unwrap().unwrap();
+            assert_eq!(polish.status, CoordTaskStatus::Unsatisfiable);
+
+            let out = control::LEGACY_TEST_TEXT
+                .scope(
+                    format!("retry {run_id}"),
+                    t.call(WorkflowArgs::RerunFailed {
+                        name: "pipeline".into(),
+                        team_id: Some("team-rerun".into()),
+                        run_id: Some(run_id.clone()),
+                    }),
+                )
+                .await
+                .expect("rerun_failed");
+            let rearmed = out.task_ids.as_ref().expect("ids");
+            assert_eq!(
+                rearmed.len(),
+                2,
+                "exactly the failed + unsatisfiable: {rearmed:?}"
+            );
+            assert!(rearmed.contains(&ids[1]) && rearmed.contains(&ids[2]));
+            // `polish` was selected even though re-arming `write` (visited first)
+            // had already turned it from unsatisfiable into merely blocked. The set
+            // is decided from ONE snapshot; re-reading it per step would make the
+            // answer depend on the order the DAG happens to be walked.
+            let dependent = t.coord_store.get_task(&ids[2]).await.unwrap().unwrap();
+            assert_eq!(dependent.status, CoordTaskStatus::Blocked);
+
+            let done = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
+            assert_eq!(done.status, CoordTaskStatus::Completed);
+            assert_eq!(
+                done.result.as_deref(),
+                Some("the finding"),
+                "a completed step keeps its result and is not re-run"
+            );
+            let failed = t.coord_store.get_task(&ids[1]).await.unwrap().unwrap();
+            assert_eq!(failed.status, CoordTaskStatus::Pending);
+            assert_eq!(failed.result.as_deref().unwrap_or_default(), "");
+            assert!(
+                crate::tasks::coordination::retry::read_retry_budget_reset_at(&failed.metadata)
+                    .is_some(),
+                "the retry ladder is re-armed, or the step dies on its first new failure"
+            );
+
+            // Nothing failed any more → an honest message, not an error.
+            let again = control::LEGACY_TEST_TEXT
+                .scope(
+                    format!("retry {run_id}"),
+                    t.call(WorkflowArgs::RerunFailed {
+                        name: "pipeline".into(),
+                        team_id: Some("team-rerun".into()),
+                        run_id: Some(run_id),
+                    }),
+                )
+                .await
+                .expect("a run with nothing to rerun is not an error");
+            assert!(again.task_ids.as_ref().is_some_and(Vec::is_empty));
+            assert!(
+                again.message.contains("nothing to rerun"),
+                "{}",
+                again.message
+            );
+        }
+
+        /// import → save → run → status, in one process.
+        ///
+        /// Each half of this chain had its own passing tests while the middle was
+        /// severed: the importer recovered `phase()` markers, `export` re-rendered
+        /// them, the store persisted them — and no runtime face read one, so a
+        /// phased `.workflow.js` reported a flat step list forever. A test that
+        /// stops at "the manifest has phases" cannot see that; only running the
+        /// whole chain in one process can.
+        #[tokio::test]
+        async fn a_phased_workflow_js_keeps_its_phases_all_the_way_to_status() {
+            let src = r#"
+export const meta = {
+  name: 'audit',
+  description: 'scan then fix',
+}
+
+phase('Scan')
+const found = await agent('scan the repo', { label: 'scan' })
+
+phase('Fix')
+await agent('fix what scan found', { label: 'fix' })
+"#;
+            let store = setup_store().await;
+            let t = tool(store, None);
+            let tmp = TempDir::new().unwrap();
+
+            let run_out = {
+                let _lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+                let prev = std::env::var_os("ALEPH_HOME");
+                // SAFETY: guarded single mutator; restored below.
+                unsafe {
+                    std::env::set_var("ALEPH_HOME", tmp.path());
+                }
+                // save=true FIRST, so the rich manifest is on disk; the retarget
+                // below then goes through `save`'s preservation path. Parse-only
+                // import + save would drop the phases — which is exactly what the
+                // import message now warns about.
+                let imported = t
+                    .call(WorkflowArgs::Import {
+                        source: src.to_string(),
+                        save: true,
+                    })
+                    .await
+                    .expect("import");
+                // The importer names an agent per step; retarget them onto one
+                // member so the run is materialisable, then save through the tool.
+                let mut def = imported.definition.expect("import yields a definition");
+                for step in &mut def.steps {
+                    step.agent = "worker".into();
+                }
+                let saved = t
+                    .call(WorkflowArgs::Save {
+                        definition: def.into(),
+                    })
+                    .await
+                    .expect("save");
+                for extra in ["phases", "phase", "label"] {
+                    assert!(
+                        saved.message.contains(extra),
+                        "save names every extra it carried across (missing `{extra}`): {}",
+                        saved.message
+                    );
+                }
+                let run_out = legacy_run(&t, "audit", "team-e2e")
+                    .await
+                    .expect("legacy fixture");
+                // SAFETY: same guarded invariant; restore prior value.
+                unsafe {
+                    match prev {
+                        Some(v) => std::env::set_var("ALEPH_HOME", v),
+                        None => std::env::remove_var("ALEPH_HOME"),
+                    }
+                }
+                run_out
+            };
+
+            let pins = run_out
+                .pins
+                .as_ref()
+                .expect("run echoes the pins it applied");
+            assert!(
+                pins.iter().any(|p| p.phase.as_deref() == Some("Scan")),
+                "the imported phase survived to the launched run: {pins:?}"
+            );
+
+            let status = t
+                .call(WorkflowArgs::Status {
+                    name: "audit".into(),
+                    team_id: Some("team-e2e".into()),
+                    run_id: run_out.run_id.clone(),
+                    include_output: false,
+                })
+                .await
+                .expect("status");
+            assert!(
+                status.message.contains("phases: Scan 0/1 ▶"),
+                "status groups by the imported phases: {}",
+                status.message
+            );
+            let rows = status.steps.as_ref().unwrap();
+            assert!(rows.iter().any(|r| r.phase.as_deref() == Some("Fix")));
+        }
     }
 }

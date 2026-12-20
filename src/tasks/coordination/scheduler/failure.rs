@@ -8,9 +8,9 @@ use crate::tasks::coordination::{
     CoordTask, CoordTaskStatus, CoordTaskUpdate, TaskMetadataUpdate, TaskRunStatus,
 };
 
-use super::TeamDispatcher;
+use super::TaskScheduler;
 
-impl TeamDispatcher {
+impl TaskScheduler {
     pub(super) async fn failed_run_update(
         &self,
         task: &CoordTask,
@@ -69,11 +69,11 @@ impl TeamDispatcher {
         )
     }
 
-    pub(in crate::teams::dispatcher) async fn fail_task(&self, task: &CoordTask, error: &str) {
+    pub(crate) async fn fail_task(&self, task: &CoordTask, error: &str) {
         self.persist_failure(task, error, false).await;
     }
 
-    pub(in crate::teams::dispatcher) async fn fail_claim(&self, task: &CoordTask, error: &str) {
+    pub(crate) async fn fail_claim(&self, task: &CoordTask, error: &str) {
         self.persist_failure(task, error, true).await;
     }
 

@@ -44,7 +44,7 @@ fn stable_id(key: Value) -> String {
         .to_string()
 }
 
-pub(super) fn step_id(run: &str, step: &str) -> String {
+pub(crate) fn step_id(run: &str, step: &str) -> String {
     stable_id(json!(["aleph.workflow.task.v1", run, step]))
 }
 
@@ -303,6 +303,13 @@ pub(super) async fn rows(
     {
         let ids: Vec<String> = serde_json::from_str(&row.map_err(db_err)?).map_err(db_err)?;
         tasks.extend(load_all(&tx, &ids)?);
+    }
+    // Only history spans both schedulers. Replay and ordered watches use the original launch.
+    if let (Some((principal, scope)), None) = (actor, run) {
+        let shared = super::runs_graph::personal_workflow_history(&tx, root, principal, scope)?;
+        tasks.extend(shared);
+        let mut seen = std::collections::HashSet::new();
+        tasks.retain(|task| seen.insert(task.id.clone()));
     }
     Ok(tasks)
 }

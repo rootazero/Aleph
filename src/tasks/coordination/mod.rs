@@ -9,10 +9,17 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 pub mod acceptance;
+pub(crate) mod child_run;
 pub mod dag;
+pub(crate) mod launch;
+mod personal;
+pub mod recovery;
 pub mod retry;
 mod scope;
 pub use scope::TaskScope;
+pub mod run;
+pub mod runtime;
+pub mod scheduler;
 pub mod store;
 pub use store::launch::{CompiledLaunch, MaterializedWorkflow};
 pub mod timeout;
@@ -282,6 +289,7 @@ impl std::ops::Deref for ClaimedTask {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct ScheduledRunOutcome {
     pub(crate) status: TaskRunStatus,
     pub(crate) summary: Option<String>,
@@ -339,7 +347,7 @@ pub enum TaskObservation {
     ResyncRequired,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct NewCoordTask {
     pub team_id: Option<String>,
     pub subject: String,
@@ -350,7 +358,7 @@ pub struct NewCoordTask {
     pub metadata: serde_json::Value,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CoordTaskUpdate {
     pub status: Option<CoordTaskStatus>,
     pub owner: Option<AgentId>,
@@ -391,7 +399,7 @@ pub(crate) fn managed_by_dispatcher(metadata: &serde_json::Value) -> bool {
 }
 
 /// Shallow patch applied to the current stored metadata in a write transaction.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskMetadataUpdate(pub serde_json::Value);
 
 /// Shallow JSON merge-patch (RFC 7386 semantics, one level deep) for task
@@ -522,7 +530,7 @@ pub const PAUSED_FROM_KEY: &str = "paused_from";
 /// step after a restart (it parks it `Paused` instead); resume clears it.
 ///
 /// A single source because writer (`builtin_tools::workflow_tool`) and reader
-/// (`teams::dispatcher::schedule::reclaim`) live in different subsystems and a
+/// (`tasks::coordination::scheduler::reclaim`) live in different subsystems and a
 /// typo on either side fails **silently** — the pause is just quietly undone,
 /// which is the exact bug the stamp exists to fix.
 pub const PAUSED_FROM_IN_PROGRESS: &str = "in_progress";
@@ -806,6 +814,12 @@ pub struct ReviewTarget {
     pub(crate) workflow_permit: Option<crate::workflow::control::ReviewPermit>,
 }
 
+impl ReviewTarget {
+    pub(crate) fn attempt_id(&self) -> &str {
+        &self.run_id
+    }
+}
+
 pub enum TaskReviewVerdict {
     Approve,
     Fail { replacement_result: Option<String> },
@@ -850,7 +864,7 @@ pub(crate) fn verdict_admissible(status: CoordTaskStatus) -> bool {
 #[async_trait]
 pub trait CoordTaskStore: Send + Sync {
     /// Only confirmed questions from this principal's live root incarnation.
-    async fn workflow_questions(
+    async fn scoped_workflow_questions(
         &self,
         root: &str,
         principal: &str,
@@ -863,6 +877,35 @@ pub trait CoordTaskStore: Send + Sync {
         &self,
         id: &str,
     ) -> crate::error::Result<Option<store::dispatch::DispatchRef>>;
+    /// Native stores have no provider lifecycle. A deferred store must hold its
+    /// dependencies through materialization, including the initial team write.
+    async fn admit_template(
+        &self,
+    ) -> crate::error::Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
+        Ok(None)
+    }
+
+    /// Published Workflow questions waiting in this origin, plus a matching answer receipt.
+    async fn workflow_questions(
+        &self,
+        user: &str,
+        session: &str,
+        receipt: Option<&str>,
+    ) -> crate::error::Result<Vec<(run::RunSpec, CoordTask)>>;
+
+    async fn run_records(
+        &self,
+        user: &str,
+        query: run::RunQuery,
+    ) -> crate::error::Result<Vec<run::RunRecord>>;
+    async fn control_run(
+        &self,
+        user: &str,
+        id: &str,
+        request: &str,
+        action: run::RunControl,
+    ) -> crate::error::Result<()>;
+
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;
@@ -888,6 +931,33 @@ pub trait CoordTaskStore: Send + Sync {
         &self,
         filter: CoordTaskFilter,
     ) -> crate::error::Result<Vec<CoordTask>>;
+    async fn control_swarm(
+        &self,
+        _control: &child_run::VerifiedControl,
+    ) -> crate::error::Result<serde_json::Value> {
+        Err(crate::error::AlephError::invalid_input(
+            "Swarm controls unavailable",
+        ))
+    }
+
+    /// Reserve the original human message or retire its outstanding preview.
+    async fn record_launch(
+        &self,
+        spec: &run::RunSpec,
+        action: run::LaunchAction,
+    ) -> crate::error::Result<Option<run::RunReceipt>> {
+        let _ = (spec, action);
+        Err(crate::error::AlephError::invalid_input(
+            "Launch storage unavailable",
+        ))
+    }
+
+    /// Bind a request to one graph. Exact replays return the original receipt.
+    async fn commit_run(
+        &self,
+        spec: &run::RunSpec,
+        steps: Vec<run::StepDraft>,
+    ) -> crate::error::Result<run::RunReceipt>;
 
     /// Atomically create one ordered run or return its current canonical rows
     /// in chain order on an exact replay. A changed request for the same run
@@ -991,12 +1061,29 @@ pub trait CoordTaskStore: Send + Sync {
     ) -> crate::error::Result<CoordTaskStatus>;
 
     /// Claim a selected task only while its dispatch inputs still match the stored task.
+    async fn claim_scheduled_task(
+        &self,
+        selected: &CoordTask,
+        claim: ScheduledClaim,
+    ) -> crate::error::Result<Option<ClaimedTask>>;
+
     async fn claim_scoped(
         &self,
         scope: &TaskScope,
         selected: &CoordTask,
         claim: ScheduledClaim,
     ) -> crate::error::Result<Option<ClaimedTask>>;
+
+    async fn begin_dispatch(&self, claim: &ClaimedTask) -> crate::error::Result<bool>;
+    async fn dispatch_evidence(
+        &self,
+        claim: &ClaimedTask,
+    ) -> crate::error::Result<recovery::DispatchEvidence>;
+    async fn record_dispatch_result(
+        &self,
+        claim: &ClaimedTask,
+        outcome: &ScheduledRunOutcome,
+    ) -> crate::error::Result<bool>;
 
     async fn settle_scheduled_run(
         &self,
@@ -1025,6 +1112,20 @@ pub trait CoordTaskStore: Send + Sync {
             None => Ok(ReviewDisposition::Unavailable),
         }
     }
+
+    async fn team_run_refs(
+        &self,
+        _team: &str,
+    ) -> crate::error::Result<Vec<store::delivery::RunRef>> {
+        Ok(Vec::new())
+    }
+
+    async fn task_run(&self, id: &str) -> crate::error::Result<Option<run::RunSpec>>;
+    async fn select_tasks(
+        &self,
+        filter: CoordTaskFilter,
+        selection: run::TaskSelection,
+    ) -> crate::error::Result<Vec<CoordTask>>;
 
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>>;
 
@@ -1480,3 +1581,5 @@ mod tests {
         assert_eq!(CoordTaskStatus::from_filter_str("bogus"), None);
     }
 }
+
+pub(crate) mod capability;

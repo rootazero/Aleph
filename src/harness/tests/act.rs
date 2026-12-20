@@ -3340,9 +3340,10 @@ async fn check_workflow_spill(tools: Arc<dyn ToolService>, long: &str) {
     bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
     let enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let policy = enabled.clone();
+    let db = Arc::new(Mutex::new(db));
     WorkflowArchive::start(
         &session,
-        Arc::new(Mutex::new(db)),
+        db.clone(),
         Arc::new(move || {
             Box::pin(std::future::ready(
                 policy.load(std::sync::atomic::Ordering::SeqCst),

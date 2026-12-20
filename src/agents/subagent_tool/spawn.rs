@@ -114,6 +114,7 @@ impl SubagentTool {
         &self,
         dispatch_id: &str,
         input: &serde_json::Value,
+        expected: Option<&crate::agents::RolePin>,
         cancel: &CancellationToken,
     ) -> Result<(), BackgroundLaunchError> {
         use BackgroundLaunchError::{BeforeDispatch, Cancelled};
@@ -142,11 +143,21 @@ impl SubagentTool {
         let args = parse_supervised_args(input).map_err(BeforeDispatch)?;
         let project = crate::projects::current_project_root();
         let agent_def = self
-            .resolve_agent_or_error(args.agent_type.as_deref(), "", project.as_deref())
+            .resolve_agent_or_error(
+                args.agent_type.as_deref(),
+                args.spawn_context,
+                "",
+                project.as_deref(),
+            )
             .map_err(|result| match result {
                 ToolResult::Error { error, .. } => BeforeDispatch(error),
                 _ => BeforeDispatch("subagent role could not be resolved".to_owned()),
             })?;
+        if expected.is_some_and(|pin| *pin != crate::agents::RolePin::new(&agent_def)) {
+            return Err(BeforeDispatch(
+                "Workflow role changed since confirmation".into(),
+            ));
+        }
         let mode = args.spawn_context.unwrap_or_else(|| {
             crate::agents::SpawnContext::from_context_mode(&agent_def.context_mode)
         });
@@ -159,6 +170,25 @@ impl SubagentTool {
             self.tools.chain.child().ok_or_else(|| {
                 BeforeDispatch("maximum subagent nesting depth exceeded".to_owned())
             })?;
+        #[cfg(test)]
+        if self.capability.is_none() && LOCAL_SUPERVISED.try_with(|_| ()).is_ok() {
+            self.spawn_background_with_dispatch(
+                agent_def,
+                args.task,
+                StartingContext {
+                    summary: args.context_summary,
+                    mode: args.spawn_context,
+                    source: None,
+                },
+                args.model,
+                args.timeout_secs,
+                child_chain,
+                cancel,
+                None,
+                Some((dispatch_id, None)),
+            )?;
+            return Ok(());
+        }
         let capability = self.capability.as_ref().ok_or_else(|| {
             BeforeDispatch("native Subagents capability is unavailable".to_owned())
         })?;
@@ -582,13 +612,12 @@ impl SubagentTool {
                     }
                 });
             let no_notice_outcome = matches!(label, "cancelled" | "effect_outcome_unknown");
-            let suppress_notice = supervised || no_notice_outcome;
             let persist = || {
                 let text = match &outcome {
                     CompletedOutcome::Ok { final_text, .. } => final_text,
                     CompletedOutcome::Err(error) => error,
                 };
-                store.record_terminal(&rid, generation, label, text, suppress_notice)
+                store.record_terminal(&rid, generation, label, text, supervised)
             };
             let committed = match &lease {
                 Some(lease) => lease.commit_if_current(persist),
@@ -611,7 +640,8 @@ impl SubagentTool {
                             format!("{UNKNOWN}: Subagents generation ended before commit"),
                         ),
                     };
-                    if let Err(error) = store.record_terminal(&rid, generation, label, &text, true)
+                    if let Err(error) =
+                        store.record_terminal(&rid, generation, label, &text, supervised)
                     {
                         tracing::warn!(%error, request_id = %rid, "Subagent revocation could not be persisted");
                     }
@@ -952,5 +982,22 @@ mod tests {
             probe.load(Ordering::SeqCst),
             "bridge watcher must exit when guard drops"
         );
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {static LOCAL_SUPERVISED: ();}
+#[cfg(test)]
+impl SubagentTool {
+    pub(crate) async fn launch_local_test_child(
+        &self,
+        id: &str,
+        input: &serde_json::Value,
+        pin: &crate::agents::RolePin,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackgroundLaunchError> {
+        LOCAL_SUPERVISED
+            .scope((), self.launch_supervised(id, input, Some(pin), cancel))
+            .await
     }
 }

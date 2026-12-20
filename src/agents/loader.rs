@@ -302,21 +302,61 @@ pub(crate) fn parse_file(path: &Path, source: AgentSource) -> Result<AgentDef, L
     Ok(def)
 }
 
-fn scan_dir(dir: &Path, source: AgentSource) -> Result<Vec<AgentDef>, LoaderError> {
+fn scan_dir(
+    dir: &Path,
+    source: AgentSource,
+    previous: &[AgentDef],
+) -> Result<Vec<AgentDef>, LoaderError> {
     let entries = std::fs::read_dir(dir).map_err(|e| LoaderError::Io {
         path: dir.to_path_buf(),
         source: e,
     })?;
 
+    scan_entries(
+        dir,
+        source,
+        previous,
+        entries.map(|entry| entry.map(|e| e.path())),
+    )
+}
+
+fn scan_entries(
+    dir: &Path,
+    source: AgentSource,
+    previous: &[AgentDef],
+    entries: impl IntoIterator<Item = std::io::Result<PathBuf>>,
+) -> Result<Vec<AgentDef>, LoaderError> {
     let mut agents = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for entry in entries {
+        let path = match entry {
+            Ok(path) => path,
+            // Only the user tier has a last-good snapshot to retain on failure.
+            Err(error) if source == AgentSource::Project => {
+                tracing::warn!(path = %dir.display(), %error, "skipping unreadable project agent entry");
+                continue;
+            }
+            Err(source) => {
+                return Err(LoaderError::Io {
+                    path: dir.to_owned(),
+                    source,
+                })
+            }
+        };
         if path.extension().and_then(|s| s.to_str()) != Some("md") {
             continue;
         }
         match parse_file(&path, source) {
             Ok(def) => agents.push(def),
             Err(e) => {
+                // A broken or unreadable override is not evidence of its removal.
+                if let Some(prior) = previous
+                    .iter()
+                    .find(|a| path.file_stem() == Some(a.id.as_ref()))
+                {
+                    tracing::warn!(path = %path.display(), error = %e, "retaining previous agent definition");
+                    agents.push(prior.clone());
+                    continue;
+                }
                 tracing::warn!(
                     path = %path.display(),
                     error = %e,
@@ -326,6 +366,18 @@ fn scan_dir(dir: &Path, source: AgentSource) -> Result<Vec<AgentDef>, LoaderErro
         }
     }
     Ok(agents)
+}
+
+pub(super) fn load_user_overlay(
+    home: &Path,
+    previous: &[AgentDef],
+) -> Result<Vec<AgentDef>, LoaderError> {
+    let dir = home.join("data/agents");
+    match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(LoaderError::Io { path: dir, source }),
+        Ok(_) => scan_dir(&dir, AgentSource::User, previous),
+    }
 }
 
 /// Load only the per-project agent overlay — no builtin/user tier.
@@ -341,11 +393,18 @@ pub fn load_project_overlay(project_dir: &Path) -> Result<Vec<AgentDef>, LoaderE
     if !proj_agents.exists() {
         return Ok(Vec::new());
     }
-    scan_dir(&proj_agents, AgentSource::Project)
+    scan_dir(&proj_agents, AgentSource::Project, &[])
 }
 
 pub fn load_agents(
     home_dir: &Path,
+    project_dir: Option<&Path>,
+) -> Result<(Vec<AgentDef>, Vec<ShadowEvent>), LoaderError> {
+    merge_agents(&load_user_overlay(home_dir, &[])?, project_dir)
+}
+
+pub(super) fn merge_agents(
+    user_roles: &[AgentDef],
     project_dir: Option<&Path>,
 ) -> Result<(Vec<AgentDef>, Vec<ShadowEvent>), LoaderError> {
     let mut by_id: HashMap<String, AgentDef> = HashMap::new();
@@ -355,17 +414,14 @@ pub fn load_agents(
         by_id.insert(agent.id.clone(), agent);
     }
 
-    let user_dir = home_dir.join("data/agents");
-    if user_dir.exists() {
-        for agent in scan_dir(&user_dir, AgentSource::User)? {
-            insert_with_shadow(&mut by_id, &mut shadows, agent, AgentSource::User);
-        }
+    for agent in user_roles.iter().cloned() {
+        insert_with_shadow(&mut by_id, &mut shadows, agent, AgentSource::User);
     }
 
     if let Some(proj_dir) = project_dir {
         let proj_agents = proj_dir.join(".aleph/agents");
         if proj_agents.exists() {
-            for agent in scan_dir(&proj_agents, AgentSource::Project)? {
+            for agent in scan_dir(&proj_agents, AgentSource::Project, &[])? {
                 insert_with_shadow(&mut by_id, &mut shadows, agent, AgentSource::Project);
             }
         }
@@ -642,6 +698,38 @@ mod tests {
     }
 
     #[test]
+    fn partial_enumeration_keeps_project_permissions_but_rejects_incomplete_user_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let coder = write_tmp(&dir, "coder.md", "---\nid: coder\ndescription: limited\nwhen_to_use: inspect\nallowed_tools: [file_read]\n---\n");
+        let other = write_tmp(
+            &dir,
+            "other.md",
+            "---\nid: other\ndescription: other\nwhen_to_use: inspect\n---\n",
+        );
+        let entries = || {
+            [
+                Ok(coder.clone()),
+                Err(std::io::Error::other("directory entry unavailable")),
+                Ok(other.clone()),
+            ]
+        };
+        let previous = [parse_file(&coder, AgentSource::User).unwrap()];
+        assert!(matches!(
+            scan_entries(dir.path(), AgentSource::User, &previous, entries()),
+            Err(LoaderError::Io { .. })
+        ));
+        let roles = scan_entries(dir.path(), AgentSource::Project, &[], entries())
+            .expect("a single failed entry must not discard the project overlay");
+        assert_eq!(roles.len(), 2);
+        let restricted = roles.iter().find(|a| a.id == "coder").unwrap();
+        assert_eq!(restricted.source, AgentSource::Project);
+        assert!(restricted.is_tool_allowed("file_read"));
+        assert!(!restricted.is_tool_allowed("file_write"));
+        assert!(!restricted.is_tool_allowed("bash"));
+        assert!(roles.iter().any(|a| a.id == "other"));
+    }
+
+    #[test]
     fn scan_dir_skips_malformed_files() {
         let tmp = tempfile::tempdir().unwrap();
         write_tmp(
@@ -656,7 +744,7 @@ mod tests {
             "---\nid: mode-primary\ndescription: x\nwhen_to_use: x\nmode: Primary\n---\n",
         );
 
-        let agents = scan_dir(tmp.path(), AgentSource::User).unwrap();
+        let agents = scan_dir(tmp.path(), AgentSource::User, &[]).unwrap();
         assert_eq!(agents.len(), 1, "only good.md should load");
         assert_eq!(agents[0].id, "good");
     }

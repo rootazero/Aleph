@@ -149,6 +149,51 @@ pub async fn tree_budget_refusal(
         .then(|| budget_exhausted_reason(&goal))
 }
 
+/// Dynamic work cannot spend against an unreadable parent budget.
+pub(crate) async fn swarm_budget_available(store: &Arc<dyn SessionStore>, session: &str) -> bool {
+    let Some(key) = SessionKey::from_key_string(session) else {
+        return false;
+    };
+    if !matches!(store.get_total_tokens(&key).await, Ok(Some(_))) {
+        return false;
+    }
+    let Some(goals) = crate::goal::global() else {
+        return true;
+    };
+    let goal = match goals.get(session) {
+        Ok(Some(g)) if g.is_active() && g.token_budget.is_some() => g,
+        Ok(_) => return true,
+        Err(_) => return false,
+    };
+    goal.baseline_captured
+        && read_tree_tokens(store, &goal, &key, true)
+            .await
+            .is_some_and(|total| !goal.over_budget(total))
+}
+
+/// Bill the original session before interpreting a model response, including stale or invalid JSON.
+pub(crate) async fn bill_swarm_response(
+    store: &Arc<dyn SessionStore>,
+    session: &str,
+    usage: &crate::providers::TokenUsage,
+) -> bool {
+    let Some(key) = SessionKey::from_key_string(session) else {
+        return false;
+    };
+    let bill = crate::gateway::session_store::RunBill {
+        input_tokens: usage.prompt_tokens_total() as i64,
+        output_tokens: i64::from(usage.output_tokens),
+        cost_usd: usage
+            .cost
+            .as_ref()
+            .map_or(0.0, |cost| cost.calculate(usage)),
+        cost_coverage: None,
+        model: None,
+        model_provider: None,
+    };
+    store.bill_coordination(&key, bill).await.is_ok()
+}
+
 /// Fold the current turn's session key into a coordination task's metadata as
 /// the `origin_session` anchor (see [`ORIGIN_SESSION_METADATA_KEY`]). A no-op
 /// when there is no turn context (task created outside a tool call) or when the
@@ -188,6 +233,15 @@ pub async fn tree_tokens(
     goal: &Goal,
     own_key: &SessionKey,
 ) -> Option<u64> {
+    read_tree_tokens(store, goal, own_key, false).await
+}
+
+async fn read_tree_tokens(
+    store: &Arc<dyn SessionStore>,
+    goal: &Goal,
+    own_key: &SessionKey,
+    strict: bool,
+) -> Option<u64> {
     let own = match store.get_total_tokens(own_key).await {
         Ok(total) => total?,
         Err(e) => {
@@ -207,6 +261,9 @@ pub async fn tree_tokens(
     let mut total = own;
     for member in &goal.budget_members {
         let Some(key) = SessionKey::from_key_string(&member.session_id) else {
+            if strict {
+                return None;
+            }
             warn!(member = %member.session_id,
                 "goal tree budget: unparseable member session key; skipped");
             continue;
@@ -217,6 +274,9 @@ pub async fn tree_tokens(
             }
             Ok(None) => {} // no counted turns yet — zero delta.
             Err(e) => {
+                if strict {
+                    return None;
+                }
                 warn!(error = %e, member = %member.session_id,
                     "goal tree budget: member token read failed; its spend uncounted this round");
             }

@@ -481,6 +481,7 @@ impl AlephTool for TeamDelegateTool {
                 None,
                 None,
                 direct_task_mode(),
+                None,
             );
             tokio::pin!(member_run);
             let cancelled = async {
@@ -579,7 +580,7 @@ impl AlephTool for TeamDelegateTool {
                     error: Some(error),
                 })
             }
-            MemberRunStatus::Failed => {
+            MemberRunStatus::Failed | MemberRunStatus::Unconfirmed => {
                 let error = outcome
                     .error
                     .unwrap_or_else(|| "Execution failed".to_string());

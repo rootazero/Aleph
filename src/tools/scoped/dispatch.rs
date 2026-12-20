@@ -2152,6 +2152,12 @@ impl ScopedToolService {
             let shell = is_shell_invocation(&entry.descriptor.name, &input);
             let panel_submission = self.panel_submission.as_ref().filter(|_| shell).cloned();
             let shell_ingress = self.shell_ingress.as_ref().filter(|_| shell).cloned();
+            let workflow_parent = self.workflow_parent.clone().filter(|_| {
+                matches!(
+                    entry.descriptor.name.as_str(),
+                    "workflow" | "swarm" | "loop"
+                )
+            });
             let search_call = (entry.descriptor.name == crate::builtin_tools::SearchTool::NAME)
                 .then(|| {
                     (
@@ -2302,6 +2308,8 @@ impl ScopedToolService {
                                 invocation.await
                             },
                         );
+                        let invocation =
+                            crate::workflow::launch::PARENT.scope(workflow_parent, invocation);
                         let result = ExecutionJournal::invoke(
                             journal,
                             target,
@@ -2417,6 +2425,10 @@ impl ScopedToolService {
             let recovery = self.recovery_tools();
             let policy = self.capability_policy.clone();
             let invoked_name = name.clone();
+            let workflow_parent = self
+                .workflow_parent
+                .clone()
+                .filter(|_| matches!(name.as_str(), "workflow" | "swarm" | "loop"));
             let pinned_worker = super::is_pinned_worker_launch() && name == "subagent";
             let invoke = async move {
                 ExecutionJournal::invoke(
@@ -2459,7 +2471,10 @@ impl ScopedToolService {
                             RoutingTarget::Inner => {
                                 crate::tools::result_processing::with_recovery_tools(
                                     recovery,
-                                    inner.execute(&invoked_name, input, effect_cancel.clone()),
+                                    crate::workflow::launch::PARENT.scope(
+                                        workflow_parent,
+                                        inner.execute(&invoked_name, input, effect_cancel.clone()),
+                                    ),
                                 )
                                 .await
                             }

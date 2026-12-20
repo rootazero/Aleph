@@ -373,7 +373,7 @@ const RUN_REQUEST_PRODUCERS: &[RunProducer] = &[
         ingress: Ingress::Machine,
         ingress_why: "dispatched work, autonomous in the case that matters; the delegating turn stamped if a human drove it",
         authority: Authority::ResolvedUpstream {
-            resolver: "src/teams/dispatcher/schedule/mod.rs",
+            resolver: "src/tasks/coordination/scheduler.rs",
         },
         authority_why: "the autonomous dispatcher resolves before the claim and re-establishes (round 11, N1); team_delegate reaches it with live task-locals",
     },

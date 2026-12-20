@@ -98,9 +98,19 @@ impl TeamTaskControlTool {
                     .await
                     .map_err(|_| not_found())?;
             }
-            TaskScope::Team { .. }
-                if super::team_task_reachable(self.team_store.as_ref(), &task).await => {}
-            _ => return Err(not_found()),
+            _ => {
+                if crate::teams::task_access(
+                    self.coord_store.as_ref(),
+                    self.team_store.as_deref(),
+                    &task,
+                    crate::teams::TaskAccess::Control,
+                )
+                .await
+                .is_err()
+                {
+                    return Err(not_found());
+                }
+            }
         }
         Ok(task)
     }

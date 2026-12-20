@@ -50,6 +50,8 @@ use crate::workflow::def::{CollectReduce, WorkflowDef, WorkflowStepDef, Workflow
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowManifest {
+    #[serde(default)]
+    pub binding: crate::workflow::def::WorkflowBinding,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -216,6 +218,7 @@ impl WorkflowManifest {
     #[must_use]
     pub fn from_def(def: &WorkflowDef) -> Self {
         Self {
+            binding: def.binding,
             name: def.name.clone(),
             description: def.description.clone(),
             when_to_use: String::new(),
@@ -284,11 +287,6 @@ impl WorkflowManifest {
             step.agent_type = prev.agent_type.clone();
             step.effort = prev.effort.clone();
             step.parallel_group = prev.parallel_group.clone();
-            // collect_from / reduce are executable (the reducer decides the
-            // deliverable shape) and live on `WorkflowStepDef` too, so they
-            // ride the same preservation path as the run-budget overrides.
-            step.collect_from = prev.collect_from.clone();
-            step.reduce = prev.reduce;
         }
         fresh
     }
@@ -350,7 +348,7 @@ impl WorkflowManifest {
     pub fn step_pins(&self) -> std::collections::HashMap<String, StepPins> {
         let mut out = std::collections::HashMap::new();
         for step in &self.steps {
-            if step.kind == WorkflowStepKind::Clarify {
+            if step.kind.runs_no_agent() {
                 continue;
             }
             let non_blank = |v: &Option<String>| {
@@ -426,6 +424,7 @@ impl WorkflowManifest {
     #[must_use]
     pub fn to_def(&self) -> WorkflowDef {
         WorkflowDef {
+            binding: self.binding,
             name: self.name.clone(),
             description: self.description.clone(),
             steps: self
@@ -460,6 +459,7 @@ mod tests {
 
     fn core_def() -> WorkflowDef {
         WorkflowDef {
+            binding: Default::default(),
             name: "rep".into(),
             description: "demo".into(),
             steps: vec![
@@ -591,6 +591,7 @@ mod tests {
     #[test]
     fn to_def_drops_extra_metadata() {
         let manifest = WorkflowManifest {
+            binding: Default::default(),
             name: "x".into(),
             description: "d".into(),
             when_to_use: "when".into(),
@@ -636,6 +637,7 @@ mod tests {
     #[test]
     fn serde_uses_camel_case_keys() {
         let manifest = WorkflowManifest {
+            binding: Default::default(),
             name: "x".into(),
             description: String::new(),
             when_to_use: "w".into(),
@@ -771,6 +773,7 @@ mod tests {
     #[test]
     fn clarify_step_roundtrips_through_def_and_json() {
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "deploy".into(),
             description: String::new(),
             steps: vec![WorkflowStepDef {

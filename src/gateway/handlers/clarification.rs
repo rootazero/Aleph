@@ -82,6 +82,7 @@ async fn handle_resolve(
         _ => return visibility::not_found_response(request.id),
     }
 
+    let author = visibility::ambient_principal();
     let typed = params.get("action").is_some();
     let outcome = if typed {
         // The RPC executor has already handled transport idempotency metadata.
@@ -96,7 +97,9 @@ async fn handle_resolve(
         {
             return invalid("Both clarification identities are required");
         }
-        manager.resolve_action(params).await
+        crate::clarification::session::REPLY_AUTHOR
+            .scope(author, manager.resolve_action(params))
+            .await
     } else {
         let has_reply = params.get("reply").is_some();
         let has_answers = params.get("answers").is_some();
@@ -126,8 +129,16 @@ async fn handle_resolve(
         if replies.is_empty() || replies.iter().any(|reply| reply.trim().is_empty()) {
             return invalid("Expected nonblank clarification replies");
         }
-        manager
-            .resolve_many_expected(&params.session_key, &replies, request_id, question_id)
+        crate::clarification::session::REPLY_AUTHOR
+            .scope(
+                author,
+                manager.resolve_many_expected(
+                    &params.session_key,
+                    &replies,
+                    request_id,
+                    question_id,
+                ),
+            )
             .await
     };
 

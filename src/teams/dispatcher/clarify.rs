@@ -8,25 +8,34 @@
 //! completes it with the user's answer, after which the dumb loop unblocks the
 //! dependents on its next tick (R10 — no new scheduler, no reasoning).
 
-use super::TeamDispatcher;
 use crate::gateway::channel::{ChannelId, OutboundMessage};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::scheduler::TaskScheduler;
 use crate::tasks::coordination::{CoordTask, CoordTaskUpdate, ScheduledClaim, TaskMetadataUpdate};
 use crate::workflow::clarify::{
     ClarifyTaskMeta, CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY,
 };
 
-impl TeamDispatcher {
+impl TaskScheduler {
     /// Deliver a clarify step's question and park the task awaiting the reply.
     ///
     /// Failure modes all end in a terminal `Failed` status (with a clear reason)
     /// rather than a stalled task, so the DAG never hangs on an unanswerable
     /// clarification: dependents become `Unsatisfiable` and the run terminates.
     pub(crate) async fn handle_clarify_task(self: &Arc<Self>, task: &CoordTask) {
-        if !matches!(
-            task.scope,
-            crate::tasks::coordination::TaskScope::Team { .. }
-        ) {
+        let bound = match self.coord_store.task_run(&task.id).await {
+            Ok(spec) => spec.is_some_and(|spec| !spec.authorization_digest.is_empty()),
+            Err(error) => {
+                tracing::warn!(%error,"Failed to resolve clarification origin");
+                return;
+            }
+        };
+        if !bound
+            && !matches!(
+                task.scope,
+                crate::tasks::coordination::TaskScope::Team { .. }
+            )
+        {
             return;
         }
         let Some(meta) = ClarifyTaskMeta::from_metadata(&task.metadata) else {
@@ -34,6 +43,18 @@ impl TeamDispatcher {
                 .await;
             return;
         };
+        // Run-bound questions are queued by the claim transaction. The scheduler
+        // stamps delivery after persisting the question in the original conversation.
+        if bound {
+            if let Err(error) = self
+                .coord_store
+                .claim_scheduled_task(task, ScheduledClaim::Clarification)
+                .await
+            {
+                tracing::warn!(task_id=%task.id,%error,"Failed to queue clarification");
+            }
+            return;
+        }
         let Some(channels) = self.channels.as_ref().and_then(|c| c.get()).cloned() else {
             self.fail_task(
                 task,

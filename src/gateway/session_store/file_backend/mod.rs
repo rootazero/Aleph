@@ -705,6 +705,11 @@ fn new_session_meta(
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FAIL_NOTICE_CREATE: ();
+}
+
 #[async_trait]
 impl SessionStore for FileSessionStore {
     fn thinking_default(&self, subject: &str) -> Option<crate::agents::thinking::ThinkLevel> {
@@ -734,6 +739,36 @@ impl SessionStore for FileSessionStore {
         tokio::task::spawn_blocking(move || thinking::save_file(&base, &cache, guard, change))
             .await
             .map_err(thinking::db)?
+    }
+    async fn chat_route(
+        &self,
+        session: &str,
+        change: super::chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<super::chat_route::ChatRoute> {
+        use super::chat_route::route_error;
+        let guard = self.lock_metadata(session).await.map_err(route_error)?;
+        let path = self
+            .session_dir(session)
+            .join("workflow_routes")
+            .join(change.key);
+        let saved = match tokio::fs::read_to_string(&path).await {
+            Ok(value) => Some(value),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(route_error(e)),
+        };
+        let (state, write) = change.apply(saved.as_deref())?;
+        if let Some(value) = write {
+            tokio::fs::create_dir_all(path.parent().expect("route directory"))
+                .await
+                .map_err(route_error)?;
+            crate::utils::atomic_write::atomic_write_bytes_with_rename_guard(
+                &path,
+                value.as_bytes(),
+                guard,
+            )
+            .await?;
+        }
+        Ok(state)
     }
 
     async fn capture_channel_shell_session(
@@ -818,6 +853,33 @@ impl SessionStore for FileSessionStore {
         self.emit_session_changed(&key_str, "create", Some(&meta));
         debug!("Created file-backed session: {}", key_str);
         Ok(meta)
+    }
+
+    async fn get_total_tokens(&self, key: &SessionKey) -> Result<Option<u64>, SessionStoreError> {
+        self.get_metadata(key)
+            .await?
+            .map(|meta| {
+                u64::try_from(meta.total_tokens).map_err(|_| {
+                    SessionStoreError::DatabaseError("Negative session token total".into())
+                })
+            })
+            .transpose()
+    }
+
+    async fn bill_coordination(
+        &self,
+        key: &SessionKey,
+        bill: RunBill,
+    ) -> Result<(), SessionStoreError> {
+        let key_str = key.to_key_string();
+        let mut guard = self.lock_metadata(&key_str).await?;
+        let meta = guard
+            .existing_mut()
+            .ok_or_else(|| SessionStoreError::NotFound(key_str.clone()))?;
+        add_bill(meta, &bill);
+        let meta = guard.commit().await?;
+        self.emit_session_changed(&key_str, "usage", Some(&meta));
+        Ok(())
     }
 
     async fn get_metadata(
@@ -1006,6 +1068,59 @@ impl SessionStore for FileSessionStore {
             self.emit_session_changed(&key_str, "reset", Some(&meta));
         }
         Ok(deleted)
+    }
+
+    async fn append_notice_once(
+        &self,
+        key: &SessionKey,
+        msg: MessageRecord,
+    ) -> Result<bool, SessionStoreError> {
+        use sha2::{Digest, Sha256};
+        let session = key.to_key_string();
+        let receipt = self.session_dir(&session).join(format!(
+            "notice-{}",
+            hex::encode(Sha256::digest(msg.id.as_bytes()))
+        ));
+        let io = |e: std::io::Error| SessionStoreError::DatabaseError(e.to_string());
+        if tokio::fs::try_exists(&receipt).await.map_err(io)? {
+            return Ok(false);
+        }
+        // Only marked rows require this receipt before sending. Older rows may
+        // already have been sent without one, so adopt them without resending.
+        const RECEIPT_REQUIRED: &str = "file_notice_receipt_required";
+        let history = self.get_history(key, None).await?;
+        let may_send = if let Some(row) = history.iter().find(|row| row.id == msg.id) {
+            row.metadata
+                .as_ref()
+                .is_some_and(|meta| meta[RECEIPT_REQUIRED] == true)
+        } else {
+            let mut msg = msg;
+            let metadata = msg.metadata.get_or_insert_with(|| serde_json::json!({}));
+            if let Some(fields) = metadata.as_object_mut() {
+                fields.insert(RECEIPT_REQUIRED.into(), true.into());
+            }
+            self.append_message(key, msg).await?;
+            true
+        };
+        #[cfg(test)]
+        let receipt = if FAIL_NOTICE_CREATE.try_with(|_| ()).is_ok() {
+            receipt.join("missing-parent")
+        } else {
+            receipt
+        };
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(receipt)
+            .await
+        {
+            Ok(file) => {
+                file.sync_all().await.map_err(io)?;
+                Ok(may_send)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(io(e)),
+        }
     }
 
     async fn append_message(
@@ -2490,6 +2605,48 @@ mod default_backend_parity_guards {
         );
     }
 
+    #[tokio::test]
+    async fn file_coordination_budget_accumulates_across_restart() {
+        let (store, dir) = temp_store();
+        let key = SessionKey::main("coordination");
+        assert_eq!(store.get_total_tokens(&key).await.unwrap(), None);
+        assert!(store.bill_coordination(&key, file_bill()).await.is_err());
+        store.get_or_create(&key).await.unwrap();
+        assert_eq!(store.get_total_tokens(&key).await.unwrap(), Some(0));
+        let (first, second) = tokio::join!(
+            store.bill_coordination(&key, file_bill()),
+            store.bill_coordination(&key, file_bill())
+        );
+        first.unwrap();
+        second.unwrap();
+        drop(store);
+        let reopened = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(reopened.get_total_tokens(&key).await.unwrap(), Some(140));
+        let meta = reopened.get_or_create(&key).await.unwrap();
+        assert_eq!((meta.input_tokens, meta.output_tokens), (90, 50));
+        assert_eq!(meta.estimated_cost_usd, 0.24);
+    }
+
+    #[tokio::test]
+    async fn file_coordination_budget_propagates_io_errors() {
+        let (store, _dir) = temp_store();
+        let key = SessionKey::main("coordination");
+        let path = store.metadata_path(&key.to_key_string());
+        store.get_or_create(&key).await.unwrap();
+        store.bill_coordination(&key, file_bill()).await.unwrap();
+        meta::failpoint::fail_next_write(&path);
+        assert!(store.bill_coordination(&key, file_bill()).await.is_err());
+        assert_eq!(store.get_total_tokens(&key).await.unwrap(), Some(70));
+        std::fs::write(&path, b"{").unwrap();
+        assert!(store.get_total_tokens(&key).await.is_err());
+        assert!(store.bill_coordination(&key, file_bill()).await.is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"{");
+    }
+
     fn file_bill() -> RunBill {
         RunBill {
             input_tokens: 45,
@@ -2514,6 +2671,33 @@ mod default_backend_parity_guards {
         record.id = crate::session::projection::row_id(key_str, 2);
         store.append_message(&key, record).await.unwrap();
         (store, dir, key)
+    }
+
+    #[tokio::test]
+    async fn personal_chat_route_serializes_replays_without_creating_session_metadata() {
+        use crate::gateway::session_store::chat_route::{ChatRoute, RouteChange};
+        let (store, dir) = temp_store();
+        let session = "agent:main:main:s1";
+        let change = |finish| RouteChange {
+            key: "stable",
+            payload: "4",
+            finish,
+        };
+        let (a, b) = tokio::join!(
+            store.chat_route(session, change(None)),
+            store.chat_route(session, change(None))
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        let result = serde_json::json!({"run_id":"ordinary"});
+        store
+            .chat_route(session, change(Some(ChatRoute::Ordinary(result.clone()))))
+            .await
+            .unwrap();
+        assert!(
+            matches!(store.chat_route(session,change(None)).await.unwrap(), ChatRoute::Ordinary(v) if v==result)
+        );
+        assert!(!store.metadata_path(session).exists());
+        assert!(!dir.path().join("coord.db").exists());
     }
 
     #[tokio::test]

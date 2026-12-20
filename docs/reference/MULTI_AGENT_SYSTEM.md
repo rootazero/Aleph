@@ -19,10 +19,14 @@ The main LLM composes generic subagents. Fixed MoA fan-out and semantic model ro
 
 | Concept / 概念 | Core authority and entry points / Core 权威与入口 |
 |---|---|
-| **Teams** | `src/teams/` owns collaboration. A team roster binds agents and ACP members to one `team_id`. `teams.*` and `team_*` operations use the scoped team store. Team Chat activates roster members. `TeamDispatcher` executes eligible tasks. / 团队以 `team_id` 管理 Agent 与 ACP 成员。RPC 和模型工具使用有作用域的团队库。群聊激活 roster 成员，调度器执行符合条件的任务。 [Team authority](../../src/teams/scoped.rs) · [Broadcast](../../src/teams/broadcast/mod.rs) |
-| **Coordinated tasks / 协调任务** | `coord.db` 保存会话、工作流和团队任务。`TaskScope` 区分归属。模型可自主维护进度。新 Workflow 需要用户明确发起，团队调度只领取团队任务。Session, workflow and team tasks share storage. The model tracks progress autonomously. Users initiate workflows. Only team tasks enter team scheduling. [Task store](../../src/tasks/coordination/store/mod.rs) · [Workflow](WORKFLOW_TEMPLATES.md) · [Session wakeups](SESSION_WAKEUPS.md) |
+| **Teams** | [团队存储](../../src/teams/scoped.rs)按 `team_id` 管理成员和可见范围。[群聊广播](../../src/teams/broadcast/mod.rs)唤醒可发言的注册 Agent，跳过 ACP 外部执行器。团队任务可派给两类成员。 |
+| **Tasks** | [会话清单](../../src/builtin_tools/scratchpad.rs)记录本会话的计划。[协调任务库](../../src/tasks/coordination/store/mod.rs)在 `coord.db` 中管理任务图、执行尝试、状态和结算。[会话唤醒](SESSION_WAKEUPS.md)可以订阅结算。 |
+| **Subagents** | [委派入口](../../src/agents/subagent_tool/loop_tool.rs)按任务选择可用角色，在独立子会话执行。父会话接收结果或摘要。见[角色与执行结果](SUBAGENTS_CAPABILITY.md#角色与执行结果)。 |
+| **Workflow** | [固定流程](WORKFLOW_TEMPLATES.md)按模板编译步骤。角色模板在私聊默认由临时子代理执行，成员模板要求团队，群聊固定使用当前团队。 |
+| **Swarm** | [动态协调器](../../src/swarm/coordinator.rs)读取目标、可用执行者、任务反馈和剩余预算。`/swarm "核对两份报价"` 启动，`/swarm --control <运行编号> status` 查看。默认文件会话支持累计计费，见[动态派发实测](../superpowers/runs/2026-12-16-workflow-execution.md)。 |
+| **会话编排** | [独立会话运行](../../src/workflow/scheduler.rs)只领取 `TaskScope::Workflow` 步骤。共享调度器排除这些步骤和会话清单。恢复、授权和归档见[工作流模板](WORKFLOW_TEMPLATES.md)。 |
 | **Capability Group / 能力组** | `capability_group` manages configured provider membership and enablement. Each member provider owns call admission and runtime lifecycle. / `capability_group` 管理 Provider 归属和启停。成员 Provider 各自持有调用准入及运行时生命周期。 [Capability architecture](ARCHITECTURE.md#capability-group-composition--能力组编排) |
-| **Persona Roundtable / Persona 圆桌** | `group_chat.*` and `/groupchat` expose a provider-backed roundtable with its own persona configuration, session ID, owner, and round history. Team Chat uses `teams.chat.*` and a Team ID. / `group_chat.*` 与 `/groupchat` 使用独立的 Persona 配置、会话 ID、所有者和轮次记录。团队群聊使用 `teams.chat.*` 与 Team ID。 [Persona runtime](../../src/group_chat/mod.rs) · [Gateway](GATEWAY.md#persona-roundtable--persona-圆桌) |
+| **Group（角色圆桌）** | [圆桌会话](../../src/group_chat/mod.rs)通过 `group_chat.*` 和 `/groupchat` 组织 Persona，单独保存配置、会话编号、所属用户和讨论记录。团队群聊通过 `teams.chat.*` 和团队编号选择成员。见[圆桌接口](GATEWAY.md#persona-roundtable--persona-圆桌)。 |
 | **Channel group or project Room / 渠道群组或项目房间** | A channel group identifies the conversation. Project room bindings supply the project scope for authorized participants. / 渠道群组标识会话，项目房间绑定为已授权成员提供项目作用域。 [Channel binding](GATEWAY.md#a-conversation-can-be-bound-to-a-project-room) |
 | **Built-in tool category / 内置工具分类** | Categories organize built-in tools in settings. Each tool keeps its own capability and admission rules. / 分类用于在设置中组织内置工具，各工具沿用自身的能力与准入规则。 [Tool categories](../../src/executor/builtin_registry/groups.rs) |
 
@@ -35,7 +39,7 @@ The Core task store applies metadata patches and validates the current attempt i
 | | Spawn | Delegate | Team | A2A |
 |---|---|---|---|---|
 | **Trigger** | LLM automatic | LLM automatic | Panel, Gateway, or a model tool | LLM automatic |
-| **Tools** | `subagent` (actions: run/batch/wait/…) | `session_send` | Scoped team tools, such as `team_create` and `team_task_control` | `a2a_delegate`, `a2a_agents` |
+| **Tools** | `subagent`（`run` 携带 `batch_tasks`，另有 `wait` 等操作） | `session_send` | Scoped team tools, such as `team_create` and `team_task_control` | `a2a_delegate`, `a2a_agents` |
 | **Lifecycle** | Ephemeral (destroyed on completion) | Persistent (agents exist independently) | Persistent (disband to end) | Per-call (one remote task) |
 | **Relationship** | Vertical (parent → child) | Horizontal (peer ↔ peer) | Hierarchical (Leader → Members) | Cross-process (Aleph → remote agent) |
 | **Communication** | Return value | Messages (fire-and-forget or wait) | Three-layer: Tasks + Messages + Sessions | A2A protocol over HTTP (JSON-RPC 2.0) |
@@ -53,8 +57,7 @@ The main agent spawns an ephemeral sub-agent to handle a focused sub-task. The
 sub-agent has its own tool registry (excluding subagent tools to prevent
 recursion), token budget, and timeout. It returns a result and is destroyed.
 
-**Runtime**: Sub-agent spawning routes through Orchestrator → AgentHarness
-(Phase 7, 2026-04-21). The legacy agent-loop directory has been deleted; spawning now uses `src/harness/agent.rs` and `src/harness/agent/`.
+[子代理能力](SUBAGENTS_CAPABILITY.md)由 Core 管理准入、代际和结果。获准的子运行经[委派入口](../../src/agents/subagent_spawner/mod.rs)进入 [Subagents 执行进程](../../crates/aleph-subagents-provider/src/lib.rs)。角色来源、同步批次时限和后台等待见[角色与执行结果](SUBAGENTS_CAPABILITY.md#角色与执行结果)。
 
 **When LLM uses it**: Tasks benefiting from isolated context — parallel searches, code analysis, format conversion, translation.
 
@@ -63,6 +66,10 @@ The background agent tracker publishes run-tree activity for admitted background
 ### Only spawnable agents may be spawned (2026-08-08)
 
 `agent_type` resolves through **`AgentRegistry::resolve_spawnable()`**, not `resolve()`. The two are not interchangeable and the gap was a real privilege escalation: the prompt-side catalog of delegatable agents filters on `mode == SubAgent`, while `resolve()` does not, so `agent_type="main"` resolved the builtin Primary definition and the child ran with `allowed_tools: ["*"]` — the exact set the sub-agent registry exists to withhold. Verified reproducible before the fix. All **four** spawn faces go through `resolve_spawnable()`: single `run`, a `batch_tasks` row, batch inheritance, and the MoA aggregator. A new spawn face that resolves its own agent type is a new instance of this bug.
+
+单项委派时模型应显式指定 `agent_type`，普通任务也应写出适用的通用角色。批量可指定共用角色，逐行覆盖。工具从当前项目的 `spawnable_roles()` 快照生成两个字段的可选值，顶层说明列出角色用途。旧调用仍可省略，批量行先继承顶层设置，未指定时沿用原有回退。执行时重新解析权限。
+
+The model should explicitly select `agent_type` for single delegations, including general work. A batch may share a role and override it per row. Both fields list choices from the current project's `spawnable_roles()` snapshot, with selection guidance on the top-level field. Legacy callers can omit the field. Rows inherit the batch selection before the existing fallback applies. Dispatch rechecks authorization.
 
 ### Surviving a daemon restart (2026-08-08)
 
@@ -571,11 +578,9 @@ stored strings, so legacy rows need no migration.
 
 ### Team Chat (`teams.chat.*`) / 团队群聊
 
-A user message to a team fans out through the `GroupChatBroadcaster`
-(`src/teams/broadcast/mod.rs`): mentioned members (or `@all`) run concurrently,
-their replies can chain further @-mentions, and three storm gates cap the tree
-(chain depth, per-round fan-out width, cumulative activations — operator-tunable
-via `[team_broadcast]`). Lifecycle ownership (2026-07-24):
+[群聊命令](../../src/gateway/handlers/coordination.rs)以发言人、当前团队和消息编号确定来源。完整命令可直接启动，自然语言提案等待原用户确认。普通回复按回复编号停止，编排按运行编号控制。团队通知按运行及版本持久化。新团队首条工作流命令会保存房间归属，重连重发时，客户端应保留显式 `request_id`。缺少该字段时，[传输层](../../src/gateway/server/connection/dispatch.rs)为每个连接分配独立的随机标识，同一连接内相同的 JSON-RPC 编号复用回执。重连后同号算新消息，旧客户端无法跨连接去重。[项目会话选择](../../src/teams/room_session.rs)复用同项目的会话。旧键属于个人时，按项目、团队和代理另选项目键，保留团队编号及原个人历史。读取失败、无法识别作用域或命中其他项目时拒绝。当前成员资格和本次发言人的身份仍须核验，详见[运行证据](../superpowers/runs/2026-12-16-workflow-execution.md)。
+
+[发送入口](../../src/gateway/handlers/teams/canvas.rs)先保存发言。已有多位真人发言时，没有提及成员或全体的消息只记录并通知参与者，返回 `run_id: null`。触发回复时，[广播器](../../src/teams/broadcast/mod.rs)根据提及分派成员，成员回复可继续提及其他人。`[team_broadcast]` 限制链深、单轮宽度和累计激活次数。以下运行编号和取消规则适用于触发回复的消息。
 
 - **Fan-out tree identity**: the `run_id` returned by `teams.chat.send` names
   the whole fan-out tree. It is registered (`register_fanout`) in the
@@ -718,55 +723,43 @@ a `self` leader is the caller's own agent. Both cases are reported:
 omitted from the output when empty. Guards live in `src/teams/templates/materialize.rs`
 tests: every built-in role satisfies its contract, only the two reasoning
 templates declare, no reviewer carries an edit tool, nothing globs `team_*`.
-The report does not yet reach every caller: `interfaces/webchat/src/api/teams.rs`
-extracts only `team_id` from the `team_from_template` tool output and discards
-the rest, so a Panel user creating a team from the "create from template"
-dialog does not see `tools_ignored_for` — only the LLM tool-call path does.
+
+[团队目录](../../interfaces/panel/modules/TeamDirectory.tsx)通过 `teams.create_from_template` 取得 `team_id`。当前模板创建界面不显示工具返回的 `tools_ignored_for`。
 
 #### Live surface: the `team.<id>.*` topic family
 
-Everything the Panel's group-chat view knows in real time arrives on five
-topics, all sharing one `{topic, data}` envelope published through the single
-source `gateway::event_emitter::team_fanout::publish_team_event` (the
-per-run `TeamFanoutEmitter` calls it too):
+[V1 投递规则](../../src/gateway/server/connection/mod.rs)决定客户端能收到哪些主题。[群聊窗口](../../interfaces/panel/modules/chat/TeamConversation.tsx)通过共享 `PanelSdk` 接收通知，再从 Core 读取当前团队的记录。
 
-| Topic | Payload | Published by | Panel effect |
-|-------|---------|--------------|--------------|
-| `team.<id>.message` | `{agent_id, text, run_id, final}` | `TeamFanoutEmitter` on `RunComplete` | attributed bubble |
-| `team.<id>.system` | `{text}` | `GroupChatBroadcaster::post_system` | centered notice chip |
-| `team.<id>.activity` | `{agent_id, status: working\|done\|error}` | member spawn, `ToolStart`, `RunComplete`, `RunError`, adapter failure | roster status dot |
-| `team.<id>.fanout` | `{run_id, status: started\|settled}` | `dispatch_user`, head and tail | `active_run_id` + `ChatPhase` |
-| `team.<id>.task.<verb>` | `{task_id, status, …}` | `CoordTaskStore` | task strip / drawer |
-
-Contract notes (2026-07-25):
+| 主题 | 当前 Panel 行为 |
+| --- | --- |
+| `team.<id>.message`、`team.<id>.system` | 重新读取 `teams.chat.history`。窗口按历史行的 `kind` 显示发言人或系统提示 |
+| `team.<id>.fanout` | 发送响应提供可停止的 `run_id`。收到 `settled` 时清除匹配的运行并重读历史。窗口也处理结束事件早于发送响应的情况 |
+| `team.<id>.task.<verb>` | V1 转发支持的任务变更，[团队工作台](../../interfaces/panel/modules/Teams.tsx)按团队刷新任务 |
+| `team.<id>.activity` | Core 内部可发布，V1 不向窗口转发 |
+| `team.changed` | V1 只发送空对象，客户端重读有权访问的团队目录 |
 
 - **团队列表刷新 / Team list invalidation**. Core 对 `team.changed` 的创建和更新按当前团队归属授权，删除按删除前捕获的归属授权。归属信息仅在 Core 内部使用。Panel 的 `interfaces/panel/modules/chat/TeamConversation.tsx` 收到本团队的刷新或无 ID 的刷新后重新读取当前团队。
   Core checks current ownership for creates and updates and captures ownership before deletion. The ownership snapshot stays inside Core. The Panel reloads the active team on a matching or id-free invalidation.
 - **团队事件范围 / Team event scope**. Core 在投递前检查团队可见性。Panel 按当前团队筛选已获准的消息，通配订阅不会扩大授权范围。
   Core checks team visibility before delivery. Panel filters admitted events for the active team. Wildcard subscriptions do not expand access.
-- **`fanout` owns the run slot.** `started`/`settled` is the only writer of
-  `active_run_id` in team mode, which is what gives group chat a Stop button
-  (routed to `teams.chat.cancel`, not `chat.abort` — a fan-out tree is not an
-  engine `active_runs` entry) and, for free, the busy→idle edge the composer's
-  prompt-queue auto-drain already watches.
-- **`system` is not an agent.** Storm-guard explanations used to be
-  transcript-only: the gates fired, the room went quiet, and a live user saw
-  nothing until they left and came back. They now go out live and render as
-  chrome, never as a bubble from a participant named `system`
-  (`broadcast::SYSTEM_HANDLE`).
+- **停止回复**　`teams.chat.cancel` 按本轮广播的运行编号取消。暂停任务和审核步骤使用[独立的团队操作](GATEWAY.md#teams-workspace--团队工作台)。
+- **系统通知**　`GroupChatBroadcaster::post_system` 发布事件并尝试写入团队消息库。[旧工作流结算](../../src/tasks/coordination/scheduler/settle.rs)保留原投递分支。新运行从[持久通知表](../../src/tasks/coordination/store/delivery.rs)重放，群聊投递先校验来源再写历史。[房间归属](../../src/workflow/launch.rs)与团队授权快照分别保存。[消息路由](../../src/gateway/session_store/chat_route.rs)区分普通发言与澄清回答。来源校验失败时通知保留待重试状态。
+
+#### 运行通知重试
+
+[调度器](../../src/tasks/coordination/scheduler.rs)每轮从 [SQLite 通知队列](../../src/tasks/coordination/store/delivery.rs)按到期时间和入队顺序读取至多 64 条。`coord_notices` 保留快照和发布历史，`coord_notice_queue` 只登记每个运行最早仍需投递的版本。确认发布与推进队首在同一事务完成，同一轮可用剩余名额处理后续版本。队列仍有到期项时调度器再次唤醒。首次升级从未发布版本补齐队首，重启沿用原截止时间。
+
+每次投递都重查能力、来源与目标权限。授权或目的地不可用时，从 60 秒开始退避。存储、解码和超时等错误从 5 秒开始。连续同类失败的间隔翻倍，最高 300 秒，错误类别切换时重新计时。这是下次允许尝试的时间，实际处理要等调度器收到信号或周期唤醒。单次异步投递超时为 30 秒。持续拒绝会保留该运行的队首和后续版本，权限恢复后按顺序继续。其他运行可以独立推进。单轮内逐条等待投递结果，慢渠道会延后同轮后续通知。[默认唤醒间隔](../../src/tasks/coordination/scheduler.rs)为 60 秒，可由服务配置覆盖。没有其他唤醒信号时，即使首次退避仅 5 秒，也可能等到下一个周期才重试。
+
+Delivery is serial within a batch. A slow channel delays later notices. The default fallback interval is 60 seconds, so a five-second retry delay can still mean waiting until the next tick when no other signal arrives.
+
+如果当前团队名单与启动快照明确不符，且同一运行已有更高版本的授权暂停通知，旧普通通知按版本依次被取代。`superseded_by` 记录取代它的授权通知版本，原快照与 `published=0` 保留。重启或权限恢复后也不补发。授权暂停仍独立检查原会话访问权，只使用固定脱敏文案。存储错误、暂时停用和发送结果未知均不会触发取代。
+
+本地收据仍按通知编号去重。外部渠道结果未知时，已有收据的通知重放只补本地确认，不再外发。可用 `cargo test --locked -p alephcore --lib tasks::coordination::store::delivery -- --nocapture` 复查迁移、重启、收据和积压测试。`notice_capacity` 用可控时钟推进重试，输出的每轮耗时由 `Instant` 实测。
 
 #### History replay fidelity
 
-`teams.chat.history` replays the durable transcript, but `team_messages` is a
-shared bus that also carries **directed inbox traffic** (the notifier's leader
-digests, thread-escalation hints, discovery pings). `map_history` keeps only
-conversation rows — `MessageType::Message`, or any recipient-less row — and
-stamps each with a server-derived `kind` (`user` | `agent` | `system`) so the
-Panel renders replayed history identically to what it showed live. The row cap
-is applied *after* filtering (raw fetch over-reads 3×), so a burst of
-notifications cannot squeeze the conversation out of the window. Panels talking
-to an older core default `kind` to `"agent"` and fall back to the reserved-handle
-check for the user's own rows. (teams: rewire the group-chat Panel surface (§4.5))
+[历史读取](../../src/gateway/handlers/teams/tasks.rs)从最近 1,000 行开始，保留普通消息和无指定收件人的记录，排除发给特定成员的非对话通知。可见记录不足 200 条且仍有更早的消息时，读取窗口按四倍扩大，上限 64,000 行。返回最近至多 200 条，按时间正序排列。达到扫描上限时，较早的可见消息仍可能缺失。Core 为每行标注 `user`、`agent` 或 `system`。
 
 ## Mode 4: A2A (Remote Agent Delegation) — historical reference
 
@@ -1085,8 +1078,8 @@ task.
 
 ## Infrastructure: Autonomous Dispatcher
 
-The **`TeamDispatcher`** (`src/teams/dispatcher/`) drives a team's
-coordination-task DAG to completion without leader micro-management.
+[任务调度器](../../src/tasks/coordination/scheduler.rs)统一认领、派发并结算个人和团队的协调任务。`TeamDispatcher` 是其[兼容名称](../../src/teams/dispatcher/mod.rs)。
+[个人路径](../../src/tasks/coordination/personal.rs)使用固定的角色快照。团队路径保留成员执行器和 [ACP 桥接](../../src/teams/dispatcher/acp_bridge.rs)。
 
 - **Event-driven**: `task_create` and task completion signal the dispatcher
   (a `tokio::sync::Notify`); there is no polling. A fallback tick (default
@@ -1212,9 +1205,9 @@ in-flight steps instead of persisting them, so a restart quietly un-paused them.
 The pause marker is durable and provably cleared on resume — it has to be,
 because a paused row is invisible to every janitor.
 
-Only tasks created via `task_create` (tagged `managed_by: dispatcher` in
-metadata) are autonomous. `team_delegate` runs a single member synchronously
-and is never picked up by the dispatcher.
+自动调度也覆盖由工作流、动态协作建立的步骤。团队任务使用 `managed_by: dispatcher`，个人运行步骤在数据库中使用 `personal_dispatcher`。[读取任务](../../src/tasks/coordination/store/row_decode.rs)时须确认个人运行关联，单靠元数据不能赋予调度资格。`team_delegate` 同步调用单个成员，其任务不由调度器认领。
+
+管理员停用时，[运行存储](../../src/tasks/coordination/store/runs_graph.rs)在同一事务内保存可恢复步骤和 Swarm 的原状态，记录停用来源。没有步骤的 Swarm 也会暂停。已消耗的轮次不退回。恢复时，已获批且尚未创建的工作流先按原授权继续，下一次决策仍受剩余轮次限制。需要新决策且轮次耗尽时进入预算等待。普通重启仍沿用决策代次核实。已有用户暂停、澄清问题和效果未知的尝试不能由停用路径重新认领。[后台记录](../../src/agents/background_persistence.rs)只为有代次的受监督成功派发额外保存可恢复的原文，仍受脱敏和长度限制。
 
 Task outcomes are broadcast as `TeamTaskCompleted` / `TeamTaskFailed` events;
 the **`TeamNotifier`** routes them to the team leader's inbox (R5).
@@ -1306,12 +1299,10 @@ src/teams/
 ├── plans.rs                // PlanManager (plan submit / approve / reject)
 ├── notifier.rs             // TeamNotifier (task outcomes → leader inbox)
 ├── dispatcher/
-│   ├── mod.rs              // TeamDispatcher, DispatcherConfig, dispatch loop
+│   ├── mod.rs              团队适配和调度器兼容名称
 │   ├── schedule/
-│   │   ├── mod.rs           // dispatch_once, run_task, persist_artifact
-│   │   ├── select.rs        // select_schedulable, is_zombie, is_stale_review
-│   │   ├── failure.rs       // fail_or_retry (bounded retry + backoff)
-│   │   └── reclaim.rs       // reclaim_zombies / reclaim_orphaned / warn_stale_reviews
+│   │   ├── mod.rs          成员派发与交付物
+│   │   └── authority.rs    执行身份复核
 │   ├── runner.rs           // execute_member_task (shared with team_delegate)
 │   └── handoff.rs          // build_handoff_context
 ├── messages/

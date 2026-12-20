@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WorkflowCommand {
     Help,
+    Coordinated,
     Run { name: String, inputs: RunInputs },
     Request(String),
 }
@@ -61,6 +62,18 @@ struct CommandInputs {
     input: String,
     #[serde(default)]
     args: HashMap<String, String>,
+}
+
+pub(crate) fn parse_message(text: &str) -> Result<Option<WorkflowCommand>> {
+    if text.split_whitespace().next() == Some("/workflow") {
+        let command = crate::tasks::coordination::launch::parse_run_command(text)?;
+        if command.is_some() && text.split_whitespace().any(|word| word.starts_with("--"))
+            || text.trim_start().starts_with("/workflow --")
+        {
+            return Ok(Some(WorkflowCommand::Coordinated));
+        }
+    }
+    parse_command(text)
 }
 
 pub(crate) fn parse_command(text: &str) -> Result<Option<WorkflowCommand>> {
@@ -228,7 +241,8 @@ pub(crate) struct UserTurn {
     original: String,
     binding: Binding,
     replay_only: bool,
-    pub(crate) launch_context: std::sync::Arc<std::sync::OnceLock<super::launch::LaunchContext>>,
+    pub(crate) launch_context:
+        std::sync::Arc<std::sync::OnceLock<super::session_launch::LaunchContext>>,
 }
 impl UserTurn {
     pub(crate) fn principal(&self) -> &str {
@@ -290,11 +304,11 @@ impl UserTurn {
         {
             return Err(invalid());
         }
-        let binding = match parse_command(text)? {
+        let binding = match parse_message(text)? {
             Some(WorkflowCommand::Run { name, inputs }) => {
                 Binding::Named(Box::new(LaunchPlan::named(&name, inputs, false)?))
             }
-            Some(WorkflowCommand::Help) => Binding::Ineligible,
+            Some(WorkflowCommand::Help | WorkflowCommand::Coordinated) => Binding::Ineligible,
             None if text.trim_start().starts_with('/') || text.trim().is_empty() => {
                 Binding::Ineligible
             }

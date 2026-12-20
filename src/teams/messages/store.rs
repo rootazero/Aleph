@@ -6,6 +6,7 @@
 
 use crate::sync_primitives::Arc;
 
+use crate::tasks::coordination::runtime::{CoordRuntime, StoreConnection};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -61,6 +62,11 @@ fn default_ttl(msg_type: &MessageType, recipients: &[Recipient]) -> Duration {
 /// Async persistence interface for team messages.
 #[async_trait]
 pub trait MessageStore: Send + Sync {
+    async fn chat_route(
+        &self,
+        change: crate::gateway::session_store::chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<crate::gateway::session_store::chat_route::ChatRoute>;
+
     /// Send a message with default TTL based on recipient roles.
     async fn send_message(&self, input: NewMessage) -> crate::error::Result<TeamMessage>;
 
@@ -143,15 +149,21 @@ pub trait MessageStore: Send + Sync {
 // ---------------------------------------------------------------------------
 
 pub struct SqliteMessageStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: StoreConnection,
 }
 
 impl SqliteMessageStore {
+    pub fn deferred(runtime: &Arc<CoordRuntime>) -> Self {
+        Self {
+            conn: StoreConnection::Teams(runtime.teams()),
+        }
+    }
+
     /// Create a new store wrapping the given connection.
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: StoreConnection::Open(Arc::new(Mutex::new(conn))),
         }
     }
 
@@ -168,7 +180,10 @@ impl SqliteMessageStore {
 
     /// Run schema migration — creates the message tables and indices.
     pub async fn migrate(&self) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
+        Self::migrate_connection(&conn)
+    }
+    pub(crate) fn migrate_connection(conn: &Connection) -> crate::error::Result<()> {
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS team_messages (
@@ -220,6 +235,19 @@ impl SqliteMessageStore {
         Ok(())
     }
 
+    pub(crate) async fn persist_run_notice(
+        &self,
+        team: &str,
+        id: &str,
+        text: &str,
+    ) -> crate::error::Result<()> {
+        let db = self.conn.lock().await?;
+        db.execute("INSERT INTO team_messages(id,team_id,from_agent,msg_type,subject,content,thread_id,created_at)
+           VALUES(?1,?2,?3,'system_notification','',?4,?1,?5) ON CONFLICT(id) DO NOTHING",
+           params![id,team,crate::teams::broadcast::SYSTEM_HANDLE,text,Utc::now().to_rfc3339()]).map_err(db_err)?;
+        Ok(())
+    }
+
     /// Resolve the `thread_id` for a new message.
     /// If `reply_to` is set, inherit the replied message's `thread_id`.
     /// Otherwise the message starts a new thread (`thread_id` = its own id).
@@ -251,7 +279,7 @@ impl SqliteMessageStore {
         input: NewMessage,
         ttl: Duration,
     ) -> crate::error::Result<TeamMessage> {
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.lock().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -350,7 +378,7 @@ impl SqliteMessageStore {
         team_id: &str,
         thread_id: &str,
     ) -> crate::error::Result<Option<TeamMessage>> {
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.lock().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -578,6 +606,14 @@ struct RawMessage {
 
 #[async_trait]
 impl MessageStore for SqliteMessageStore {
+    async fn chat_route(
+        &self,
+        change: crate::gateway::session_store::chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<crate::gateway::session_store::chat_route::ChatRoute> {
+        let mut db = self.conn.lock().await?;
+        change.sqlite(&mut db)
+    }
+
     async fn send_message(&self, input: NewMessage) -> crate::error::Result<TeamMessage> {
         let ttl = default_ttl(&input.msg_type, &input.recipients);
         self.send_impl(input, ttl).await
@@ -608,7 +644,7 @@ impl MessageStore for SqliteMessageStore {
         team_id: &str,
         msg_type: Option<&MessageType>,
     ) -> crate::error::Result<Vec<TeamMessage>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now_str = Utc::now().to_rfc3339();
 
         // Collect message IDs first, then materialise each one.
@@ -713,7 +749,7 @@ impl MessageStore for SqliteMessageStore {
     }
 
     async fn mark_read(&self, message_id: &str, agent_id: &str) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now_str = Utc::now().to_rfc3339();
 
         conn.execute(
@@ -730,7 +766,7 @@ impl MessageStore for SqliteMessageStore {
         team_id: &str,
         thread_id: &str,
     ) -> crate::error::Result<Vec<TeamMessage>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Phase 1: read raw rows
         let raws: Vec<RawMessage> = {
@@ -787,7 +823,7 @@ impl MessageStore for SqliteMessageStore {
         agent_id: &str,
         team_id: &str,
     ) -> crate::error::Result<(u32, u32)> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now_str = Utc::now().to_rfc3339();
 
         let mut stmt = conn
@@ -833,7 +869,7 @@ impl MessageStore for SqliteMessageStore {
         team_id: &str,
         thread_id: &str,
     ) -> crate::error::Result<u32> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let count: u32 = conn
             .prepare_cached(
@@ -847,7 +883,7 @@ impl MessageStore for SqliteMessageStore {
     }
 
     async fn expire_all_for_team(&self, team_id: &str) -> crate::error::Result<usize> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now_str = Utc::now().to_rfc3339();
 
         let affected = conn
@@ -865,7 +901,7 @@ impl MessageStore for SqliteMessageStore {
         team_id: &str,
         limit: usize,
     ) -> crate::error::Result<Vec<TeamMessage>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Most-recent `limit` rows (DESC), reversed to oldest-first below. No
         // `expires_at` filter: the group transcript is a durable record (the
@@ -920,7 +956,7 @@ impl MessageStore for SqliteMessageStore {
     }
 
     async fn delete_team_messages(&self, team_id: &str) -> crate::error::Result<usize> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         // Delete recipients first (no FK cascade in SQLite schema).
         conn.execute(
             "DELETE FROM message_recipients WHERE message_id IN \
@@ -938,7 +974,7 @@ impl MessageStore for SqliteMessageStore {
     }
 
     async fn distinct_human_authors(&self, team_id: &str) -> crate::error::Result<Vec<String>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let mut stmt = conn
             .prepare_cached(
@@ -965,6 +1001,27 @@ impl MessageStore for SqliteMessageStore {
 mod tests {
     use super::*;
     use crate::teams::messages::types::*;
+
+    #[tokio::test]
+    async fn run_notice_is_durable_without_attachments_and_idempotent_by_id() {
+        let store = SqliteMessageStore::new_in_memory().await;
+        for id in ["first", "first", "second"] {
+            store
+                .persist_run_notice("team", id, "same title")
+                .await
+                .unwrap();
+        }
+        let rows = store.list_team_messages("team", 200).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|m| m.attachments.is_empty()
+            && m.content == "same title"
+            && m.recipients.is_empty()));
+        assert!(store
+            .list_team_messages("private", 200)
+            .await
+            .unwrap()
+            .is_empty());
+    }
 
     fn make_msg(team_id: &str, from: &str, recipients: Vec<Recipient>) -> NewMessage {
         NewMessage {

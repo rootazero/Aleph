@@ -18,7 +18,9 @@ use crate::sync_primitives::Arc;
 
 mod admission;
 mod process;
-mod registration;
+pub(crate) mod registration;
+use crate::capability::collaboration::{ingress, set_enabled};
+use crate::capability::provider::{ProviderHandle, ProviderState};
 mod supervisor;
 mod workflow;
 pub(crate) use supervisor::Lease;
@@ -35,7 +37,8 @@ pub struct SubagentsCapability {
     view: SubagentRunView,
     supervisor: Supervisor,
     workflow_handoffs: std::sync::Mutex<std::collections::HashSet<String>>,
-    settings_apply: Mutex<()>,
+    ingress: ProviderHandle,
+    settings_apply: Mutex<Option<String>>,
     server_executable: OnceLock<PathBuf>,
     targets: OnceLock<DeliveryTargets>,
     ready: watch::Sender<bool>,
@@ -61,7 +64,8 @@ impl Default for SubagentsCapability {
                 aleph_protocol::subagents_provider::DEFAULT_MAX_CONCURRENT_SUBAGENTS as u32,
             ),
             workflow_handoffs: Default::default(),
-            settings_apply: Mutex::new(()),
+            ingress: ingress("subagents"),
+            settings_apply: Mutex::new(None),
             server_executable: OnceLock::new(),
             targets: OnceLock::new(),
             ready: watch::channel(false).0,
@@ -115,8 +119,14 @@ impl SubagentsCapability {
         revision: Option<String>,
         max_per_session: usize,
     ) {
+        let mut selected = self.settings_apply.lock().await;
+        if !enabled || *selected != revision {
+            set_enabled(&self.ingress, false);
+        }
+        *selected = revision.clone();
         self.server_executable.get_or_init(|| server.clone());
         self.supervisor.configure(server, enabled, revision).await;
+        set_enabled(&self.ingress, enabled);
         self.delivery_enabled.send_replace(enabled);
         self.supervisor
             .set_limit(max_per_session.try_into().unwrap_or(u32::MAX))
@@ -124,17 +134,30 @@ impl SubagentsCapability {
     }
 
     pub(crate) fn configured_admission(&self) -> bool {
-        self.server_executable.get().is_some() && *self.delivery_enabled.borrow()
+        self.ingress.is_ready()
+            && self.server_executable.get().is_some()
+            && *self.delivery_enabled.borrow()
+    }
+
+    pub(crate) fn worker_state(&self) -> ProviderState {
+        self.supervisor.provider_handle().state()
     }
 
     pub(crate) async fn ensure_enabled(&self) -> Result<(), ProviderFault> {
-        self.supervisor.ensure_enabled().await
+        self.supervisor.ensure_enabled().await?;
+        if !self.ingress.is_ready() {
+            return Err(ProviderFault::Unavailable(
+                "Subagents admission is closed".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) async fn acquire(
         &self,
         owner: &CancellationToken,
     ) -> Result<Option<Lease>, ProviderFault> {
+        self.ensure_enabled().await?;
         self.supervisor.acquire(owner).await
     }
 
@@ -165,7 +188,7 @@ impl SubagentsCapability {
         &self,
         config: &tokio::sync::RwLock<crate::Config>,
     ) -> Result<(), ProviderFault> {
-        let _apply = self.settings_apply.lock().await;
+        let mut selected = self.settings_apply.lock().await;
         let (enabled, revision, limit) = {
             let config = config.read().await;
             let execution = &config.execution;
@@ -175,10 +198,13 @@ impl SubagentsCapability {
                 execution.max_concurrent_subagents,
             )
         };
-        if !enabled {
+        if !enabled || *selected != revision {
+            set_enabled(&self.ingress, false);
             self.delivery_enabled.send_replace(false);
         }
-        self.supervisor.reconcile(enabled, revision).await?;
+        self.supervisor.reconcile(enabled, revision.clone()).await?;
+        *selected = revision;
+        set_enabled(&self.ingress, enabled);
         self.supervisor
             .set_limit(limit.try_into().unwrap_or(u32::MAX))
             .await;
@@ -189,12 +215,20 @@ impl SubagentsCapability {
     pub fn provider_registration(
         &self,
     ) -> crate::capability::provider_registry::ProviderRegistration {
-        registration::registration(self.supervisor.provider_handle())
+        registration::registration(self.ingress.clone())
     }
 
     pub async fn replace_provider(&self, revision: String) -> Result<(), ProviderFault> {
-        let _apply = self.settings_apply.lock().await;
-        self.supervisor.replace(Some(revision)).await
+        let mut selected = self.settings_apply.lock().await;
+        // The supervisor serializes acquisition with validation and retirement.
+        // Rotate the ingress generation only after the new selection commits.
+        self.supervisor.replace(Some(revision.clone())).await?;
+        if selected.as_ref() != Some(&revision) {
+            *selected = Some(revision);
+            set_enabled(&self.ingress, false);
+            set_enabled(&self.ingress, true);
+        }
+        Ok(())
     }
 
     pub(crate) fn attach(self: &Arc<Self>, tool: SubagentTool, run_id: &str) -> SubagentTool {
@@ -237,6 +271,8 @@ impl SubagentsCapability {
     }
 
     pub async fn shutdown(&self) {
+        let _apply = self.settings_apply.lock().await;
+        set_enabled(&self.ingress, false);
         self.stop.cancel();
         if let Err(error) = self.supervisor.enable(false).await {
             tracing::error!(?error, "Subagents worker shutdown failed");
@@ -358,5 +394,26 @@ mod tests {
         capability.shutdown().await;
         assert!(capability.delivery.lock().await.is_none());
         assert!(!capability.ensure_initialized().await);
+    }
+}
+
+#[tokio::test]
+async fn collaboration_round1_rejected_replacement_preserves_admission_and_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    for enabled in [false, true] {
+        let capability = SubagentsCapability::default();
+        capability
+            .configure_provider(dir.path().join("aleph-server"), enabled, None, 1)
+            .await;
+        let before = capability.ingress.snapshot();
+        assert!(capability
+            .replace_provider("not-installed".into())
+            .await
+            .is_err());
+        assert_eq!(capability.ingress.snapshot(), before);
+        assert_eq!(capability.configured_admission(), enabled);
+        assert_eq!(*capability.delivery_enabled.borrow(), enabled);
+        assert_eq!(capability.ensure_enabled().await.is_ok(), enabled);
+        capability.shutdown().await;
     }
 }

@@ -65,7 +65,7 @@ pub fn team_id_for_session(session_key: &str) -> Option<String> {
     match crate::routing::session_key::SessionKey::parse(session_key) {
         Some(crate::routing::session_key::SessionKey::Task {
             task_type, task_id, ..
-        }) if task_type == crate::teams::run_mode::TEAM_CHAT_TASK_TYPE => Some(task_id),
+        }) if crate::teams::room_session::is_chat_type(&task_type) => Some(task_id),
         _ => None,
     }
 }

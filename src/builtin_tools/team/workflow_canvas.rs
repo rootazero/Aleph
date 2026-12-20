@@ -130,7 +130,8 @@ impl AlephTool for TeamWorkflowCanvasTool {
         // enumerates every task in the team — the one shape here that hands
         // out ids for the other task tools, so it has to be gated even though
         // it only reads.
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), Some(&args.team_id)).await {
+        if !crate::teams::task_team_reachable(self.team_store.as_deref(), Some(&args.team_id)).await
+        {
             return Err(AlephError::invalid_input(format!(
                 "team '{}' not found",
                 args.team_id
@@ -142,11 +143,13 @@ impl AlephTool for TeamWorkflowCanvasTool {
                     team_id: Some(args.team_id.clone()),
                     status: Self::parse_status(args.status.as_deref())?,
                 };
-                let tasks = self
-                    .coord_store
-                    .list_tasks(filter)
-                    .await
-                    .map_err(|e| AlephError::other(format!("list_tasks failed: {e}")))?;
+                let tasks = crate::teams::visible_tasks(
+                    self.coord_store.as_ref(),
+                    self.team_store.as_deref(),
+                    filter,
+                )
+                .await
+                .map_err(|e| AlephError::other(format!("list_tasks failed: {e}")))?;
                 let doc = tasks_to_canvas(&tasks);
                 let node_count = doc.nodes.len();
                 let edge_count = doc.edges.len();
@@ -336,4 +339,59 @@ mod tests {
         let doc = args.canvas.unwrap();
         assert!(doc.nodes.is_empty());
     }
+}
+
+#[tokio::test]
+async fn collaboration_round1_tasks_disabled_blocks_canvas_import_and_export() {
+    use crate::executor::{BuiltinToolConfig, BuiltinToolRegistry, ToolRegistry};
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let tasks = Arc::new(SqliteCoordTaskStore::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    tasks.migrate().await.unwrap();
+    let teams = Arc::new(crate::teams::store::SqliteTeamStore::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    teams.migrate().await.unwrap();
+    teams.insert_team_with_id("T", "T").await.unwrap();
+    let config = Arc::new(tokio::sync::RwLock::new(crate::Config::default()));
+    config.write().await.execution.tasks_enabled = false;
+    let registry = BuiltinToolRegistry::with_config(BuiltinToolConfig {
+        config: Some(config.clone()),
+        coord_task_store: Some(tasks.clone()),
+        team_store: Some(teams),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let import = serde_json::json!({"action":"import","team_id":"T","canvas":{"nodes":[{"type":"text","id":"step","text":"test","x":0,"y":0,"width":200,"height":100}],"edges":[]}});
+    let export = serde_json::json!({"action":"export","team_id":"T"});
+    let write = registry
+        .execute_tool("team_workflow_canvas", import.clone())
+        .await;
+    let read = registry
+        .execute_tool("team_workflow_canvas", export.clone())
+        .await;
+    assert!(
+        write.is_err() && read.is_err(),
+        "import={write:?} export={read:?}"
+    );
+    assert!(tasks
+        .list_tasks(Default::default())
+        .await
+        .unwrap()
+        .is_empty());
+    config.write().await.execution.tasks_enabled = true;
+    registry
+        .execute_tool("team_workflow_canvas", import)
+        .await
+        .unwrap();
+    assert_eq!(
+        registry
+            .execute_tool("team_workflow_canvas", export)
+            .await
+            .unwrap()["node_count"],
+        1
+    );
 }

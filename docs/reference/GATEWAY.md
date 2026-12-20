@@ -1612,6 +1612,10 @@ Desktop IPC 与 Web 的 Protocol v1 方法表向 operator 开放 `trace.list` �
 
 ### Teams workspace / 团队工作台
 
+`teams.chat.send` 通过来源与访问校验后，收到完整的 `/workflow run report` 或 `/swarm "核对冲突"` 时返回 `orchestration`，其中包含 `kind`、`request_id` 和 `run_id`。断线重试应复用原 `request_id`。普通回复使用 `teams.chat.cancel`。[群聊入口](../../src/gateway/handlers/teams/canvas.rs)与[普通广播](../../src/teams/broadcast/mod.rs)共用[项目会话选择](../../src/teams/room_session.rs)，项目归属与本次发言人分别核验。旧个人记录保持私有。
+
+[运行处理器](../../src/gateway/handlers/coordination.rs)为 `workflow`、`swarm` 分别提供 `pending`、`confirm`、`list_runs`、`status` 和 `control`。团队请求携带 `team_id`。个人审核需匹配来源会话、任务和尝试，不能用团队操作替代。`chat.send` 与 `teams.chat.send` 通过[澄清处理器](../../src/gateway/handlers/coordination/answer.rs)核对已发布的问题。定向回答携带 `reply_to_task_id`，选择已有选项时还带 `reply_choice_index`，重试复用 `request_id` 和原回答。客户端校验 `workflow_answer` 中的运行和任务编号。命令受理、任务完成、通知发布应分别核验，见[运行记录](../superpowers/runs/2026-12-16-workflow-execution.md)。
+
 Desktop IPC 和 Web 共用 V1 方法表。目录与生命周期使用 `teams.list_templates`、`teams.create_from_template`、`teams.disband` 和 `teams.delete`。模板创建接收 `{template, team_name, goal?, idempotency_key}` 并返回 `{team_id}`，沿用固定 `team_from_template` Capability 的授权、策略和执行记录。模型供应商尚未配置时，工具仍使用已初始化的团队与任务存储。 / Desktop IPC and Web share the V1 method table. The directory and lifecycle use `teams.list_templates`, `teams.create_from_template`, `teams.disband` and `teams.delete`. Template creation accepts `{template, team_name, goal?, idempotency_key}` and returns `{team_id}` through the fixed Capability's authorization, policy and execution journal. The tool uses the initialized team and task stores before a model provider is configured.
 
 任务写入使用 `teams.update_task`、`teams.task.{pause,resume,retry,skip}` 与 `teams.workflow.{approve_step,reject_step}`。Panel 写入附带 V1 幂等键。Web Gateway 可通过 `gateway.require_idempotency_key` 强制校验。回放以 `teams.task.journal.list` 标记列表行，以 `teams.task.trace` 读取选中任务的活动、产物和退出日志，Core 检查资源可见性。V1 `team.changed` 仅提示客户端重新读取已授权团队目录，事件载荷为空。任务事件 `team.<id>.task.*` 仍按团队接收权限准入。 / Task writes use `teams.update_task`, `teams.task.{pause,resume,retry,skip}` and `teams.workflow.{approve_step,reject_step}`. The Panel supplies V1 idempotency keys for writes. The Web Gateway can require them through `gateway.require_idempotency_key`. Replay marks list rows with `teams.task.journal.list` and reads the selected task's activity, artifacts, and exit journal with `teams.task.trace`, under Core resource authorization. V1 `team.changed` carries an empty payload and prompts clients to refresh their authorized directory. Task events under `team.<id>.task.*` are admitted using team access.
@@ -1621,6 +1625,12 @@ Panel 首次进入看板、计划或回放时可从 `teams.list` 返回的目录
 `teams.create_from_roster` 接收 `{leader_id, member_ids, team_name?, idempotency_key}` 并返回 `{team_id}`。Core 校验连接主体、Capability 和各 Agent 的运行准入，原子写入团队和成员，再广播 `team.changed`。空组名启用首条消息自动命名。 / `teams.create_from_roster` accepts `{leader_id, member_ids, team_name?, idempotency_key}` and returns `{team_id}`. Core checks the connected principal, the capability, and run admission for every agent. It commits the team and memberships before broadcasting `team.changed`. A blank name enables first-message naming.
 
 `teams.chat.thread` 返回已授权团队的任务和持久化交付物。Chat 右栏和独立工作区共用这个只读方法。 / `teams.chat.thread` returns tasks and committed deliverables for an authorized team. The Chat right pane and the standalone workspace share this read method.
+
+#### 团队群聊收发与回放
+
+- [发送与取消](../../src/gateway/handlers/teams/canvas.rs)按 `team_id` 保存发言。多位真人已经发言时，没有提及成员或全体的普通消息只记录并广播给人类参与者，返回 `observed: true` 和 `run_id: null`。触发成员回复时，`teams.chat.send` 返回本轮广播的 `run_id`。`teams.chat.cancel` 用它停止这轮回复。任务暂停和步骤审核使用各自的任务接口。
+- [聊天记录](../../src/gateway/handlers/teams/tasks.rs)经 `teams.chat.history` 返回最近至多 200 条可见发言，保留普通消息和无指定收件人的记录，按时间从早到晚排列。`teams.chat.thread` 提供任务和交付物，两个读取接口用途不同。
+- [V1 事件投递](../../src/gateway/server/connection/mod.rs)允许团队的消息、系统通知、广播状态和指定任务事件，过滤 `activity`。[群聊窗口](../../interfaces/panel/modules/chat/TeamConversation.tsx)收到 `message`、`system` 或广播结束事件时重新读取历史。仅发布实时事件无法保证窗口显示或回放该内容。
 
 [V1 admission](../../src/gateway/server/connection/mod.rs) · [Team creation Capability adapter](../../src/gateway/handlers/tools_invoke.rs) · [Team thread](../../src/gateway/handlers/teams/tasks.rs) · [Task observation](../../src/gateway/handlers/observation.rs)
 

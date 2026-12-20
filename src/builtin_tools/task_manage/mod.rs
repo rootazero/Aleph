@@ -10,24 +10,12 @@ pub use list::{TaskListArgs, TaskListOutput, TaskListTool};
 pub use update::{TaskUpdateArgs, TaskUpdateOutput, TaskUpdateTool};
 pub use wait::{TaskWaitArgs, TaskWaitOutput, TaskWaitTool};
 
-use crate::tasks::coordination::{CoordTask, TaskScope};
+use crate::tasks::coordination::TaskScope;
 
 fn session_scope() -> Option<TaskScope> {
     crate::tools::turn_context::current_session_key()
         .filter(|root| !root.trim().is_empty())
         .map(|root| TaskScope::Session { root })
-}
-
-/// Workflow steps require run authorization through the workflow interface.
-async fn reachable(
-    teams: Option<&crate::sync_primitives::Arc<dyn crate::teams::TeamStore>>,
-    task: &CoordTask,
-) -> bool {
-    match &task.scope {
-        TaskScope::Session { .. } => session_scope().as_ref() == Some(&task.scope),
-        TaskScope::Team { team } => crate::teams::task_team_reachable(teams, Some(team)).await,
-        TaskScope::Workflow { .. } | TaskScope::Unattributed => false,
-    }
 }
 
 #[cfg(test)]

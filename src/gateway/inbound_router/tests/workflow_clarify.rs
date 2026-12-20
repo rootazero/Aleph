@@ -185,7 +185,7 @@ async fn confirmed_question_survives_reopen_and_only_the_launch_user_can_answer_
         (OWNER_USER_ID, scope.as_str(), session.created_at + 1),
     ] {
         assert!(store
-            .workflow_questions(&session.key, principal, scope, created_at)
+            .scoped_workflow_questions(&session.key, principal, scope, created_at)
             .await
             .unwrap()
             .is_empty());

@@ -344,8 +344,18 @@ impl ToolCatalog {
                 config.effective_mcp_provider_policy().enabled
                     && config.mcp.server_is_enabled(server)
             }
-            _ => !tool.id.starts_with("builtin:") || config.commands.builtin_is_enabled(&tool.id),
+            _ => Self::builtin_enabled(config, &tool.id),
         }
+    }
+
+    fn builtin_enabled(config: &crate::Config, id: &str) -> bool {
+        id.strip_prefix("builtin:").is_none_or(|name| {
+            config.commands.builtin_is_enabled(id)
+                && config
+                    .execution
+                    .collaboration_tool_enabled(name, None)
+                    .unwrap_or(true)
+        })
     }
 
     fn command_config(&self) -> Option<Arc<AsyncRwLock<crate::Config>>> {
@@ -357,7 +367,7 @@ impl ToolCatalog {
             return true;
         }
         match self.command_config() {
-            Some(config) => config.read().await.commands.builtin_is_enabled(id),
+            Some(config) => Self::builtin_enabled(&*config.read().await, id),
             None => true,
         }
     }

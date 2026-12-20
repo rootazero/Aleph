@@ -74,7 +74,7 @@ pub(crate) fn mark_user_turn(metadata: &mut HashMap<String, String>) {
     metadata.insert(USER_TURN.into(), "true".into());
 }
 
-pub(super) fn is_human_turn(request: &RunRequest) -> bool {
+pub(crate) fn is_human_turn(request: &RunRequest) -> bool {
     request.metadata.get(USER_TURN).map(String::as_str) == Some("true")
         && !request.is_resume()
         && !super::is_unattended(&request.metadata)

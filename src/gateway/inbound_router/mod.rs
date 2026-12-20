@@ -1632,7 +1632,14 @@ impl InboundMessageRouter {
                 if let (Some(mgr), Some(button)) =
                     (&self.clarification_manager, parse_button_callback(&raw))
                 {
-                    let outcome = mgr.resolve_channel_button(&session_key, button).await;
+                    let outcome = crate::clarification::session::REPLY_AUTHOR
+                        .scope(
+                            ctx.sender_user_id
+                                .clone()
+                                .filter(|_| !ctx.message.is_bot_authored()),
+                            mgr.resolve_channel_button(&session_key, button),
+                        )
+                        .await;
                     self.deliver_next_question(ctx, outcome).await;
                 }
             }
@@ -1681,7 +1688,15 @@ impl InboundMessageRouter {
         }
 
         if let Some(ref mgr) = self.clarification_manager {
-            match mgr.resolve_channel_text(&session_key, &raw).await {
+            match crate::clarification::session::REPLY_AUTHOR
+                .scope(
+                    ctx.sender_user_id
+                        .clone()
+                        .filter(|_| !ctx.message.is_bot_authored()),
+                    mgr.resolve_channel_text(&session_key, &raw),
+                )
+                .await
+            {
                 ChannelReplyDisposition::PrivateQuestion => {
                     self.send_clarification_notice(ctx, Msg::ClarifyPrivateChannelReply)
                         .await;
@@ -1800,7 +1815,7 @@ impl InboundMessageRouter {
             .scope_id
             .unwrap_or_else(|| crate::scope::ScopeId::Personal(sender.to_owned()).render());
         store
-            .workflow_questions(root, sender, &scope, session.created_at)
+            .scoped_workflow_questions(root, sender, &scope, session.created_at)
             .await
             .unwrap_or_else(|error| {
                 warn!(%error, "[Router] workflow clarification lookup failed");

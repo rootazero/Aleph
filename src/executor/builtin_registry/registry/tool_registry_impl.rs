@@ -104,6 +104,84 @@ impl ToolRegistry for BuiltinToolRegistry {
         tool_name: &str,
         arguments: Value,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
+        if let Some(config) = self.config.as_ref() {
+            if matches!(
+                tool_name,
+                "scratchpad"
+                    | "swarm"
+                    | "workflow"
+                    | "workflow_step_review"
+                    | "subagent"
+                    | "groupchat"
+            ) || tool_name.starts_with("task_")
+                || tool_name.starts_with("team_")
+            {
+                let tool_name = tool_name.to_owned();
+                return Box::pin(async move {
+                    {
+                        let config = config.read().await;
+                        if tool_name == "subagent" && !config.execution.subagents_enabled {
+                            return Err(AlephError::tool("Subagents is disabled"));
+                        }
+                        let action = arguments.get("action").and_then(Value::as_str);
+                        if config
+                            .execution
+                            .collaboration_tool_enabled(&tool_name, action)
+                            == Some(false)
+                            || !config
+                                .commands
+                                .builtin_is_enabled(&format!("builtin:{tool_name}"))
+                        {
+                            return Err(AlephError::tool(format!(
+                                "{tool_name}: disabled by capability settings"
+                            )));
+                        }
+                    }
+                    let sources = crate::config::types::ExecutionConfig::collaboration_tool_sources(
+                        &tool_name,
+                        arguments.get("action").and_then(Value::as_str),
+                    );
+                    let guard = match (
+                        crate::capability::projection_host::projection_host(),
+                        sources,
+                    ) {
+                        (Some(host), Some(names)) => Some(
+                            crate::capability::collaboration::CallGuard::acquire(
+                                &host.facade(),
+                                names.iter().copied(),
+                            )
+                            .map_err(|_| AlephError::tool("Collaboration source unavailable"))?,
+                        ),
+                        _ => None,
+                    };
+                    let call = async {
+                        let work = self.dispatch_builtin(&tool_name, arguments);
+                        if tool_name == "workflow_step_review" {
+                            return crate::capability::collaboration::with_workflow_review(work)
+                                .await;
+                        }
+                        work.await
+                    };
+                    match guard {
+                        Some(guard) => guard
+                            .run(call)
+                            .await
+                            .map_err(|_| AlephError::tool("Collaboration source retired"))?,
+                        None => call.await,
+                    }
+                });
+            }
+        }
+        self.dispatch_builtin(tool_name, arguments)
+    }
+}
+
+impl BuiltinToolRegistry {
+    fn dispatch_builtin(
+        &self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
         debug!(tool = tool_name, "Executing builtin tool");
 
         // Authorization belongs to the caller: agent turns use the profile
@@ -375,7 +453,14 @@ impl ToolRegistry for BuiltinToolRegistry {
                 };
                 Box::pin(async move { self.loop_graph_tool.call_json(arguments).await })
             }
-            "loop" => Box::pin(async move { self.loop_tool.call_json(arguments).await }),
+            "loop" => Box::pin(async move {
+                crate::workflow::launch::with_channel(
+                    self.clarification_manager_cell.get(),
+                    self.channel_registry_cell.get(),
+                    self.loop_tool.call_json(arguments),
+                )
+                .await
+            }),
             "strategy" => Box::pin(async move { self.strategy_tool.call_json(arguments).await }),
 
             // Memory tools - search and browse personal memory
@@ -1027,11 +1112,32 @@ impl ToolRegistry for BuiltinToolRegistry {
                 })?;
                 tool.call_json(arguments).await
             }),
+            "swarm" => Box::pin(async move {
+                let tool = self
+                    .swarm_tool
+                    .as_ref()
+                    .ok_or_else(|| AlephError::tool("Swarm requires Tasks"))?;
+                crate::workflow::launch::with_channel(
+                    self.clarification_manager_cell.get(),
+                    self.channel_registry_cell.get(),
+                    crate::builtin_tools::swarm::launch(
+                        tool.tasks.as_ref(),
+                        tool.teams.as_deref(),
+                        arguments,
+                    ),
+                )
+                .await
+            }),
             "workflow" => Box::pin(async move {
                 let tool = self.workflow_tool.as_ref().ok_or_else(|| {
                     AlephError::tool("workflow not available: no CoordTaskStore configured")
                 })?;
-                tool.call_json(arguments).await
+                crate::workflow::launch::with_channel(
+                    self.clarification_manager_cell.get(),
+                    self.channel_registry_cell.get(),
+                    tool.call_json(arguments),
+                )
+                .await
             }),
             "team_task_control" => Box::pin(async move {
                 let tool = self.team_task_control_tool.as_ref().ok_or_else(|| {

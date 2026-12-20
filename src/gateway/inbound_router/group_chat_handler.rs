@@ -71,6 +71,38 @@ impl InboundMessageRouter {
         &self,
         msg: &InboundMessage,
     ) -> Option<Result<(), String>> {
+        if let Some(config) = &self.app_config {
+            let config = config.read().await;
+            if !config.execution.group_chat_enabled
+                || !config.commands.builtin_is_enabled("builtin:groupchat")
+            {
+                return DefaultGroupChatCommandParser
+                    .parse_group_chat_command(&msg.text)
+                    .map(|_| Err("Group chat is disabled".to_owned()));
+            }
+        }
+        let work = self.run_group_chat(msg);
+        if let Some(host) = crate::capability::projection_host::projection_host() {
+            let guard = match crate::capability::collaboration::CallGuard::acquire(
+                &host.facade(),
+                ["group_chat"],
+            ) {
+                Ok(guard) => guard,
+                Err(_) => {
+                    return DefaultGroupChatCommandParser
+                        .parse_group_chat_command(&msg.text)
+                        .map(|_| Err("Group chat unavailable".to_owned()))
+                }
+            };
+            return guard
+                .run(work)
+                .await
+                .unwrap_or_else(|_| Some(Err("Group chat stopped".to_owned())));
+        }
+        work.await
+    }
+
+    async fn run_group_chat(&self, msg: &InboundMessage) -> Option<Result<(), String>> {
         let orch = self.group_chat_orch.as_ref()?;
         let executor = self.group_chat_executor.as_ref()?;
 

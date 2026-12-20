@@ -9,7 +9,29 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::workflow::WorkflowDef;
+use crate::workflow::{def::WorkflowBinding, WorkflowDef, WorkflowStepDef};
+
+/// On update an omitted binding inherits the stored value, unlike an explicit `members`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct WorkflowSaveDefinition {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<WorkflowBinding>,
+    pub steps: Vec<WorkflowStepDef>,
+}
+
+impl From<WorkflowDef> for WorkflowSaveDefinition {
+    fn from(def: WorkflowDef) -> Self {
+        Self {
+            name: def.name,
+            description: def.description,
+            binding: Some(def.binding),
+            steps: def.steps,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "action")]
@@ -17,7 +39,7 @@ pub enum WorkflowArgs {
     /// Show usage, available templates and the current session's runs.
     Help {},
     /// Save (create or overwrite) a reusable workflow template to disk.
-    Save { definition: WorkflowDef },
+    Save { definition: WorkflowSaveDefinition },
     /// List every saved workflow template with its description, `whenToUse`
     /// guidance and step count — enough to pick one without a `describe` per
     /// candidate. Files that will not parse are named in `problems` and still
@@ -27,16 +49,15 @@ pub enum WorkflowArgs {
     Describe { name: String },
     /// Delete a saved workflow template. Idempotent.
     Delete { name: String },
-    /// Start one user-requested workflow in this session. Supply exactly one of name and definition.
+    /// Run a roles workflow with temporary children, or select a team for member execution.
     Run {
         #[serde(default)]
         name: String,
         /// Inline plan for this run only. It does not change saved templates.
         #[serde(default)]
         definition: Option<WorkflowDef>,
-        /// Rejected on new runs. Only old management commands accept a team.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(skip)]
+        /// Optional for roles workflows. Member templates require a team.
+        #[serde(default)]
         team_id: Option<String>,
         /// Run input substituted for `{input}` in each step's prompt.
         #[serde(default)]
@@ -48,15 +69,17 @@ pub enum WorkflowArgs {
         /// the placeholder left in the prompt.
         #[serde(default)]
         args: std::collections::HashMap<String, String>,
+        /// Explicit team member IDs by role. Unmapped roles require an exact member ID.
+        #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+        role_mapping: std::collections::HashMap<String, String>,
     },
     /// Report step states. Specify run_id when several runs exist.
     Status {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Only for a historical team run.
-        #[serde(default)]
-        team_id: String,
-        /// Specific run to inspect. Required when ambiguous.
+        /// Team hosting the run.
+        team_id: Option<String>,
+        /// Specific run to inspect; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
         /// Also return each completed step's (bounded) output. Off by default:
@@ -75,10 +98,9 @@ pub enum WorkflowArgs {
     Cancel {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Only for a historical team run.
-        #[serde(default)]
-        team_id: String,
-        /// Specific run to cancel. Required when ambiguous.
+        /// Team hosting the run.
+        team_id: Option<String>,
+        /// Specific run to cancel; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
     },
@@ -93,10 +115,9 @@ pub enum WorkflowArgs {
     Pause {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Only for a historical team run.
-        #[serde(default)]
-        team_id: String,
-        /// Specific run to pause. Required when ambiguous.
+        /// Team hosting the run.
+        team_id: Option<String>,
+        /// Specific run to pause; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
     },
@@ -107,10 +128,9 @@ pub enum WorkflowArgs {
     Resume {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Only for a historical team run.
-        #[serde(default)]
-        team_id: String,
-        /// Specific run to resume. Required when ambiguous.
+        /// Team hosting the run.
+        team_id: Option<String>,
+        /// Specific run to resume; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
     },
@@ -131,10 +151,9 @@ pub enum WorkflowArgs {
     RerunFailed {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Only for a historical team run.
-        #[serde(default)]
-        team_id: String,
-        /// Specific run to re-arm. Required when ambiguous.
+        /// Team hosting the run.
+        team_id: Option<String>,
+        /// Specific run to re-arm; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
     },
@@ -329,6 +348,8 @@ pub struct WorkflowToolOutput {
     /// the materialised tasks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     /// Populated by `status` — one row per step in creation (topological)
     /// order.
     #[serde(skip_serializing_if = "Option::is_none")]

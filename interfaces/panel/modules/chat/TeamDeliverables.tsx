@@ -1,10 +1,11 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
+import type { TeamTask } from "../teamTasks";
 import type { PanelSdk } from "../../shell/sdk";
 
-type Deliverable = { artifact_id: string; title: string; agent_id: string; content: string };
+type Deliverable = { artifact_id?: string; task_id?: string; run_id?: string; title: string; agent_id: string; content: string };
 
-export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; chinese: () => boolean }) {
+export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; onOpenTask(runId: string, taskId: string): void; chinese: () => boolean }) {
   const rows = signal<Deliverable[] | null>(null);
   const failed = signal(false);
   let request = 0;
@@ -17,11 +18,22 @@ export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; chinese
       if (!current()) return;
       const items = (result as { items?: unknown[] } | null)?.items;
       if (!Array.isArray(items)) throw new Error("Invalid team thread");
-      rows.set(items.filter((item): item is Deliverable => {
+      const artifacts = items.filter((item): item is Deliverable => {
         const row = item as Partial<Deliverable> & { kind?: string } | null;
         return row?.kind === "artifact" && typeof row.artifact_id === "string" &&
           typeof row.title === "string" && typeof row.agent_id === "string" && typeof row.content === "string";
-      }));
+      });
+      // Thread content falls back to the task description when no result exists.
+      const text: Deliverable[] = [];
+      if (items.some(item => (item as { kind?: string })?.kind === "task")) {
+        const reply = await props.sdk.invokeOnConnection("teams.list_tasks", { team_id: props.teamId }) as { tasks: TeamTask[] };
+        if (!current()) return;
+        for (const task of reply.tasks) {
+          if (task.run_id && task.result?.trim()) text.push({ task_id: task.id, run_id: task.run_id,
+            title: task.subject, agent_id: task.owner ?? "", content: task.result });
+        }
+      }
+      rows.set([...artifacts, ...text]);
       failed.set(false);
     } catch {
       if (current()) {
@@ -38,7 +50,10 @@ export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; chinese
     rows.set(null);
     if (event?.change !== "deleted") void refresh();
   });
-  cleanup(() => { request++; stopTeamUpdates(); });
+  const stopRunUpdates = props.sdk.on(`team.${props.teamId}.`, ({ topic }) => {
+    if (topic.endsWith(".system") || topic.includes(".task.")) void refresh();
+  });
+  cleanup(() => { request++; stopTeamUpdates(); stopRunUpdates(); });
   return <Scroll class="min-h-0 flex-1 p-3">
     <PanelAction class="self-start" onPress={() => void refresh()}
       label={props.chinese() ? "刷新交付物" : "Refresh deliverables"} />
@@ -48,11 +63,15 @@ export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; chinese
     <If when={!failed() && rows()?.length === 0}>
       <PanelEmpty text={props.chinese() ? "暂无团队交付物。" : "No team deliverables."} />
     </If>
-    <Each of={rows() ?? []} key={(row) => row.artifact_id}>{(row) => (
+    <Each of={rows() ?? []} key={(row) => row.artifact_id ? `artifact:${row.artifact_id}` : `task:${row.task_id}`}>{(row) => (
       <View class="gap-1 border-b border-border py-2">
         <Text class="text-sm font-semibold text-foreground">{row().title}</Text>
         <Text class="text-xs text-muted-foreground">{row().agent_id}</Text>
         <Text class="text-base text-foreground">{row().content}</Text>
+        <If when={row().task_id && row().run_id}>
+          <PanelAction class="self-start" label={props.chinese() ? "查看任务" : "View task"}
+            onPress={() => props.onOpenTask(row().run_id!, row().task_id!)} />
+        </If>
       </View>
     )}</Each>
   </Scroll>;

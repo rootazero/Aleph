@@ -31,6 +31,49 @@ fn map_err(e: crate::gateway::session_manager::SessionManagerError) -> SessionSt
     }
 }
 
+impl SessionManager {
+    async fn append_record(
+        &self,
+        key: &SessionKey,
+        msg: MessageRecord,
+        notice_id: Option<String>,
+    ) -> Result<bool, SessionStoreError> {
+        let metadata_str = msg
+            .metadata
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok());
+        // This table keys rows by an autoincrement rowid, so the projector's
+        // `"{key}:{seq}"` id would otherwise be dropped on the floor — and with
+        // it the only link back to the source event. Persist the seq so a
+        // rewind can delete exactly the rows whose events it retired.
+        let source_seq =
+            crate::session::projection::parse_source_seq(&msg.id, &key.to_key_string())
+                .and_then(|seq| i64::try_from(seq).ok());
+        self.add_message_full(
+            key,
+            NewMessage {
+                notice_id,
+                role: &msg.role,
+                content: &msg.content,
+                metadata: metadata_str.as_deref(),
+                input_tokens: msg.input_tokens,
+                output_tokens: msg.output_tokens,
+                tool_call_id: msg.tool_call_id.as_deref(),
+                tool_name: msg.tool_name.as_deref(),
+                source_seq,
+                // The producer's own stamp, forwarded rather than dropped. This
+                // insert used to replace it with `now()`, so a SQLite install
+                // dated every message by when its row was written while the file
+                // backend dated the same conversation by when it happened.
+                occurred_at: Some(msg.timestamp),
+            },
+        )
+        .await
+        .map(|(_, inserted)| inserted)
+        .map_err(map_err)
+    }
+}
+
 fn search_result_to_hit(r: crate::gateway::session_manager::SessionSearchResult) -> SearchHit {
     SearchHit {
         session_key: r.session_key,
@@ -87,6 +130,14 @@ impl SessionStore for SessionManager {
         })
         .await
         .map_err(thinking::db)?
+    }
+    async fn chat_route(
+        &self,
+        _session: &str,
+        change: super::chat_route::RouteChange<'_>,
+    ) -> crate::error::Result<super::chat_route::ChatRoute> {
+        let mut db = self.conn.lock().map_err(super::chat_route::route_error)?;
+        change.sqlite(&mut db)
     }
 
     /// Messages live in rows, not a file — there is nothing a hook could open.
@@ -245,43 +296,20 @@ impl SessionStore for SessionManager {
         self.reset_session(key).await.map_err(map_err)
     }
 
+    async fn append_notice_once(
+        &self,
+        key: &SessionKey,
+        msg: MessageRecord,
+    ) -> Result<bool, SessionStoreError> {
+        let id = msg.id.clone();
+        self.append_record(key, msg, Some(id)).await
+    }
     async fn append_message(
         &self,
         key: &SessionKey,
         msg: MessageRecord,
     ) -> Result<(), SessionStoreError> {
-        let metadata_str = msg
-            .metadata
-            .as_ref()
-            .and_then(|v| serde_json::to_string(v).ok());
-        // This table keys rows by an autoincrement rowid, so the projector's
-        // `"{key}:{seq}"` id would otherwise be dropped on the floor — and with
-        // it the only link back to the source event. Persist the seq so a
-        // rewind can delete exactly the rows whose events it retired.
-        let source_seq =
-            crate::session::projection::parse_source_seq(&msg.id, &key.to_key_string())
-                .and_then(|seq| i64::try_from(seq).ok());
-        self.add_message_full(
-            key,
-            NewMessage {
-                role: &msg.role,
-                content: &msg.content,
-                metadata: metadata_str.as_deref(),
-                input_tokens: msg.input_tokens,
-                output_tokens: msg.output_tokens,
-                tool_call_id: msg.tool_call_id.as_deref(),
-                tool_name: msg.tool_name.as_deref(),
-                source_seq,
-                // The producer's own stamp, forwarded rather than dropped. This
-                // insert used to replace it with `now()`, so a SQLite install
-                // dated every message by when its row was written while the file
-                // backend dated the same conversation by when it happened.
-                occurred_at: Some(msg.timestamp),
-            },
-        )
-        .await
-        .map_err(map_err)?;
-        Ok(())
+        self.append_record(key, msg, None).await.map(|_| ())
     }
 
     async fn get_history(
@@ -619,6 +647,14 @@ impl SessionStore for SessionManager {
 
     async fn get_state(&self, key: &SessionKey) -> Result<SessionState, SessionStoreError> {
         self.get_state(key).await.map_err(map_err)
+    }
+
+    async fn bill_coordination(
+        &self,
+        key: &SessionKey,
+        bill: crate::gateway::session_store::RunBill,
+    ) -> Result<(), SessionStoreError> {
+        self.bill_unprojected(key, bill).await.map_err(map_err)
     }
 
     async fn get_total_tokens(&self, key: &SessionKey) -> Result<Option<u64>, SessionStoreError> {

@@ -39,7 +39,7 @@ impl SubagentTool {
     /// `executor::INJECTED_TOOL_DESCRIPTIONS`; a literal in that table would
     /// only move the drift one layer up, hence the const.
     pub(crate) const DESCRIPTION: &'static str =
-        "Delegate one task with 'task'. For ordinary parallel requests, send independent \
+        "Explicitly set agent_type to the best role, per row or at the top level. Delegate one task with 'task'. For ordinary parallel requests, send independent \
          sub-tasks directly via 'batch_tasks'. No team or Workflow is needed. \
          By default (run_in_background=false), \
          a single task waits for its result; a batch waits for all rows until a bounded \
@@ -62,13 +62,28 @@ impl SubagentTool {
     /// `subagent` is in `default_core_tools()`, so progressive disclosure never
     /// collapses this schema — it ships in full beside the description.
     pub(crate) fn schema_value() -> Value {
+        let registry = crate::agents::AgentRegistry::with_builtins();
+        Self::schema_for_roles(registry.spawnable_roles(None))
+    }
+
+    fn schema_for_roles(roles: Vec<AgentDef>) -> Value {
+        let ids: Vec<_> = roles.iter().map(|role| &role.id).collect();
+        let mut guidance = String::from("Explicitly choose the best role for the requested work.");
+        for role in &roles {
+            let usage = role
+                .when_to_use
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&role.description);
+            guidance.push_str(&format!("\n{}: {}", role.id, usage));
+        }
         json!({
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
                     "enum": ["run", "check_status", "wait", "cancel", "list", "send_message", "read_inbox"],
-                    "description": "The action to perform. Defaults to 'run' (or 'check_status' if only request_id is provided). 'wait' blocks (event-driven, no busy-poll) until a background sub-agent finishes or the bounded 'timeout_secs' window elapses — pass 'request_id' to wait on one, or 'request_ids' to wait for whichever of a set finishes first. It returns the completed result in ONE call, or status 'still_running' so you can wait again. Re-issue the same 'request_ids' to take the next completion; status 'all_delivered' means the fan-out is drained. 'cancel' interrupts a still-running background sub-agent identified by request_id. 'list' is a DIRECTORY of this session's background sub-agents (running and recently-finished) with their request_ids and one-line outcomes — use it to recover a request_id you no longer hold, then 'check_status' for the full result text."
+                    "description": "Defaults to run, or check_status with request_id alone. wait blocks until completion or timeout_secs (still_running). cancel interrupts a background request. list shows this session's running and recently finished requests with IDs and outcomes. Use check_status for full results."
                 },
                 "task": {
                     "type": "string",
@@ -76,7 +91,7 @@ impl SubagentTool {
                 },
                 "batch_tasks": {
                     "type": "array",
-                    "description": "Array of independent sub-tasks to execute in parallel. Use this when the overall goal can be decomposed into multiple independent sub-tasks. Each item can specify its own task, agent_type, model, and timeout_secs. By default (run_in_background=false), the batch waits for every row until a bounded deadline; if the deadline wins, it returns status 'batch_partial' with completed results and unfinished rows, then cancels and aborts unfinished children. Set run_in_background=true for fire-and-forget execution; the response carries request_ids for later polling.",
+                    "description": "Independent tasks in parallel. Each row can override agent_type, model and timeout_secs. Foreground waits until completion or batch_partial at deadline. Background returns request_ids.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -86,7 +101,8 @@ impl SubagentTool {
                             },
                             "agent_type": {
                                 "type": "string",
-                                "description": "Agent type for this sub-task. Inherits from top-level agent_type if not set."
+                                "enum": ids,
+                                "description": "Choose by the top-level agent_type guide. Omit to inherit the shared role."
                             },
                             "model": {
                                 "type": "string",
@@ -102,7 +118,8 @@ impl SubagentTool {
                 },
                 "agent_type": {
                     "type": "string",
-                    "description": "The type of agent to use (e.g., 'explore', 'coder', 'researcher', 'plan', 'verify'). Defaults to 'default'."
+                    "enum": ids,
+                    "description": guidance
                 },
                 "model": {
                     "type": "string",
@@ -139,7 +156,7 @@ impl SubagentTool {
                 "request_ids": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "For 'wait' only: a set of background request_ids to wait on. 'wait' returns as soon as the FIRST one that has not already been returned to you finishes, so you drain a fan-out by re-issuing the SAME request_ids until you get status 'all_delivered'. Use 'request_id' instead to wait on a single sub-agent."
+                    "description": "wait for the first undelivered completion. Repeat with the same IDs until all_delivered. For one child use request_id."
                 },
                 "team_name": {
                     "type": "string",
@@ -170,7 +187,12 @@ impl LoopTool for SubagentTool {
     }
 
     fn schema(&self) -> Value {
-        Self::schema_value()
+        let root = crate::projects::current_project_root();
+        Self::schema_for_roles(
+            self.agent_resolution
+                .agent_registry
+                .spawnable_roles(root.as_deref()),
+        )
     }
 
     /// Resolve an `agent_type` to an `AgentDef`, or build the `ToolResult::Error`
@@ -889,6 +911,7 @@ impl LoopTool for SubagentTool {
                         .or(args.agent_type.as_deref());
                     let agent_def = match self.resolve_agent_or_error(
                         agent_type,
+                        args.spawn_context,
                         &format!("batch task {idx}: "),
                         project_root_ref,
                     ) {
@@ -1199,11 +1222,15 @@ impl LoopTool for SubagentTool {
         // 2. Resolve agent definition (per-run project overlay first).
         let project_root = crate::projects::current_project_root();
         let project_root_ref = project_root.as_deref();
-        let mut agent_def =
-            match self.resolve_agent_or_error(args.agent_type.as_deref(), "", project_root_ref) {
-                Ok(def) => def,
-                Err(err) => return err,
-            };
+        let mut agent_def = match self.resolve_agent_or_error(
+            args.agent_type.as_deref(),
+            args.spawn_context,
+            "",
+            project_root_ref,
+        ) {
+            Ok(def) => def,
+            Err(err) => return err,
+        };
         if crate::tools::scoped::is_pinned_worker_launch() {
             if !crate::sandbox::context::current_exec_workspace_binding()
                 .is_some_and(|binding| binding.is_owned_worktree())
@@ -1350,47 +1377,30 @@ impl SubagentTool {
     pub(super) fn resolve_agent_or_error(
         &self,
         agent_type: Option<&str>,
+        context: Option<crate::agents::SpawnContext>,
         error_prefix: &str,
         project_root_ref: Option<&std::path::Path>,
     ) -> Result<AgentDef, ToolResult> {
-        if let Some(t) = agent_type {
-            if let Some(def) = self
-                .agent_resolution
-                .agent_registry
-                .resolve_spawnable(t, project_root_ref)
-            {
-                return Ok(def);
-            }
-            let available = self
-                .agent_resolution
-                .agent_registry
-                .spawnable_agent_ids(project_root_ref)
-                .join(", ");
+        let registry = &self.agent_resolution.agent_registry;
+        let id = agent_type.unwrap_or("default");
+        let Some(def) = registry.resolve_spawnable(id, project_root_ref) else {
+            let available = registry.spawnable_agent_ids(project_root_ref).join(", ");
             return Err(ToolResult::Error {
                 error: format!(
-                    "{error_prefix}Unknown agent_type '{t}'. Available agents: {available}"
+                    "{error_prefix}Unknown agent_type '{id}'. Available agents: {available}"
                 ),
                 retryable: false,
             });
-        }
-        // The fallback goes through the SAME spawnability predicate as the
-        // explicit path (`resolve_spawnable`), not the raw overlay lookup: a
-        // Primary-mode "default" definition must not be spawnable as a
-        // sub-agent, and the two faces of one verb must share a predicate
-        // (the explicit branch above already uses it).
-        match self
-            .agent_resolution
-            .agent_registry
-            .resolve_spawnable("default", project_root_ref)
+        };
+        if matches!(def.id.as_str(), "verify" | "loop-auditor")
+            && context.is_some_and(|mode| !matches!(mode, crate::agents::SpawnContext::Isolated))
         {
-            Some(def) => Ok(def),
-            None => Err(ToolResult::Error {
-                error: format!(
-                    "{error_prefix}No spawnable default agent registered in AgentRegistry"
-                ),
+            return Err(ToolResult::Error {
+                error: format!("{error_prefix}{} requires isolated context. Put acceptance criteria and evidence references in task.", def.id),
                 retryable: false,
-            }),
+            });
         }
+        Ok(def)
     }
 
     /// Resolve a `team_name` to a team_id through the optional

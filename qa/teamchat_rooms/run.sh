@@ -48,11 +48,9 @@
 #
 # ## The two identities are not optional
 #
-# `resolve_connect_auth` authorises a loopback peer on its first line, before it
-# reads `bootstrap_ticket` — so a ticket redeemed over 127.0.0.1 binds no
-# principal, silently and successfully. The members therefore connect over this
-# host's LAN address, which is what `allow_insecure_remote` in the patched
-# config is for. Everything runs under a scratch HOME/ALEPH_HOME: two processes
+# A presented ticket binds its principal even on loopback. Set QA_ROOMS_LAN=1
+# to exercise the separate non-loopback transport. Use a scratch HOME/ALEPH_HOME
+# because running two processes
 # on one vault is a documented way to lose vault data (PROCESS_MANAGEMENT.md).
 #
 # ## Why Node and not Python
@@ -87,7 +85,7 @@ command -v node >/dev/null 2>&1 || { echo "node is required for this fixture" >&
 # of it happens. Nothing after this line runs cargo.
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   echo "=== build ==="
-  qa_build --bin aleph-server || {
+  qa_build --locked -p alephcore -p aleph-subagents-provider --bin aleph-server --bin aleph-subagents-provider || {
     echo "server build failed" >&2; exit 1; }
 fi
 TARGET_DIR="$(cd "$REPO" && cargo metadata --format-version 1 --no-deps 2>/dev/null \
@@ -132,6 +130,16 @@ cleanup() {
   if [ "$KEEP" = "1" ]; then echo "artifacts kept in $QA_ROOT"; else rm -rf "$QA_ROOT"; fi
 }
 trap cleanup EXIT
+
+# Phase 7 uses the real Subagents companion under an isolated installation.
+python3 - "$HERE" "$SERVER" "$QA_ROOT/install" <<'PYTHON' || exit 1
+from pathlib import Path
+import runpy
+import sys
+helper = Path(sys.argv[1]).parent / 'team_coordination/lifecycle.py'
+runpy.run_path(str(helper))['stage_gateway'](Path(sys.argv[2]), Path(sys.argv[3]))
+PYTHON
+SERVER="$QA_ROOT/install/$(basename "$SERVER")"
 
 echo "=== generate a baseline config ==="
 # `--port` on the GENERATION boot. The config does not exist yet, so without
@@ -192,9 +200,7 @@ fi
 # in-process test that can reach it (`aleph-panel --lib` renders components, not
 # a live gateway).
 #
-# Loopback is always operator and credential-free, so a browser on this machine
-# needs no ticket; that is also why the LAN-leg member checks above use a real
-# credential and this does not.
+# A browser without a ticket uses the credential-free loopback operator path.
 #
 # The values seeded above are deliberately ones no other machine could produce
 # — "QA Room Renamed", "QA Room Team", "QA workspace" in README.md, the

@@ -6,6 +6,7 @@
 use crate::sync_primitives::Arc;
 use std::any::Any;
 
+use crate::tasks::coordination::runtime::{CoordRuntime, StoreConnection};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -290,15 +291,21 @@ pub trait ArtifactStore: Send + Sync + Any {
 // ---------------------------------------------------------------------------
 
 pub struct SqliteArtifactStore {
-    pub(crate) conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: StoreConnection,
 }
 
 impl SqliteArtifactStore {
+    pub fn deferred(runtime: &Arc<CoordRuntime>) -> Self {
+        Self {
+            conn: StoreConnection::Teams(runtime.teams()),
+        }
+    }
+
     /// Create a new store wrapping the given connection.
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: StoreConnection::Open(Arc::new(Mutex::new(conn))),
         }
     }
 
@@ -322,7 +329,10 @@ impl SqliteArtifactStore {
     /// consumed them (`complete_task` / dependency unblocking) was removed —
     /// coordination-task dependencies live in `coord_tasks` (the real DAG).
     pub async fn migrate(&self) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
+        Self::migrate_connection(&conn)
+    }
+    pub(crate) fn migrate_connection(conn: &Connection) -> crate::error::Result<()> {
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS task_artifacts (
@@ -386,7 +396,7 @@ impl ArtifactStore for SqliteArtifactStore {
                 input.content.len()
             )));
         }
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -436,7 +446,7 @@ impl ArtifactStore for SqliteArtifactStore {
     }
 
     async fn get_artifact(&self, id: &str) -> crate::error::Result<Option<TaskArtifact>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, task_id, agent_id, artifact_type, title, content, status, blocked_by, assignee, priority, metadata, created_at, started_at, completed_at \
@@ -453,7 +463,7 @@ impl ArtifactStore for SqliteArtifactStore {
         &self,
         task_id: &str,
     ) -> crate::error::Result<Vec<TaskArtifact>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, task_id, agent_id, artifact_type, title, content, status, blocked_by, assignee, priority, metadata, created_at, started_at, completed_at \
@@ -474,7 +484,7 @@ impl ArtifactStore for SqliteArtifactStore {
         if task_ids.is_empty() {
             return Ok(0);
         }
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let placeholders = task_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let params: Vec<&dyn rusqlite::types::ToSql> = task_ids
             .iter()

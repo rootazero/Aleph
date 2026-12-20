@@ -846,6 +846,38 @@ pub(super) async fn try_inject_steering(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn resolved_swarm_is_deferred_while_plain_chat_can_steer() {
+        use crate::tool_metadata::{ToolCatalog, ToolSource, UnifiedTool};
+        let engine = super::super::tests::test_engine();
+        let catalog = std::sync::Arc::new(ToolCatalog::new());
+        catalog
+            .register_with_conflict_resolution(UnifiedTool::new(
+                "builtin:swarm",
+                "swarm",
+                crate::builtin_tools::swarm::DESCRIPTION,
+                ToolSource::Builtin,
+            ))
+            .await;
+        *engine.command_parser.write().await = Some(std::sync::Arc::new(
+            crate::command::CommandParser::new(catalog),
+        ));
+        let sibling = sibling_matching(&run_request("s1", "running"));
+        for (input, can_fold) in [("/swarm compare", false), ("keep going", true)] {
+            let mut request = run_request("s1", input);
+            engine
+                .stamp_slash_mode_in_workspace(input, &mut request.metadata, None, "main")
+                .await;
+            assert_eq!(
+                request
+                    .metadata
+                    .contains_key(crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY),
+                !can_fold
+            );
+            assert_eq!(fold_is_admissible(true, &request, &sibling), can_fold);
+        }
+    }
+
     /// A steering event is a plain-text `UserMessage`; everything else a request
     /// asks for is resolved after the admission gate, so `HandledInline` skips
     /// it. Anything carrying more than text must be deferred to the lane, which

@@ -36,6 +36,7 @@ pub mod backend;
 pub mod browser_source;
 pub(crate) mod code_workers;
 pub(crate) mod codemode;
+pub(crate) mod collaboration;
 pub mod computer_use;
 pub mod constraints;
 pub mod descriptor;
@@ -516,3 +517,6 @@ mod tests {
         assert!(matches!(M.outcome(), Some(Outcome::Installed)));
     }
 }
+
+#[cfg(test)]
+mod collaboration_tests;

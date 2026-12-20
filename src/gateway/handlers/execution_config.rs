@@ -254,7 +254,10 @@ mod tests {
         // Exactly what the Panel sends when the operator raises the timeout.
         let body = json!({ "default_timeout_secs": 3600, "max_iterations": 40 });
         let request = JsonRpcRequest::with_id("execution_config.update", Some(body), json!(1));
+        let restore = crate::agents::subagent_tool::max_concurrent_subagents();
         let response = handle_update(request, Arc::clone(&config), make_event_bus()).await;
+        // The narrow write also publishes the fixture's one-child cap process-wide.
+        crate::agents::subagent_tool::set_max_concurrent_subagents(restore);
         assert!(
             response.is_success(),
             "execution_config.update failed: {response:?}"

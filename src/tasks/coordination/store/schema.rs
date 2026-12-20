@@ -147,6 +147,37 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
             request_digest BLOB NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS coord_launch_requests (
+            principal TEXT NOT NULL,
+            session TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            authorization_digest TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            confirmed_at INTEGER,
+            state TEXT NOT NULL CHECK (state IN ('pending','declined','consumed')),
+            PRIMARY KEY(principal,session,request_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS coord_runs (
+            run_id TEXT PRIMARY KEY NOT NULL REFERENCES coord_workflow_runs(run_id),
+            principal TEXT NOT NULL,
+            session TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            spec TEXT NOT NULL,
+            UNIQUE(principal, session, request_id)
+        );
+
+        -- Retain the original receipt even after task deletion. A replay
+        -- must fail on a missing task instead of starting it again.
+        CREATE TABLE IF NOT EXISTS coord_run_steps (
+            run_id TEXT NOT NULL REFERENCES coord_runs(run_id),
+            step_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            task_id TEXT NOT NULL UNIQUE,
+            PRIMARY KEY(run_id, step_id),
+            UNIQUE(run_id, position)
+        );
+
         CREATE TABLE IF NOT EXISTS coord_task_dependencies (
             task_id TEXT NOT NULL,
             depends_on TEXT NOT NULL,
@@ -188,8 +219,20 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // probe then reported "has locked_by" on every later boot and never
     // added the missing half. Checking each column independently makes the
     // next boot self-heal whatever the previous one left behind.
+    add_column_if_missing(conn, "coord_launch_requests", "preview", "TEXT")?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS coord_run_controls(
+        run_id TEXT NOT NULL REFERENCES coord_runs(run_id), request_id TEXT NOT NULL,
+        action TEXT NOT NULL, PRIMARY KEY(run_id,request_id));
+        CREATE TABLE IF NOT EXISTS coord_run_pauses(
+        run_id TEXT NOT NULL REFERENCES coord_runs(run_id), task_id TEXT NOT NULL,
+        prior TEXT NOT NULL, PRIMARY KEY(run_id,task_id));",
+    )
+    .map_err(db_err)?;
+    add_column_if_missing(conn, "coord_launch_requests", "confirmed_at", "INTEGER")?;
     add_column_if_missing(conn, "coord_tasks", "locked_by", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "locked_at", "INTEGER")?;
+    add_column_if_missing(conn, "coord_run_pauses", "source", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "claim_id", "TEXT")?;
     for column in [
         "root",
@@ -210,6 +253,13 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     )?;
     conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS coord_launch_identity ON coord_workflow_runs(root, principal, scope, message_id) WHERE root IS NOT NULL;").map_err(db_err)?;
     migrate_scope(conn)?;
+    // A later task-level pause must not inherit an earlier run pause.
+    conn.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS coord_release_run_pause
+        AFTER UPDATE OF status ON coord_tasks WHEN OLD.status='paused' AND NEW.status!='paused'
+        BEGIN DELETE FROM coord_run_pauses WHERE task_id=NEW.id; END;",
+    )
+    .map_err(db_err)?;
 
     // --- Per-attempt run history (additive) ---
     // Captures each dispatcher claim so the panel drawer can show what
@@ -234,6 +284,10 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
         "#,
     )
     .map_err(db_err)?;
+
+    // NULL on pre-migration attempts means unknown, never proof of non-delivery.
+    add_column_if_missing(conn, "coord_task_runs", "dispatch_phase", "TEXT")?;
+    add_column_if_missing(conn, "coord_task_runs", "dispatch_result", "TEXT")?;
 
     // Phase C — step-level review fields on the per-attempt history.
     // Additive: existing dbs get NULL on these columns, matching the
@@ -321,6 +375,21 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // became "last written" and the age of a long-running task's journal
     // could not be told from the age of a fresh one.
     add_column_if_missing(conn, "coord_task_journals", "updated_at", "INTEGER")?;
+
+    // Upgrade only bound personal steps. Legacy tasks may carry identical
+    // workflow metadata, but have no authoritative run association.
+    conn.execute(
+        "UPDATE coord_tasks SET metadata=json_set(metadata,'$.managed_by',?1)
+         WHERE id IN (SELECT s.task_id FROM coord_run_steps s JOIN coord_runs r USING(run_id)
+                      WHERE json_type(r.spec,'$.target.personal')='object')
+           AND team_id IS NULL AND CASE WHEN json_valid(metadata)
+               THEN json_extract(metadata,'$.managed_by')=?2 ELSE 0 END",
+        [
+            super::runs_graph::PERSONAL_DISPATCHER,
+            super::super::MANAGED_BY_DISPATCHER,
+        ],
+    )
+    .map_err(db_err)?;
 
     super::workflow_settlement::migrate(conn)
 }
@@ -419,7 +488,7 @@ fn migrate_scope(conn: &Connection) -> crate::error::Result<()> {
 /// `SQLite` raises on duplicate columns, so we inspect `PRAGMA table_info`
 /// first instead of relying on error-string matching. Used by Phase C
 /// (step-review fields) and any future additive migration.
-fn add_column_if_missing(
+pub(super) fn add_column_if_missing(
     conn: &Connection,
     table: &str,
     column: &str,
@@ -485,6 +554,28 @@ mod tests {
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
         migrate(&conn).expect("first apply");
         migrate(&conn).expect("second apply must be a no-op");
+    }
+
+    #[test]
+    fn launch_round1_migration_keeps_old_previews_unconfirmed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE coord_launch_requests (
+            principal TEXT, session TEXT, request_id TEXT, authorization_digest TEXT,
+            expires_at INTEGER, state TEXT, PRIMARY KEY(principal,session,request_id));
+            INSERT INTO coord_launch_requests VALUES ('a','s','r','d',0,'pending');",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let confirmed: Option<u64> = conn
+            .query_row(
+                "SELECT confirmed_at FROM coord_launch_requests WHERE state='pending'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(confirmed, None);
     }
 
     /// No SQL literal in this file may carry a Rust line comment.

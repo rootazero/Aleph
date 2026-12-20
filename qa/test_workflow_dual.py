@@ -178,6 +178,17 @@ wait
         self.assertEqual(row['foreign_events'], [])
         self.assertEqual(row['observed']['web']['stream.response_chunk'], 1)
 
+    def test_numbered_session_keys_do_not_match_longer_sessions(self):
+        for side, suffix in [('web', '1'), ('other', '10')]:
+            params = {'session_key': 'agent:main:main:s' + suffix, 'run_id': 'turn-' + suffix + '-qa'}
+            self.audit.track(side, params)
+            self.audit.add(side, {'method': 'stream.run_accepted', 'params': params})
+        self.audit.report({})
+        self.audit.add('other', {'method': 'stream.response_chunk',
+                                 'params': {'delta': 'foreign session agent:main:main:s1'}})
+        with self.assertRaises(AssertionError):
+            self.audit.report({})
+
     def test_misdelivery_detected_without_history_or_arrival_order_assumptions(self):
         for side, frame in [
                 ('web', {'method': 'stream.run_accepted',

@@ -72,6 +72,14 @@ async fn describe_mounted(
     let facade = host.facade();
     let (cursor, entries) = facade.describe_special(&scope);
     let mut descriptions = special_descriptions(entries);
+    for (descriptor, schema) in facade.describe_collaboration(&scope) {
+        let event_source = descriptor.facets.contains(CapabilityFacet::EventSource);
+        let subscription = descriptor.facets.contains(CapabilityFacet::Subscription);
+        let mut descriptor = wire_descriptor(descriptor);
+        descriptor["facets"]["event_source"] = json!(event_source);
+        descriptor["facets"]["subscription"] = json!(subscription);
+        descriptions.push(CapabilityDescription { descriptor, schema });
+    }
     if let Some((descriptor, status)) = facade.describe_voice_provider(&scope) {
         let mut descriptor = wire_descriptor(descriptor);
         descriptor["provider_status"] = json!(status);

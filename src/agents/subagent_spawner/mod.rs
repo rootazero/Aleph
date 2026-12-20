@@ -1648,4 +1648,4 @@ fn build_context_triple(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -155,8 +155,9 @@ fn render_meta(manifest: &WorkflowManifest, levels: Option<&[Vec<usize>]>) -> St
         }
     }
     format!(
-        "export const meta = {{\n  name: {},\n  description: {},\n  whenToUse: {},\n  phases: [\n{}  ],\n}}\n",
+        "export const meta = {{\n  name: {},\n  binding: {},\n  description: {},\n  whenToUse: {},\n  phases: [\n{}  ],\n}}\n",
         js_str(&manifest.name),
+        serde_json::json!(manifest.binding),
         js_str(&manifest.description),
         js_str(&manifest.when_to_use),
         phases
@@ -191,17 +192,18 @@ fn partial_fan_in_steps(manifest: &WorkflowManifest, levels: Option<&[Vec<usize>
         .enumerate()
         .map(|(i, s)| (s.id.as_str(), i))
         .collect();
+    let def = manifest.to_def();
     let mut offenders = Vec::new();
     let mut prev: HashSet<usize> = HashSet::new();
     for layer in levels {
         for &i in layer {
-            let actual: HashSet<usize> = manifest
+            let actual: HashSet<usize> = def
                 .steps
                 .get(i)
                 .map(|s| {
-                    s.depends_on
-                        .iter()
-                        .filter_map(|d| index_of.get(d.as_str()).copied())
+                    s.dependencies()
+                        .into_iter()
+                        .filter_map(|d| index_of.get(d).copied())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -234,14 +236,16 @@ fn partial_fan_in_notes_at(
     manifest: &WorkflowManifest,
     levels: Option<&[Vec<usize>]>,
 ) -> Vec<String> {
+    let def = manifest.to_def();
     partial_fan_in_steps(manifest, levels)
         .into_iter()
         .filter_map(|i| {
-            let step = manifest.steps.get(i)?;
-            let deps = if step.depends_on.is_empty() {
+            let step = def.steps.get(i)?;
+            let dependencies = step.dependencies();
+            let deps = if dependencies.is_empty() {
                 "nothing".to_string()
             } else {
-                step.depends_on.join(", ")
+                dependencies.join(", ")
             };
             Some(format!("{} depends on: {deps}", step.id))
         })
@@ -289,6 +293,10 @@ fn render_step_call(step: &WorkflowManifestStep) -> String {
         WorkflowStepKind::Clarify => render_clarify_call(step),
         WorkflowStepKind::Agent => render_agent_call(step),
         WorkflowStepKind::Collect => render_collect_call(step),
+        WorkflowStepKind::Swarm { rounds, dispatches } => format!(
+            "swarm({}, {{ rounds: {rounds}, dispatches: {dispatches} }})",
+            serde_json::json!(step.prompt)
+        ),
     }
 }
 
@@ -441,9 +449,9 @@ fn topo_levels(manifest: &WorkflowManifest) -> Option<Vec<Vec<usize>>> {
     let n = manifest.steps.len();
     let mut indegree = vec![0usize; n];
     let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (i, s) in manifest.steps.iter().enumerate() {
-        for d in &s.depends_on {
-            let j = *index_of.get(d.as_str())?;
+    for (i, s) in manifest.to_def().steps.iter().enumerate() {
+        for d in s.dependencies() {
+            let j = *index_of.get(d)?;
             if let Some(dep_vec) = dependents.get_mut(j) {
                 dep_vec.push(i);
             }
@@ -552,6 +560,7 @@ mod tests {
 
     fn manifest(steps: Vec<WorkflowManifestStep>) -> WorkflowManifest {
         WorkflowManifest {
+            binding: Default::default(),
             name: "wf".into(),
             description: "d".into(),
             when_to_use: String::new(),
@@ -652,6 +661,7 @@ mod tests {
         // A phase with a model override emits `model:` in its meta entry; a
         // model-less phase stays byte-identical to the legacy two-field form.
         let m = WorkflowManifest {
+            binding: Default::default(),
             name: "wf".into(),
             description: "d".into(),
             when_to_use: String::new(),

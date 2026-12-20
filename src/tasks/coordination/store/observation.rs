@@ -311,4 +311,118 @@ mod tests {
             TaskObservation::ResyncRequired
         ));
     }
+    #[tokio::test]
+    async fn legacy_cross_team_observation_tracks_dependencies_and_fails_closed_outside_retention()
+    {
+        let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        store.migrate().await.unwrap();
+        let parent = create(&store, "parent-team", vec![]).await;
+        let child = create(&store, "child-team", vec![]).await;
+        store.connection_handle().lock().await.execute_batch("DROP TRIGGER coord_task_edge_scope; DROP VIEW coord_scoped_edges; DROP TABLE coord_quarantined_edges;").unwrap();
+        // Legacy edges must not affect the child board after migration.
+        store
+            .connection_handle()
+            .lock()
+            .await
+            .execute(
+                "INSERT INTO coord_task_dependencies(task_id, depends_on) VALUES (?1, ?2)",
+                [&child.id, &parent.id],
+            )
+            .unwrap();
+        store.migrate().await.unwrap();
+        store.migrate().await.unwrap();
+        let TaskObservation::Snapshot { cut, tasks, .. } = store
+            .read_task_observation("child-team", None)
+            .await
+            .unwrap()
+        else {
+            panic!("expected an initial task board");
+        };
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].status, CoordTaskStatus::Blocked);
+        assert!(tasks[0].dependencies.is_empty());
+
+        create(&store, "separate-team", vec![]).await;
+        assert!(matches!(
+            store
+                .read_task_observation("child-team", Some(cut))
+                .await
+                .unwrap(),
+            TaskObservation::Unchanged { .. }
+        ));
+        {
+            let handle = store.connection_handle();
+            let mut conn = handle.lock().await;
+            let tx = conn.transaction().unwrap();
+            tx.execute(
+                "UPDATE coord_tasks SET status = 'completed' WHERE id = ?1",
+                [&parent.id],
+            )
+            .unwrap();
+            tx.rollback().unwrap();
+        }
+        assert!(matches!(
+            store
+                .read_task_observation("child-team", Some(cut))
+                .await
+                .unwrap(),
+            TaskObservation::Unchanged { .. }
+        ));
+        store
+            .update_task(
+                &parent.id,
+                CoordTaskUpdate {
+                    status: Some(CoordTaskStatus::Completed),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        for deleted in [false, true] {
+            if deleted {
+                store.delete_team_tasks("parent-team").await.unwrap();
+            }
+            assert!(matches!(
+                store
+                    .read_task_observation("child-team", Some(cut))
+                    .await
+                    .unwrap(),
+                TaskObservation::Unchanged { .. }
+            ));
+            let current = store.get_task(&child.id).await.unwrap().unwrap();
+            assert!(current.dependencies.is_empty());
+            assert_eq!(current.status, CoordTaskStatus::Blocked);
+            assert!(store
+                .claim_scheduled_task(&current, crate::tasks::coordination::ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        {
+            let handle = store.connection_handle();
+            let mut conn = handle.lock().await;
+            let tx = conn.transaction().unwrap();
+            for revision in 0..=RETAINED_CHANGES {
+                tx.execute(
+                    "UPDATE coord_tasks SET locked_at = ?1 WHERE id = ?2",
+                    params![revision, child.id],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+            let retained: i64 = conn.query_row(
+                "SELECT count(*) FROM coord_task_observation_changes WHERE team_id = 'child-team'",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(retained, RETAINED_CHANGES);
+        }
+        assert!(matches!(
+            store
+                .read_task_observation("child-team", Some(cut))
+                .await
+                .unwrap(),
+            TaskObservation::ResyncRequired
+        ));
+    }
 }

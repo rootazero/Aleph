@@ -98,6 +98,8 @@ impl MemberDispatchTarget {
 /// Terminal status of a member task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberRunStatus {
+    /// Delivery may have caused an effect, but no terminal response was observed.
+    Unconfirmed,
     /// The agent session finished cleanly.
     Completed,
     /// Execution failed (agent missing, adapter error, or panic).
@@ -137,7 +139,7 @@ impl MemberRunStatus {
             Self::Completed => TaskRunStatus::Completed,
             Self::Failed => TaskRunStatus::Failed,
             Self::Timeout => TaskRunStatus::Timeout,
-            Self::Busy | Self::Cancelled => TaskRunStatus::Abandoned,
+            Self::Busy | Self::Cancelled | Self::Unconfirmed => TaskRunStatus::Abandoned,
         }
     }
 }
@@ -156,6 +158,8 @@ fn classify_execution_error(err: &ExecutionError) -> MemberRunStatus {
     match err {
         ExecutionError::AgentBusy(_) => MemberRunStatus::Busy,
         ExecutionError::Cancelled => MemberRunStatus::Cancelled,
+        ExecutionError::Timeout => MemberRunStatus::Timeout,
+        ExecutionError::DeliveryUnconfirmed => MemberRunStatus::Unconfirmed,
         _ => MemberRunStatus::Failed,
     }
 }
@@ -249,6 +253,20 @@ pub(in crate::teams::dispatcher) fn task_run_metadata(
     m
 }
 
+fn spawn_execution<F: std::future::Future + Send + 'static>(
+    completion: Option<&tokio_util::task::TaskTracker>,
+    execution: F,
+) -> tokio_util::task::AbortOnDropHandle<F::Output>
+where
+    F::Output: Send + 'static,
+{
+    let handle = match completion {
+        Some(tracker) => tracker.spawn(execution),
+        None => tokio::spawn(execution),
+    };
+    tokio_util::task::AbortOnDropHandle::new(handle)
+}
+
 /// Execute `task_text` as the resolved [`MemberDispatchTarget`] (within
 /// `team_id`), scoped to a task-specific session, bounded by `timeout_secs`.
 /// `isolate_workspace` requests a per-task git worktree (best-effort —
@@ -291,6 +309,7 @@ pub(crate) async fn execute_member_task(
     model_override: Option<crate::gateway::model_override::ModelOverride>,
     think_level: Option<String>,
     task_mode: TaskMode,
+    completion: Option<&tokio_util::task::TaskTracker>,
 ) -> MemberRunOutcome {
     // ACP-backed members short-circuit through the adapter pool — they
     // never visit the in-process registry, never take a worktree handle.
@@ -355,6 +374,7 @@ pub(crate) async fn execute_member_task(
             session_name.as_deref(),
             team_id,
             task_id,
+            &run_id,
             task_text,
             timeout_secs,
         )
@@ -495,7 +515,7 @@ pub(crate) async fn execute_member_task(
     // Dropping the dispatcher future must not detach a run from its checkout owner.
     let usage_run =
         crate::teams::usage_run::TeamUsageRun::new(team_id, &session_key, Some(task_id));
-    let mut handle = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+    let mut handle = spawn_execution(completion, async move {
         let run_id = request.run_id.clone();
         usage_run
             .scope(
@@ -503,15 +523,40 @@ pub(crate) async fn execute_member_task(
                 adapter_for_exec.execute(request, agent_for_exec, emitter),
             )
             .await
-    }));
+    });
     let timeout_duration = std::time::Duration::from_secs(timeout_secs);
+    let started = tokio::time::Instant::now();
     let outcome = match tokio::time::timeout(timeout_duration, &mut handle).await {
         Ok(Ok(Ok(()))) => {
-            let reply = fetch_last_reply(&target_agent, &session_key).await;
-            MemberRunOutcome {
-                status: MemberRunStatus::Completed,
-                reply: Some(reply.unwrap_or_else(|| "(no reply content)".to_string())),
-                error: None,
+            let mut reply = fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await;
+            // Execution commits run metadata before returning, but the projector
+            // stamps the assistant message asynchronously. Only wait on a miss.
+            if reply.is_none() {
+                if let Some(projector) =
+                    crate::gateway::session_projector::global_message_projector()
+                {
+                    let limit = timeout_duration
+                        .saturating_sub(started.elapsed())
+                        .min(std::time::Duration::from_secs(5));
+                    if projector.flush(limit).await.is_ok() {
+                        reply =
+                            fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await;
+                    } else {
+                        tracing::warn!(run_id = %active_run_id, "member reply projection unavailable");
+                    }
+                }
+            }
+            match reply {
+                Some(reply) => MemberRunOutcome {
+                    status: MemberRunStatus::Completed,
+                    reply: Some(reply),
+                    error: None,
+                },
+                None => MemberRunOutcome {
+                    status: MemberRunStatus::Unconfirmed,
+                    reply: None,
+                    error: Some("No assistant output for this dispatch".into()),
+                },
             }
         }
         Ok(Ok(Err(e))) => {
@@ -525,7 +570,7 @@ pub(crate) async fn execute_member_task(
                 // see the Timeout arm.
                 reply: match status {
                     MemberRunStatus::Busy | MemberRunStatus::Cancelled => None,
-                    _ => fetch_last_reply(&target_agent, &session_key).await,
+                    _ => fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await,
                 },
                 error: Some(match status {
                     MemberRunStatus::Busy => format!("Agent busy, attempt deferred: {e}"),
@@ -537,8 +582,8 @@ pub(crate) async fn execute_member_task(
             }
         }
         Ok(Err(join_err)) => MemberRunOutcome {
-            status: MemberRunStatus::Failed,
-            reply: fetch_last_reply(&target_agent, &session_key).await,
+            status: MemberRunStatus::Unconfirmed,
+            reply: fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await,
             error: Some(format!("Task panicked: {join_err}")),
         },
         Err(_) => {
@@ -557,10 +602,14 @@ pub(crate) async fn execute_member_task(
                         task_id = %task_id,
                         "member harness did not finish within cancellation grace; active checkout owners defer cleanup"
                     );
-                    handle.abort();
+                    if !handle.is_finished() {
+                        handle.abort();
+                        let _ = (&mut handle).await;
+                    }
                 }
             } else {
                 handle.abort();
+                let _ = (&mut handle).await;
             }
             // Keep what it produced. The per-task session is durable and the
             // messages are already written, so the same one-line read the
@@ -573,7 +622,7 @@ pub(crate) async fn execute_member_task(
             //
             // This arm is one of TWO producers of that "here is what it had"
             // slot, and it is the one that gets to run: a timeout leaves the
-            // dispatcher alive. The other is `schedule::reclaim`, which stamps
+            // dispatcher alive. The other is `tasks::coordination::scheduler::reclaim`, which stamps
             // the same slot (`stamp_abandoned_run_summary`) for the attempt
             // whose whole daemon died — the case where no arm here executes at
             // all. Read them together: "no partial" means neither producer had
@@ -585,7 +634,7 @@ pub(crate) async fn execute_member_task(
             // cannot be mistaken for a deliverable.
             MemberRunOutcome {
                 status: MemberRunStatus::Timeout,
-                reply: fetch_last_reply(&target_agent, &session_key).await,
+                reply: fetch_dispatch_reply(&target_agent, &session_key, &active_run_id).await,
                 error: Some(format!("Timed out after {timeout_secs} seconds")),
             }
         }
@@ -714,6 +763,7 @@ async fn execute_acp_member_task(
     session_name: Option<&str>,
     team_id: &str,
     task_id: &str,
+    dispatch_id: &str,
     task_text: String,
     timeout_secs: u64,
 ) -> MemberRunOutcome {
@@ -737,13 +787,26 @@ async fn execute_acp_member_task(
         harness_id = harness_id,
         cwd = cwd,
         session_name = ?session_name,
+        dispatch_id,
         "team_dispatcher: routing task to ACP session"
     );
 
+    // A refused registration proves no prompt was sent. Once the registered
+    // adapter owns the prompt, a transport failure is inconclusive.
+    let adapter = match manager.admitted_adapter(harness_id).await {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            return MemberRunOutcome {
+                status: MemberRunStatus::Failed,
+                reply: None,
+                error: Some(format!("ACP admission error: {error}")),
+            }
+        }
+    };
     let prompt_fut = async move {
         manager
-            .prompt_named(
-                harness_id,
+            .prompt_registered(
+                adapter,
                 &task_text,
                 cwd,
                 session_name,
@@ -761,7 +824,7 @@ async fn execute_acp_member_task(
             error: None,
         },
         Ok(Err(e)) => MemberRunOutcome {
-            status: MemberRunStatus::Failed,
+            status: MemberRunStatus::Unconfirmed,
             reply: None,
             error: Some(format!("ACP session error: {e}")),
         },
@@ -773,18 +836,12 @@ async fn execute_acp_member_task(
     }
 }
 
-/// Fetch the last assistant reply from an agent's session.
-///
-/// Reads a trailing window (default 20 frames — enough to span one full
-/// tool round-trip: user → assistant(tool_call) → tool → assistant(final))
-/// and returns the LAST message with `MessageRole::Assistant`. Reading
-/// only the most-recent frame silently returned `None` whenever the
-/// final assistant turn was followed by a tool result (the tool-using
-/// pattern the dispatcher overwhelmingly produces), making every
-/// tool-using attempt look like an empty reply to the caller.
-async fn fetch_last_reply(
+/// A task session spans retries. Only a projected assistant message stamped
+/// with this executor's run ID is evidence for its result.
+async fn fetch_dispatch_reply(
     agent: &crate::gateway::agent_instance::AgentInstance,
     session_key: &SessionKey,
+    dispatch_id: &str,
 ) -> Option<String> {
     const TRAILING_WINDOW: usize = 20;
     let history = agent.get_history(session_key, Some(TRAILING_WINDOW)).await;
@@ -795,7 +852,11 @@ async fn fetch_last_reply(
             matches!(
                 msg.role,
                 crate::gateway::agent_instance::MessageRole::Assistant
-            )
+            ) && msg
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.get("run_id"))
+                .is_some_and(|id| id == dispatch_id)
         })
         .map(|msg| msg.content.clone())
 }
@@ -1286,6 +1347,7 @@ mod acp_tests {
                     declared,
                     inherited: Some(SessionMode::Design),
                 },
+                None,
             )
             .await;
             assert_eq!(outcome.status, MemberRunStatus::Failed);
@@ -1318,6 +1380,7 @@ mod acp_tests {
             None,
             "team",
             "task",
+            "dispatch-1",
             "hello".into(),
             3,
         )
@@ -1325,5 +1388,40 @@ mod acp_tests {
         assert_eq!(outcome.status, MemberRunStatus::Failed);
         assert!(!marker.exists(), "disabled team harness launched");
         assert!(outcome.error.unwrap().contains("harness_denied"));
+    }
+}
+
+#[cfg(test)]
+mod execution_lifecycle_tests {
+    use super::*;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collaboration_round1_member_cleanup_is_part_of_drain() {
+        struct Cleanup(
+            tokio::sync::mpsc::UnboundedSender<()>,
+            std::sync::mpsc::Receiver<()>,
+        );
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+            }
+        }
+        let tracker = tokio_util::task::TaskTracker::new();
+        let (entered, mut cleaning) = tokio::sync::mpsc::unbounded_channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let cleanup = Cleanup(entered, wait);
+        let execution = spawn_execution(Some(&tracker), async move {
+            let _cleanup = cleanup;
+            std::future::pending::<()>().await;
+        });
+        drop(execution);
+        cleaning.recv().await.unwrap();
+        tracker.close();
+        let drain = tracker.wait();
+        tokio::pin!(drain);
+        let blocked = futures::poll!(&mut drain).is_pending();
+        release.send(()).unwrap();
+        drain.await;
+        assert!(blocked);
     }
 }

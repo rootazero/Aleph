@@ -24,8 +24,8 @@ use crate::sync_primitives::Arc;
 use crate::tasks::coordination::acceptance::read_acceptance_criteria;
 use crate::tasks::coordination::TaskScope;
 use crate::tasks::coordination::{
-    verdict_admissible, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewerKind,
-    TaskReviewDecision, TaskReviewVerdict,
+    verdict_admissible, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskReviewDecision,
+    TaskReviewVerdict,
 };
 use crate::tools::AlephTool;
 use crate::workflow::control::{self, WorkflowAction};
@@ -250,11 +250,15 @@ impl AlephTool for WorkflowStepReviewTool {
         // writing a verdict onto ANOTHER USER's task. Matches the contract its
         // RPC twin `teams.workflow.approve_step` now enforces.
         {
-            let task_id = match &args {
+            let (task_id, action) = match &args {
                 WorkflowStepReviewArgs::Approve { task_id, .. }
-                | WorkflowStepReviewArgs::Reject { task_id, .. }
-                | WorkflowStepReviewArgs::Retry { task_id }
-                | WorkflowStepReviewArgs::Skip { task_id, .. } => task_id,
+                | WorkflowStepReviewArgs::Reject { task_id, .. } => {
+                    (task_id, crate::teams::TaskAccess::Review)
+                }
+                WorkflowStepReviewArgs::Retry { task_id }
+                | WorkflowStepReviewArgs::Skip { task_id, .. } => {
+                    (task_id, crate::teams::TaskAccess::Control)
+                }
             };
             let reachable = match task_snapshot.as_ref() {
                 None => false,
@@ -263,7 +267,20 @@ impl AlephTool for WorkflowStepReviewTool {
                         .await
                         .is_ok()
                 }
-                Some(t) => super::team_task_reachable(self.team_store.as_ref(), t).await,
+                Some(t)
+                    if action == crate::teams::TaskAccess::Review
+                        && t.owner.as_deref() == Some(self.actor().as_str()) =>
+                {
+                    false
+                }
+                Some(t) => crate::teams::task_access(
+                    self.coord_store.as_ref(),
+                    self.team_store.as_deref(),
+                    t,
+                    action,
+                )
+                .await
+                .is_ok(),
             };
             if !reachable {
                 return Err(AlephError::invalid_input(format!(
@@ -369,6 +386,11 @@ impl AlephTool for WorkflowStepReviewTool {
             }
         }
 
+        let (reviewer_kind, reviewer_id) = control::shared_reviewer(
+            snapshot,
+            matches!(args, WorkflowStepReviewArgs::Approve { .. }),
+            self.actor(),
+        )?;
         match args {
             WorkflowStepReviewArgs::Approve {
                 task_id,
@@ -406,8 +428,8 @@ impl AlephTool for WorkflowStepReviewTool {
                         snapshot,
                         TaskReviewDecision {
                             verdict: TaskReviewVerdict::Approve,
-                            reviewer_kind: ReviewerKind::LeadAgent,
-                            reviewer_id: Some(self.actor()),
+                            reviewer_kind,
+                            reviewer_id: Some(reviewer_id),
                         },
                     )
                     .await?
@@ -440,8 +462,8 @@ impl AlephTool for WorkflowStepReviewTool {
                             verdict: TaskReviewVerdict::Fail {
                                 replacement_result: comment.clone(),
                             },
-                            reviewer_kind: ReviewerKind::LeadAgent,
-                            reviewer_id: Some(self.actor()),
+                            reviewer_kind,
+                            reviewer_id: Some(reviewer_id),
                         },
                     )
                     .await?

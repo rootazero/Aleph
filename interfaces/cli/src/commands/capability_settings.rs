@@ -40,17 +40,7 @@ async fn run_connected(
 
     let settings = fetch(client).await?;
     if let Some((id, enabled)) = change {
-        let revision = settings
-            .items
-            .iter()
-            .find(|item| item.id == id)
-            .map(|item| item.revision.clone())
-            .unwrap_or_default();
-        let request = SetCapabilitySetting {
-            id,
-            enabled,
-            revision,
-        };
+        let request = setting_change(&settings, id, enabled);
         let receipt = client.call(SET_METHOD, Some(request)).await?;
         if json {
             output::print_json(&serde_json::to_value(&receipt)?);
@@ -77,4 +67,51 @@ async fn run_connected(
         aleph_tui::capability_settings::run(client, settings.items).await?;
     }
     Ok(())
+}
+
+fn setting_change(
+    settings: &aleph_protocol::capability_settings::CapabilitySettingsList,
+    id: String,
+    enabled: bool,
+) -> SetCapabilitySetting {
+    let revision = settings
+        .items
+        .iter()
+        .find(|item| item.id == id)
+        .map(|item| item.revision.clone())
+        .unwrap_or_default();
+    SetCapabilitySetting {
+        id,
+        enabled,
+        revision,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn capability_settings_execution_changes_use_the_matching_revision() {
+        let ids = [
+            "tasks:native",
+            "subagents:native",
+            "group_chat:native",
+            "teams:native",
+            "workflow:native",
+        ];
+        let items:Vec<_>=ids.iter().enumerate().map(|(index,id)|json!({
+            "id":id,"kind":"native","category":"execution","label":id,"origin":"Aleph","aliases":[],
+            "configured_enabled":true,"effective_enabled":false,"runtime_state":"cold","editable":true,"revision":format!("r{index}")
+        })).collect();
+        let settings = serde_json::from_value(json!({"items":items})).unwrap();
+        for (index, id) in ids.into_iter().enumerate() {
+            let request = setting_change(&settings, id.into(), false);
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                json!({"id":id,"enabled":false,"revision":format!("r{index}")})
+            );
+        }
+    }
 }

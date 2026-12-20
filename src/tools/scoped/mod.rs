@@ -146,6 +146,7 @@ pub struct ScopedToolService {
     /// `execute()` scopes it into the `TURN_CONTEXT` task-local so HITL tools
     /// (sandbox escalation, `requires_confirmation`, `ask_user`) can route a
     /// prompt back to the originating channel.
+    pub(super) workflow_parent: Option<crate::workflow::launch::ParentTurn>,
     pub(super) turn_context: Option<crate::tools::turn_context::TurnContext>,
     pub(super) user_grant: Option<crate::tools::turn_context::UserGrant>,
     pub(super) desktop_invocation: Option<crate::gateway::desktop_capability::DesktopInvocation>,

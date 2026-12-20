@@ -93,6 +93,46 @@ const NATIVE: &[NativeSetting] = &[
         enabled: |config| config.acp.enabled,
     },
     NativeSetting {
+        id: "tasks:native",
+        kind: "tasks",
+        category: "execution",
+        label: "Tasks",
+        path: live_apply::TASKS_TARGET,
+        enabled: |config| config.execution.tasks_enabled,
+    },
+    NativeSetting {
+        id: "group_chat:native",
+        kind: "group_chat",
+        category: "execution",
+        label: "Group",
+        path: live_apply::GROUP_CHAT_TARGET,
+        enabled: |config| config.execution.group_chat_enabled,
+    },
+    NativeSetting {
+        id: "teams:native",
+        kind: "teams",
+        category: "execution",
+        label: "Teams",
+        path: live_apply::TEAMS_TARGET,
+        enabled: |config| config.execution.teams_enabled,
+    },
+    NativeSetting {
+        id: "swarm:native",
+        kind: "swarm",
+        category: "execution",
+        label: "Swarm",
+        path: live_apply::SWARM_TARGET,
+        enabled: |config| config.execution.swarm_enabled,
+    },
+    NativeSetting {
+        id: "workflow:native",
+        kind: "workflow",
+        category: "execution",
+        label: "Workflow",
+        path: live_apply::WORKFLOW_TARGET,
+        enabled: |config| config.execution.workflow_enabled,
+    },
+    NativeSetting {
         id: "subagents:native",
         kind: "subagents",
         category: "execution",
@@ -186,8 +226,29 @@ impl NativeSetting {
             }
             "a2a" => restart_state(configured, patcher.a2a_mounted()),
             "acp" => restart_state(configured, patcher.acp_mounted()),
+            "tasks" | "group_chat" | "teams" | "workflow" | "swarm" => {
+                if let Some(reason) = patcher.collaboration_stop_error(self.kind) {
+                    blocked_reason = Some(reason);
+                    (false, "stopping")
+                } else {
+                    match patcher.collaboration_enabled(self.kind) {
+                        Some(true) => (true, "enabled"),
+                        Some(false) => (false, "disabled"),
+                        None => {
+                            blocked_reason = Some("No active operation handler".into());
+                            (false, "unavailable")
+                        }
+                    }
+                }
+            }
             "subagents" => match patcher.subagents_setting_enabled() {
-                Some(true) => (true, "enabled"),
+                Some(true) => {
+                    let worker = patcher.subagents_worker_state();
+                    if worker == Some(ProviderState::Failed) {
+                        blocked_reason = Some("Subagents worker unavailable".into());
+                    }
+                    (true, provider_state(worker))
+                }
                 Some(false) => (false, "disabled"),
                 None => (false, "unavailable"),
             },
@@ -661,6 +722,10 @@ async fn set_plugin(
 
 fn builtin_setting(config: &Config, tool: &crate::tool_metadata::UnifiedTool) -> CapabilitySetting {
     let enabled = config.commands.builtin_is_enabled(&tool.id);
+    let available = config
+        .execution
+        .collaboration_tool_enabled(&tool.name, None)
+        .unwrap_or(true);
     let mut aliases = vec![format!("/{}", tool.name)];
     aliases.extend(tool.aliases.iter().map(|alias| format!("/{alias}")));
     CapabilitySetting {
@@ -672,9 +737,15 @@ fn builtin_setting(config: &Config, tool: &crate::tool_metadata::UnifiedTool) ->
         scope: None,
         aliases,
         configured_enabled: enabled,
-        effective_enabled: enabled,
-        runtime_state: if enabled { "enabled" } else { "disabled" }.into(),
-        blocked_reason: None,
+        effective_enabled: enabled && available,
+        runtime_state: if enabled && available {
+            "enabled"
+        } else {
+            "disabled"
+        }
+        .into(),
+        blocked_reason: (enabled && !available)
+            .then(|| "Required collaboration capability is disabled".into()),
         editable: !crate::config::CommandsConfig::is_recovery(&tool.id),
         revision: revision(&tool.id, enabled),
         description: Some(tool.description.clone()),
@@ -1141,6 +1212,11 @@ mod tests {
             "terminal:native",
             "a2a:native",
             "acp:native",
+            "tasks:native",
+            "group_chat:native",
+            "teams:native",
+            "workflow:native",
+            "swarm:native",
             "subagents:native",
             "voice:native",
         ] {

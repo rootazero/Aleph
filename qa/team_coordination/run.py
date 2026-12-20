@@ -53,7 +53,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def gateway_run(binary, root, model, copy_from=None, *, persona_runtime=True):
+def gateway_run(binary, root, model, copy_from=None, *, persona_runtime=True, environment_model=True, execution=None):
     root.mkdir(mode=0o700, parents=True)
     home = root / 'home'
     aleph = home / '.aleph'
@@ -67,6 +67,13 @@ def gateway_run(binary, root, model, copy_from=None, *, persona_runtime=True):
         config.write(f'''
 [gateway.rate_limit.rpc_default]
 max_requests = 10000
+''')
+        if execution:
+            config.write('[execution]\n')
+            for key, value in execution.items():
+                config.write(f'{key} = {json.dumps(value)}\n')
+        if persona_runtime:
+            config.write(f'''
 [general]
 default_provider = "coordination-qa"
 [providers.coordination-qa]
@@ -76,19 +83,20 @@ verified = true
 base_url = "{endpoint}"
 api_key = "test-key"
 models = ["coordination-qa"]
+''')
+        config.write('''
 [[personas]]
 id = "reviewer"
 name = "Reviewer"
 system_prompt = "Provide a short review."
 ''')
     env = {key: value for key, value in os.environ.items() if key not in (
-        'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
+        'ANTHROPIC_MODEL', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
         'http_proxy', 'https_proxy', 'all_proxy',
     )}
-    env.update(HOME=str(home), ALEPH_HOME=str(aleph), NO_PROXY='127.0.0.1',
-               ANTHROPIC_MODEL='coordination-qa', ANTHROPIC_BASE_URL=endpoint)
-    if persona_runtime:
-        env['ANTHROPIC_API_KEY'] = 'test-key'
+    env.update(HOME=str(home), ALEPH_HOME=str(aleph), NO_PROXY='127.0.0.1')
+    if persona_runtime and environment_model:
+        env.update(ANTHROPIC_MODEL='coordination-qa', ANTHROPIC_BASE_URL=endpoint, ANTHROPIC_API_KEY='test-key')
     with (root / 'gateway.log').open('w') as log:
         gateway = Gateway(binary, root, env, port, log)
         try:

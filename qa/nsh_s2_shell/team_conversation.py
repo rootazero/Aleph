@@ -12,11 +12,55 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 qa = Path(__file__).resolve().parents[1]
 sys.path.extend([str(qa / 'nsh_voice'), str(qa)])
 from fixture import Provider
+from desktop_ipc import desktop_rpc
 from run import Gateway, fixture_port, pairing_ticket, start_reverse_proxy, stop, write_config
+
+def run_browser(browser, data, evidence):
+    # Only seed the executor's output. Listing, reviewing and rereading use Core.
+    with subprocess.Popen(['node', str(Path(__file__).with_suffix('.cjs'))], text=True,
+                          stdin=subprocess.PIPE) as child:
+        child.stdin.write(json.dumps(browser))
+        child.stdin.close()
+        deadline = time.monotonic() + 180
+        try:
+            while child.poll() is None:
+                if time.monotonic() > deadline:
+                    raise TimeoutError('team browser timed out')
+                request = evidence / 'fixture.json'
+                if not request.exists():
+                    time.sleep(0.05)
+                    continue
+                action = json.loads(request.read_text())
+                if action['kind'] == 'result':
+                    with closing(sqlite3.connect(data / 'coord.db')) as db, db:
+                        db.execute("""INSERT INTO coord_tasks
+                            (id, team_id, subject, status, owner, result, created_at)
+                            VALUES ('qa-review', 'team.nsh.cobalt', 'Release review', 'waiting_review',
+                                    'main', 'Verified local delivery', unixepoch())""")
+                        db.execute("""INSERT INTO coord_task_runs
+                            (id, task_id, agent_id, started_at, ended_at, status)
+                            VALUES ('qa-attempt', 'qa-review', 'main', unixepoch(), unixepoch(), 'completed')""")
+                        db.execute("""INSERT INTO coord_run_steps(run_id, step_id, position, task_id)
+                            VALUES (?, 'review', 0, 'qa-review')""", (action['run'],))
+                elif action['kind'] == 'revoke':
+                    with closing(sqlite3.connect(data / 'coord.db')) as db:
+                        assert db.execute("SELECT status FROM coord_tasks WHERE id='qa-review'").fetchone() == ('completed',)
+                    with closing(sqlite3.connect(data / 'teams.db')) as db, db:
+                        db.execute("UPDATE teams SET owner_user_id='u-nsh-fixture-other' WHERE id='team.nsh.cobalt'")
+                else:
+                    raise ValueError('unknown fixture request')
+                request.unlink()
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, child.args)
+        finally:
+            if child.poll() is None:
+                child.kill()
+
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('server', type=Path)
@@ -41,7 +85,10 @@ with tempfile.TemporaryDirectory(prefix='aleph-nsh-team-chat-') as temporary:
     with Provider(audio=b'') as provider, (evidence / 'gateway.log').open('w') as log:
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         config.write_text(config.read_text() + f'''
+[gateway.rate_limit.rpc_default]
+max_requests = 1000
 [general]
+language = "en"
 default_provider = "phase9-qa"
 [providers.phase9-qa]
 enabled = true
@@ -55,8 +102,11 @@ timeout_seconds = 20
         gateway = Gateway(server, root, env, port, log)
         proxy = None
         try:
-            gateway.start(graceful_shutdown=True)
-            browser = {'origin': f'http://127.0.0.1:{port}', 'width': args.width}
+            gateway.start('fixture.sock', graceful_shutdown=True)
+            # The team store opens lazily on the first authorized access.
+            with desktop_rpc(gateway.endpoint, name='team-fixture') as call:
+                call('teams.list', {})
+            browser = {'origin': f'http://127.0.0.1:{port}', 'width': args.width, 'evidence': str(evidence)}
             if args.transport != 'loopback':
                 if args.transport == 'proxy':
                     with (evidence / 'proxy.log').open('w') as proxy_log:
@@ -77,8 +127,7 @@ timeout_seconds = 20
                 ])
                 db.execute("INSERT INTO team_members (team_id, agent_id, role, joined_at) "
                            "VALUES ('team.nsh.cobalt', 'main', 'leader', 1)")
-            subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], check=True, text=True,
-                           input=json.dumps(browser), timeout=180)
+            run_browser(browser, aleph / 'data', evidence)
         finally:
             if proxy is not None:
                 (evidence / 'proxy.exit').write_text(f'{stop(proxy)}\n')

@@ -69,3 +69,6 @@ pub use def::{
 };
 pub use determinism::{audit_step_prompt, DeterminismFinding, DeterminismFindingKind};
 pub use interop::{parse_workflow_js, render_workflow_js, ImportOutcome, WorkflowManifest};
+
+pub(crate) mod capability;
+pub(crate) mod session_launch;

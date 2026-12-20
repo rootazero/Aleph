@@ -5,7 +5,7 @@
 // Three humans and two agents, on one server, over three real connections:
 //
 //   operator  loopback, zero-credential, admin
-//   QA Alice  a `member` principal, paired over the LAN leg with a real ticket
+//   QA Alice  a `member` principal, paired with a real ticket
 //   QA Bob    the same, second device
 //
 // Every assertion below is an EFFECT — a row that appeared, a frame that
@@ -233,7 +233,8 @@ const userText = (body) =>
 const LOOPBACK = `ws://127.0.0.1:${PORT}/ws`;
 
 async function main() {
-  const ip = lanIp();
+  const lan = process.env.QA_ROOMS_LAN === "1";
+  const ip = lan ? lanIp() : "127.0.0.1";
   if (!ip) {
     console.log("FAIL  no non-loopback address on this host; the member half cannot run");
     process.exit(1);
@@ -264,12 +265,10 @@ async function main() {
       device_id: device,
       device_name: `QA ${who}`,
     });
-    // A remote connect that was handed no device token means the ticket path
-    // never ran — which is exactly what the loopback short-circuit produces,
-    // and it must not read as success.
+    // Require both the device credential and the expected bound principal.
     check(
       Boolean(redeemed.result?.device_token),
-      `${who} redeems a bootstrap ticket over the LAN leg`,
+      `${who} redeems a bootstrap ticket over ${lan ? "LAN" : "loopback"}`,
       JSON.stringify(redeemed.error ?? redeemed.result).slice(0, 400),
     );
     const me = await c.ok("users.me", {});
@@ -735,6 +734,45 @@ async function main() {
       `projects.changed: the rename reaches ${who}'s socket live`,
       frameDigest(conns[who].frames).slice(0, 400),
     );
+  }
+
+  // A retried command uses a new RPC id and the original request id.
+  const command = { team_id: team.id, request_id: "room-command-1", message: "/swarm research" };
+  const first = await conns.bob.ok("teams.chat.send", command);
+  const replay = await conns.bob.ok("teams.chat.send", command);
+  const runId = first.orchestration?.run_id;
+  check(first.run_id === null && replay.run_id === null && Boolean(runId) &&
+    runId === replay.orchestration?.run_id, "one Swarm run and zero chat fanouts on retry", JSON.stringify([first, replay]));
+  const lookup = { team_id: team.id, request_id: command.request_id };
+  const readBack = await conns.bob.ok("swarm.status", lookup);
+  check(readBack.run_id === runId, "the original speaker recovers the receipt", JSON.stringify(readBack));
+  const control = await conns.bob.ok("teams.chat.send", {
+    team_id: team.id, request_id: "room-control-1", message: `/swarm --control ${runId} status`,
+  });
+  check(control.run_id === null && control.orchestration?.result?.run_id === runId,
+    "room control resolves the speaker's Swarm without a chat fanout", JSON.stringify(control));
+  const legacyRuns = new Set();
+  for (const [index, message] of ["/swarm research", "/swarm research", "/swarm compare"].entries()) {
+    const legacy = new Conn(`legacy-${index}`);
+    const { ticket } = await op.ok("gateway.ticket.create", { user_id: bob.user_id });
+    legacy.nextId = 0;
+    await legacy.open(REMOTE, { client_type: "panel", bootstrap_ticket: ticket,
+      device_id: `legacy-${index}`, device_name: "QA legacy" });
+    check(legacy.nextId === 1, "legacy command uses RPC id 1");
+    const result = await legacy.ok("teams.chat.send", { team_id: team.id, message });
+    const id = result.orchestration?.run_id;
+    check(Boolean(id) && !legacyRuns.has(id), "new connection starts a distinct legacy run", JSON.stringify(result));
+    legacyRuns.add(id);
+    legacy.nextId = 1;
+    const retry = await legacy.ok("teams.chat.send", { team_id: team.id, message });
+    check(retry.orchestration?.run_id === id, "same connection replays its legacy receipt", JSON.stringify(retry));
+    legacy.close();
+  }
+  const other = await conns.alice.ok("swarm.list_runs", { team_id: team.id });
+  check(!other.runs.some((r) => r.run_id === runId), "another speaker cannot recover a private receipt", JSON.stringify(other));
+  for (const source of ["workflow", "swarm"]) {
+    const result = await conns.alice.ok(`${source}.pending`, { team_id: team.id });
+    check(Array.isArray(result.pending), `${source} pending is available to a room member`, JSON.stringify(result));
   }
 
   for (const c of [op, conns.alice, conns.bob]) c.close();

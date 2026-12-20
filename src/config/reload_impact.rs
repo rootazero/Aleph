@@ -188,6 +188,12 @@ pub(crate) fn dotted_prefix_matches(prefix: &str, path: &str) -> bool {
 pub(crate) fn live_target_for(config_path: &str) -> Option<&'static str> {
     // Keep the existing shared apply target without endorsing startup-captured
     // fields merely because the concurrency update succeeded.
+    if let Some(target) = crate::config::live_apply::COLLABORATION_TARGETS
+        .into_iter()
+        .find(|t| *t == config_path)
+    {
+        return Some(target);
+    }
     if config_path == crate::config::live_apply::SUBAGENTS_TARGET {
         return Some(crate::config::live_apply::SUBAGENTS_TARGET);
     }

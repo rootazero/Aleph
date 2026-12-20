@@ -74,6 +74,31 @@ fn directed(text: &str, run: &str, action: WorkflowAction, unknown: bool) -> boo
     }
 }
 
+pub(crate) fn shared_reviewer(
+    task: &CoordTask,
+    approve: bool,
+    actor: String,
+) -> Result<(ReviewerKind, String)> {
+    if task.metadata["human_approval_required"] != true {
+        return Ok((ReviewerKind::LeadAgent, actor));
+    }
+    let turn = crate::tools::turn_context::current_user_turn();
+    let user = turn
+        .as_ref()
+        .filter(|t| {
+            crate::tools::turn_context::current_session_key().as_deref() == Some(t.root())
+                && crate::gateway::visibility::ambient_principal().as_deref() == Some(t.principal())
+                && task.metadata[crate::workflow::WORKFLOW_RUN_ID_KEY]
+                    .as_str()
+                    .is_some_and(|run| {
+                        review_kind(Some(t.text()), run, &task.id, approve, true, false, false)
+                            == Some(ReviewerKind::User)
+                    })
+        })
+        .ok_or_else(|| AlephError::invalid_input("Workflow review requires user approval"))?;
+    Ok((ReviewerKind::User, user.principal().to_owned()))
+}
+
 fn review_kind(
     text: Option<&str>,
     run: &str,

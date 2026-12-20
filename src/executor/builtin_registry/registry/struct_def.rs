@@ -287,6 +287,7 @@ pub struct BuiltinToolRegistry {
         Option<crate::builtin_tools::team::WorkflowStepReviewTool>,
     /// Workflow-template tool (save/list/describe/delete/run). Optional —
     /// `run` requires a `CoordTaskStore` to materialise steps into the DAG.
+    pub(crate) swarm_tool: Option<crate::builtin_tools::swarm::SwarmTool>,
     pub(crate) workflow_tool: Option<crate::builtin_tools::workflow_tool::WorkflowTool>,
     /// Admin-context task control (R3 — `ClawTeam` parity). Pause/resume/
     /// retry/skip without going through reviewer flow. Optional —

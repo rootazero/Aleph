@@ -193,7 +193,7 @@ mod tests {
     // -- Tool services ----------------------------------------------------
 
     /// Tool service whose `execute` always succeeds with an empty payload.
-    struct AlwaysOkTools;
+    pub(crate) struct AlwaysOkTools;
 
     #[async_trait::async_trait]
     impl ToolService for AlwaysOkTools {
@@ -1387,9 +1387,10 @@ mod tests {
         let dispatch = uuid::Uuid::new_v4().to_string();
         ArchiveTarget::admit(&db, "run", &root, "owner__u-user", true).unwrap();
         bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
+        let db = Arc::new(tokio::sync::Mutex::new(db));
         WorkflowArchive::start(
             &base.session,
-            Arc::new(tokio::sync::Mutex::new(db)),
+            db.clone(),
             Arc::new(|| Box::pin(async { true })),
             Arc::new(MemoryExtensionRegistry::new()),
             None,
@@ -1533,7 +1534,9 @@ mod tests {
         let provider = ScriptedProvider::new(vec![ProviderResponse::text_only(
             "no writer here".to_string(),
         )]);
-        let base = make_base(provider); // raw_memory_writer left as None
+        let mut base = make_base(provider); // raw_memory_writer left as None
+        let parent = SessionKey::main("main");
+        base.parent_session_id = Some(parent.to_key_string());
 
         let agent = agent_with_allowed("orphan", vec!["*"]);
         let req = SpawnRequest {
@@ -1553,9 +1556,10 @@ mod tests {
 
         let result = spawn(&base, req).await.expect("spawn ok");
         assert_eq!(result.final_text.as_deref(), Some("no writer here"));
-        // No assertion on captured rows — the absence of a writer is the
-        // contract, and if any silent default fires the test above will catch
-        // it (single row expected) before this test would.
+        let events = base.session.get_events(&parent, None, None).await.unwrap();
+        assert!(
+            matches!(events.as_slice(),[start,end] if matches!((&start.event,&end.event),(SessionEvent::SubagentSpawned{child_id,..},SessionEvent::SubagentReturned{child_id:returned,summary,..}) if child_id==returned && summary=="no writer here"))
+        );
     }
 
     // -- Stage H Task 8: isolation field API surface lock-in ------------------
@@ -3042,3 +3046,6 @@ mod tests {
         assert!(!memory_muted);
     }
 }
+
+#[cfg(test)]
+pub(crate) use tests::AlwaysOkTools;

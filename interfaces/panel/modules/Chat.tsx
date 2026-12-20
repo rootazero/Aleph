@@ -24,6 +24,7 @@ import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
 import { PixelCompanion } from "./chat/PixelCompanion";
 import { Sessions, title, type SessionRow } from "./Sessions";
+import { RunActivity } from "./chat/RunActivity";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { TeamRosterPopover } from "./chat/TeamRosterPopover";
 import { recoverDraft } from "./chat/recoverDraft";
@@ -787,6 +788,7 @@ export function Chat(props: {
     return history;
   };
 
+  const workflowRevision = signal(0);
   const load = async (terminalRun?: string, preparedHistory?: History, correction?: number) => {
     const key = sessionKey();
     if (!key) return;
@@ -1631,6 +1633,12 @@ export function Chat(props: {
         if (sdk.active() && sessionKey() === result.session_key) void load();
         return "sent";
       }
+      if (result.workflow_answer) {
+        apply(model.resolveSend(result.session_key, null, Date.now()) as Patch);
+        workflowRevision.update(n => n + 1);
+        void load();
+        return "sent";
+      }
       if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message, receipt: result.message_id,
         attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
@@ -2209,7 +2217,9 @@ export function Chat(props: {
     return [choice("System", "系统", "/theme system"), choice("Light", "浅色", "/theme light"),
       choice("Dark", "深色", "/theme dark"), choice("Reset theme", "重置主题", "/theme reset")];
   };
-  const openTeam = (selected: TeamConversation) => {
+  const requestedTask = signal<{ id: string; runId: string } | undefined>(undefined);
+  const openTeam = (selected: TeamConversation, task?: { id: string; runId: string }) => {
+    requestedTask.set(task);
     resetWorkspace();
     thoughtTarget.set(null);
     team.set(selected);
@@ -2707,7 +2717,7 @@ export function Chat(props: {
       <If when={!props.projectRoom && !desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <PaneFrame role="navigation" class="w-60">{sessionWorkspace()}</PaneFrame>
       </If>
-      <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} chinese={chinese}
+      <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} chinese={chinese} initialTask={requestedTask()}
         preferredWorkspaceWidth={props.workspaceWidth()} onWorkspaceWidth={props.changeWorkspaceWidth}
         unreadRevision={id => unreadTeams().get(id) ?? 0} onHistoryRead={clearTeamUnread}
         close={() => team.set(null)} />}</If>
@@ -2941,6 +2951,12 @@ export function Chat(props: {
             </Each>
             <If when={attachments.error()}>{(error) => <PanelStatus error message={error()} />}</If>
           </View>
+        </If>
+        <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() ? sessionKey() : null}>
+          {(key) => <RunActivity sdk={sdk} session={key()} chinese={chinese} revision={workflowRevision()} projectId={roomProjectId()} onAnswered={() => void load()} onOpenTask={(runId, id, target) => {
+            if (!target) return;
+            openTeam(target, { runId, id });
+          }} />}
         </If>
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
           <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild}

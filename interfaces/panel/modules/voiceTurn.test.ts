@@ -29,6 +29,7 @@ function fixture({ delayAbort = false, composerScope }: { delayAbort?: boolean; 
   const events = new Set<(event: PanelEvent) => void>();
   const calls: { method: string; params: Record<string, unknown>; reply: ReturnType<typeof deferred<unknown>> }[] = [];
   const shell: ShellAccess = {
+    teamCommands: new Map(),
     rpc(method, params, voiceBinding) {
       expect(voiceBinding).toBe(VOICE_BINDING);
       const reply = deferred<unknown>();

@@ -216,6 +216,11 @@ async fn scope_migration_twice() {
                 .is_some(),
         );
         assert_eq!(unattributed_claims, 0);
+        assert!(store
+            .claim_scheduled_task(&old, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .is_none());
         let team = store.get_task("team-step").await.unwrap().unwrap();
         assert_eq!(team.id, "team-step");
         assert_eq!(
@@ -2720,4 +2725,586 @@ async fn create_task_without_an_ambient_person_leaves_metadata_untouched() {
         .await
         .unwrap();
     assert_eq!(task.metadata, json!({ "tag": "x" }));
+}
+
+pub(super) mod run_graph {
+    use super::*;
+    use crate::gateway::{
+        caller_identity::CALLER_USER, event_bus::GatewayEventBus, execution_engine::AUTHOR_USER_KEY,
+    };
+    use crate::tasks::coordination::run::*;
+
+    pub(in crate::tasks::coordination::store) fn request(
+        team: &str,
+        request_id: &str,
+    ) -> (RunSpec, Vec<StepDraft>) {
+        let spec = RunSpec {
+            kind: RunKind::Workflow,
+            target: RunTarget::Team {
+                team_id: team.into(),
+                members: [("writer".into(), "agent".into())].into(),
+            },
+            origin: RunOrigin {
+                user: "user".into(),
+                session: "session".into(),
+                project: Some("project".into()),
+                reply_to: None,
+            },
+            request_id: request_id.into(),
+            authorization_digest: "scope".into(),
+            snapshot: json!({"template":"same"}),
+            parent_run: None,
+            parent_step: None,
+        };
+        let drafts = [
+            ("join", vec!["left", "right"]),
+            ("left", vec!["start", "start"]),
+            ("right", vec!["start"]),
+            ("start", vec![]),
+        ]
+        .into_iter()
+        .map(|(id, deps)| StepDraft {
+            step_id: id.into(),
+            depends_on: deps.into_iter().map(String::from).collect(),
+            task: NewCoordTask {
+                team_id: Some(team.into()),
+                subject: id.into(),
+                description: "work".into(),
+                owner: Some("agent".into()),
+                priority: Priority::Normal,
+                blocked_by: vec![],
+                metadata: json!({}),
+            },
+        })
+        .collect();
+        (spec, drafts)
+    }
+
+    #[tokio::test]
+    async fn downgrade_marker_requires_personal_binding_and_preserves_replay() {
+        let db = setup_store().await;
+        let (mut spec, mut steps) = request("team", "personal");
+        spec.target = RunTarget::Personal {
+            parent_agent: "main".into(),
+        };
+        for step in &mut steps {
+            step.task.team_id = None;
+            step.task.metadata = json!({"managed_by":"dispatcher"});
+        }
+        let receipt = db.commit_run(&spec, steps.clone()).await.unwrap();
+        let id = &receipt.task_ids[3];
+        let mut ordinary = steps[3].task.clone();
+        ordinary.metadata["workflow_run_id"] = json!(receipt.run_id);
+        let legacy = db.create_task(ordinary.clone()).await.unwrap();
+        ordinary.metadata["managed_by"] = json!("personal_dispatcher");
+        let forged = db.create_task(ordinary).await.unwrap();
+        let (team, mut drafts) = request("team", "team");
+        for step in &mut drafts {
+            step.task.metadata = json!({"managed_by":"dispatcher"});
+        }
+        let team = db.commit_run(&team, drafts).await.unwrap();
+        let marker = |conn: &Connection, id: &str| -> String {
+            conn.query_row(
+                "SELECT json_extract(metadata,'$.managed_by') FROM coord_tasks WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        {
+            let conn = db.conn.lock().await;
+            assert_eq!(marker(&conn, id), "personal_dispatcher");
+            // Simulate a database written before the storage marker existed.
+            conn.execute("UPDATE coord_tasks SET metadata=json_set(metadata,'$.managed_by','dispatcher') WHERE id=?1", [id]).unwrap();
+            assert_eq!(marker(&conn, id), "dispatcher");
+        }
+        db.migrate().await.unwrap();
+        db.migrate().await.unwrap();
+        assert_eq!(db.commit_run(&spec, steps).await.unwrap(), receipt);
+        let snapshot = db
+            .load_workflow_settlement_run(&receipt.run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.tasks.len(), receipt.task_ids.len());
+        assert!(snapshot
+            .tasks
+            .iter()
+            .all(|task| receipt.task_ids.contains(&task.id)));
+        assert!(!crate::teams::dispatcher::is_dispatcher_managed(
+            &db.get_task(&forged.id).await.unwrap().unwrap()
+        ));
+        assert!(crate::teams::dispatcher::is_dispatcher_managed(
+            &db.get_task(id).await.unwrap().unwrap()
+        ));
+        db.update_task(
+            id,
+            CoordTaskUpdate {
+                metadata: Some(TaskMetadataUpdate(json!({"note":"saved"}))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let conn = db.conn.lock().await;
+        assert_eq!(marker(&conn, id), "personal_dispatcher");
+        assert_eq!(marker(&conn, &legacy.id), "dispatcher");
+        assert_eq!(marker(&conn, &team.task_ids[3]), "dispatcher");
+    }
+
+    fn turn(agent: &str) -> crate::tools::turn_context::TurnContext {
+        crate::tools::turn_context::TurnContext {
+            session_key: crate::routing::session_key::SessionKey::main(agent),
+            run_id: String::new(),
+            channel_id: String::new(),
+            conversation_id: String::new(),
+            caller_role: None,
+            channel_tool_permissions: None,
+            unattended: false,
+            plan_gate: None,
+            side_question: false,
+            telecom_authority: None,
+        }
+    }
+
+    async fn denied_surfaces(store: Arc<dyn CoordTaskStore>, id: &str) -> serde_json::Value {
+        use crate::builtin_tools::{
+            team::{task_comment::*, task_read_artifact::*, task_review::*},
+            TaskWaitArgs, TaskWaitTool,
+        };
+        use crate::teams::{artifacts::SqliteArtifactStore, SqliteTeamStore, TeamStore};
+        use crate::tools::AlephTool;
+        use aleph_protocol::loop_wakeups::{TaskOutcome, TaskSettlementSelector};
+        let teams = SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let teams: Arc<dyn TeamStore> = Arc::new(teams);
+        let wait = TaskWaitTool::new(store.clone())
+            .call(TaskWaitArgs {
+                task_ids: Some(vec![id.into()]),
+                team_id: None,
+                timeout_seconds: Some(1),
+            })
+            .await
+            .unwrap();
+        let comment = TaskCommentTool::new(store.clone(), "parent".into())
+            .call(TaskCommentArgs {
+                task_id: id.into(),
+                body: "note".into(),
+            })
+            .await
+            .unwrap_err();
+        let review = TaskReviewTool::new(store.clone(), teams.clone(), "parent".into())
+            .call(TaskReviewArgs {
+                task_id: id.into(),
+                decision: ReviewDecision::Approve,
+                feedback: None,
+                grounding: None,
+            })
+            .await
+            .unwrap();
+        let details =
+            crate::gateway::handlers::teams::visibility::gate_task(None, &teams, &store, id)
+                .await
+                .unwrap_err();
+        let wake = crate::looping::task_events::TaskEvents::new(store.clone(), Some(teams.clone()))
+            .subscribe(
+                &crate::tools::turn_context::current_session_key().unwrap_or_default(),
+                TaskSettlementSelector {
+                    id: id.into(),
+                    outcomes: vec![TaskOutcome::Completed],
+                },
+            )
+            .await
+            .unwrap_err();
+        let artifact =
+            TaskReadArtifactTool::new(Arc::new(SqliteArtifactStore::new_in_memory().await))
+                .with_team_store(Some(store), Some(teams), "parent".into())
+                .call(TaskReadArtifactArgs {
+                    task_id: id.into(),
+                    artifact_id: None,
+                })
+                .await
+                .unwrap_err();
+        json!([
+            wait,
+            comment.to_string(),
+            review,
+            details,
+            wake.to_string(),
+            artifact.to_string()
+        ])
+    }
+
+    #[tokio::test]
+    async fn run_access_is_scoped_on_every_surface_team_actions() {
+        use crate::scope::{with_scope, ScopeAttribution};
+        use crate::teams::{task_access, NewTeam, SqliteTeamStore, TaskAccess, TeamStore};
+        use crate::tools::turn_context::TURN_CONTEXT;
+        let store = setup_store().await;
+        let teams = SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        with_scope(Some(ScopeAttribution::personal("user")), async {
+            let team = teams
+                .create_team(NewTeam {
+                    name: "Team".into(),
+                    description: String::new(),
+                    leader_id: "leader".into(),
+                })
+                .await
+                .unwrap();
+            let (spec, drafts) = request(&team.id, "team-actions");
+            let receipt = store.commit_run(&spec, drafts).await.unwrap();
+            let task = store.get_task(&receipt.task_ids[0]).await.unwrap().unwrap();
+            for (actor, allowed) in [("leader", true), ("other", false)] {
+                TURN_CONTEXT
+                    .scope(turn(actor), async {
+                        assert!(task_access(&store, Some(&teams), &task, TaskAccess::Read)
+                            .await
+                            .is_ok());
+                        for action in [TaskAccess::Edit, TaskAccess::Review, TaskAccess::Control] {
+                            assert_eq!(
+                                task_access(&store, Some(&teams), &task, action)
+                                    .await
+                                    .is_ok(),
+                                allowed
+                            );
+                        }
+                    })
+                    .await;
+            }
+            assert!(task_access(&store, None, &task, TaskAccess::Read)
+                .await
+                .is_err());
+            let mut legacy = request("another", "other").1.pop().unwrap().task;
+            legacy.blocked_by = vec![task.id];
+            assert!(store.create_task(legacy).await.is_err());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn legacy_owner_artifact_list_is_scoped_to_parent_session() {
+        assert_legacy_owner_artifact_access(None).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_owner_artifact_single_is_scoped_to_parent_session() {
+        assert_legacy_owner_artifact_access(Some("absent-artifact".into())).await;
+    }
+
+    async fn assert_legacy_owner_artifact_access(artifact_id: Option<String>) {
+        use crate::builtin_tools::team::{TaskReadArtifactArgs, TaskReadArtifactTool};
+        use crate::gateway::security::store::OWNER_USER_ID;
+        use crate::scope::{with_scope, ScopeAttribution};
+        use crate::teams::{artifacts::SqliteArtifactStore, SqliteTeamStore};
+        use crate::tools::{turn_context::TURN_CONTEXT, AlephTool};
+
+        let store = Arc::new(setup_store().await);
+        let (mut spec, mut drafts) = request("team", "personal");
+        spec.target = RunTarget::Personal {
+            parent_agent: "parent".into(),
+        };
+        spec.origin.user = OWNER_USER_ID.into();
+        spec.origin.project = None;
+        spec.origin.session = turn("parent").session_key.to_key_string();
+        let mut step = drafts.pop().unwrap();
+        step.task.team_id = None;
+        let receipt = store.commit_run(&spec, vec![step]).await.unwrap();
+        let id = &receipt.task_ids[0];
+        let teams = SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let tool = TaskReadArtifactTool::new(Arc::new(SqliteArtifactStore::new_in_memory().await))
+            .with_team_store(Some(store), Some(Arc::new(teams)), "parent".into());
+        let read = |id: &str| {
+            tool.call(TaskReadArtifactArgs {
+                task_id: id.to_owned(),
+                artifact_id: artifact_id.clone(),
+            })
+        };
+        with_scope(Some(ScopeAttribution::personal(OWNER_USER_ID)), async {
+            if artifact_id.is_none() {
+                let visible = TURN_CONTEXT.scope(turn("parent"), read(id)).await.unwrap();
+                assert!(visible.artifacts.is_empty());
+            }
+            TURN_CONTEXT
+                .scope(turn("other"), async {
+                    let hidden = read(id)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .replace(id, "absent");
+                    let missing = read("absent").await.unwrap_err().to_string();
+                    assert_eq!(hidden, missing);
+                })
+                .await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn run_access_is_scoped_on_every_surface() {
+        use crate::builtin_tools::{TaskListArgs, TaskListTool};
+        use crate::tools::AlephTool;
+        let store = Arc::new(setup_store().await);
+        let (mut spec, mut drafts) = request("team", "one");
+        spec.target = RunTarget::Personal {
+            parent_agent: "parent".into(),
+        };
+        spec.origin.session = turn("parent").session_key.to_key_string();
+        let mut input = drafts.pop().unwrap().task;
+        let legacy = store.create_task(input.clone()).await.unwrap();
+        input.team_id = None;
+        let unbound = store.create_task(input.clone()).await.unwrap();
+        let receipt = store
+            .commit_run(
+                &spec,
+                vec![StepDraft {
+                    step_id: "start".into(),
+                    task: input,
+                    depends_on: vec![],
+                }],
+            )
+            .await
+            .unwrap();
+        let private = store.get_task(&receipt.task_ids[0]).await.unwrap().unwrap();
+        let scheduled = store
+            .select_tasks(
+                Default::default(),
+                crate::tasks::coordination::run::TaskSelection::Scheduler,
+            )
+            .await
+            .unwrap();
+        assert_eq!(scheduled.len(), 1);
+        assert_eq!(scheduled[0].id, legacy.id);
+        for task in [&unbound, &private] {
+            assert!(store
+                .claim_scheduled_task(task, ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        assert!(store
+            .edit_task(
+                &private.id,
+                CoordTaskUpdate {
+                    owner: Some("other".into()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err());
+        let mut dependency = request("team", "two").1.pop().unwrap().task;
+        dependency.team_id = None;
+        dependency.blocked_by.push(private.id.clone());
+        let dependency_result = store.create_task(dependency).await;
+        let list = TaskListTool::new(store.clone());
+        use crate::projects::roster::{self, RosterSnapshot};
+        use crate::scope::{with_scope, ScopeAttribution, ScopeId};
+        use crate::tools::turn_context::TURN_CONTEXT;
+        let _guard = roster::TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        roster::publish(RosterSnapshot::from_pairs([
+            ("project".into(), "user".into()),
+            ("project".into(), "other".into()),
+            ("other".into(), "user".into()),
+        ]));
+        let scope = |user: &str, project: &str| {
+            Some(ScopeAttribution {
+                owner_user_id: user.into(),
+                scope: ScopeId::Project(project.into()),
+            })
+        };
+        let args = || TaskListArgs {
+            team_id: None,
+            status: None,
+        };
+        for (user, project, agent) in [
+            ("user", "other", "parent"),
+            ("other", "project", "parent"),
+            ("user", "project", "other"),
+        ] {
+            with_scope(
+                scope(user, project),
+                TURN_CONTEXT.scope(turn(agent), async {
+                    let board = list.call(args()).await.unwrap();
+                    assert_eq!(
+                        board
+                            .tasks
+                            .iter()
+                            .find(|task| task.id == private.id)
+                            .map(|task| task.id.as_str()),
+                        None
+                    );
+                    assert!(dependency_result.is_err());
+                    assert_eq!(board.total, 1);
+                    assert_eq!(board.tasks[0].id, legacy.id);
+                    let hidden = denied_surfaces(store.clone(), &private.id).await;
+                    let missing = denied_surfaces(store.clone(), "absent").await;
+                    let hidden = hidden.to_string().replace(&private.id, "absent");
+                    let missing = missing.to_string();
+                    assert_eq!(hidden, missing);
+                }),
+            )
+            .await;
+        }
+        with_scope(
+            scope("user", "project"),
+            TURN_CONTEXT.scope(turn("parent"), async {
+                assert_eq!(list.call(args()).await.unwrap().total, 2);
+                let events = crate::looping::task_events::TaskEvents::new(store.clone(), None);
+                let _watch = events
+                    .subscribe(
+                        &crate::tools::turn_context::current_session_key().unwrap_or_default(),
+                        aleph_protocol::loop_wakeups::TaskSettlementSelector {
+                            id: private.id.clone(),
+                            outcomes: vec![aleph_protocol::loop_wakeups::TaskOutcome::Completed],
+                        },
+                    )
+                    .await
+                    .unwrap();
+                roster::publish(RosterSnapshot::default());
+                assert!(events
+                    .subscribe(
+                        &crate::tools::turn_context::current_session_key().unwrap_or_default(),
+                        aleph_protocol::loop_wakeups::TaskSettlementSelector {
+                            id: private.id.clone(),
+                            outcomes: vec![aleph_protocol::loop_wakeups::TaskOutcome::Completed]
+                        }
+                    )
+                    .await
+                    .is_err());
+                assert_eq!(list.call(args()).await.unwrap().total, 1);
+            }),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_run_concurrent_diamond_replays_after_restart_without_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tasks.sqlite");
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe();
+        let open = || {
+            SqliteCoordTaskStore::new(Connection::open(&db).unwrap()).with_event_bus(bus.clone())
+        };
+        let a = open();
+        a.migrate().await.unwrap();
+        let b = open();
+        b.migrate().await.unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let launch = |store: SqliteCoordTaskStore| {
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                let (spec, drafts) = request("team", "one");
+                barrier.wait().await;
+                CALLER_USER
+                    .scope(Some("user".into()), store.commit_run(&spec, drafts))
+                    .await
+                    .unwrap()
+            })
+        };
+        let (first, second) = tokio::join!(launch(a), launch(b));
+        let receipt = first.unwrap();
+        assert_eq!(receipt, second.unwrap());
+        let store = open();
+        store.migrate().await.unwrap();
+        let (mut spec, drafts) = request("team", "one");
+        assert_eq!(
+            receipt,
+            store.commit_run(&spec, drafts.clone()).await.unwrap()
+        );
+        let ids = &receipt.task_ids;
+        assert_eq!(ids.len(), 4);
+        let mut remaining: std::collections::HashSet<_> = ids.iter().cloned().collect();
+        assert_eq!(remaining.len(), ids.len());
+        for (index, id) in ids.iter().enumerate() {
+            let task = store.get_task(id).await.unwrap().unwrap();
+            assert_eq!(task.subject, drafts[index].step_id);
+            assert_eq!(task.metadata[AUTHOR_USER_KEY], "user");
+            let mut expected = match index {
+                0 => ids[1..3].to_vec(),
+                1 | 2 => vec![ids[3].clone()],
+                _ => vec![],
+            };
+            let mut actual = task.dependencies;
+            expected.sort();
+            actual.sort();
+            assert_eq!(actual, expected);
+            let event: serde_json::Value =
+                serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+            assert_eq!(event["topic"], "team.team.task.created");
+            assert!(remaining.remove(event["data"]["task_id"].as_str().unwrap()));
+        }
+        assert!(remaining.is_empty());
+        let mut changed = drafts.clone();
+        changed[0].task.description.push('!');
+        assert!(store.commit_run(&spec, changed).await.is_err());
+        spec.authorization_digest.push('!');
+        assert!(store.commit_run(&spec, drafts.clone()).await.is_err());
+        assert!(events.try_recv().is_err());
+        let (repeat, drafts) = request("team", "two");
+        let fresh = store.commit_run(&repeat, drafts).await.unwrap();
+        assert_ne!(fresh.run_id, receipt.run_id);
+        store.delete_team_tasks("team").await.unwrap();
+        assert!(store
+            .commit_run(&repeat, request("team", "two").1)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn personal_and_invalid_graphs_leave_no_binding_or_tasks() {
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe();
+        let store = setup_store().await.with_event_bus(bus);
+        let (mut spec, drafts) = request("team", "one");
+        let mut cycle = drafts.clone();
+        cycle[3].depends_on.push("join".into());
+        let mut missing = drafts.clone();
+        missing[0].depends_on.push("missing".into());
+        let mut duplicate = drafts.clone();
+        duplicate.push(drafts[1].clone());
+        let mut external = drafts.clone();
+        external[0].task.blocked_by.push("external".into());
+        for invalid in [
+            cycle,
+            missing,
+            duplicate,
+            external,
+            request("other", "one").1,
+            vec![],
+        ] {
+            assert!(store.commit_run(&spec, invalid).await.is_err());
+        }
+        spec.kind = RunKind::Swarm;
+        let mut personal = spec.clone();
+        personal.target = RunTarget::Personal {
+            parent_agent: "parent".into(),
+        };
+        let mut unowned = drafts;
+        for draft in &mut unowned {
+            draft.task.team_id = None;
+        }
+        for steps in [unowned, vec![]] {
+            assert!(store.commit_run(&personal, steps).await.is_err());
+        }
+        let counts: (i64, i64, i64) = store
+            .conn
+            .lock()
+            .await
+            .query_row(
+                "SELECT (SELECT count(*) FROM coord_workflow_runs),
+                    (SELECT count(*) FROM coord_runs),
+                    (SELECT count(*) FROM coord_tasks)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 0, 0));
+        let empty = store.commit_run(&spec, vec![]).await.unwrap();
+        assert!(empty.task_ids.is_empty());
+        assert_eq!(empty, store.commit_run(&spec, vec![]).await.unwrap());
+        assert!(store.commit_run(&personal, vec![]).await.is_err());
+        assert!(events.try_recv().is_err());
+    }
 }

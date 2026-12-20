@@ -55,6 +55,7 @@ fn is_skill_source_id(id: &CapabilityId) -> bool {
 
 #[derive(Clone)]
 pub struct ProviderRegistration {
+    pub(crate) collaboration: Option<super::collaboration::Contract>,
     pub descriptor: CapabilityDescriptor,
     pub provider: ProviderHandle,
     pub owner: OwnerRef,
@@ -66,6 +67,7 @@ impl ProviderRegistration {
     #[must_use]
     pub fn new(descriptor: CapabilityDescriptor, provider: ProviderHandle) -> Self {
         Self {
+            collaboration: None,
             owner: descriptor.owner.clone(),
             visibility: descriptor.visibility.clone(),
             descriptor,
@@ -86,6 +88,12 @@ pub enum ProviderRegistryError {
     Duplicate(CapabilityId),
     #[error("Skill registration requires the scoped catalog API")]
     SkillCatalogRequired,
+    #[error("collaboration source requires a mounted handler registry")]
+    CollaborationMountRequired,
+    #[error("collaboration drain failed: {0}")]
+    CollaborationDrain(String),
+    #[error("collaboration source cannot acquire ownership: {0:?}")]
+    OwnershipConflict(CapabilityId),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -118,6 +126,7 @@ pub(crate) struct SkillBinding {
 
 #[derive(Clone)]
 pub(crate) struct ProviderEntry {
+    pub(crate) collaboration: Option<Arc<super::collaboration::Binding>>,
     pub(crate) descriptor: CapabilityDescriptor,
     pub(crate) provider: ProviderHandle,
     pub(crate) owner: OwnerRef,
@@ -137,6 +146,7 @@ impl ProviderEntry {
 
     fn new(registration: ProviderRegistration, provider_id: ProviderId) -> Self {
         Self {
+            collaboration: None,
             descriptor: registration.descriptor,
             provider: registration.provider,
             owner: registration.owner,
@@ -224,6 +234,9 @@ impl ProviderRegistry {
         &self,
         registration: ProviderRegistration,
     ) -> Result<(), ProviderRegistryError> {
+        if registration.collaboration.is_some() {
+            return Err(ProviderRegistryError::CollaborationMountRequired);
+        }
         if registration.descriptor.kind == CapabilityKind::Skill
             || registration.descriptor.id.namespace == SKILL_NAMESPACE
         {
@@ -240,6 +253,110 @@ impl ProviderRegistry {
             .insert(key, ProviderEntry::new(registration, provider_id));
         state.revision = state.revision.saturating_add(1);
         Ok(())
+    }
+
+    pub(crate) fn publish_collaboration(
+        &self,
+        tree: &OwnershipTree,
+        mut registration: ProviderRegistration,
+        operations: Vec<super::collaboration::Operation>,
+    ) -> Result<(), ProviderRegistryError> {
+        let id = registration.descriptor.id.clone();
+        let key = ProviderKey::global(&id);
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let contract = registration
+            .collaboration
+            .take()
+            .expect("collaboration source");
+        let old = state.entries.get(&key);
+        let tokens = match old {
+            Some(entry) => std::slice::from_ref(
+                &entry
+                    .collaboration
+                    .as_ref()
+                    .ok_or_else(|| ProviderRegistryError::Duplicate(id.clone()))?
+                    .token,
+            ),
+            None => &[],
+        };
+        let mut issued = tree
+            .replace_source_bindings(
+                tokens,
+                tokens.first(),
+                [(
+                    id.clone(),
+                    registration.owner.clone(),
+                    registration.descriptor.lifetime,
+                    registration.visibility.clone(),
+                )],
+            )
+            .ok()
+            .flatten()
+            .ok_or_else(|| ProviderRegistryError::OwnershipConflict(id.clone()))?;
+        if let Some(entry) = old {
+            // A replacement has already drained the previous runtime.
+            let binding = entry.collaboration.as_ref().expect("checked source");
+            binding.withdrawn.cancel();
+            binding.retired.cancel();
+        }
+        state.revision = state.revision.saturating_add(1);
+        registration.descriptor.revision = CapabilityRevision(state.revision);
+        let provider_id = registration.provider.provider_id();
+        let mut entry = ProviderEntry::new(registration, provider_id);
+        entry.collaboration = Some(Arc::new(super::collaboration::Binding {
+            contract,
+            operations,
+            token: issued.pop().expect("one source"),
+            withdrawn: Default::default(),
+            retired: Default::default(),
+            roundtable: Default::default(),
+            calls: Default::default(),
+            apply: Default::default(),
+            runtime: Default::default(),
+            stop_error: Default::default(),
+        }));
+        state.entries.insert(key, entry);
+        drop(state);
+        tree.notify_source_bindings_changed();
+        Ok(())
+    }
+
+    pub(crate) fn withdraw_collaboration(
+        &self,
+        tree: &OwnershipTree,
+        id: &CapabilityId,
+        token: &RegistrationToken,
+    ) -> bool {
+        let key = ProviderKey::global(id);
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let Some(entry) = state.entries.get(&key).filter(|e| {
+            e.collaboration
+                .as_ref()
+                .is_some_and(|binding| &binding.token == token)
+        }) else {
+            return false;
+        };
+        let Some(binding) = &entry.collaboration else {
+            return false;
+        };
+        if !matches!(
+            tree.replace_source_bindings(
+                std::slice::from_ref(&binding.token),
+                Some(&binding.token),
+                []
+            ),
+            Ok(Some(_))
+        ) {
+            return false;
+        }
+        // The synchronous close/unregister path only unpublishes the entry.
+        // The pending drain orders runtime retirement against SQLite commits.
+        binding.withdrawn.cancel();
+        state.entries.remove(&key);
+        state.revision = state.revision.saturating_add(1);
+        drop(state);
+        tree.notify_source_bindings_changed();
+        true
     }
 
     /// Commit host-owned Resources and their bindings as one publication.

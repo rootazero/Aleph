@@ -98,7 +98,6 @@ use crate::gateway::event_emitter::{CollectingEventEmitter, EventEmitter};
 use crate::gateway::execution_engine::{ExecutionError, RunRequest};
 use crate::gateway::reply_emitter::extract_final_response;
 use crate::gateway::security::SecurityStore;
-use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::{Arc, Mutex};
 use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::teams::messages::{MessageStore, MessageType, NewMessage};
@@ -278,6 +277,7 @@ impl FanoutTeamIndex {
 /// per-run CancellationToken path. Pure scaffolding — no reasoning (keeps R10).
 #[derive(Clone)]
 struct FanoutTree {
+    origin: Option<crate::workflow::launch::RoomTurn>,
     run_id: Arc<str>,
     cancel: CancellationToken,
 }
@@ -291,6 +291,11 @@ struct FanoutTree {
 pub struct RegisteredFanout {
     tree: FanoutTree,
     _tree_reg: RunningRegistration,
+}
+impl RegisteredFanout {
+    pub(crate) fn set_origin(&mut self, origin: crate::workflow::launch::RoomTurn) {
+        self.tree.origin = Some(origin);
+    }
 }
 
 /// Group-chat broadcast orchestrator. Stateless: each dispatch fetches team/roster/transcript
@@ -411,6 +416,7 @@ impl GroupChatBroadcaster {
     ) -> RegisteredFanout {
         fanout_teams.record(tree_run_id.clone(), team_id.to_string());
         let tree = FanoutTree {
+            origin: None,
             run_id: Arc::from(tree_run_id.as_str()),
             cancel: CancellationToken::new(),
         };
@@ -594,30 +600,26 @@ impl GroupChatBroadcaster {
                     .map(|m| m.role.clone())
                     .unwrap_or_else(|| "member".to_string());
                 let this = self.clone();
-                let team_id_spawn = team_id.clone();
-                let leader_id = team.leader_id.clone();
+                let member_team = team.clone();
                 let roster_label = roster_label.clone();
-                let team_name = team.name.clone();
-                let protocol = team.protocol.clone();
                 let user_request = content.clone();
                 // Second spawn boundary on this path — the outer one is
                 // `teams.chat.send`'s. A task-local restored by the outer
                 // carrier is lost again here, and `member_run_metadata` (which
                 // stamps the run's attribution) is evaluated INSIDE this task.
                 let carried = crate::scope::CarriedAttribution::capture();
-                handles.push(tokio::spawn(carried.reestablish(this.run_member(
-                    team_id_spawn,
-                    agent_id,
-                    role,
-                    leader_id,
-                    roster_label,
-                    team_name,
-                    protocol,
-                    user_request,
-                    chain_depth,
-                    budget.clone(),
-                    tree.clone(),
-                ))));
+                handles.push(crate::capability::collaboration::spawn_team_work(
+                    carried.reestablish(this.run_member(
+                        member_team,
+                        agent_id,
+                        role,
+                        roster_label,
+                        user_request,
+                        chain_depth,
+                        budget.clone(),
+                        tree.clone(),
+                    )),
+                ));
             }
             for h in handles {
                 // JoinError only surfaces when a member task panics or is cancelled.
@@ -638,18 +640,16 @@ impl GroupChatBroadcaster {
     /// cap covers the entire reply tree.
     async fn run_member(
         self,
-        team_id: String,
+        team: crate::teams::Team,
         agent_id: String,
         role: String,
-        leader_id: String,
         roster_label: String,
-        team_name: String,
-        protocol: Option<String>,
         user_request: String,
         chain_depth: u32,
         budget: Arc<AtomicUsize>,
         tree: FanoutTree,
     ) {
+        let team_id = team.id.clone();
         let Some(agent) = self.ctx.agent_registry().get(&agent_id).await else {
             // The dispatch loop already filters ACP-kind members, so reaching
             // here means a roster member SHOULD be resolvable — a silent
@@ -711,7 +711,7 @@ impl GroupChatBroadcaster {
         let transcript =
             transcript::format_transcript(&history, self.config.transcript_token_budget);
 
-        let is_leader = agent_id == leader_id;
+        let is_leader = agent_id == team.leader_id;
         let input = member_prompt::build_member_input(
             &team_id,
             &agent_id,
@@ -720,8 +720,8 @@ impl GroupChatBroadcaster {
             &human_roster,
             &transcript,
             is_leader,
-            &team_name,
-            protocol.as_deref(),
+            &team.name,
+            team.protocol.as_deref(),
             &user_request,
         );
 
@@ -756,6 +756,33 @@ impl GroupChatBroadcaster {
             _ => Vec::new(),
         };
 
+        let sessions = self.ctx.session_store().as_ref();
+        let Some(session_key) =
+            crate::teams::room_session::resolve(sessions, &team, &agent_id).await
+        else {
+            tracing::warn!(%team_id, %agent_id, "group-chat: cannot resolve room session");
+            return;
+        };
+        let mut metadata = member_run_metadata(&team_id, chain_depth);
+        if let Some(scope) = crate::teams::room_session::project_scope(&team) {
+            let Some(speaker) = crate::scope::current_room_author() else {
+                return;
+            };
+            let Some(row) =
+                crate::teams::room_session::ensure(sessions, &session_key, &speaker, Some(scope))
+                    .await
+            else {
+                tracing::warn!(%team_id, %agent_id, "group-chat: project room unavailable");
+                return;
+            };
+            let Some(attr) = crate::scope::ScopeAttribution::from_persisted(
+                row.owner_user_id.as_deref(),
+                row.scope_id.as_deref(),
+            ) else {
+                return;
+            };
+            crate::scope::stamp_metadata(&mut metadata, &attr);
+        }
         let run_id = uuid::Uuid::new_v4().to_string();
         // Record this member run under the fan-out tree so teams.chat.cancel
         // can enumerate it (`running_children_of(tree.run_id)`) and abort it
@@ -787,15 +814,20 @@ impl GroupChatBroadcaster {
             "activity",
             serde_json::json!({ "run_id": run_id, "agent_id": agent_id, "status": "working" }),
         );
-        let metadata = member_run_metadata(&team_id, chain_depth);
+        if let Some(origin) = &tree.origin {
+            metadata.insert(
+                crate::gateway::execution_engine::AUTHOR_USER_KEY.to_string(),
+                origin.speaker.clone(),
+            );
+            metadata.insert(
+                "team_room_origin".into(),
+                serde_json::json!(origin).to_string(),
+            );
+        }
         let req = RunRequest {
             run_id,
             input,
-            session_key: SessionKey::task(
-                &agent_id,
-                crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
-                &team_id,
-            ),
+            session_key,
             // Bounded wall-clock timeout. `None` would inherit the engine's
             // 48h `default_timeout_secs` — one wedged provider call pinning a
             // member run (and its awaiting fan-out branch + activation slot)
@@ -924,7 +956,10 @@ impl GroupChatBroadcaster {
                 self.clone()
                     .dispatch(
                         team_id.clone(),
-                        format!("@{leader_id} task `{new_id}` 已提交,待你 review(用 task_review 验收)。"),
+                        format!(
+                            "@{} task `{new_id}` 已提交,待你 review(用 task_review 验收)。",
+                            team.leader_id
+                        ),
                         agent_id.clone(),
                         chain_depth + 1,
                         false,
@@ -1004,7 +1039,7 @@ mod tests {
         use crate::tasks::coordination::store::archive;
         let db = rusqlite::Connection::open_in_memory().unwrap();
         archive::migrate(&db).unwrap();
-        let member = SessionKey::task(
+        let member = crate::routing::session_key::SessionKey::task(
             "reviewer",
             crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
             "team",

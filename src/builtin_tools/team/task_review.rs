@@ -18,7 +18,7 @@ use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 use crate::tasks::coordination::acceptance::require_grounding;
 use crate::tasks::coordination::{
-    CoordTaskStatus, CoordTaskStore, ReviewerKind, TaskReviewDecision, TaskReviewVerdict,
+    CoordTaskStatus, CoordTaskStore, TaskReviewDecision, TaskReviewVerdict,
 };
 use crate::teams::TeamStore;
 use crate::tools::AlephTool;
@@ -272,7 +272,15 @@ impl AlephTool for TaskReviewTool {
                 .into(),
             });
         }
-        if !super::team_task_reachable(Some(&self.team_store), &task).await {
+        if crate::teams::task_access(
+            self.coord_store.as_ref(),
+            Some(self.team_store.as_ref()),
+            &task,
+            crate::teams::TaskAccess::Review,
+        )
+        .await
+        .is_err()
+        {
             return Ok(TaskReviewOutput::not_found(args.task_id));
         }
         let leader = match task.team_id.as_deref() {
@@ -324,14 +332,19 @@ impl AlephTool for TaskReviewTool {
             task.metadata[WORKFLOW_RUN_ID_KEY].is_string(),
             args.feedback.as_deref(),
         );
+        let (reviewer_kind, reviewer_id) = control::shared_reviewer(
+            &task,
+            matches!(args.decision, ReviewDecision::Approve),
+            self.actor(),
+        )?;
         debug!(task_id = %args.task_id, ?status, "task_review verdict");
         self.coord_store
             .submit_review(
                 &task,
                 TaskReviewDecision {
                     verdict,
-                    reviewer_kind: ReviewerKind::LeadAgent,
-                    reviewer_id: Some(self.actor()),
+                    reviewer_kind,
+                    reviewer_id: Some(reviewer_id),
                 },
             )
             .await?

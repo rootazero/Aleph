@@ -112,6 +112,7 @@ pub mod strategy;
 pub mod tool_metadata;
 
 pub mod harness;
+pub mod swarm;
 pub mod thinker;
 pub(crate) mod tool_output;
 pub mod tools;

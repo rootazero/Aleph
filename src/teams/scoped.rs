@@ -73,48 +73,9 @@ pub fn team_visible(owner_user_id: Option<&str>, scope_id: Option<&str>) -> bool
     }
 }
 
-/// Whether the team owning a coord task admits the current execution context —
-/// the tool-side twin of `gateway::handlers::teams::visibility::gate_task`.
-///
-/// **Nine** tools address a task by id and resolve it in `coord_tasks` alone,
-/// so the [`ScopedTeamStore`] decorator never sees them; they call this after
-/// fetching the task and refuse with their own "task not found" error. The
-/// gateway's twenty task-addressed RPCs are the same shape, and the same rule:
-/// a task with no team at all reads as an unstamped record (the legacy
-/// owner's), never as public.
-///
-/// The count was six until 2026-08-08, and the three that were missing say
-/// something about how this kind of gap survives:
-///
-/// - `task_review` DID resolve the team — and then fed the answer to
-///   `is_authorized(caller, leader)`, where the decorator's fail-closed
-///   `Ok(None)` became `leader == None` became "no leader, so anyone may
-///   review". **A fail-closed answer consumed as a value inverts into a
-///   permission**; the gate has to run before the fold, not inside it.
-/// - `task_update` and `task_wait` had no gate at all, and were constructed
-///   three lines below `TaskCommentTool` — which already took the store — in
-///   the same function, with `config.team_store` in scope. Nothing prevented
-///   it; nobody was asked.
-///
-/// A new tool that reaches a coord task by id owes this call. On a LIST
-/// surface it is a retain (`task_wait`, `task_list`); on an addressed one it is
-/// a refusal shaped exactly like "no such task" (`task_update`,
-/// `task_review`); on a CREATION surface that names a team it is the same
-/// refusal before the write (`task_create`).
-///
-/// ⚠️ Naming the tools in prose is how `task_list` stayed open for a round
-/// after this paragraph named it. The census is now
-/// `tests::every_coord_task_tool_answers_the_ownership_question`, which reads
-/// the source and fails by name.
-///
-/// `store == None` means no team database is wired in this deployment, so no
-/// coord task can belong to a team. That is unrestricted by construction, NOT
-/// a fail-closed case — treating it as a denial would take the task tools
-/// offline for every deployment that runs coord tasks without teams.
-pub async fn task_team_reachable(
-    store: Option<&Arc<dyn TeamStore>>,
-    team_id: Option<&str>,
-) -> bool {
+/// Legacy tasks and team-addressed creation retain the original ownership rule.
+/// Use `task_access` for an existing task and `visible_tasks` for a board.
+pub async fn task_team_reachable(store: Option<&dyn TeamStore>, team_id: Option<&str>) -> bool {
     let Some(store) = store else { return true };
     match team_id {
         None => team_visible(None, None),
@@ -130,6 +91,108 @@ pub async fn task_team_reachable(
             Err(_) => false,
         },
     }
+}
+
+use crate::tasks::coordination::{
+    run::{RunTarget, TaskSelection},
+    CoordTask, CoordTaskFilter, CoordTaskStore,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskAccess {
+    Read,
+    Edit,
+    Review,
+    Control,
+}
+
+pub(crate) async fn task_access(
+    store: &dyn CoordTaskStore,
+    teams: Option<&dyn TeamStore>,
+    task: &CoordTask,
+    action: TaskAccess,
+) -> crate::error::Result<()> {
+    let unavailable =
+        || crate::error::AlephError::invalid_input(format!("task '{}' not found", task.id));
+    use crate::tasks::coordination::TaskScope;
+    match &task.scope {
+        TaskScope::Workflow { .. } => return Err(unavailable()),
+        TaskScope::Session { root } => {
+            return (crate::tools::turn_context::current_session_key().as_ref() == Some(root)
+                && matches!(action, TaskAccess::Read | TaskAccess::Edit))
+            .then_some(())
+            .ok_or_else(unavailable)
+        }
+        _ => {}
+    }
+    let Some(run) = store.task_run(&task.id).await.map_err(|_| unavailable())? else {
+        if matches!(task.scope, TaskScope::Unattributed) {
+            return Err(unavailable());
+        }
+        return task_team_reachable(teams, task.team_id.as_deref())
+            .await
+            .then_some(())
+            .ok_or_else(unavailable);
+    };
+    let allowed = match &run.target {
+        RunTarget::Personal { .. } => task.team_id.is_none() && run.personal_access(),
+        RunTarget::Team { team_id, .. } => {
+            let teams = teams.ok_or_else(unavailable)?;
+            let team = teams
+                .get_team(team_id)
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(unavailable)?;
+            if task.team_id.as_ref() != Some(team_id)
+                || !team_visible(team.owner_user_id.as_deref(), team.scope_id.as_deref())
+            {
+                return Err(unavailable());
+            }
+            match crate::tools::turn_context::current_agent_id() {
+                // Panel actions use the authorized human's team scope directly.
+                None => true,
+                Some(actor)
+                    if action == TaskAccess::Review && task.owner.as_ref() == Some(&actor) =>
+                {
+                    false
+                }
+                Some(actor) if actor == team.leader_id || action == TaskAccess::Read => true,
+                Some(actor) => {
+                    action == TaskAccess::Edit
+                        && task.owner.as_ref() == Some(&actor)
+                        && teams.get_members(team_id).await.is_ok_and(|members| {
+                            members.iter().any(|member| member.agent_id == actor)
+                        })
+                }
+            }
+        }
+    };
+    allowed.then_some(()).ok_or_else(unavailable)
+}
+
+pub(crate) async fn visible_tasks(
+    store: &dyn CoordTaskStore,
+    teams: Option<&dyn TeamStore>,
+    filter: CoordTaskFilter,
+) -> crate::error::Result<Vec<CoordTask>> {
+    let teams = match teams {
+        Some(store) => Some(
+            store
+                .list_teams()
+                .await?
+                .into_iter()
+                .filter(|team| {
+                    team_visible(team.owner_user_id.as_deref(), team.scope_id.as_deref())
+                })
+                .map(|team| team.id)
+                .collect(),
+        ),
+        None => None,
+    };
+    store
+        .select_tasks(filter, TaskSelection::Visible { teams })
+        .await
 }
 
 /// A [`TeamStore`] that only serves teams the current context owns.
@@ -284,6 +347,37 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn run_access_is_scoped_on_every_surface_before_the_list_cap() {
+        use crate::builtin_tools::{TaskListArgs, TaskListTool};
+        use crate::tasks::coordination::store::SqliteCoordTaskStore;
+        use crate::tools::AlephTool;
+        let teams = store().await;
+        let hidden = create_as(&teams, "alice", "Private").await;
+        let visible = create_as(&teams, "bob", "Visible").await;
+        let tasks = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        tasks.migrate().await.unwrap();
+        tasks.connection_handle().lock().await.execute(
+            "WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<10001)
+             INSERT INTO coord_tasks(id,team_id,subject,status,metadata,created_at)
+             SELECT 'step-'||n, CASE WHEN n=10001 THEN ?1 ELSE ?2 END, 'Step','pending','{}',n FROM counter",
+            [visible.id, hidden.id],
+        ).unwrap();
+        let tool = TaskListTool::new(Arc::new(tasks)).with_team_store(Some(teams));
+        let board = crate::gateway::caller_identity::CALLER_USER
+            .scope(
+                Some("bob".into()),
+                tool.call(TaskListArgs {
+                    team_id: None,
+                    status: None,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(board.total, 1);
+        assert_eq!(board.tasks[0].id, "step-10001");
     }
 
     /// The acceptance shape: alice creates, bob cannot see it in any read and
@@ -533,6 +627,10 @@ mod tests {
             "same: reads the team through the decorated store first",
         ),
         (
+            "src/builtin_tools/swarm.rs",
+            "no bare task operations: ParentTurn::verify and RoomTurn::submit check the live team and speaker for launches/previews; control_swarm binds the exact human command and verified origin to the stored run",
+        ),
+        (
             "src/builtin_tools/workflow_tool.rs",
             "holds an Option<Arc<dyn TeamStore>> and gates through it directly",
         ),
@@ -575,7 +673,10 @@ mod tests {
             if !text.contains("Arc<dyn CoordTaskStore>") {
                 continue;
             }
-            if text.contains("task_team_reachable") {
+            if ["task_team_reachable(", "task_access(", "visible_tasks("]
+                .iter()
+                .any(|gate| text.contains(gate))
+            {
                 continue;
             }
             if COORD_STORE_EXEMPTIONS.iter().any(|(f, _)| *f == rel) {
@@ -588,7 +689,7 @@ mod tests {
             offenders.is_empty(),
             "these hold a CoordTaskStore, reach tasks by a bare id in a database the \
              ScopedTeamStore decorator cannot see, and never ask whose team it is. Add the \
-             `task_team_reachable` call (retain on a list surface, not-found-shaped refusal on an \
+             `task_access`, `visible_tasks` or `task_team_reachable` call (retain on a list surface, not-found-shaped refusal on an \
              addressed or creating one) or name the file in COORD_STORE_EXEMPTIONS with the \
              reason it resolves through the decorated TeamStore instead:\n  {offenders:?}"
         );

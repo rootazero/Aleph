@@ -259,6 +259,8 @@ function Artifacts(props: {
   openCanvas(canvasId: string): void;
 }) {
   const page = signal<ArtifactPage>("files");
+  const requestedTask = signal<{ team: string; runId: string; id: string } | null>(null);
+  const request = () => requestedTask()?.team === props.team()?.id ? requestedTask() : null;
   const current = () => {
     const selectedPage = page();
     if (selectedPage === "browser" && !props.browserAvailable()) return "files";
@@ -272,7 +274,7 @@ function Artifacts(props: {
   };
   return (
     <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"}>
-      <PanelTabs<ArtifactPage> label={props.chinese() ? "制品页面" : "Artifact pages"} selected={current()} select={page.set}
+      <PanelTabs<ArtifactPage> label={props.chinese() ? "制品页面" : "Artifact pages"} selected={current()} select={value => { requestedTask.set(null); page.set(value); }}
         items={[
           { key: "files", label: props.chinese() ? "文件" : "Files" },
           { key: "canvas", label: props.chinese() ? "画布" : "Canvas" },
@@ -300,9 +302,12 @@ function Artifacts(props: {
       <If when={!props.hidden && current() === "browser"}>{props.browserPane}</If>
       <Each of={teamRows()} key={(team) => team.id}>{(team) => (
         <>
-          <If when={current() === "tasks"}><Teams sdk={props.sdk} chinese={props.chinese} scopedTeam={team()} /></If>
+          <If when={current() === "tasks"}><Teams sdk={props.sdk} chinese={props.chinese} scopedTeam={team()} runId={request()?.runId} taskId={request()?.id} /></If>
           <If when={current() === "deliverables"}>
-            <TeamDeliverables sdk={props.sdk} teamId={team().id} chinese={props.chinese} />
+            <TeamDeliverables sdk={props.sdk} teamId={team().id} chinese={props.chinese} onOpenTask={(runId, id) => {
+              requestedTask.set({ team: team().id, runId, id });
+              page.set("tasks");
+            }} />
           </If>
         </>
       )}</Each>

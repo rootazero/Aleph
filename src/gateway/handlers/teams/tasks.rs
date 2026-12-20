@@ -1,5 +1,6 @@
 //! Kanban task handlers + chat thread/history + task journal.
 
+use crate::tasks::coordination::store::delivery::RunRef;
 use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, warn};
@@ -13,6 +14,18 @@ use crate::gateway::handlers::teams::visibility::{gate_task, gate_team};
 use crate::gateway::protocol::{
     JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS, RESOURCE_NOT_FOUND,
 };
+
+async fn run_refs(
+    store: &dyn CoordTaskStore,
+    team: &str,
+) -> crate::error::Result<std::collections::HashMap<String, RunRef>> {
+    Ok(store
+        .team_run_refs(team)
+        .await?
+        .into_iter()
+        .filter_map(|r| Some((r.task_id.clone()?, r)))
+        .collect())
+}
 
 // =============================================================================
 // Kanban-facing handlers (task list / task update)
@@ -58,6 +71,9 @@ pub async fn handle_list_tasks(
             observation,
         )
         .await;
+        if let Err(response) = gate_team(request.id.clone(), &store, &params.team_id).await {
+            return response;
+        }
         return JsonRpcResponse::success(request.id, json!({ "observation": observation }));
     }
 
@@ -98,7 +114,19 @@ pub async fn handle_list_tasks(
                     .collect(),
                 None => tasks,
             };
-            JsonRpcResponse::success(request.id, json!({ "tasks": tasks }))
+            let refs = match run_refs(coord_store.as_ref(), &params.team_id).await {
+                Ok(rows) => rows,
+                Err(e) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string()),
+            };
+            let mut rows = json!(tasks);
+            for (task, row) in tasks.iter().zip(rows.as_array_mut().unwrap()) {
+                row["task_id"] = json!(task.id);
+                if let Some(r) = refs.get(&task.id) {
+                    row["run_id"] = json!(r.run_id);
+                    row["step_id"] = json!(r.step_id);
+                }
+            }
+            JsonRpcResponse::success(request.id, json!({ "tasks": rows }))
         }
         Err(e) => JsonRpcResponse::error(
             request.id,
@@ -134,8 +162,14 @@ pub async fn handle_update_task(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    if let Err(response) =
-        gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await
+    if let Err(response) = super::visibility::gate_task_action(
+        request.id.clone(),
+        &store,
+        &coord_store,
+        &params.task_id,
+        crate::teams::TaskAccess::Edit,
+    )
+    .await
     {
         return response;
     }
@@ -214,6 +248,13 @@ pub async fn handle_create_task(
     };
     if let Err(resp) = gate_team(request.id.clone(), &store, &params.team_id).await {
         return resp;
+    }
+    if params
+        .metadata
+        .as_ref()
+        .is_some_and(crate::tasks::coordination::run::reserves_run_fields)
+    {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Workflow fields are reserved");
     }
     let subject = params.subject.trim();
     if subject.is_empty() {
@@ -311,10 +352,20 @@ pub async fn handle_get_task_details(
         Ok(task) => task,
         Err(response) => return response,
     };
+    let reference = match task.team_id.as_deref() {
+        Some(team) => match run_refs(coord_store.as_ref(), team).await {
+            Ok(mut refs) => refs.remove(&task.id),
+            Err(e) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string()),
+        },
+        None => None,
+    };
     JsonRpcResponse::success(
         request.id,
         json!({ "task": {
             "id": task.id,
+            "task_id":task.id,
+            "run_id":reference.as_ref().map(|r|&r.run_id),
+            "step_id":reference.as_ref().and_then(|r|r.step_id.as_ref()),
             "team_id": task.team_id,
             "owner": task.owner,
             "priority": task.priority,
@@ -379,11 +430,20 @@ pub async fn handle_add_task_comment(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    if let Err(resp) = gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+    if let Err(resp) = super::visibility::gate_task_action(
+        request.id.clone(),
+        &store,
+        &coord_store,
+        &params.task_id,
+        crate::teams::TaskAccess::Edit,
+    )
+    .await
+    {
         return resp;
     }
 
-    let author = params.author.trim();
+    let principal = crate::gateway::visibility::ambient_principal();
+    let author = principal.as_deref().unwrap_or(&params.author).trim();
     let body = params.body.trim();
     if author.is_empty() {
         return JsonRpcResponse::error(
@@ -399,12 +459,7 @@ pub async fn handle_add_task_comment(
             "body must not be empty".to_string(),
         );
     }
-    // Defence-in-depth: the RPC currently trusts `author` from the caller
-    // (no per-RPC identity context is plumbed to JSON-RPC handlers yet —
-    // adding it is a larger architectural change tracked separately). Until
-    // the server can stamp author from the authenticated session, we at
-    // least bound the field so a caller cannot impersonate system roles or
-    // smuggle control characters into the rendered comment list.
+    // Legacy local calls may have no principal. Validate the display name too.
     const MAX_AUTHOR_LEN: usize = 128;
     if author.len() > MAX_AUTHOR_LEN {
         return JsonRpcResponse::error(
@@ -662,6 +717,9 @@ pub async fn handle_task_trace(
 /// A single item in the team's durable work thread (task or artifact).
 #[derive(Debug, serde::Serialize)]
 pub struct ThreadItem {
+    pub task_id: Option<String>,
+    pub run_id: Option<String>,
+    pub step_id: Option<String>,
     /// "task" or "artifact"
     pub kind: String,
     /// Agent that owns the task / submitted the artifact (empty string if unknown).
@@ -712,13 +770,22 @@ pub async fn handle_chat_thread(
         .await
         .unwrap_or_default();
 
+    let refs = match run_refs(coord_store.as_ref(), &params.team_id).await {
+        Ok(rows) => rows,
+        Err(e) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string()),
+    };
     for t in &tasks {
+        let reference = refs.get(&t.id);
+
         // created_at is stored as seconds since epoch; multiply to millis for
         // a common chronological sort basis with artifact DateTime::timestamp_millis().
         let ts = (t.created_at as i64).saturating_mul(1000);
 
         items.push(ThreadItem {
             kind: "task".to_string(),
+            task_id: Some(t.id.clone()),
+            run_id: reference.map(|r| r.run_id.clone()),
+            step_id: reference.and_then(|r| r.step_id.clone()),
             agent_id: t.owner.as_deref().unwrap_or_default().to_string(),
             title: t.subject.clone(),
             content: t.result.clone().unwrap_or_else(|| t.description.clone()),
@@ -735,6 +802,9 @@ pub async fn handle_chat_thread(
                 for a in arts {
                     items.push(ThreadItem {
                         kind: "artifact".to_string(),
+                        task_id: Some(t.id.clone()),
+                        run_id: reference.map(|r| r.run_id.clone()),
+                        step_id: reference.and_then(|r| r.step_id.clone()),
                         agent_id: a.agent_id,
                         title: a.title,
                         content: a.content,
@@ -757,6 +827,9 @@ pub async fn handle_chat_thread(
 /// A single bubble item from the team's durable message transcript.
 #[derive(serde::Serialize)]
 pub(crate) struct ChatHistoryItem {
+    pub(crate) message_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) run_ref: Option<RunRef>,
     pub(crate) from_agent: String,
     pub(crate) content: String,
     pub(crate) msg_type: String,
@@ -833,6 +906,8 @@ pub(crate) fn map_history(
                 crate::teams::broadcast::speaker::speaker_label(&m.from_agent, Some(uid), labels)
             });
             ChatHistoryItem {
+                run_ref: RunRef::from_message_id(&m.id),
+                message_id: m.id,
                 kind,
                 from_agent: m.from_agent,
                 author_user_id: m.author_user_id,
@@ -876,6 +951,10 @@ pub async fn handle_chat_history(
     // history behind it (600 notifications → 0 bubbles returned even though
     // the chat is full). The window grows until the visible bubbles are
     // there or the source runs out; the cap is announced, never silent.
+    let before = request
+        .params
+        .as_ref()
+        .and_then(|v| v["before_message_id"].as_str());
     const CHAT_BUBBLE_LIMIT: usize = 200;
     const RAW_FETCH_LIMIT: usize = 1000;
     const MAX_RAW_FETCH_LIMIT: usize = 64_000;
@@ -895,7 +974,14 @@ pub async fn handle_chat_history(
             Some(&security_store),
             &msgs,
         );
-        let items = map_history(msgs, &labels);
+        let mut items = map_history(msgs, &labels);
+        if let Some(cursor) = before {
+            let end = items
+                .iter()
+                .position(|item| item.message_id == cursor)
+                .unwrap_or(0);
+            items.truncate(end);
+        }
 
         if items.len() >= CHAT_BUBBLE_LIMIT || raw_len < raw_limit {
             break items;

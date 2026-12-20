@@ -18626,3 +18626,614 @@ for (const outcome of ["refused", "unknown", "interrupted"]) test(`Chat recovers
     expect(app.shows("label:Return to saved draft")).toBe(false);
   }
 });
+
+test("TeamsRunActivity targets the requested task and separates reply cancellation", async () => {
+  const requestedTaskId = "second-task";
+  const tasks = ["first", "second"].map(id => ({ id: `${id}-task`, run_id: id, step_id: "review", subject: "Same report", status: "pending" }));
+  const runs = tasks.map(task => ({ run_id: task.run_id, team_id: "team.1", session: "agent:main:team_chat:team-1", kind: "workflow", name: "Weekly", steps: [{ ...task, task_id: task.id }] }));
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team.1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.send": () => ({ run_id: "reply" }), "teams.chat.cancel": () => ({}),
+    "teams.list_tasks": params => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "board", truncated: true, tasks: [tasks[0]] } } : { tasks },
+    "workflow.list_runs": () => ({ runs }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.waitFor("label:Message team");
+  await app.type("label:Message team", "@main Please check");
+  await app.submit("label:Message team");
+  await app.waitFor("Stop team reply");
+  await app.press("Stop team reply");
+  expect(rpcCalls(app, "teams.chat.cancel")).toBe(1);
+  expect(rpcCalls(app, "workflow.control")).toBe(0);
+  await app.waitFor("label:View task second second-task");
+  await app.press("label:View task second second-task");
+  await app.waitFor("Back to tasks");
+  const openedTaskId = (rpcParams(app, "teams.task.get")[0] as { task_id: string }).task_id;
+  expect(openedTaskId).toEqual(requestedTaskId);
+});
+
+test("TeamsRunActivity private Swarm confirmation reloads budget and controls", async () => {
+  let accepted = false;
+  let increased = false;
+  const base = { kind: "swarm", goal: "Compare release options", session: "s-1", request_id: "turn", steps: [] };
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [] }),
+    "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.pending": () => ({ pending: accepted ? [] : [{ ...base, pending_id: "digest", budget: { rounds: 2, dispatches: 4 } }] }),
+    "swarm.confirm": () => { accepted = true; return { run_id: "a" }; },
+    "swarm.list_runs": () => ({ runs: accepted ? [{ ...base, run_id: "a", swarm: { state: increased ? "ready" : "budget",
+      rounds_left: increased ? 1 : 0, dispatches_left: increased ? 1 : 0, reason: "Needs another source" } }] : [] }),
+    "swarm.control": () => { increased = true; return new FixtureRefusal("Lost budget reply", -32090); },
+    "swarm.status": () => ({ run_id: "a", controls: [{ request_id: rpcParams(app, "swarm.control")[0].request_id }] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Confirm");
+  await app.press("Confirm");
+  await app.waitFor("Needs another source");
+  expect(rpcParams(app, "swarm.confirm")).toEqual([{ session: "s-1", pending_id: "digest", accepted: true }]);
+  await app.press("Add 1 round and 1 dispatch");
+  await app.waitFor("1 round · 1 dispatch left");
+  expect(rpcCalls(app, "swarm.control")).toBe(1);
+  expect(rpcParams(app, "swarm.status")).toEqual([{ session: "s-1", run_id: "a" }]);
+  expect(app.shows("Lost budget reply")).toBe(false);
+});
+
+test("TeamsRunActivity checks a lost command receipt without replay and preserves composition", async () => {
+  let request = "";
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.send": params => {
+      request = (params as { request_id: string }).request_id;
+      return new FixtureRefusal("Reply lost", -32090);
+    },
+    "workflow.status": () => ({ request_id: request, run_id: "live-42" }),
+    "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  const input = "label:Message team";
+  await app.type(input, "/workflow run release");
+  await app.compose(input, "shang");
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
+  await app.compose(input, "");
+  await app.submit(input);
+  await app.waitFor("workflow · live-42");
+  expect(Boolean(request)).toBe(true);
+  expect(rpcParams(app, "workflow.status")).toEqual([{ team_id: "team-1", request_id: request }]);
+  expect(rpcCalls(app, "teams.chat.send")).toBe(1);
+  expect(app.shows("Stop team reply")).toBe(false);
+  expect(app.value(input)).toBe("");
+});
+
+test("TeamsRunActivity discards revoked previews and reloads on reconnect", async () => {
+  let visible = true;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "workflow.list_runs": () => ({ runs: [] }),
+    "workflow.pending": () => ({ pending: visible ? [{ kind: "workflow", team_id: "team-1", session: "agent:main:team_chat:team-1",
+      pending_id: "secret", request: { input: "Review the release" }, name: "Report", steps: [], budget: [["review", 60, 1]] }] : [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.waitFor("Review the release");
+  visible = false;
+  await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "team-1" } });
+  await app.waitFor("Review the release", { state: "gone" });
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  visible = true;
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.waitFor("Review the release");
+  visible = false;
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "other-user" });
+  await app.waitFor("Review the release", { state: "gone" });
+  expect(rpcCalls(app, "workflow.confirm")).toBe(0);
+});
+
+test("TeamsRunActivity ignores a late snapshot after switching teams and blocks double confirmation", async () => {
+  const previous = deferredReply<unknown>();
+  const confirm = deferredReply<unknown>();
+  let delay = false;
+  let accepted = false;
+  const preview = (id: string) => ({ pending: [{ kind: "swarm", team_id: id, session: `agent:main:team_chat:${id}`,
+    pending_id: id, goal: `${id} proposal`, steps: [] }] });
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "alpha", name: "Alpha team" }, { id: "beta", name: "Beta team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }),
+    "swarm.pending": params => {
+      const id = (params as { team_id: string }).team_id;
+      return id === "alpha" && delay ? previous.wait() : accepted ? { pending: [] } : preview(id);
+    },
+    "swarm.confirm": () => { accepted = true; return confirm.wait(); },
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Alpha team");
+  await app.press("label:Alpha team");
+  await app.waitFor("Confirm");
+  delay = true;
+  const refresh = app.press("Refresh progress");
+  try {
+    await previous.started;
+    await app.press("Back to conversation");
+    await app.press("label:Beta team");
+    await app.waitFor("Confirm");
+  } finally { previous.resolve(preview("alpha")); await refresh; }
+  const first = app.press("Confirm");
+  try {
+    await confirm.started;
+    expect(app.enabled("Confirm")).toBe(false);
+  } finally { confirm.resolve({ run_id: "new" }); await first; }
+  expect(rpcParams(app, "swarm.confirm")).toEqual([{ team_id: "beta", pending_id: "beta", accepted: true }]);
+});
+
+test("TeamsRunActivity opens the text result for review without treating descriptions as output", async () => {
+  const task = { id: "release", subject: "Review release", status: "waiting_review", run_id: "report-1", step_id: "summary", result: "Verified output" };
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.thread": () => ({ items: [{ kind: "task", task_id: task.id, run_id: task.run_id, content: task.result },
+      { kind: "task", task_id: "empty", run_id: task.run_id, content: "Description only" }] }),
+    "teams.list_tasks": params => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "board", truncated: false, tasks: [task] } }
+      : { tasks: [task, { ...task, id: "empty", result: null }] },
+    "teams.workflow.approve_step": () => ({ status: "completed" }),
+    "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.type("label:Message team", "Keep this draft");
+  await app.press("Team tasks");
+  await app.press("label:Deliverables");
+  await app.waitFor("Verified output");
+  expect(app.shows("Description only")).toBe(false);
+  await app.press("View task");
+  await app.waitFor("Back to tasks");
+  await app.press("Approve task");
+  expect(rpcCalls(app, "teams.workflow.approve_step")).toBe(0);
+  await app.press("id:confirm-task-action");
+  expect(rpcParams(app, "teams.workflow.approve_step")[0].task_id).toBe(task.id);
+  await app.press("label:Close team tasks");
+  expect(app.value("label:Message team")).toBe("Keep this draft");
+});
+
+test("TeamsRunActivity private Workflow targets its team and keeps the receipt in the original session", async () => {
+  const task = { id: "write", run_id: "weekly-1", step_id: "draft", subject: "Draft summary", status: "pending" };
+  const scope = { team_id: "release", session: "s-1" };
+  const base = { ...scope, kind: "workflow", name: "Weekly report", request_id: "turn-1" };
+  let accepted = false;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "release", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.list_tasks": params => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "board", truncated: false, tasks: [task] } } : { tasks: [task] },
+    "workflow.pending": () => ({ pending: accepted ? [] : [{ ...base, pending_id: "preview", steps: [],
+      request: { input: "Private weekly input", role_mapping: { editor: "main" } }, budget: [["draft", 90, 1]] }] }),
+    "workflow.confirm": () => { accepted = true; return { run_id: task.run_id }; },
+    "workflow.list_runs": () => ({ runs: accepted ? [{ ...base, run_id: task.run_id, steps: [{ ...task, task_id: task.id }] }] : [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Private weekly input");
+  await app.waitFor("editor → main");
+  await app.press("Confirm");
+  expect(rpcParams(app, "workflow.confirm")).toEqual([{ ...scope, pending_id: "preview", accepted: true }]);
+  await app.waitFor("label:View task weekly-1 write");
+  await app.press("label:View task weekly-1 write");
+  await app.waitFor("Back to tasks");
+  expect(rpcParams(app, "teams.task.get")[0].task_id).toBe("write");
+  expect(app.shows("label:View task weekly-1 write")).toBe(false);
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
+  await app.press("label:Close team tasks");
+  await app.press("label:Back to conversation");
+  await app.waitFor("label:View task weekly-1 write");
+  expect(rpcCalls(app, "workflow.confirm")).toBe(1);
+});
+
+test("TeamsRunActivity restores an unresolved command before retrying with its original request", async () => {
+  const runs = new Set<string>();
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.send": params => {
+      const request = (params as { request_id: string }).request_id;
+      runs.add(request);
+      if (reads < 2) return new FixtureRefusal("Reply lost", -32090);
+      return { run_id: null, orchestration: { kind: "workflow", request_id: request, run_id: "run-1" } };
+    },
+    "workflow.status": () => { ++reads; return new FixtureRefusal("Unknown", -32602); },
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  const open = async () => { await app.waitFor("label:Release team"); await app.press("label:Release team"); };
+  await open();
+  await app.type("label:Message team", "/workflow run release");
+  await app.submit("label:Message team");
+  await app.waitFor("Check receipt");
+  expect(app.shows("Resume composing")).toBe(false);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await open();
+  await app.waitFor("Retry original command");
+  expect(reads >= 2).toBe(true);
+  expect(rpcCalls(app, "teams.chat.send")).toBe(1);
+  await app.press("Retry original command");
+  await app.waitUntil(() => rpcCalls(app, "teams.chat.send") === 2);
+  expect(runs.size).toBe(1);
+  expect(reads >= 3).toBe(true);
+});
+
+test("TeamsRunActivity keeps reply control on metadata edits and clears it on revoked access", async () => {
+  let visible = true;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => visible ? { items: [] } : new FixtureRefusal("Access revoked", -32008),
+    "teams.chat.send": () => ({ run_id: "reply-a" }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.type("label:Message team", "@main report");
+  await app.submit("label:Message team");
+  await app.waitFor("Stop team reply");
+  const update = () => app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "team-1", change: "updated" } });
+  await update();
+  expect(app.shows("Stop team reply")).toBe(true);
+  visible = false;
+  await update();
+  await app.waitFor("Stop team reply", { state: "gone" });
+});
+
+test("TeamsRunActivity keeps clarification separate from run pause ownership", async () => {
+  const actions: string[] = [];
+  const { handlers } = chatGateway({
+    "workflow.list_runs": () => ({ runs: [{ kind: "workflow", session: "s-1", run_id: "flow", name: "Report",
+      can_pause: actions.length !== 1, can_resume: actions.length === 1, steps: [
+        { step_id: "ask", task_id: "question", owner: "__clarify__", status: "paused", clarification: { question: "Which city?", choices: [], room: false } },
+        { step_id: "draft", task_id: "write", status: actions.length === 1 ? "paused" : "pending" },
+      ] }] }),
+    "workflow.control": params => { actions.push((params as { action: string }).action); return {}; },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Which city?");
+  expect(app.shows("Resume")).toBe(false);
+  await app.press("Pause");
+  await app.waitFor("Resume");
+  await app.press("Resume");
+  await app.waitFor("Pause");
+  expect(actions).toEqual(["pause", "resume"]);
+});
+
+test("TeamsRunActivity resumes mixed failure before retry and reviews personal output with Core credentials", async () => {
+  const actions: string[] = [];
+  const { handlers } = chatGateway({
+    "workflow.list_runs": () => ({ runs: [{ kind: "workflow", session: "s-1", run_id: "flow", name: "Report", can_resume: !actions.length, steps: [
+      { step_id: "draft", task_id: "write", status: actions.length ? "pending" : "paused" },
+      { step_id: "check", task_id: "read", status: actions.length > 1 ? "completed" : "failed" },
+      { step_id: "review", task_id: "review", status: "waiting_review", result: "Private result", review_id: "core-attempt" },
+    ] }] }),
+    "workflow.control": params => { actions.push((params as { action: string }).action); return {}; },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Resume");
+  await app.press("Resume");
+  await app.waitFor("Retry failed");
+  await app.press("Retry failed");
+  await app.waitFor("Private result");
+  await app.press("Approve step");
+  expect(actions).toEqual(["resume", "retry_failed", "approve_step"]);
+  const review = rpcParams(app, "workflow.control")[2];
+  expect([review.session, review.task_id, review.review_id]).toEqual(["s-1", "review", "core-attempt"]);
+});
+
+test("TeamsRunActivity only offers the scoped Swarm proposal and displays the complete preview", async () => {
+  const { handlers } = chatGateway({
+    "swarm.pending": () => ({ pending: [{ kind: "swarm", session: "s-1", pending_id: "preview", steps: [], goal: "Compare",
+      preview: { destination: "origin_session", completion: "summary", composition: ["Workflow"], reviews: ["draft"], actors: ["editor"] } }] }),
+    "swarm.list_runs": () => ({ runs: [{ kind: "swarm", session: "s-1", run_id: "plan", steps: [], swarm: { state: "approval" },
+      proposal: { token: "core-only", step: "report", name: "Weekly", input: "Scope" } }] }),
+    "swarm.control": () => ({}),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Results return to this conversation");
+  await app.waitFor("Completion · Final summary");
+  await app.waitFor("Calls · Workflow");
+  await app.waitFor("Review · draft");
+  await app.press("Approve proposal");
+  const decision = rpcParams(app, "swarm.control")[0];
+  expect([decision.session, decision.run_id, decision.token, decision.action]).toEqual(["s-1", "plan", "core-only", "approve"]);
+});
+
+test("TeamsRunActivity discards the previous account's unresolved command and late receipt", async () => {
+  const late = deferredReply<unknown>();
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "shared", name: "Shared team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.send": () => late.wait(),
+    "swarm.status": () => ({ run_id: "old-run" }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  const enter = async () => { await app.waitFor("label:Shared team"); await app.press("label:Shared team"); };
+  await enter();
+  await app.type("label:Message team", "/swarm old");
+  const sending = app.submit("label:Message team");
+  try {
+    await late.started;
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "next-user" });
+    await enter();
+    await app.type("label:Message team", "New draft");
+  } finally {
+    late.resolve(new FixtureRefusal("Lost previous reply", -32090));
+    await sending;
+  }
+  expect(app.value("label:Message team")).toBe("New draft");
+  expect(app.shows("Retry original command")).toBe(false);
+  expect(rpcCalls(app, "swarm.status")).toBe(0);
+  expect(rpcCalls(app, "teams.chat.send")).toBe(1);
+});
+
+test("TeamsRunActivity releases a refused retry for editing and ordinary chat without restoring it on reentry", async () => {
+  let sends = 0;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "workflow.status": () => new FixtureRefusal("No receipt", -32602),
+    "teams.chat.send": () => {
+      ++sends;
+      if (sends === 1) return new FixtureRefusal("Lost connection", -32090);
+      if (sends === 2) return new FixtureRefusal("Server error", -32603);
+      if (sends === 3) return new FixtureRefusal("Invalid workflow parameters", -32602);
+      return { run_id: "ordinary-reply" };
+    },
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  const open = async () => { await app.waitFor("label:Release team"); await app.press("label:Release team"); };
+  const input = "label:Message team";
+  await open();
+  await app.type(input, "/workflow run missing");
+  await app.submit(input);
+  await app.waitFor("Retry original command");
+  await app.press("Retry original command");
+  await app.waitFor("Server error");
+  await app.clear(input);
+  await app.type(input, "Revised draft");
+  await app.submit(input);
+  expect(sends).toBe(2);
+  await app.press("Retry original command");
+  await app.waitFor("Invalid workflow parameters");
+  expect(app.shows("Retry original command")).toBe(false);
+  expect(app.value(input)).toBe("Revised draft");
+  await app.submit(input);
+  await app.waitFor("Stop team reply");
+  const requests = rpcParams(app, "teams.chat.send");
+  expect(requests.slice(0, 3).every(p => p.request_id === requests[0].request_id && p.message === "/workflow run missing")).toBe(true);
+  expect(requests[3].message).toBe("Revised draft");
+  expect(requests[3].request_id === requests[0].request_id).toBe(false);
+  await app.press("label:Back to conversation");
+  await open();
+  await app.waitFor("No team messages yet");
+  expect(app.shows("Retry original command")).toBe(false);
+  expect(rpcCalls(app, "workflow.status")).toBe(3);
+});
+
+test("TeamsRunActivity reviews a personal child Workflow attempt without independent run controls", async () => {
+  const { handlers } = chatGateway({
+    "workflow.list_runs": () => ({ runs: [{ kind: "workflow", session: "s-1", parent_run: "parent", run_id: "child", name: "Nested", steps: [
+      { step_id: "draft", task_id: "child-task", status: "waiting_review", result: "Nested output", review_id: "child-attempt" },
+    ] }] }),
+    "workflow.control": () => ({ run_id: "child" }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Nested output");
+  expect(app.shows("Pause")).toBe(false);
+  expect(app.shows("Cancel Workflow")).toBe(false);
+  await app.press("Approve step");
+  const decision = rpcParams(app, "workflow.control")[0];
+  expect([decision.action, decision.session, decision.run_id, decision.task_id, decision.review_id])
+    .toEqual(["approve_step", "s-1", "child", "child-task", "child-attempt"]);
+});
+
+for (const room of [false, true]) {
+  test(`TeamsRunActivity WorkflowAnswer targets parallel questions and retries in ${room ? "team" : "private"} chat`, async () => {
+    const method = room ? "teams.chat.send" : "chat.send";
+    const history = room ? "teams.chat.history" : "chat.history";
+    const scope = room ? { team_id: "blue" } : { session_key: "s-1" };
+    const answered = new Set<string>();
+    let attempt = 0;
+    let offline = false;
+    const { handlers } = chatGateway({
+      "teams.list": () => ({ teams: room ? [{ id: "blue", name: "Blue team" }] : [] }),
+      "teams.chat.history": () => ({ items: [] }),
+      "workflow.list_runs": () => offline ? new FixtureRefusal("Read timeout", -32090) : ({ runs: ["one", "two", "three", "four"].map(id => ({
+        kind: "workflow", name: "Report", run_id: id, session: room ? "agent:main:team_chat:blue" : "s-1",
+        team_id: room ? "blue" : undefined, steps: [{ step_id: "ask", task_id: `ask-${id}`, subject: "Report",
+          owner: "__clarify__", status: answered.has(id) ? "completed" : "paused",
+          clarification: id === "three" ? undefined : { question: "Which city?", choices: id === "one" ? ["London", "Paris"] : [], room } }],
+      })) }), "workflow.pending": () => ({ pending: [] }),
+      "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+      [method]: params => {
+        if (++attempt === 1) {
+          offline = true;
+          return new FixtureRefusal("Reply lost", -32090);
+        }
+        const task_id = (params as { reply_to_task_id: string }).reply_to_task_id;
+        if (attempt === 4) return new FixtureRefusal("Answer denied", -32602);
+        const run_id = task_id.slice(4);
+        answered.add(run_id);
+        return { run_id: room ? null : run_id, ...scope, workflow_answer: { run_id, task_id } };
+      },
+    });
+    const app = room ? await openPanel({ storage: {}, host: { handlers } }) : await openChat(handlers);
+    if (room) { await app.waitFor("label:Blue team"); await app.press("label:Blue team"); }
+    const input = "label:Answer two ask-two";
+    await app.waitFor(input);
+    expect(app.shows("label:Answer three ask-three")).toBe(false);
+    const composer = room ? "label:Message team" : "label:Message";
+    await app.type(composer, "@main draft");
+    await app.type(input, "Rome");
+    await app.compose(input, "luo");
+    expect(rpcCalls(app, method)).toBe(0);
+    await app.compose(input, "");
+    const reads = rpcCalls(app, history);
+    await app.press("label:Send answer two ask-two");
+    await app.waitFor("Some runs could not be loaded");
+    offline = false;
+    await app.press("Refresh progress");
+    await app.waitFor("Retry answer");
+    await app.waitFor("Rome");
+    await app.press("Retry answer");
+    await app.waitFor(input, { state: "gone" });
+    const calls = rpcParams(app, method);
+    const request_id = calls[0].request_id;
+    expect(Boolean(request_id)).toBe(true);
+    const expected = { ...scope, request_id, message: "Rome", reply_to_task_id: "ask-two" };
+    expect(calls).toEqual([expected, expected]);
+    await app.waitUntil(() => rpcCalls(app, history) > reads);
+    await app.press("label:Paris one ask-one");
+    await app.waitFor("label:Paris one ask-one", { state: "gone" });
+    expect(rpcParams(app, method)[2].reply_to_task_id).toBe("ask-one");
+    expect(rpcParams(app, method)[2].message).toBe("Paris");
+    expect(rpcParams(app, method)[2].reply_choice_index).toBe(1);
+    expect(app.value(composer)).toBe("@main draft");
+    const remaining = "label:Answer four ask-four";
+    await app.type(remaining, "private answer");
+    await app.submit(remaining);
+    await app.waitFor("Answer declined. Check the question and try again.");
+    expect(app.value(remaining)).toBe("private answer");
+    await app.type(remaining, "revised answer");
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "other-user" });
+    await app.waitUntil(() => !app.shows(remaining) || app.value(remaining) === "");
+    expect(rpcCalls(app, method)).toBe(4);
+  });
+}
+
+for (const room of [false, true]) {
+  test(`TeamsRunActivity WorkflowAnswer reloads ordinary ${room ? "team" : "private"} answers without waiting for a stream`, async () => {
+    const method = room ? "teams.chat.send" : "chat.send";
+    const history = room ? "teams.chat.history" : "chat.history";
+    const { handlers } = chatGateway({
+      "teams.list": () => ({ teams: room ? [{ id: "blue", name: "Blue team" }] : [] }),
+      "teams.chat.history": () => ({ items: [] }),
+      "workflow.list_runs": () => ({ runs: [] }), "workflow.pending": () => ({ pending: [] }),
+      "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+      [method]: () => ({ session_key: "s-1", run_id: room ? null : "one", streaming: false,
+        workflow_answer: { run_id: "one", task_id: "ask-one" } }),
+    });
+    const app = room ? await openPanel({ storage: {}, host: { handlers } }) : await openChat(handlers);
+    if (room) { await app.waitFor("label:Blue team"); await app.press("label:Blue team"); }
+    const composer = room ? "label:Message team" : "label:Message";
+    await app.waitFor(composer);
+    await app.waitUntil(() => rpcCalls(app, "workflow.list_runs") > 0);
+    const reads = rpcCalls(app, history);
+    const snapshots = rpcCalls(app, "workflow.list_runs");
+    await app.type(composer, "London");
+    await app.submit(composer);
+    await app.waitUntil(() => rpcCalls(app, history) > reads && rpcCalls(app, "workflow.list_runs") > snapshots);
+    expect(app.value(composer)).toBe("");
+    expect(app.shows(room ? "Stop team reply" : "label:Stop")).toBe(false);
+    expect(rpcCalls(app, method)).toBe(1);
+  });
+}
+
+for (const target of ["private", "team", "private team"]) for (const code of [-32090, -32603]) {
+  const room = target === "team";
+  const combined = target === "private team";
+  test(`TeamsRunActivity WorkflowAnswer binds numeric choice and recovers lost snapshot (${code}) in ${target} chat`, async () => {
+    const method = room ? "teams.chat.send" : "chat.send";
+    const scope = room ? { team_id: "blue" } : { session_key: "s-1" };
+    let read = "available";
+    let sends = 0;
+    const { handlers } = chatGateway({
+      "teams.list": () => ({ teams: room || combined ? [{ id: "blue", name: "Blue team" }] : [] }),
+      "teams.chat.history": () => ({ items: [] }),
+      "workflow.list_runs": () => read === "offline" ? new FixtureRefusal("Read failed", code)
+        : read === "revoked" ? new FixtureRefusal("Access denied", -32008)
+        : { includes_teams: combined, runs: read === "empty" ? [] : [{ kind: "workflow", name: "Numbers", run_id: "one",
+          session: room ? "agent:main:team_chat:blue" : "s-1", team_id: room || combined ? "blue" : undefined,
+          steps: [{ step_id: "ask", task_id: "num", subject: "Pick", owner: "__clarify__", status: "paused",
+            clarification: { question: "Which number?", choices: ["2", "6"], room } }] }] },
+      "workflow.pending": () => ({ pending: [] }), "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+      [method]: () => {
+        if (++sends === 2) {
+          read = "empty";
+          return { ...scope, workflow_answer: { run_id: "one", task_id: "num" } };
+        }
+        read = "offline";
+        return new FixtureRefusal("Lost response", -32090);
+      },
+    });
+    const app = room ? await openPanel({ storage: {}, host: { handlers } }) : await openChat(handlers);
+    if (room) { await app.waitFor("label:Blue team"); await app.press("label:Blue team"); }
+    const choice = "label:2 one num";
+    await app.waitFor(choice);
+    await app.press(choice);
+    await app.waitFor("Some runs could not be loaded");
+    read = "available";
+    await app.press("Refresh progress");
+    await app.waitFor("Some runs could not be loaded", { state: "gone" });
+    await app.waitFor("Retry answer");
+    await app.press("Retry answer");
+    await app.waitFor("Which number?", { state: "gone" });
+    const calls = rpcParams(app, method);
+    expect(Boolean(calls[0].request_id)).toBe(true);
+    const expected = { ...scope, request_id: calls[0].request_id, reply_to_task_id: "num", message: "2", reply_choice_index: 0 };
+    expect(calls).toEqual([expected, expected]);
+    for (const state of ["empty", "revoked"]) {
+      read = "available";
+      await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "blue" } });
+      await app.waitFor(choice);
+      await app.press(choice);
+      await app.waitFor("Some runs could not be loaded");
+      read = state;
+      await app.press("Refresh progress");
+      await app.waitFor("Which number?", { state: "gone" });
+      read = "available";
+      await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "blue" } });
+      await app.waitFor(choice);
+      expect(app.shows("Retry answer")).toBe(false);
+    }
+    await app.press(choice);
+    await app.waitFor("Some runs could not be loaded");
+    read = "available";
+    await app.press("Refresh progress");
+    await app.waitFor("Retry answer");
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "other-user" });
+    await app.waitFor("Retry answer", { state: "gone" });
+    expect(rpcCalls(app, method)).toBe(5);
+  });
+}
+
+test("TeamsRunActivity reads all private targets once and filters foreign rows", async () => {
+  const teams = Array.from({ length: 16 }, (_, i) => ({ id: `team-${i}`, name: `Team ${i}` }));
+  const row = { kind: "workflow", session: "s-1", team_id: "team-15", steps: [], name: "Private activity", run_id: "private" };
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams }),
+    "workflow.list_runs": () => ({ includes_teams: true, runs: [row,
+      { ...row, team_id: "lost", name: "Lost team" }, { ...row, session: "other", name: "Other session" }] }),
+    "workflow.pending": () => ({ includes_teams: true, pending: [] }),
+    "swarm.list_runs": () => ({ includes_teams: true, runs: [] }),
+    "swarm.pending": () => ({ includes_teams: true, pending: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Workflow · Private activity · private");
+  for (const method of ["workflow.list_runs", "workflow.pending", "swarm.list_runs", "swarm.pending"]) {
+    expect(rpcParams(app, method)).toEqual([{ session: "s-1", include_teams: true }]);
+  }
+  expect(app.shows("Workflow · Lost team · private")).toBe(false);
+  expect(app.shows("Workflow · Other session · private")).toBe(false);
+});

@@ -81,6 +81,8 @@ export function createChatSends(generation: () => number, connected: () => boole
   };
 }
 
+export type TeamCommand = { request: string; body: string };
+
 export type ConnectionState = {
   live_events?: boolean;
   native_browser_workspace?: true;
@@ -127,7 +129,7 @@ export type ChatSendLease = {
   clearSubmittedText(): void;
   finish(outcome: "accepted" | "refused" | "unknown", sessionKey?: string): void;
 };
-type ChatSendAcknowledgement = { run_id: string; session_key: string; message_id?: string; queue_controls?: boolean };
+type ChatSendAcknowledgement = { workflow_answer?: { run_id: string; task_id: string }; run_id: string; session_key: string; message_id?: string; queue_controls?: boolean };
 
 /** A JSON-RPC error answer, or a host failure (`code` -32090). */
 export class RpcError extends Error {
@@ -185,6 +187,7 @@ export type CommandSpec = {
 export type ShellAccess = {
   quitClient?(): Promise<void>;
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
+  teamCommands: Map<string, TeamCommand>;
   generation(): number;
   chatForeground?(): boolean;
   hasBoundChatCommands?(): boolean;
@@ -303,6 +306,8 @@ export type PanelSdk = {
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
   connectionScope(): object;
+  teamCommand(team: string): TeamCommand | undefined;
+  rememberTeamCommand(team: string, command: TeamCommand | undefined): void;
   /** A started request may finish after this module unmounts, while its shell generation remains current. */
   invokeOnConnection(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Close a Design viewer on its original connection, including after Chat unmounts. */
@@ -403,6 +408,12 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       await shell.quitClient();
     } : undefined,
     connectionScope: () => scopeForConnection(shell, generation),
+    teamCommand: team => current() && key === CHAT_TAB ? shell.teamCommands.get(team) : undefined,
+    rememberTeamCommand(team, command) {
+      if (!current() || key !== CHAT_TAB) return;
+      if (command) shell.teamCommands.set(team, command);
+      else shell.teamCommands.delete(team);
+    },
     async invoke(method, params = {}) {
       for (let attempt = 0; ; attempt++) {
         if (!current()) throw new Error("disposed");

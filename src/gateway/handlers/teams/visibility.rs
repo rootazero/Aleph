@@ -54,7 +54,15 @@ pub async fn gate_team(
     team_id: &str,
 ) -> Result<Team, JsonRpcResponse> {
     match store.get_team(team_id).await {
-        Ok(Some(team)) => Ok(team),
+        Ok(Some(team))
+            if crate::teams::team_visible(
+                team.owner_user_id.as_deref(),
+                team.scope_id.as_deref(),
+            ) =>
+        {
+            Ok(team)
+        }
+        Ok(Some(_)) => Err(team_not_found(id, team_id)),
         Ok(None) => Err(team_not_found(id, team_id)),
         Err(e) => {
             tracing::warn!(team_id = %team_id, error = %e, "teams: ownership gate failed closed");
@@ -85,7 +93,7 @@ pub fn task_not_found(id: Option<Value>, task_id: &str) -> JsonRpcResponse {
 /// `teams.delete` cascades `delete_team_snapshots`, so an orphan only exists on
 /// the store-only fallback delete path.
 pub async fn snapshot_team_visible(store: &Arc<dyn TeamStore>, team_id: &str) -> bool {
-    matches!(store.get_team(team_id).await, Ok(Some(_)))
+    gate_team(None, store, team_id).await.is_ok()
 }
 
 /// Resolve a task the caller addressed by id, gating on ITS team's owner.
@@ -108,6 +116,23 @@ pub async fn gate_task(
     coord_store: &Arc<dyn CoordTaskStore>,
     task_id: &str,
 ) -> Result<CoordTask, JsonRpcResponse> {
+    gate_task_action(
+        id,
+        store,
+        coord_store,
+        task_id,
+        crate::teams::TaskAccess::Read,
+    )
+    .await
+}
+
+pub(super) async fn gate_task_action(
+    id: Option<Value>,
+    store: &Arc<dyn TeamStore>,
+    coord_store: &Arc<dyn CoordTaskStore>,
+    task_id: &str,
+    action: crate::teams::TaskAccess,
+) -> Result<CoordTask, JsonRpcResponse> {
     let task = match coord_store.get_task(task_id).await {
         Ok(Some(t)) => t,
         Ok(None) => return Err(task_not_found(id, task_id)),
@@ -123,24 +148,8 @@ pub async fn gate_task(
     ) {
         return Err(task_not_found(id, task_id));
     }
-    let Some(team_id) = task.team_id.as_deref() else {
-        // A task with no team is not team-owned, so there is no team stamp to
-        // check. It reads as an unstamped record — the org-era operator's, by
-        // the same adoption-by-absence rule everywhere else in P1. Waving it
-        // through unconditionally would hand every member the entire
-        // team-less coord DAG through the `teams.task.*` verbs.
-        return if crate::teams::team_visible(None, None) {
-            Ok(task)
-        } else {
-            Err(task_not_found(id, task_id))
-        };
-    };
-    match store.get_team(team_id).await {
-        Ok(Some(_)) => Ok(task),
-        Ok(None) => Err(task_not_found(id, task_id)),
-        Err(e) => {
-            tracing::warn!(task_id = %task_id, error = %e, "teams: task gate failed closed");
-            Err(task_not_found(id, task_id))
-        }
-    }
+    crate::teams::task_access(coord_store.as_ref(), Some(store.as_ref()), &task, action)
+        .await
+        .map_err(|_| task_not_found(id, task_id))?;
+    Ok(task)
 }

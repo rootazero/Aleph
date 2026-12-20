@@ -5,15 +5,17 @@
 
 use std::collections::HashMap;
 
-#[cfg(test)]
-use crate::tasks::coordination::CoordTaskStore;
+use crate::tasks::coordination::CompiledLaunch;
 pub use crate::tasks::coordination::MaterializedWorkflow;
 use serde_json::json;
 
 use crate::error::{AlephError, Result};
 use crate::json_canvas_io::sanitise_name;
 use crate::strategy::{render_workflow_global_frame, Strategy};
-use crate::tasks::coordination::{CompiledLaunch, CoordTaskId, NewCoordTask, Priority};
+use crate::tasks::coordination::{
+    run::{RunKind, RunOrigin, RunSpec, RunTarget, StepDraft},
+    CoordTaskId, CoordTaskStore, NewCoordTask, Priority,
+};
 use crate::teams::dispatcher::{MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 use crate::workflow::clarify::{ClarifyContext, ClarifyTaskMeta, CLARIFY_META_KEY, CLARIFY_OWNER};
 use crate::workflow::def::{render_prompt, RunInputs, WorkflowDef, WorkflowStepDef};
@@ -424,8 +426,7 @@ pub(super) fn lower_session(
     let lowering = WorkflowLowering {
         name: &def.name,
         inputs,
-        team_id: None,
-        run_id: &graph.run_id,
+        team_id: "",
         clarify_ctx,
         // Only the immutable session snapshot carries verified outbound authority.
         notification_origin: None,
@@ -438,8 +439,10 @@ pub(super) fn lower_session(
         .into_iter()
         .map(|index| {
             let step = &def.steps[index];
-            let deps = step.dependencies().cloned().collect();
+            let deps = step.dependencies().into_iter().map(str::to_owned).collect();
             let mut task = lowering.task(step, deps);
+            task.team_id = None;
+            task.metadata[WORKFLOW_RUN_ID_KEY] = json!(graph.run_id);
             task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] = json!(graph.revision);
             task
         })
@@ -459,43 +462,128 @@ pub async fn materialize(
     strategy: Option<&Strategy>,
     origin_session: Option<&str>,
 ) -> Result<MaterializedWorkflow> {
-    let order = def.validated_order()?;
+    materialize_bound(
+        def,
+        inputs,
+        team_id,
+        store,
+        clarify_ctx,
+        pins,
+        strategy,
+        origin_session,
+        None,
+    )
+    .await
+}
 
-    // One identity per materialisation: stamped into every task so the run
-    // can be observed and cancelled as a unit after the launching turn ends.
-    let run_id = uuid::Uuid::new_v4().to_string();
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn materialize_bound(
+    def: &WorkflowDef,
+    inputs: &RunInputs,
+    team_id: &str,
+    store: &dyn CoordTaskStore,
+    clarify_ctx: Option<&ClarifyContext>,
+    pins: Option<&std::collections::HashMap<String, StepPins>>,
+    strategy: Option<&Strategy>,
+    origin_session: Option<&str>,
+    launch: Option<RunSpec>,
+) -> Result<MaterializedWorkflow> {
+    let order = def.validated_order()?;
+    if def
+        .steps
+        .iter()
+        .any(|step| matches!(step.kind, super::WorkflowStepKind::Swarm { .. }))
+        && !launch
+            .as_ref()
+            .is_some_and(|spec| spec.snapshot["swarm_binding"].is_object())
+    {
+        return Err(crate::error::AlephError::invalid_input(
+            "Swarm steps require an authorized workflow launch",
+        ));
+    }
 
     let lowering = WorkflowLowering {
         name: &def.name,
         inputs,
-        team_id: Some(team_id),
-        run_id: &run_id,
+        team_id,
         clarify_ctx,
-        notification_origin: clarify_ctx,
+        notification_origin: if launch
+            .as_ref()
+            .is_some_and(|s| s.snapshot["ordered"] == true || s.parent_run.is_some())
+        {
+            None
+        } else {
+            clarify_ctx
+        },
         pins,
         strategy_frame: strategy.map(render_workflow_global_frame),
         origin_session,
         parallel_assignments: compute_parallel_assignments(def),
     };
 
-    // step-local id → freshly-minted coord_task id.
-    let mut id_map: std::collections::HashMap<&str, CoordTaskId> =
-        std::collections::HashMap::with_capacity(def.steps.len());
-    let mut task_ids = Vec::with_capacity(def.steps.len());
-
-    for &idx in &order {
-        let step = &def.steps[idx];
-
-        let blocked_by = step
-            .dependencies()
-            .map(|dep| id_map[dep.as_str()].clone())
-            .collect();
-        let created = store.create_task(lowering.task(step, blocked_by)).await?;
-        id_map.insert(step.id.as_str(), created.id.clone());
-        task_ids.push(created.id);
-    }
-
-    Ok(MaterializedWorkflow { run_id, task_ids })
+    let steps = order
+        .into_iter()
+        .map(|index| {
+            let step = &def.steps[index];
+            StepDraft {
+                step_id: step.id.clone(),
+                task: {
+                    let mut task = lowering.task(step, Vec::new());
+                    if launch
+                        .as_ref()
+                        .is_some_and(|s| matches!(s.target, RunTarget::Personal { .. }))
+                    {
+                        task.team_id = None;
+                    }
+                    if let Some(spec) = launch.as_ref().filter(|s| s.snapshot["ordered"] == true) {
+                        task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] =
+                            spec.snapshot["revision"].clone();
+                    }
+                    task
+                },
+                depends_on: step.dependencies().into_iter().map(str::to_owned).collect(),
+            }
+        })
+        .collect();
+    let members = def
+        .steps
+        .iter()
+        .filter(|step| step.kind.is_agent())
+        .map(|step| (step.id.clone(), step.agent.clone()))
+        .collect();
+    let spec = launch.unwrap_or_else(|| RunSpec {
+        kind: RunKind::Workflow,
+        target: RunTarget::Team {
+            team_id: team_id.to_owned(),
+            members,
+        },
+        origin: RunOrigin {
+            user: crate::gateway::visibility::ambient_principal().unwrap_or_default(),
+            session: origin_session
+                .or_else(|| clarify_ctx.map(|ctx| ctx.session_key.as_str()))
+                .unwrap_or_default()
+                .to_owned(),
+            project: None,
+            reply_to: clarify_ctx.map(|ctx| {
+                json!({
+                    "channel_id": ctx.channel_id,
+                    "conversation_id": ctx.conversation_id,
+                    "session_key": ctx.session_key,
+                })
+            }),
+        },
+        // Legacy launches have no caller-supplied retry key or authorization proof.
+        request_id: uuid::Uuid::new_v4().to_string(),
+        authorization_digest: String::new(),
+        snapshot: json!({"definition": def, "input": inputs.input, "args": inputs.args}),
+        parent_run: None,
+        parent_step: None,
+    });
+    let receipt = store.commit_run(&spec, steps).await?;
+    Ok(MaterializedWorkflow {
+        run_id: receipt.run_id,
+        task_ids: receipt.task_ids,
+    })
 }
 
 #[cfg(test)]
@@ -543,8 +631,7 @@ pub async fn materialize_ordered(
     let lowering = WorkflowLowering {
         name: &def.name,
         inputs,
-        team_id: Some(target.team_id),
-        run_id: target.run_id,
+        team_id: target.team_id,
         clarify_ctx: target.clarify_ctx,
         notification_origin: None,
         pins: target.pins,
@@ -556,7 +643,11 @@ pub async fn materialize_ordered(
         .into_iter()
         .map(|index| {
             let step = &def.steps[index];
-            let mut task = lowering.task(step, step.depends_on.clone());
+            let mut task = lowering.task(
+                step,
+                step.dependencies().into_iter().map(str::to_owned).collect(),
+            );
+            task.metadata[WORKFLOW_RUN_ID_KEY] = json!(target.run_id);
             task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] = json!(target.definition_revision);
             task
         })
@@ -571,8 +662,7 @@ pub async fn materialize_ordered(
 struct WorkflowLowering<'a> {
     name: &'a str,
     inputs: &'a RunInputs,
-    team_id: Option<&'a str>,
-    run_id: &'a str,
+    team_id: &'a str,
     clarify_ctx: Option<&'a ClarifyContext>,
     // Ordered runs use Loop for terminal delivery and keep the existing
     // embedded clarification route for the dispatcher's human gate.
@@ -609,8 +699,14 @@ impl WorkflowLowering<'_> {
                     MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
                     WORKFLOW_NAME_KEY: self.name,
                     WORKFLOW_STEP_KEY: step.id,
-                    WORKFLOW_RUN_ID_KEY: self.run_id,
                     CLARIFY_META_KEY: clarify_meta.to_value(),
+                }),
+            )
+        } else if matches!(step.kind, super::WorkflowStepKind::Swarm { .. }) {
+            (
+                crate::tasks::coordination::child_run::CHILD_OWNER.into(),
+                json!({
+                    MANAGED_BY_KEY:MANAGED_BY_DISPATCHER, WORKFLOW_NAME_KEY:self.name, WORKFLOW_STEP_KEY:step.id,
                 }),
             )
         } else if step.kind.is_collect() {
@@ -622,7 +718,6 @@ impl WorkflowLowering<'_> {
                 MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
                 WORKFLOW_NAME_KEY: self.name,
                 WORKFLOW_STEP_KEY: step.id,
-                WORKFLOW_RUN_ID_KEY: self.run_id,
                 crate::workflow::collect::COLLECT_META_KEY: collect_meta.to_value(),
             });
             // Parallel-group stamp: a collect step can still be a member of
@@ -636,7 +731,6 @@ impl WorkflowLowering<'_> {
                 MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
                 WORKFLOW_NAME_KEY: self.name,
                 WORKFLOW_STEP_KEY: step.id,
-                WORKFLOW_RUN_ID_KEY: self.run_id,
             });
             // Review-gated step: stamp the flag the dispatcher reads at
             // completion time to park the run in WaitingReview instead of
@@ -700,14 +794,6 @@ impl WorkflowLowering<'_> {
             // `read_max_retries` on failure) pick them up with zero new
             // plumbing. `None` leaves the row byte-identical (helpers are
             // no-ops on None).
-            // Tolerant fan-in: the readiness derivation (which never sees the
-            // template) reads this stamp off the row, so it must be written
-            // here or the flag is inert. `false` is a pass-through, so an
-            // ordinary step's row is byte-identical.
-            let meta = crate::tasks::coordination::acceptance::with_tolerate_failed_deps(
-                meta,
-                step.tolerate_failed_deps,
-            );
             let meta =
                 crate::tasks::coordination::timeout::with_task_timeout(meta, step.timeout_seconds);
             let meta = crate::tasks::coordination::retry::with_max_retries(meta, step.max_retries);
@@ -720,7 +806,11 @@ impl WorkflowLowering<'_> {
         // when the run was launched non-interactively (byte-identical legacy
         // rows) — the sweep then stays silent for this run.
         let metadata = {
-            let mut metadata = metadata;
+            // Readiness uses the stored flag for both agents and collect steps.
+            let mut metadata = crate::tasks::coordination::acceptance::with_tolerate_failed_deps(
+                metadata,
+                step.tolerate_failed_deps,
+            );
             if let Some(ctx) = self.notification_origin {
                 if !ctx.channel_id.is_empty() && !ctx.conversation_id.is_empty() {
                     if let Some(obj) = metadata.as_object_mut() {
@@ -752,7 +842,7 @@ impl WorkflowLowering<'_> {
         };
 
         NewCoordTask {
-            team_id: self.team_id.map(str::to_owned),
+            team_id: Some(self.team_id.to_owned()),
             // Keep the first colon as the downstream name/step boundary.
             subject: format!("{}:{}", sanitise_name(self.name), sanitise_name(&step.id)),
             description: rendered,
@@ -852,6 +942,7 @@ mod tests {
 
     fn linear_def() -> WorkflowDef {
         WorkflowDef {
+            binding: Default::default(),
             name: "pipeline".into(),
             description: String::new(),
             steps: vec![
@@ -959,6 +1050,118 @@ mod tests {
             store.commit_launch(&ordinary).await.unwrap(),
             store.commit_launch(&ordered).await.unwrap()
         );
+    }
+    #[tokio::test]
+    async fn same_template_on_another_team_keeps_output_work_and_review_separate() {
+        let store = setup_store().await;
+        let mut def = linear_def();
+        def.steps.push(step("review", "editor", &["gather"]));
+        let inputs = RunInputs::default();
+        let old = materialize(&def, &inputs, "team-a", &store, None, None, None, None)
+            .await
+            .unwrap();
+        let states = [
+            CoordTaskStatus::Completed,
+            CoordTaskStatus::InProgress,
+            CoordTaskStatus::WaitingReview,
+        ];
+        for (id, status) in old.task_ids.iter().zip(&states) {
+            store
+                .update_task(
+                    id,
+                    CoordTaskUpdate {
+                        status: Some(status.clone()),
+                        result: (*status == CoordTaskStatus::Completed)
+                            .then(|| "old output".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let fresh = materialize(&def, &inputs, "team-b", &store, None, None, None, None)
+            .await
+            .unwrap();
+        assert_ne!(old.run_id, fresh.run_id);
+        for (id, status) in old.task_ids.iter().zip(states) {
+            let task = store.get_task(id).await.unwrap().unwrap();
+            assert_eq!(task.team_id.as_deref(), Some("team-a"));
+            assert_eq!(task.status, status);
+            if status == CoordTaskStatus::Completed {
+                assert_eq!(task.result.as_deref(), Some("old output"));
+            }
+        }
+        for (index, id) in fresh.task_ids.iter().enumerate() {
+            let task = store.get_task(id).await.unwrap().unwrap();
+            assert_eq!(task.team_id.as_deref(), Some("team-b"));
+            assert_eq!(
+                task.status,
+                if index == 0 {
+                    CoordTaskStatus::Pending
+                } else {
+                    CoordTaskStatus::Blocked
+                }
+            );
+            assert!(task.result.is_none());
+            assert!(task
+                .dependencies
+                .iter()
+                .all(|dep| fresh.task_ids.contains(dep)));
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_run_is_atomic_across_connections() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let bus = std::sync::Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+        let store = SqliteCoordTaskStore::new(Connection::open(db.path()).unwrap())
+            .with_event_bus(bus.clone());
+        store.migrate().await.unwrap();
+        let reader = Connection::open(db.path()).unwrap();
+        reader
+            .execute_batch(
+                "CREATE TRIGGER fail_second BEFORE INSERT ON coord_tasks
+            WHEN (SELECT count(*) FROM coord_tasks) = 1
+            BEGIN SELECT RAISE(ABORT, 'second step failed'); END;",
+            )
+            .unwrap();
+        let mut rx = bus.subscribe();
+        let err = materialize(
+            &linear_def(),
+            &RunInputs::default(),
+            "team",
+            &store,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("second step failed"), "{err}");
+        let (runs, tasks, edges): (i64, i64, i64) = reader
+            .query_row(
+                "SELECT (SELECT count(*) FROM coord_workflow_runs),
+                    (SELECT count(*) FROM coord_tasks),
+                    (SELECT count(*) FROM coord_task_dependencies)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let mut events = 0;
+        while rx.try_recv().is_ok() {
+            events += 1;
+        }
+        assert_eq!((runs, tasks, edges, events), (0, 0, 0, 0));
+        let bindings: i64 = reader
+            .query_row(
+                "SELECT (SELECT count(*) FROM coord_runs) + (SELECT count(*) FROM coord_run_steps)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bindings, 0);
     }
 
     #[tokio::test]
@@ -1144,6 +1347,7 @@ mod tests {
 
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "clarification".into(),
             description: String::new(),
             steps: vec![clarify_step("clarify", "Which colour?", &[], &[])],
@@ -1343,6 +1547,7 @@ mod tests {
         // duplicate (it is semantically a no-op), so the compiler collapses it.
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "dup".into(),
             description: String::new(),
             steps: vec![step("a", "w", &[]), step("b", "w", &["a", "a"])],
@@ -1388,6 +1593,7 @@ mod tests {
     async fn materialize_diamond_orders_dependencies_first() {
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "diamond".into(),
             description: String::new(),
             steps: vec![
@@ -1425,6 +1631,7 @@ mod tests {
         use crate::workflow::clarify::{ClarifyContext, ClarifyTaskMeta, CLARIFY_OWNER};
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "deploy".into(),
             description: String::new(),
             steps: vec![
@@ -1552,6 +1759,7 @@ mod tests {
         use crate::workflow::clarify::ClarifyTaskMeta;
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "wf".into(),
             description: String::new(),
             steps: vec![clarify_step("ask", "Which file?", &[], &[])],
@@ -2008,6 +2216,7 @@ mod tests {
     async fn materialize_stamps_parallel_group_on_sibling_steps() {
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "fanout".into(),
             description: String::new(),
             steps: vec![
@@ -2076,6 +2285,7 @@ mod tests {
     async fn materialize_stamps_parallel_group_on_a_solo_step() {
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "solo".into(),
             description: String::new(),
             steps: vec![step("a", "w", &[]), {
@@ -2125,6 +2335,7 @@ mod tests {
     async fn parallel_groups_keep_separate_indexes_per_label() {
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "two-fans".into(),
             description: String::new(),
             steps: vec![
@@ -2217,6 +2428,7 @@ mod tests {
         let mut d = step("d", "w", &[]);
         d.parallel_group = Some("ship".into());
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "x".into(),
             description: String::new(),
             steps: vec![a, b, c, d],
@@ -2237,6 +2449,7 @@ mod tests {
         let plain = WorkflowManifest::from_def(&def);
         // clear all labels
         let plain = WorkflowManifest {
+            binding: Default::default(),
             name: plain.name,
             description: plain.description,
             when_to_use: plain.when_to_use,
@@ -2265,6 +2478,7 @@ mod tests {
         use crate::workflow::def::CollectReduce;
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "fan-in".into(),
             description: String::new(),
             steps: vec![
@@ -2291,8 +2505,21 @@ mod tests {
         .await
         .unwrap();
         // The collect step's row carries the sentinel owner + meta.
-        let synth_id = mat.task_ids.last().unwrap();
-        let synth = store.get_task(synth_id).await.unwrap().unwrap();
+        let mut synth_id = None;
+        for id in &mat.task_ids {
+            let task = store.get_task(id).await.unwrap().unwrap();
+            if task
+                .metadata
+                .get(WORKFLOW_STEP_KEY)
+                .and_then(|v| v.as_str())
+                == Some("synth")
+            {
+                synth_id = Some(id.clone());
+                break;
+            }
+        }
+        let synth_id = synth_id.expect("collect step in task_ids");
+        let synth = store.get_task(&synth_id).await.unwrap().unwrap();
         assert_eq!(synth.owner.as_deref(), Some(COLLECT_OWNER));
         let meta = collect_task_meta(&synth.metadata).expect("collect meta present");
         assert_eq!(meta.collect_from, vec!["b".to_string(), "c".to_string()]);
@@ -2321,6 +2548,7 @@ mod tests {
         use crate::workflow::def::CollectReduce;
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "wf".into(),
             description: String::new(),
             steps: vec![
@@ -2373,6 +2601,7 @@ mod tests {
         // save/import path always validates, but a hand-built def is fair game.
         let store = setup_store().await;
         let def = WorkflowDef {
+            binding: Default::default(),
             name: "wf".into(),
             description: String::new(),
             steps: vec![step("a", "w", &[]), collect_step("synth", &["a", "ghost"])],
@@ -2389,5 +2618,92 @@ mod tests {
         )
         .await
         .is_err());
+    }
+    #[tokio::test]
+    async fn collect_edges_are_real_dependencies() {
+        let store = setup_store().await;
+        let mut def = linear_def();
+        let mut collect = collect_step("summary", &["write", "gather", "write"]);
+        collect.depends_on = vec!["gather".into()];
+        def.steps.push(collect);
+        let mat = materialize(
+            &def,
+            &RunInputs::from_input("x"),
+            "team-1",
+            &store,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let summary = store.get_task(&mat.task_ids[2]).await.unwrap().unwrap();
+        assert_eq!(summary.metadata[WORKFLOW_STEP_KEY], "summary");
+        assert_eq!(summary.dependencies.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn collect_edges_are_real_dependencies_reject_foreign_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("coord.db");
+        let store =
+            std::sync::Arc::new(SqliteCoordTaskStore::new(Connection::open(&path).unwrap()));
+        store.migrate().await.unwrap();
+        let mut def = linear_def();
+        def.steps[1] = collect_step("summary", &["gather", "gather"]);
+        def.steps[1].reduce = Some(crate::workflow::CollectReduce::First);
+        let mut runs = Vec::new();
+        for input in ["first", "second", "forged-source", "forged-summary"] {
+            let mat = materialize(
+                &def,
+                &RunInputs::from_input(input),
+                "team-1",
+                store.as_ref(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            store
+                .update_task(
+                    &mat.task_ids[0],
+                    CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::Completed),
+                        result: Some(input.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            runs.push(mat.task_ids);
+        }
+        let db = Connection::open(path).unwrap();
+        let rewrite = "UPDATE coord_task_dependencies SET depends_on=?1 WHERE task_id=?2";
+        let edge = [&runs[1][0], &runs[0][1]];
+        assert!(db.execute(rewrite, edge).is_err());
+        // Reproduce a corrupt legacy edge in this isolated database.
+        db.execute_batch("DROP TRIGGER coord_task_edge_immutable")
+            .unwrap();
+        assert_eq!(db.execute(rewrite, edge).unwrap(), 1);
+        // Same team and matching metadata cannot make a different task the declared source.
+        db.execute("UPDATE coord_tasks SET metadata=json_set(metadata, '$.workflow_step', 'other') WHERE id=?1", [&runs[2][0]]).unwrap();
+        db.execute("UPDATE coord_tasks SET metadata=json_set(metadata, '$.collect.collect_from', json_array('other')) WHERE id=?1", [&runs[2][1]]).unwrap();
+        db.execute("UPDATE coord_tasks SET metadata=json_set(metadata, '$.workflow_step', 'other') WHERE id=?1", [&runs[3][1]]).unwrap();
+        let (dispatcher, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
+        dispatcher.dispatch_once().await;
+        let rejected = store.get_task(&runs[0][1]).await.unwrap().unwrap();
+        assert_eq!(rejected.status, CoordTaskStatus::Failed);
+        assert!(!rejected.result.unwrap_or_default().contains("second"));
+        for run in &runs[2..] {
+            let forged = store.get_task(&run[1]).await.unwrap().unwrap();
+            assert_eq!(forged.status, CoordTaskStatus::Failed);
+        }
+        let own = store.get_task(&runs[1][1]).await.unwrap().unwrap();
+        assert_eq!(own.status, CoordTaskStatus::Completed);
+        assert_eq!(own.result.as_deref(), Some("second"));
     }
 }

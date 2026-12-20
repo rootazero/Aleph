@@ -130,25 +130,30 @@ impl AgentInfoTool {
     /// hold a `&AgentRegistry`.
     async fn build_output(&self, agent_id: &str) -> Result<AgentInfoOutput> {
         let project_root = crate::projects::current_project_root();
-        let Some(agent_def) = self.catalog.resolve(agent_id, project_root.as_deref()) else {
-            // Not a catalog definition — maybe a live instance (an agent
-            // `agent_create` made, or one registered from `config.toml`).
-            if let Some(runtime) = self.runtime.as_ref() {
-                if let Some(config) = runtime.get_config(agent_id).await {
-                    return Ok(Self::runtime_output(agent_id, &config));
+        let agent_def = match self
+            .catalog
+            .inspect_for_run(agent_id, project_root.as_deref())
+        {
+            Ok(def) => def,
+            Err(mut available) => {
+                // Not a catalog definition — maybe a live instance (an agent
+                // `agent_create` made, or one registered from `config.toml`).
+                if let Some(runtime) = self.runtime.as_ref() {
+                    if let Some(config) = runtime.get_config(agent_id).await {
+                        return Ok(Self::runtime_output(agent_id, &config));
+                    }
                 }
+                if let Some(runtime) = self.runtime.as_ref() {
+                    available.extend(runtime.list().await);
+                    available.sort();
+                    available.dedup();
+                }
+                return Err(AgentManageError::AgentNotFound {
+                    agent_id: agent_id.to_string(),
+                    available,
+                }
+                .into());
             }
-            let mut available = self.catalog.available_agent_ids(project_root.as_deref());
-            if let Some(runtime) = self.runtime.as_ref() {
-                available.extend(runtime.list().await);
-                available.sort();
-                available.dedup();
-            }
-            return Err(AgentManageError::AgentNotFound {
-                agent_id: agent_id.to_string(),
-                available,
-            }
-            .into());
         };
 
         // Report the *effective* allowlist: expand named tool sets (e.g.
@@ -321,6 +326,38 @@ mod tests {
             .await
             .expect("alias must resolve like it does for delegation");
         assert_eq!(info.id, "plan");
+    }
+
+    #[tokio::test]
+    async fn agent_info_uses_authorized_project_for_detail_and_candidates() {
+        use crate::agents::{publish_plugin_subagents, AgentDef, AgentMode, PluginSubagent};
+        use crate::extension::visibility::ScopeKey;
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let cwd = std::env::current_dir().unwrap();
+        let tool = AgentInfoTool::new(test_registry());
+        let id = "info-cwd-plugin";
+        publish_plugin_subagents(vec![PluginSubagent {
+            scope_key: ScopeKey::project(&cwd),
+            owner: None,
+            def: AgentDef::new(id, AgentMode::SubAgent).with_description("local detail"),
+        }]);
+        let probe = || async {
+            let detail = tool.build_output(id).await;
+            let candidates = tool.build_output("missing").await.unwrap_err().to_string();
+            let primary = tool.build_output("main").await.unwrap();
+            (detail, candidates, primary)
+        };
+        let unbound = crate::projects::with_project_root(None, probe()).await;
+        let bound = crate::projects::with_project_root(Some(cwd), probe()).await;
+        publish_plugin_subagents(vec![]);
+        assert!(unbound.0.is_err());
+        assert!(!unbound.1.contains(id), "{}", unbound.1);
+        assert_eq!(bound.0.unwrap().description, "local detail");
+        assert!(bound.1.contains(id), "{}", bound.1);
+        for primary in [unbound.2, bound.2] {
+            assert_eq!(primary.id, "main");
+            assert_eq!(primary.mode, "Primary");
+        }
     }
 
     #[tokio::test]

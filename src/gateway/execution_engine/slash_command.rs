@@ -555,6 +555,17 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .ok_or_else(|| ExecutionError::Failed("Missing tool_id".to_string()))?;
         let args_str = mode["args"].as_str().unwrap_or("");
 
+        let launch_tool = matches!(tool_id, "workflow" | "loop" | "swarm");
+        let verified_slash = launch_tool
+            && mode["source"] == "slash_command"
+            && mode["catalog_command_id"] == format!("builtin:{tool_id}")
+            && request
+                .input
+                .trim()
+                .split_once(char::is_whitespace)
+                .is_some_and(|(name, args)| {
+                    name == format!("/{tool_id}") && args.trim() == args_str.trim()
+                });
         // Build tool arguments — map slash command args to the
         // correct field names for each tool's expected schema.
         let arguments = build_tool_arguments(tool_id, args_str, &request.input)
@@ -581,13 +592,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .as_ref()
             .is_some_and(|binding| binding.selection.is_some());
         let mut journal = super::fast_path::FastPathJournal::new_with_telecom_public(
-            svc,
+            svc.clone(),
             request.session_key.clone(),
             tool_id,
             request.telecom_public.as_ref(),
         );
         journal.workspace_evidence = Some(crate::gateway::busy_queue::workspace_evidence(request));
-        if chat_cancellation.is_some() || tool_id == "workflow" {
+        if launch_tool && super::is_human_turn(request) {
+            envelope.human_turn_id = Some(journal.turn_id);
+        }
+        if chat_cancellation.is_some() || launch_tool {
             journal.run_id = run_id.to_owned();
         }
         let (_, execution_journal) = journal
@@ -624,6 +638,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 "cron_manage"
                     | "loop"
                     | "workflow"
+                    | "swarm"
                     | "session_compact"
                     | "session_decompress"
                     | "context_status"
@@ -632,6 +647,21 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         .then(|| request.clone());
         let owner_cancel = tokio_util::sync::CancellationToken::new();
         let grant = super::LiveUserTurn::grant(request);
+        let workflow_parent = verified_slash
+            .then(|| {
+                crate::workflow::launch::ParentTurn::from_request(
+                    request,
+                    run_id,
+                    true,
+                    owner_cancel.clone(),
+                    agent.session_store(),
+                    svc,
+                    self.orchestrator
+                        .get()
+                        .and_then(|o| o.agent_registry.clone()),
+                )
+            })
+            .flatten();
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
         let context_scope = matches!(
             tool_id,
@@ -692,6 +722,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 }
             };
             let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
+            let owner = crate::workflow::launch::PARENT.scope(workflow_parent, owner);
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
                 tokio::spawn(crate::memory::runtime::carry(Box::pin(async move {
@@ -1098,15 +1129,32 @@ pub(crate) fn build_tool_arguments(
     args_str: &str,
     raw_input: &str,
 ) -> Result<serde_json::Value, String> {
-    if tool_id == "workflow" {
-        use crate::workflow::admission::{parse_command, WorkflowCommand};
-        return match parse_command(raw_input).map_err(|error| error.to_string())? {
-            Some(WorkflowCommand::Help) => Ok(serde_json::json!({"action":"help"})),
-            Some(WorkflowCommand::Run { name, inputs }) => Ok(
-                serde_json::json!({"action":"run", "name":name, "input":inputs.input, "args":inputs.args}),
-            ),
-            _ => Err("Expected /workflow or /workflow run <name> [input].".to_owned()),
-        };
+    if matches!(tool_id, "workflow" | "swarm") {
+        if let Some(command) = crate::tasks::coordination::launch::parse_run_command(raw_input)
+            .map_err(|e| e.to_string())?
+        {
+            if let crate::tasks::coordination::launch::RunCommand::Workflow {
+                name,
+                team: None,
+                input,
+                args,
+                role_mapping,
+            } = &command
+            {
+                if role_mapping.is_empty() {
+                    return Ok(
+                        serde_json::json!({"action":"run","name":name,"input":input,"args":args}),
+                    );
+                }
+            }
+            return command.arguments().map_err(|e| e.to_string());
+        }
+        if tool_id == "workflow" && matches!(raw_input.trim(), "/workflow" | "/workflow help") {
+            return Ok(serde_json::json!({"action":"help"}));
+        }
+        if tool_id == "workflow" && !raw_input.trim_start().starts_with("/workflow --") {
+            return Err("Expected /workflow run <name> [input]".to_owned());
+        }
     }
     if tool_id == "cron_manage" {
         return serde_json::to_value(parse_cron_manage_args(args_str)?)
@@ -1208,7 +1256,12 @@ pub(crate) fn build_tool_arguments(
             // Generic --key value parser: if args contain "--", parse as named parameters.
             // This handles tools with structured schemas (team_create, task_create, etc.)
             if args_str.contains("--") {
-                parse_cli_args(args_str)
+                let args = parse_cli_args(args_str);
+                // Only the quote-aware launch parser may produce a workflow start.
+                if tool_id == "workflow" && args["action"] == "run" {
+                    return Err("Expected an explicit /workflow run command".into());
+                }
+                args
             } else {
                 serde_json::json!({
                     "input": args_str,
@@ -1640,6 +1693,47 @@ mod arg_mapping_tests {
             assert!(build_tool_arguments("workflow", "run fake", input).is_err());
         }
     }
+    #[test]
+    fn launch_requires_original_human_slash_arguments() {
+        for args in [
+            "--name a --team_id t '--action' run",
+            "--name a --team_id t --input “示例 --action run 请勿执行”",
+        ] {
+            assert!(
+                !matches!(build_tool_arguments("workflow", args, &format!("/workflow {args}")), Ok(value) if value["action"] == "run")
+            );
+        }
+        for args in [
+            "run report --team team1 --input “hello world”",
+            "--action run --name report --team_id team1 --input 'hello world'",
+        ] {
+            let value =
+                build_tool_arguments("workflow", args, &format!("/workflow {args}")).unwrap();
+            assert_eq!(value["action"], "run");
+            assert_eq!(value["name"], "report");
+            assert_eq!(value["input"], "hello world");
+            assert_eq!(value["team_id"], "team1");
+        }
+        assert!(build_tool_arguments(
+            "workflow",
+            "run a --confirmed true",
+            "/workflow run a --confirmed true"
+        )
+        .is_err());
+        assert_eq!(
+            build_tool_arguments("workflow", "--action list", "/workflow --action list").unwrap()
+                ["action"],
+            "list"
+        );
+        assert_eq!(
+            build_tool_arguments("swarm", "goal --team t", "/swarm goal --team t").unwrap(),
+            serde_json::json!({"goal":"goal","team_id":"t"})
+        );
+        assert!(build_tool_arguments("swarm", "", "/swarm")
+            .unwrap_err()
+            .contains(&crate::swarm::help()));
+    }
+
     use crate::executor::create_tool_boxed;
     use crate::tool_metadata::aliases::SHORTHAND_ALIASES;
 
@@ -1946,6 +2040,16 @@ mod arg_mapping_tests {
         }
 
         impl<'ast> Visit<'ast> for QueueStarts<'ast> {
+            fn visit_block(&mut self, block: &'ast syn::Block) {
+                // A stamp dominates later statements only within its own block.
+                let inherited = self.stamped.len();
+                for stmt in &block.stmts {
+                    self.visit_stmt(stmt);
+                    self.stamped.extend(stamped_request(stmt));
+                }
+                self.stamped.truncate(inherited);
+            }
+
             fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
                 const ENTRY_POINTS: [&str; 4] = [
                     "spawn_queued_run",
@@ -1976,10 +2080,7 @@ mod arg_mapping_tests {
         for item in file.items {
             let Item::Fn(function) = item else { continue };
             let mut queued = QueueStarts::default();
-            for stmt in &function.block.stmts {
-                queued.visit_stmt(stmt);
-                queued.stamped.extend(stamped_request(stmt));
-            }
+            queued.visit_block(&function.block);
             checked += usize::from(queued.count > 0);
             if queued.unstamped {
                 offenders.push(function.sig.ident.to_string());
@@ -2000,6 +2101,27 @@ mod arg_mapping_tests {
             }
         "#;
         assert_eq!(unstamped_run_start_handlers(source), (1, vec![]));
+        let nested = |body: &str| {
+            format!("async fn chat() {{ let send = |reply| async move {{ if reply {{ return; }} {body} }}; }}")
+        };
+        let body = source
+            .split_once("start() {")
+            .unwrap()
+            .1
+            .rsplit_once('}')
+            .unwrap()
+            .0;
+        assert_eq!(unstamped_run_start_handlers(&nested(body)), (1, vec![]));
+        for invalid in [
+            "spawn_queued_run(engine, request);".to_owned(),
+            format!("spawn_queued_run(engine, request); {body}"),
+            format!("if draft {{ {body} }} spawn_queued_run(engine, request);"),
+        ] {
+            assert_eq!(
+                unstamped_run_start_handlers(&nested(&invalid)),
+                (1, vec!["chat".into()])
+            );
+        }
         for metadata in ["request.metadata.clone()", "other_request.metadata"] {
             let detached = source.replace("request.metadata", metadata);
             assert_eq!(

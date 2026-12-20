@@ -93,6 +93,7 @@ function standIn() {
     navigateSection: () => {},
     intent: () => null,
     rememberChat: () => true,
+    teamCommands: new Map(),
     chatComposer: () => null,
     researchDrafts: () => null,
     rememberChatComposer: () => {},

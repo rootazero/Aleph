@@ -160,6 +160,7 @@ pub fn skeleton_from_chain(chain: &[String], observations: u32) -> Option<Workfl
     );
 
     Some(WorkflowDef {
+        binding: crate::workflow::def::WorkflowBinding::Roles,
         name: canonical_name(chain),
         description,
         steps,

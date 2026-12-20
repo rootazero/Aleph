@@ -56,6 +56,20 @@ use crate::workflow::compile::{
 /// the correct fix is the cursor above, which is a follow-up.
 const TASK_LIST_ROW_CAP: usize = 10_000;
 
+fn encode_updated_metadata(
+    conn: &Connection,
+    task: &CoordTask,
+    mut metadata: serde_json::Value,
+) -> crate::error::Result<String> {
+    if task.team_id.is_none()
+        && managed_by_dispatcher(&metadata)
+        && super::runs_graph::is_personal_step(conn, &task.id).map_err(db_err)?
+    {
+        metadata[super::super::MANAGED_BY_KEY] = json!(super::runs_graph::PERSONAL_DISPATCHER);
+    }
+    serde_json::to_string(&metadata).map_err(db_err)
+}
+
 pub(super) async fn create_task(
     store: &SqliteCoordTaskStore,
     scope: &TaskScope,
@@ -103,6 +117,19 @@ pub(super) async fn create_task(
     {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
 
+        for dependency in &input.blocked_by {
+            let same_scope: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coord_tasks t WHERE t.id=?1 AND t.team_id IS ?2
+                    AND NOT EXISTS (SELECT 1 FROM coord_run_steps s WHERE s.task_id=t.id))",
+                    params![dependency, input.team_id],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if !same_scope {
+                return Err(not_found_err(dependency));
+            }
+        }
         insert_task(&tx, &id, scope, &input, now)?;
         tx.commit().map_err(db_err)?;
     }
@@ -243,6 +270,7 @@ fn workflow_task_ids(run_id: &str, inputs: &[NewCoordTask]) -> Result<Vec<String
     Ok(ids)
 }
 
+pub(crate) use super::launch::step_id as workflow_task_id;
 pub(super) fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
     let mut payload = serde_json::Value::Array(
         inputs
@@ -264,6 +292,21 @@ pub(super) fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
     // no effect even when serde_json uses its preserve_order feature.
     payload.sort_all_objects();
     Sha256::digest(payload.to_string()).into()
+}
+
+pub(super) fn insert_run_task(
+    conn: &Connection,
+    id: &str,
+    input: &NewCoordTask,
+    now: u64,
+) -> Result<()> {
+    insert_task(
+        conn,
+        id,
+        &TaskScope::legacy(input.team_id.as_deref()),
+        input,
+        now,
+    )
 }
 
 pub(super) fn insert_task(
@@ -333,6 +376,7 @@ pub(super) enum TaskWrite<'a> {
 }
 
 pub(super) struct RunRecord {
+    checkpoint: String,
     status: super::super::TaskRunStatus,
     summary: Option<String>,
     error: Option<String>,
@@ -346,15 +390,18 @@ impl RunRecord {
             self.status
         };
         tx.execute(
-            "UPDATE coord_task_runs SET status = ?1, ended_at = ?2, summary = ?3, error = ?4 \
-             WHERE id = ?5 AND task_id = ?6 AND status = 'running'",
+            "UPDATE coord_task_runs SET status = ?1, ended_at = ?2, summary = COALESCE(?3, summary), error = ?4 \
+             WHERE id = ?5 AND task_id = ?6 AND status = 'running' \
+             AND (?7 OR dispatch_result IS NULL OR dispatch_result = ?8)",
             params![
                 status.as_str(),
                 now_epoch(),
                 self.summary,
                 self.error,
                 claim.claim_id().as_str(),
-                claim.task.id
+                claim.task.id,
+                stale,
+                self.checkpoint
             ],
         )
         .map(|rows| rows != 0)
@@ -367,7 +414,11 @@ pub(super) async fn settle_scheduled_run(
     claim: &ClaimedTask,
     outcome: ScheduledRunOutcome,
 ) -> Result<SettlementDisposition> {
+    if claim.task.claim_id.as_ref() != Some(claim.claim_id()) {
+        return Ok(SettlementDisposition::Stale);
+    }
     let record = RunRecord {
+        checkpoint: serde_json::to_string(&outcome).map_err(db_err)?,
         status: outcome.status,
         summary: outcome.summary,
         error: outcome.error,
@@ -414,7 +465,12 @@ pub(super) async fn review_task_attempt(
         decision.reviewer_id,
     );
     Ok(match update_task(store, &id, update, write).await? {
-        Some(_) => ReviewDisposition::Applied,
+        Some(task) => {
+            if let Some(team_id) = task.team_id {
+                crate::capability::collaboration::review_committed(team_id);
+            }
+            ReviewDisposition::Applied
+        }
         None => ReviewDisposition::Stale,
     })
 }
@@ -476,6 +532,14 @@ pub(super) async fn update_task(
             return Err(AlephError::invalid_input(
                 "Use workflow controls for workflow steps",
             ));
+        }
+        // A user pause allows a running attempt to finish. Any subsequent
+        // retry (including a withdrawn intent) must wait for explicit resume.
+        if matches!(write, TaskWrite::Settle(..))
+            && update.status == Some(CoordTaskStatus::Pending)
+            && paused_from(&previous.metadata) == Some(super::super::PAUSED_FROM_IN_PROGRESS)
+        {
+            update.status = Some(CoordTaskStatus::Paused);
         }
         let complete_claim = matches!(write, TaskWrite::CompleteClaim(_) | TaskWrite::Settle(..));
         let observed = match &write {
@@ -603,10 +667,43 @@ pub(super) async fn update_task(
             }
         }
 
+        // A concurrent retry can target a different question. Check the receipt inside
+        // the same immediate transaction that writes the answer and releases Collect.
+        if let Some(request) = update
+            .metadata
+            .as_ref()
+            .and_then(|patch| patch.0["workflow_answer"]["request"].as_str())
+        {
+            let used: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coord_runs r JOIN coord_run_steps s USING(run_id)
+                 JOIN coord_tasks t ON t.id=s.task_id WHERE r.principal=?1 AND r.session=?2
+                 AND json_extract(t.metadata,'$.workflow_answer.request')=?3)",
+                    rusqlite::params![
+                        previous.metadata["author_user_id"].as_str(),
+                        previous.metadata["origin_session"].as_str(),
+                        request
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if used {
+                return Ok(None);
+            }
+        }
         if retry && previous.status == CoordTaskStatus::InProgress {
             return Err(AlephError::invalid_input(
                 "Cannot retry an in-progress task",
             ));
+        }
+        if boundary
+            && (super::runs_graph::task_run(&tx, id)?.is_some()
+                || update
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|edit| super::super::run::reserves_run_fields(&edit.0)))
+        {
+            return Err(AlephError::invalid_input("Use the run's task operations"));
         }
         if let Some(TaskMetadataUpdate(patch)) = &update.metadata {
             // A null value deletes the declaration under merge-patch semantics.
@@ -708,7 +805,7 @@ pub(super) async fn update_task(
 
         if let Some(metadata) = metadata.filter(|value| value != &previous.metadata) {
             sets.push(format!("metadata = ?{idx}"));
-            values.push(Box::new(serde_json::to_string(&metadata).map_err(db_err)?));
+            values.push(Box::new(encode_updated_metadata(&tx, &previous, metadata)?));
             idx += 1;
         }
 
@@ -789,7 +886,7 @@ pub(super) async fn control_task(
             ))),
         };
         let metadata = merge_metadata_patch(&previous.metadata, json!({ PAUSED_FROM_KEY: null }));
-        let metadata = serde_json::to_string(&metadata).map_err(db_err)?;
+        let metadata = encode_updated_metadata(&tx, &previous, metadata)?;
         tx.execute(
             "UPDATE coord_tasks SET status = ?1, metadata = ?2, \
              claim_id = CASE WHEN ?1 = 'pending' THEN NULL ELSE claim_id END WHERE id = ?3",
@@ -811,6 +908,40 @@ pub(super) async fn control_task(
     Ok(target)
 }
 
+const PERSONAL_STEP_SQL: &str = "EXISTS (
+    SELECT 1 FROM coord_run_steps s JOIN coord_runs r ON s.run_id=r.run_id
+    WHERE s.task_id=t.id AND json_extract(r.spec, '$.snapshot.launch_version')=1
+    AND json_type(r.spec, '$.target.personal')='object')";
+
+fn scheduled_personal_step(conn: &Connection, id: &str) -> Result<bool> {
+    conn.query_row(
+        &format!("SELECT {PERSONAL_STEP_SQL} FROM coord_tasks t WHERE t.id=?1"),
+        [id],
+        |row| row.get(0),
+    )
+    .map_err(db_err)
+}
+
+pub(super) async fn claim_scheduled_task(
+    store: &SqliteCoordTaskStore,
+    selected: &CoordTask,
+    claim: ScheduledClaim,
+) -> Result<Option<ClaimedTask>> {
+    claim_scheduled_task_at(store, selected, claim, now_epoch()).await
+}
+
+pub(super) async fn claim_scheduled_task_at(
+    store: &SqliteCoordTaskStore,
+    selected: &CoordTask,
+    claim: ScheduledClaim,
+    now: u64,
+) -> Result<Option<ClaimedTask>> {
+    if selected.scope.columns().0.is_some() {
+        return Ok(None);
+    }
+    claim_with_admission(store, selected, claim, Some(now), || Ok(())).await
+}
+
 pub(super) async fn claim_scoped_at(
     store: &SqliteCoordTaskStore,
     scope: &TaskScope,
@@ -823,6 +954,18 @@ pub(super) async fn claim_scoped_at(
     {
         return Ok(None);
     }
+    claim_with_admission(store, selected, claim, Some(now), || Ok(())).await
+}
+
+pub(in crate::tasks::coordination) async fn claim_with_admission<G: Send>(
+    store: &SqliteCoordTaskStore,
+    selected: &CoordTask,
+    claim: ScheduledClaim,
+    now: Option<u64>,
+    admit: impl FnOnce() -> Result<G> + Send,
+) -> Result<Option<ClaimedTask>> {
+    let now = now.unwrap_or_else(now_epoch);
+    let scope = &selected.scope;
     let Some(owner) = selected.owner.as_deref() else {
         return Ok(None);
     };
@@ -835,6 +978,10 @@ pub(super) async fn claim_scoped_at(
         let Some(previous) = load_task(&tx, &selected.id).map_err(db_err)? else {
             return Ok(None);
         };
+        if matches!(scope, TaskScope::Unattributed) && !scheduled_personal_step(&tx, &selected.id)?
+        {
+            return Ok(None);
+        }
         if &previous.scope != scope
             || previous.status != CoordTaskStatus::Pending
             || previous.locked_by.is_some()
@@ -864,7 +1011,7 @@ pub(super) async fn claim_scoped_at(
                     &previous.metadata,
                     json!({ CLARIFY_DELIVERY_PENDING_KEY: now }),
                 );
-                let metadata = serde_json::to_string(&metadata).map_err(db_err)?;
+                let metadata = encode_updated_metadata(&tx, &previous, metadata)?;
                 (
                     CoordTaskStatus::Paused,
                     previous.started_at,
@@ -873,13 +1020,23 @@ pub(super) async fn claim_scoped_at(
                 )
             }
         };
+        if !super::swarm::charge_claim(&tx, &selected.id)? {
+            tx.commit().map_err(db_err)?;
+            return Ok(None);
+        }
         if matches!(claim, ScheduledClaim::Run) {
             tx.execute(
-                "INSERT INTO coord_task_runs (id, task_id, agent_id, started_at, status) \
-                 VALUES (?1, ?2, ?3, ?4, 'running')",
+                "INSERT INTO coord_task_runs (id, task_id, agent_id, started_at, status, dispatch_phase) \
+                 VALUES (?1, ?2, ?3, ?4, 'running', 'intent')",
                 params![claim_id.as_str(), selected.id, owner, now],
             )
             .map_err(db_err)?;
+            if matches!(scope, TaskScope::Unattributed) {
+                tx.execute("INSERT INTO workflow_archive_dispatches(dispatch,run,step,attempt)
+                SELECT ?1,s.run_id,s.step_id,(SELECT count(*) FROM coord_task_runs WHERE task_id=?2)
+                FROM coord_run_steps s JOIN workflow_archive_targets a ON s.run_id=a.run WHERE s.task_id=?2",
+                params![claim_id.as_str(),selected.id]).map_err(db_err)?;
+            }
         }
         tx.execute(
             "UPDATE coord_tasks SET status = ?1, started_at = ?2, locked_by = ?3, \
@@ -898,6 +1055,13 @@ pub(super) async fn claim_scoped_at(
         let task = load_task(&tx, &selected.id)
             .map_err(db_err)?
             .ok_or_else(|| not_found_err(&format!("task {}", selected.id)))?;
+        // Admission may have closed while this claim waited for SQLite.
+        // Roll the task and attempt back together if its source has stopped.
+        // Retain the lifecycle read permit through commit. The database lock
+        // was acquired first, so a queued SQLite waiter has no admission yet.
+        let _permit = admit()?;
+        #[cfg(test)]
+        let _ = super::super::runtime::BEFORE_COMMIT.try_with(|hook| hook());
         tx.commit().map_err(db_err)?;
         (previous, task)
     };
@@ -949,6 +1113,13 @@ pub(super) async fn list_scoped(
     let conn = store.conn.lock().await;
     list_tasks_in_window(&conn, filter, window).map(|(tasks, _)| tasks)
 }
+pub(super) fn select_tasks(
+    conn: &Connection,
+    filter: CoordTaskFilter,
+    selection: &crate::tasks::coordination::run::TaskSelection,
+) -> Result<Vec<CoordTask>> {
+    list_tasks_in_window(conn, filter, TaskListWindow::Selected(selection)).map(|(tasks, _)| tasks)
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum TaskListWindow<'a> {
@@ -956,6 +1127,7 @@ pub(super) enum TaskListWindow<'a> {
     Teams,
     Run(&'a str, &'a str),
     General(usize),
+    Selected(&'a crate::tasks::coordination::run::TaskSelection),
     Workflow(&'a str),
 }
 
@@ -1024,10 +1196,71 @@ fn list_tasks_in_window(
             TASK_LIST_ROW_CAP as i64
         }
         TaskListWindow::General(cap) => cap as i64,
+        TaskListWindow::Selected(selection) => {
+            use crate::tasks::coordination::run::{RunSpec, TaskSelection};
+            let legacy = "NOT EXISTS (SELECT 1 FROM coord_run_steps s WHERE s.task_id=t.id)";
+            match selection {
+                TaskSelection::Scheduler => where_clauses.push(format!(
+                    "t.scope_root IS NULL AND (t.team_id IS NOT NULL OR {PERSONAL_STEP_SQL})"
+                )),
+                TaskSelection::Visible { teams } => {
+                    let mut allowed = Vec::new();
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT run_id, spec FROM coord_runs WHERE principal=?1 AND session=?2",
+                        )
+                        .map_err(db_err)?;
+                    let mut rows = stmt
+                        .query(params![
+                            crate::gateway::visibility::ambient_principal(),
+                            crate::tools::turn_context::current_session_key()
+                        ])
+                        .map_err(db_err)?;
+                    while let Some(row) = rows.next().map_err(db_err)? {
+                        let spec: RunSpec =
+                            serde_json::from_str(&row.get::<_, String>(1).map_err(db_err)?)
+                                .map_err(db_err)?;
+                        if spec.personal_access() {
+                            allowed.push(row.get::<_, String>(0).map_err(db_err)?);
+                        }
+                    }
+                    let team = if let Some(ids) = teams {
+                        values.push(Box::new(serde_json::to_string(ids).map_err(db_err)?));
+                        idx += 1;
+                        format!("t.team_id IN (SELECT value FROM json_each(?{}))", idx - 1)
+                    } else {
+                        format!("t.team_id IS NOT NULL AND {legacy}")
+                    };
+                    where_clauses.push(format!("(({team}) OR (t.team_id IS NULL AND t.scope_root IS NULL AND t.id IN
+                        (SELECT task_id FROM coord_run_steps WHERE run_id IN (SELECT value FROM json_each(?{idx})))))"));
+                    values.push(Box::new(serde_json::to_string(&allowed).map_err(db_err)?));
+                    idx += 1;
+                }
+            }
+            TASK_LIST_ROW_CAP as i64
+        }
         TaskListWindow::Workflow(run_id) => {
-            where_clauses.push("t.team_id IS NOT NULL AND trim(t.team_id) <> ''".into());
-            let run_id_sql = super::workflow_settlement::run_id_sql("t.metadata");
-            where_clauses.push(format!("({run_id_sql}) = ?{idx}"));
+            // Explicit status/control lookups must still see personal workflows.
+            // Keep the legacy settlement index and its background scan unchanged.
+            let personal: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coord_runs WHERE run_id=?1
+                 AND json_extract(spec,'$.kind')='workflow'
+                 AND json_type(spec,'$.target.personal')='object')",
+                    [run_id],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if personal {
+                where_clauses.push(format!(
+                    "t.team_id IS NULL AND t.id IN
+                    (SELECT task_id FROM coord_run_steps WHERE run_id=?{idx})"
+                ));
+            } else {
+                where_clauses.push("t.team_id IS NOT NULL AND trim(t.team_id) <> ''".into());
+                let run_id_sql = super::workflow_settlement::run_id_sql("t.metadata");
+                where_clauses.push(format!("({run_id_sql}) = ?{idx}"));
+            }
             values.push(Box::new(run_id.to_string()));
             idx += 1;
             -1 // SQLite imposes no row limit.
@@ -1130,7 +1363,7 @@ fn list_tasks_in_window(
 
     let rows = stmt
         .query_map(params_ref.as_slice(), |row| {
-            let mut task = read_task_row(row)?;
+            let mut task = read_task_row(conn, row)?;
             let unresolved: i64 = row.get("unresolved_parents")?;
             let dead: i64 = row.get("dead_parents")?;
             let dep_csv: Option<String> = row.get("dep_ids")?;

@@ -39,11 +39,12 @@ class Model(Fixtures):
         self.release = asyncio.Event()
 
     async def respond_model(self, writer, request, text):
-        last = next((
-            message["content"] for message in reversed(request["messages"])
+        last_message = next((
+            message for message in reversed(request["messages"])
             if not (isinstance(message["content"], str)
                     and message["content"].startswith("<system-reminder>"))
-        ), "")
+        ), {})
+        last = last_message.get("content", "")
         prompt = next((
             message["content"] for message in reversed(request["messages"])
             if message["role"] == "user" and isinstance(message["content"], str)
@@ -52,7 +53,8 @@ class Model(Fixtures):
         tools = {tool["name"] for tool in request.get("tools", [])}
         if isinstance(last, list) and any(row.get("type") == "tool_result" for row in last):
             result = self.sse(request, "QA parent finished")
-        elif "subagent" in tools and prompt.startswith("qa-subagents-start-"):
+        elif ("subagent" in tools and last_message.get("role") == "user"
+              and isinstance(last, str) and last.startswith("qa-subagents-start-")):
             task = TASK + ("-held" if prompt == "qa-subagents-start-held" else "-ready")
             result = self.tool_call(request, {
                 "action": "run", "agent_type": "explore", "task": task, "run_in_background": True,
@@ -121,10 +123,11 @@ def stage(root, worker, revision, protocol=1):
     executable = directory / f"aleph-subagents-provider{worker.suffix if os.name == 'nt' else ''}"
     shutil.copy2(worker, executable)
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
+    system = platform.system().lower()
     with executable.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     (directory / "manifest.json").write_text(json.dumps({
-        "revision": revision, "platform": f"{platform.system().lower()}-{arch}",
+        "revision": revision, "platform": f"{'macos' if system == 'darwin' else system}-{arch}",
         "protocol": protocol, "sha256": digest,
     }), encoding="utf-8")
     return executable.resolve()

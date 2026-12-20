@@ -10,6 +10,7 @@ use std::sync::Arc;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EventAudience {
     OperatorOnly,
+    Team { team_id: String },
     Principal(PrincipalEventAudience),
 }
 
@@ -42,6 +43,9 @@ impl EventAudience {
         #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
         enum ProducedAudience {
             OperatorOnly,
+            Team {
+                team_id: String,
+            },
             Principal {
                 user_id: String,
                 session_key: Option<String>,
@@ -53,6 +57,7 @@ impl EventAudience {
         let fields = envelope.as_object()?;
         let expected: &[&str] = match fields.get("kind")?.as_str()? {
             "operator_only" => &["kind"],
+            "team" => &["kind", "team_id"],
             "principal" => &[
                 "kind",
                 "user_id",
@@ -68,6 +73,9 @@ impl EventAudience {
         }
         match serde_json::from_value(envelope.clone()).ok()? {
             ProducedAudience::OperatorOnly => Some(Self::OperatorOnly),
+            ProducedAudience::Team { team_id } => {
+                (!team_id.trim().is_empty()).then_some(Self::Team { team_id })
+            }
             ProducedAudience::Principal {
                 user_id,
                 session_key,

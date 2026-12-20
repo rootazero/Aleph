@@ -95,7 +95,10 @@ async fn retain_with(
     if !archive.contains(child) || !(archive.enabled)().await {
         return None;
     }
-    let info = match store::lineage(&*archive.db.lock().await, &child.to_key_string()) {
+    let Ok(db) = archive.database() else {
+        return Some("unavailable".into());
+    };
+    let info = match store::lineage(&*db.lock().await, &child.to_key_string()) {
         Ok(Some(info)) => info,
         _ => return Some("unavailable".into()),
     };

@@ -132,7 +132,6 @@ pub struct WakeupRuntime {
     tasks: Option<TaskEvents>,
     task_source_lease: Option<TaskSettlementLease>,
     subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
-    workflows: Option<crate::workflow::scheduler::WorkflowScheduler>,
 }
 
 impl WakeupRuntime {
@@ -167,44 +166,61 @@ impl WakeupRuntime {
             tasks,
             task_source_lease,
             subagents,
-            workflows: None,
         }
     }
 
-    /// Share the host's native execution dependencies, but keep the two clocks,
-    /// claim domains and restart scans independent.
     pub fn with_workflow_store(
-        mut self,
-        store: Option<Arc<crate::tasks::coordination::store::SqliteCoordTaskStore>>,
+        self,
+        runtime: &crate::tasks::coordination::runtime::CoordRuntime,
         channels: Arc<crate::gateway::channel_registry::ChannelRegistry>,
         timeout: Option<u64>,
         retries: Option<u32>,
+        config: Arc<tokio::sync::RwLock<crate::Config>>,
+        registry: Arc<crate::memory::extensions::MemoryExtensionRegistry>,
+        memory: Arc<crate::memory::runtime::MemoryRuntime>,
     ) -> Self {
-        self.workflows = store.map(|store| {
-            crate::workflow::scheduler::WorkflowScheduler::new(
-                store,
-                self.agents.clone(),
-                self.adapter.clone(),
-                self.sessions.clone(),
-                self.journal.clone(),
-                self.subagents.clone(),
-                channels,
+        let agents = self.agents.clone();
+        let adapter = self.adapter.clone();
+        let sessions = self.sessions.clone();
+        let journal = self.journal.clone();
+        let subagents = self.subagents.clone();
+        runtime.install_session_worker(Arc::new(move |store, stop| {
+            let scheduler = crate::workflow::scheduler::WorkflowScheduler::new(
+                store.clone(),
+                agents.clone(),
+                adapter.clone(),
+                sessions.clone(),
+                journal.clone(),
+                subagents.clone(),
+                channels.clone(),
                 timeout,
                 retries,
-            )
-        });
+            );
+            let journal = journal.clone();
+            let config = config.clone();
+            let registry = registry.clone();
+            let memory = memory.clone();
+            Box::pin(async move {
+                if let Err(error) =
+                    crate::workflow::archive::WorkflowArchive::attach_session_observer(
+                        &journal,
+                        store.connection_handle(),
+                        config,
+                        registry,
+                        &memory,
+                    )
+                    .await
+                {
+                    tracing::error!(%error,"Cannot recover workflow archive");
+                    return;
+                }
+                scheduler.run(stop).await;
+            })
+        }));
         self
     }
 
-    pub async fn run(mut self, shutdown: CancellationToken) {
-        if let Some(workflows) = self.workflows.take() {
-            tokio::join!(workflows.run(shutdown.clone()), self.run_wakeups(shutdown));
-        } else {
-            self.run_wakeups(shutdown).await;
-        }
-    }
-
-    async fn run_wakeups(self, shutdown: CancellationToken) {
+    pub async fn run(self, shutdown: CancellationToken) {
         let runtime = Arc::new(self);
         if let Err(error) = runtime.recover().await {
             tracing::error!(%error, "Session wakeup recovery failed");
@@ -430,6 +446,9 @@ impl WakeupRuntime {
                     .carried()
                     .reestablish(async move {
                         let current = registry.read(&session_id)?;
+                        let may_start = current
+                            .as_ref()
+                            .is_some_and(|row| row.state.status == LoopStatus::Active);
                         if !current.is_some_and(|row| {
                             row.state.instance == instance
                                 && (row.state.status == LoopStatus::Stopped) == stopping
@@ -443,7 +462,14 @@ impl WakeupRuntime {
                                 .await
                                 .map(|next| next.map(|next| (next, None)));
                         }
-                        watch.advance(&tasks, &session_id).await.map(Some)
+                        if watch.team_launch() {
+                            watch
+                                .advance_team(&tasks, &session_id, may_start)
+                                .await
+                                .map(Some)
+                        } else {
+                            watch.advance(&tasks, &session_id).await.map(Some)
+                        }
                     })
                     .await
             }

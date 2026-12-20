@@ -19,8 +19,10 @@
 //! in-memory state to reconstruct (R10 — no new scheduler, no new persistence
 //! layer; reuse the task table).
 
+use crate::error::{AlephError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::workflow::def::CollectReduce;
 
@@ -66,6 +68,28 @@ pub struct CollectTaskMeta {
 }
 
 impl CollectTaskMeta {
+    /// Callers remove tolerated failures, never successful but absent results.
+    pub fn reduce_outputs(&self, outputs: &BTreeMap<String, String>) -> Result<String> {
+        let values = self
+            .collect_from
+            .iter()
+            .map(|step| {
+                outputs.get(step).map(String::as_str).ok_or_else(|| {
+                    AlephError::invalid_input(format!("missing collect output for step '{step}'"))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(match self.reduce {
+            CollectReduce::Concat => values.join("\n\n"),
+            CollectReduce::JsonArray => serde_json::json!(values).to_string(),
+            CollectReduce::First => values
+                .into_iter()
+                .find(|value| !value.trim().is_empty())
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+
     /// Serialise to a `serde_json::Value` suitable for stamping into the
     /// `coord_task`'s metadata. Centralised so the on-disk shape lives in
     /// exactly one place.
@@ -136,5 +160,32 @@ mod tests {
         });
         assert!(!is_collect_task(&meta));
         assert!(collect_task_meta(&meta).is_none());
+    }
+    #[test]
+    fn collect_preserves_source_order_repetitions_and_empty_text() {
+        let outputs = BTreeMap::from([
+            ("a".into(), "甲".into()),
+            ("b".into(), "乙".into()),
+            ("blank".into(), " ".into()),
+        ]);
+        let mut meta = CollectTaskMeta {
+            collect_from: vec!["b".into(), "a".into()],
+            reduce: CollectReduce::Concat,
+        };
+        let concat = meta.reduce_outputs(&outputs).unwrap();
+        assert_eq!(concat, "乙\n\n甲");
+        meta.collect_from.insert(0, "blank".into());
+        meta.collect_from.push("b".into());
+        meta.reduce = CollectReduce::JsonArray;
+        assert_eq!(
+            meta.reduce_outputs(&outputs).unwrap(),
+            r#"[" ","乙","甲","乙"]"#
+        );
+        meta.reduce = CollectReduce::First;
+        assert_eq!(meta.reduce_outputs(&outputs).unwrap(), "乙");
+        meta.collect_from.push("missing".into());
+        assert!(meta.reduce_outputs(&outputs).is_err());
+        meta.collect_from = vec!["blank".into()];
+        assert_eq!(meta.reduce_outputs(&outputs).unwrap(), "");
     }
 }

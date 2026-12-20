@@ -232,6 +232,102 @@ pub(in crate::commands::start) fn register_teams_handlers(
 ) {
     use alephcore::gateway::handlers::teams;
 
+    let roles = Arc::new(
+        server
+            .orchestrator
+            .as_ref()
+            .and_then(|o| o.agent_registry.clone()),
+    );
+    register_handler!(
+        server,
+        "workflow.list_runs",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "workflow.status",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "workflow.pending",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "workflow.confirm",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "workflow.control",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "swarm.list_runs",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "swarm.status",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "swarm.pending",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "swarm.confirm",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
+    register_handler!(
+        server,
+        "swarm.control",
+        alephcore::gateway::handlers::coordination::handle,
+        store,
+        coord_store,
+        session_store,
+        roles
+    );
     // NOTE: teams.chat.send is registered in agent_init/mod.rs (it needs the execution context, unlike these store-only handlers).
     register_handler!(server, "teams.list", teams::handle_list, store);
     register_handler!(server, "teams.get", teams::handle_get, store, coord_store);
@@ -369,6 +465,9 @@ pub(in crate::commands::start) fn register_teams_handlers(
         coord_store
     );
 
+    server
+        .handlers_mut()
+        .register("swarm.preview", alephcore::swarm::capability::preview);
     // Phase C — step-level workflow review RPCs. Panel calls these from
     // the workflow-graph drawer; the lead agent can also drive them via
     // the workflow_step_review builtin tool (R8).
