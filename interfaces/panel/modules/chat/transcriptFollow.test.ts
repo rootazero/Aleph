@@ -162,6 +162,19 @@ test("a delayed clamp to a transient bottom keeps following only for that report
   expect(follow.following()).toBe(false);
 });
 
+test("a delayed clamp survives a partial recovery and is consumed once", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(258);
+  follow.layout(1044, 813);
+  follow.layout(1057, 813);
+  follow.layout(1071, 813);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(true);
+  follow.observe(scroll(258, 258), false);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(false);
+});
+
 test("opposite anchor corrections after an acknowledged step keep moving to the bottom", () => {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));
