@@ -70,30 +70,31 @@ def queue_matches(view, active, queued):
     return view['active_run'] == active and [item['run_id'] for item in view['pending']] == [queued]
 
 
-def exercise_conflict(calls, run, gate, sheet=None):
+def exercise_conflict(calls, run, gate, editing=False):
     first, second = run['order']
-    params = {'message': gate.marker, 'mode': 'chat'}
-    previous = []
-    if sheet:
-        params['session_key'] = sheet['key']['session']
-        view = calls[first]('chat.history', {'session_key': params['session_key']})
-        previous = [m for m in view['messages'] if m['role'] == 'assistant']
-    sent = calls[first]('chat.send', params)
-    if sheet:
-        assert sent['session_key'] == params['session_key']
+    sent = calls[first]('chat.send', {'message': gate.marker, 'mode': 'chat'})
     key, active = sent['session_key'], sent['run_id']
     evidence = run['conflict'] = dict(session_key=key, active_run=active, cancelled_by=second)
     try:
         assert gate.started.wait(10), 'Provider did not receive the held request'
+        if editing:
+            sheet_key = dict(session=key, kind='sheet', id='cancel')
+            directory = calls[second]('workbench.list', dict(session=key, presentation='editor'))
+            sheet = dict(key=sheet_key, revision='0', body=dict(kind='sheet', rows=['r'], columns=['c'], cells={}))
+            calls[second]('workbench.create', dict(document=sheet, request_id=str(uuid4()),
+                                                  session_instance=directory['session_instance']))
+            sheet = calls[first]('workbench.get', dict(key=sheet_key))
+            assert sheet['revision'] == '1'
+            evidence['sheet'] = dict(key=sheet_key, revision=sheet['revision'])
         other = calls[second]('chat.send', {'session_key': key, 'message': gate.draft, 'mode': 'chat'})
         queued = other['run_id']
         assert other['session_key'] == key and queued and queued != active
         evidence['queued_run'] = queued
         deadline = time.monotonic() + 10
         for call in calls.values():
-            while not queue_matches(call('chat.history', {'session_key': key}), active, queued):
+            while not queue_matches(view := call('chat.history', {'session_key': key}), active, queued):
                 if time.monotonic() >= deadline:
-                    raise AssertionError('Peers did not observe the expected active and queued runs')
+                    raise AssertionError(('Peers did not observe the expected active and queued runs', view['active_run'], view['pending']))
                 time.sleep(.1)
         run['assertions'].append('both_peers_observed_busy_queue')
         result = calls[second]('chat.abort', {'session_key': key, 'run_id': active})
@@ -111,14 +112,14 @@ def exercise_conflict(calls, run, gate, sheet=None):
                 break
             assert view['active_run'] == active and time.monotonic() < deadline, 'Cancellation did not settle'
             time.sleep(.1)
-        assert [m for m in view['messages'] if m['role'] == 'assistant'] == previous
-        if sheet:
+        assert not any(m['role'] == 'assistant' for m in view['messages'])
+        if editing:
             assert call('workbench.get', {'key': sheet['key']}) == sheet
         evidence['after_abort'][side] = dict(active_run=view['active_run'], pending=view['pending'],
                                              draft_visible=any(m['content'] == gate.draft for m in view['messages']))
     assert not gate.dispatched.is_set(), 'Queued request reached the provider'
     run['assertions'].append('both_peers_idle_without_queued_execution')
-    if sheet:
+    if editing:
         run['assertions'].append('chat_abort_preserved_sheet')
 
 
@@ -217,7 +218,7 @@ def verify_editing(calls, run, sessions, connect, home):
 
     # Reuse both the session key and revision after the client has read its base.
     marker = str(uuid4())
-    session = reader('chat.send', dict(message=marker, mode='work'))['session_key']
+    session = reader('chat.send', dict(message=marker, mode='chat'))['session_key']
     history(writer, session, [marker])
     reused = dict(key, session=session)
     with connect(first) as offline:
@@ -229,7 +230,7 @@ def verify_editing(calls, run, sessions, connect, home):
     pending = sheet_edit(reused, 1, 'never replay')
     assert reader('sessions.delete', dict(session_key=session))['deleted']
     marker = str(uuid4())
-    assert reader('chat.send', dict(session_key=session, message=marker, mode='work'))['session_key'] == session
+    assert reader('chat.send', dict(session_key=session, message=marker, mode='chat'))['session_key'] == session
     history(writer, session, [marker])
     new = reader('workbench.list', dict(session=session, presentation='editor'))['session_instance']
     assert new and new != old
@@ -263,7 +264,6 @@ def verify_editing(calls, run, sessions, connect, home):
         assert writer('workbench.get', dict(key=key)) == default
     run['assertions'].extend(['revoked_write_denied', 'sheet_reconnect', 'editor_permission', 'preview_escaped_same_revision', 'preview_zero_revision_change'])
     run['channel_test'] = 'Panel protocol clients, no GUI'
-    return base['document']
 
 
 def exercise(binary, output, receipt, *, new_core=None, client=None):
@@ -283,6 +283,11 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
     with desktop_profile(output, reply, web=True) as (home, port):
         config = home / 'config.toml'
         config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
+        if receipt['case'] == 'editing':
+            # Both connection orders and the reconnect probes share a single rate window.
+            with config.open('a') as fixture:
+                fixture.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 500\n'
+                              '[gateway.rate_limit.auth]\nmax_requests = 50\n')
         # Keep the generated Unix socket under macOS's 104-byte path limit.
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
               start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
@@ -343,14 +348,13 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
-                    cancellation_sheet = None
                     if receipt['case'] == 'editing':
                         def connect(side):
                             if side == 'desktop_ipc':
                                 return desktop_rpc(endpoint, features=features)
                             return paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features)
 
-                        cancellation_sheet = verify_editing(calls, run, sessions, connect, home)
+                        verify_editing(calls, run, sessions, connect, home)
                     if receipt['case'] == 'legacy':
                         canvas = calls[order[0]]('canvas.create', {'title': markers[0], 'idempotency_key': str(uuid4())})['canvas']
 
@@ -364,7 +368,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                                 assert (doc['id'], doc['revision']) == (canvas['id'], canvas['revision'])
                         require_live_peers(run['peers'], reopen)
                         run['assertions'].extend(['research_history', 'files_scope', 'canvas_reopen'])
-                    exercise_conflict(calls, run, gates[order[0]], cancellation_sheet)
+                    exercise_conflict(calls, run, gates[order[0]], editing=receipt['case'] == 'editing')
                     toggle(binary, home, process.pid, port, ipc, False)
                     try:
                         web('chat.history', {'session_key': key})
