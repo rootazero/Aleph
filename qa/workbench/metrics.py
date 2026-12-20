@@ -68,3 +68,38 @@ class Content:
             return False
         self.frame = frame
         return True
+
+
+def ime_passes(operations):
+    for name in ('cancel', 'blur', 'confirm'):
+        row = operations.get(name)
+        if not row or not row['composing'] or row['typed_writes'] or row['typed'] != row['before']:
+            return False
+        expected = int(name == 'confirm')
+        if len(row['writes']) != expected or int(row['after']) - int(row['before']) != expected:
+            return False
+        if expected:
+            receipt = row['writes'][0]
+            previous = row['previous']
+            inserted = any(row['value'] == previous[:i] + '中国' + previous[i:] for i in range(len(previous) + 1))
+            if not receipt['verified'] or receipt['revision'] != row['after'] or not inserted:
+                return False
+    reconnect = operations.get('reconnect')
+    return bool(reconnect and reconnect['new_connection'] and reconnect['same_document']
+                and reconnect['same_receipt'] and reconnect['writes'] == 0)
+
+
+def lifecycle_passes(data):
+    if not all(data.get(k) for k in ('idle', 'opened', 'disabled', 'settled', 'reopened', 'other', 'hidden', 'old_rejected')):
+        return False
+    idle = data['idle']
+    host = idle[0]['host']
+    baseline = idle[0]['topics']
+    rss = [sample['rss'] for sample in idle]
+    stopped = data['settled']
+    return bool(host and min(rss) > 0 and min(rss) <= stopped['rss'] <= max(rss)
+                and all(row['host'] == host and row['topics'] == baseline for row in [*idle, data['disabled'], stopped])
+                and 'workbench.changed' not in baseline
+                and all(row['host'] == host and 'workbench.changed' in row['topics']
+                        for row in [data['opened'], data['reopened']])
+                and data['disabled']['requests'] == stopped['requests'])

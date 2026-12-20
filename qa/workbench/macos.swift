@@ -87,11 +87,7 @@ final class Recorder: NSObject, SCStreamOutput {
         let stream = SCStream(filter: filter, configuration: config, delegate: nil)
         let rec = Recorder()
         try stream.addStreamOutput(rec, type: .screen, sampleHandlerQueue: .main)
-        try await stream.startCapture()
-        for _ in 0..<150 where !rec.saved { await pauseMs(20) }
-        write(["initial":rec.y, "clock":"CMClock.host ns", "bounds":NSStringFromRect(frame), "frames": rec.frames.suffix(4).map { $0 }])
-        guard rec.saved else { write(["error":"no marker", "tree":tree(app)]); exit(3) }
-        func mouse(_ type: CGEventType, _ x: Int, _ y: Int) {
+        @discardableResult func mouse(_ type: CGEventType, _ x: Int, _ y: Int) -> Int64 {
             let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: frame.minX + CGFloat(x), y: frame.minY + CGFloat(y)), mouseButton: .left)!
             let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]]
             let hit = windows?.first { row in
@@ -107,14 +103,10 @@ final class Recorder: NSObject, SCStreamOutput {
             guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(event.location.x), Float(event.location.y), &node) == .success,
                   let node, AXUIElementGetPid(node, &owner) == .success,
                   owner == pid || (AXUIElementCopyElementAtPosition(app, Float(event.location.x), Float(event.location.y), &child) == .success && child == node) else { write(["error":"fixture occluded"]); exit(5) }
+            let stamp = now()
             event.post(tap: .cghidEventTap)
+            return stamp
         }
-        write(["before":tree(app)])
-        await pauseMs(750)
-        let top = rec.y - 60
-        mouse(.leftMouseDown, 65, top - 20); mouse(.leftMouseUp, 65, top - 20)
-        await pauseMs(120)
-        write(["tree":tree(app)])
         func key(_ code: CGKeyCode) async {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { exit(5) }
             for down in [true, false] {
@@ -122,6 +114,45 @@ final class Recorder: NSObject, SCStreamOutput {
             }
             await pauseMs(55)
         }
+        if count == -3 {
+            write(["ready":true])
+            while let command = readLine() {
+                func click(_ x: Int, _ y: Int) async {
+                    mouse(.leftMouseDown, x, y)
+                    await pauseMs(25)
+                    mouse(.leftMouseUp, x, y)
+                    await pauseMs(150)
+                }
+                switch command {
+                case "toggle": await click(90, 372)
+                case "other": await click(270, 372)
+                case "visibility": await click(450, 372)
+                case "type":
+                    await click(65, 92)
+                    for code: CGKeyCode in [6, 4, 31, 45, 5, 5, 32, 31] { await key(code) }
+                case "cancel": await key(53)
+                case "blur": await click(220, 92)
+                case "confirm": await key(49)
+                case "edit":
+                    await click(65, 92)
+                    await key(18)
+                default: exit(6)
+                }
+                await pauseMs(250)
+                write(["command":command, "tree":tree(app), "ns":now()])
+            }
+            return
+        }
+        try await stream.startCapture()
+        for _ in 0..<150 where !rec.saved { await pauseMs(20) }
+        write(["initial":rec.y, "clock":"CMClock.host ns", "bounds":NSStringFromRect(frame), "frames": rec.frames.suffix(4).map { $0 }])
+        guard rec.saved else { write(["error":"no marker", "tree":tree(app)]); exit(3) }
+        write(["before":tree(app)])
+        await pauseMs(750)
+        let top = rec.y - 60
+        mouse(.leftMouseDown, 65, top - 20); mouse(.leftMouseUp, 65, top - 20)
+        await pauseMs(120)
+        write(["tree":tree(app)])
         for action in ["cancel", "blur", "confirm"] {
             mouse(.leftMouseDown, 65, top - 20); mouse(.leftMouseUp, 65, top - 20)
             for code: CGKeyCode in [6, 4, 31, 45, 5, 5, 32, 31] { await key(code) }
@@ -144,8 +175,7 @@ final class Recorder: NSObject, SCStreamOutput {
                 guard source >= top && source <= top + 240 else { write(["error":"lost marker"]); exit(4) }
                 rec.frames = []; rec.dropped = 0
                 mouse(.mouseMoved, 320, source)
-                let start = now()
-                mouse(.leftMouseDown, 320, source)
+                let start = mouse(.leftMouseDown, 320, source)
                 await pauseMs(5)
                 mouse(.leftMouseDragged, 320, target)
                 await pauseMs(18)
@@ -153,7 +183,7 @@ final class Recorder: NSObject, SCStreamOutput {
                 await pauseMs(5)
                 mouse(.leftMouseUp, 320, target)
                 for _ in 0..<50 where abs(rec.y - target) > 1 { await pauseMs(5) }
-                await pauseMs(15)
+                await pauseMs(50)
                 write(["phase":phase, "index":index, "start":start, "source":source, "target":target, "frames":rec.frames, "dropped":rec.dropped])
             }
         }

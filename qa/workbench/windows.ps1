@@ -57,21 +57,7 @@ try {
         [Windows.Forms.SendKeys]::SendWait($action)
         @{ime=$action;ns=(Get-Stamp)} | ConvertTo-Json -Compress
     }
-    foreach ($phase in 'cold','warm') {
-        for ($i=0;$i -lt $Drags;$i++) {
-            $target = if ($source -lt $top+105) { $top+150 } else { $top+60 }
-            Move-FixturePointer 320 $source
-            $start = Get-Stamp
-            [WorkbenchProbe]::mouse_event(2,0,0,0,0)
-            try { Start-Sleep -Milliseconds 5; Move-FixturePointer 320 $target }
-            finally { [WorkbenchProbe]::mouse_event(4,0,0,0,0) }
-            $frames = @()
-            do {
-                $seen = Get-Marker
-                $frames += ,@((Get-Stamp),$seen)
-            } while ([math]::Abs($seen-$target) -gt 1 -and (Get-Stamp)-$start -lt 350000000)
-            @{index=$i;phase=$phase;start=$start;frames=$frames;target=$target;source=$source} | ConvertTo-Json -Depth 4 -Compress
-            if ($seen -ge 0) { $source = $seen }
-        }
-    }
+    Assert-Active
+    & python "$PSScriptRoot/screen_probe.py" $handle.ToInt64() $point.X $point.Y $Drags $source
+    if ($LASTEXITCODE -ne 0) { throw 'continuous screen probe failed' }
 } finally { $graphics.Dispose(); $bitmap.Dispose() }

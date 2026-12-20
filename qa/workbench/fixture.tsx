@@ -1,18 +1,40 @@
 import { Canvas, mount, signal, Text, View, WebView } from 'nsh';
-import { Input } from "nsh/base";
-import { html, origin, variant } from './config';
+import { Button, Input } from "nsh/base";
+import { cellInput, connected, html, origin, variant } from './config';
+
+function trace(kind: string, value = '') {
+  if (connected) console.log('WB_EVENT ' + JSON.stringify({ kind, value }));
+}
 
 function Cell(props: { label: string; initial: string }) {
   const value = signal(props.initial);
+  const input = editor(props.initial);
   return <Input style={{ width: 160, height: 40 }} accessibilityLabel={props.label}
-    value={value()} onCompositionChange={event => console.log('composition', event.composing)}
-    onChange={event => { value.set(event.value); console.log('change', props.label, event.value); }} />;
+    value={value()} onFocus={() => input('focus', value())} onBlur={() => input('blur', value())}
+    onCompositionChange={event => input(event.composing ? 'compositionstart' : 'compositionend', value())}
+    onChange={event => { value.set(event.value); if (props.label === 'Symbol') input('input', event.value); }} />;
 }
 
-function App() {
+function editor(initial: string) {
+  const cell = cellInput(initial, value => trace('commit', value));
+  return (kind: string, value: string) => {
+    trace(kind, value);
+    if (kind === 'focus') cell.focus(value);
+    if (kind === 'blur') cell.blur();
+    if (kind === 'input') cell.change(value);
+    if (kind === 'compositionstart' || kind === 'compositionend') cell.composition(kind === 'compositionstart');
+  };
+}
+
+function Sheet() {
+  const input = editor('ALE');
+  const receive = ({ data }: { data: string }) => {
+    const event = JSON.parse(data);
+    if (typeof event.value === 'string' && event.value.length < 256) input(event.kind, event.value);
+  };
   const y = signal(60);
-  if (variant === 'html') return <WebView incognito html={html} allowNavigation={[]} style={{ width: 640, height: 320 }} />;
-  if (variant !== 'native') return <WebView incognito src={origin + (variant === 'origin' ? '/sheet' : '/viewer')} allowOrigin={origin} style={{ width: 640, height: 320 }} />;
+  if (variant === 'html') return <WebView onMessage={receive} incognito html={html} allowNavigation={[]} style={{ width: 640, height: 320 }} />;
+  if (variant !== 'native') return <WebView onMessage={receive} incognito src={origin + (variant === 'origin' ? '/sheet' : '/viewer')} allowOrigin={origin} style={{ width: 640, height: 320 }} />;
   return <View style={{ width: 640, height: 320 }}>
     <Text style={{ height: 40 }}>Symbol                Price</Text>
     <View style={{ flexDirection: 'row', height: 40 }}>
@@ -27,6 +49,26 @@ function App() {
         for (let i = 0; i < 32; i++) cx.fillRect(i * 20, 200 - i * 3, 15, 40 + i * 3);
         cx.fillStyle = '#ff00ff'; cx.fillRect(0, y() - 3, 640, 6);
       }} />
+  </View>;
+}
+function App() {
+  if (!connected) return <Sheet />;
+  const active = signal(false);
+  const hidden = signal(false);
+  const other = signal(0);
+  return <View>
+    <View style={{ height: 320, width: 640, opacity: hidden() ? 0 : 1 }}><If when={active()}><Sheet /></If></View>
+    <View style={{ height: 40, flexDirection: 'row' }}>
+      <Button style={{ width: 180, height: 40 }} onPress={() => {
+        active.set(!active()); trace(active() ? 'opened' : 'disabled');
+      }}><Text>Toggle sheet</Text></Button>
+      <Button style={{ width: 180, height: 40 }} onPress={() => {
+        other.set(other() + 1); trace('other', String(other()));
+      }}><Text>Other view {other()}</Text></Button>
+      <Button style={{ width: 180, height: 40 }} onPress={() => {
+        hidden.set(!hidden()); trace(hidden() ? 'hidden' : 'shown');
+      }}><Text>Visibility</Text></Button>
+    </View>
   </View>;
 }
 mount(App);

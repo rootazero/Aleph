@@ -5,6 +5,7 @@ import sys
 import time
 
 from PIL import ImageGrab
+from screen_probe import drags as run_drags
 
 
 def main(pid, title, drags, shot):
@@ -46,26 +47,24 @@ def main(pid, title, drags, shot):
             xdo('key', key)
             time.sleep(.055)
         print(json.dumps(dict(ime=action, ns=time.monotonic_ns())), flush=True)
-    for phase in ('cold', 'warm'):
-        for index in range(int(drags)):
-            active()
-            target = top + (150 if source < top + 105 else 60)
-            xdo('mousemove', '--window', window, 320, source)
-            start = time.monotonic_ns()
-            try:
-                xdo('mousedown', 1, 'sleep', '0.005', 'mousemove', '--window', window, 320, target)
-            finally:
-                xdo('mouseup', 1)
-            frames = []
-            while time.monotonic_ns() - start < 350_000_000:
-                _, observed = screen()
-                frames.append([time.monotonic_ns(), observed])
-                if abs(observed - target) <= 1:
-                    break
-            print(json.dumps(dict(index=index, phase=phase, start=start, frames=frames,
-                                  source=source, target=target)), flush=True)
-            if frames and frames[-1][1] >= 0:
-                source = frames[-1][1]
+    def move(row):
+        active()
+        xdo('mousemove', '--window', window, 320, row)
+
+    def press():
+        active()
+        xdo('mousedown', 1)
+
+    def release(row):
+        try:
+            time.sleep(.005)
+            move(row)
+            time.sleep(.018)
+        finally:
+            xdo('mouseup', 1)
+        return time.monotonic_ns()
+
+    run_drags(int(drags), source, lambda: screen()[1], move, press, release)
 
 
 if __name__ == '__main__':

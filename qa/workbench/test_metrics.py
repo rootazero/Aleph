@@ -49,3 +49,34 @@ class Metrics(unittest.TestCase):
     def test_no_motion_cannot_confirm_a_drag(self):
         event = dict(start=1, source=149, target=150, frames=[[2, 150]])
         self.assertFalse(summarize([event], 1)['pass'])
+
+    def test_pre_injection_frame_never_completes(self):
+        event = dict(start=20, source=60, target=150, frames=[[19, 150], [20, 150], [21, 60]])
+        self.assertFalse(summarize([event], 1)['pass'])
+
+    def test_ime_needs_receipts_and_reconnect(self):
+        from metrics import ime_passes
+        rows = {name: dict(before='1', typed='1', after='1', writes=[], composing=True,
+                           typed_writes=0, previous='ALE', value='ALE') for name in ('cancel', 'blur', 'confirm')}
+        rows['confirm'].update(after='2', value='ALE中国', writes=[dict(revision='2', verified=True)])
+        self.assertFalse(ime_passes(rows))
+        rows['reconnect'] = dict(new_connection=True, same_document=True, same_receipt=True, writes=0)
+        self.assertTrue(ime_passes(rows))
+        rows['confirm']['previous'] = 'ALE中国'
+        self.assertFalse(ime_passes(rows))
+        rows['confirm']['previous'] = 'ALE'
+        rows['cancel']['typed_writes'] = 1
+        self.assertFalse(ime_passes(rows))
+        rows['cancel']['typed_writes'] = 0
+        rows['confirm']['writes'] *= 2
+        self.assertFalse(ime_passes(rows))
+
+    def test_lifecycle_requires_live_host_and_unchanged_subscription_set(self):
+        from metrics import lifecycle_passes
+        idle = dict(host=42, rss=130, topics=['chat'], requests=0)
+        active = dict(host=42, rss=180, topics=['chat', 'workbench.changed'], requests=1)
+        data = dict(idle=[idle, dict(idle, rss=150)], opened=active, disabled=dict(idle, requests=1),
+                    settled=dict(idle, requests=1), reopened=active, other=True, hidden=True, old_rejected=True)
+        self.assertTrue(lifecycle_passes(data))
+        for bad in [dict(idle, host=None), dict(idle, topics=['workbench.changed']), dict(idle, rss=151)]:
+            self.assertFalse(lifecycle_passes(dict(data, settled=bad)))
