@@ -138,7 +138,7 @@ export function CanvasEditor(props: {
   const uploading = signal(false);
   const generating = signal(false);
   const annotation = signal<{ image: string; marks: string[] } | null>(null);
-  const generationDraft = signal<{ frame: string; text: string } | null>(null);
+  const generationDraft = signal<{ frame: string; text: string; revision?: number } | null>(null);
   const references = signal<string[]>([]);
   const selection = signal<string | null>(null);
   const preview = signal<Shape | null>(null);
@@ -329,8 +329,13 @@ export function CanvasEditor(props: {
               unconfirmed.set({ description: describeDraft(pending.ops), content: JSON.stringify(pending.ops) });
               notice.set("Save unconfirmed. Check the latest version before editing.");
             }
-          } else if (editingText() !== null && saved?.draft && saved.base_revision !== document()?.canvas.revision) {
-            notice.set("The canvas changed. Review your draft before applying it.");
+          } else if (saved?.draft) {
+            const revision = document()?.canvas.revision;
+            const prompt = generationDraft();
+            if ((editingText() !== null && saved.base_revision !== revision) ||
+                (prompt && (prompt.revision ?? saved.base_revision) !== revision)) {
+              notice.set("The canvas changed. Review your draft before applying it.");
+            }
           }
           loaded.set(!unconfirmed());
           return;
@@ -862,7 +867,13 @@ export function CanvasEditor(props: {
       <If when={selected()?.type === "ai_image_frame" ? selected() : null}>{(frame) =>
         <View class="flex-row flex-wrap items-center gap-2">
           <PanelInput accessibilityLabel="Image prompt" value={promptFor(frame())}
-            onChange={({ value }) => generationDraft.set({ frame: frame().id, text: value })} />
+            onChange={({ value }) => {
+              const id = frame().id;
+              const draft = generationDraft();
+              // Adding a frame can advance the canvas after the workspace opened.
+              const revision = draft?.frame === id ? draft.revision : document()?.canvas.revision;
+              generationDraft.set({ frame: id, text: value, revision });
+            }} />
           <Text>{references().length} reference images</Text>
           <PanelAction disabled={!references().length || generating()} onPress={() => references.set([])} label="Clear references" />
           <PanelAction disabled={!ready() || saving() || generating() || frame().status === "pending" || !promptFor(frame()).trim() || !props.canSend()}

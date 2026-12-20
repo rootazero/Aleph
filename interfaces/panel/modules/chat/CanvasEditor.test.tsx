@@ -166,7 +166,7 @@ test("compact Chat opens Canvas from the workspace tabs", async () => {
   await app.waitFor("label:Open workspace");
 });
 
-async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit") {
+async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text") {
   const feedback = mode === "feedback";
   let instance = "one";
   let settle!: (saved: boolean) => void;
@@ -251,10 +251,36 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
   if (mode === "pending" || mode === "edit" || mode === "lost" || mode === "conflict") {
     await app.press("label:Open canvas Banner");
     await app.waitFor("label:Canvas drawing");
-    await app.press("Add text");
+    await app.press(add);
     await app.waitUntil(() => writes.length === 1);
   }
   return { app, writes, reads, canvas, exports, links, settle, recreate: () => { instance = "two"; } };
+}
+
+for (const change of ["updated", "unchanged", "recreated", "pending"] as const) {
+  test(`design restores image prompt after switching views · ${change}`, async () => {
+    const { app, writes, canvas, recreate, settle } = await designFixture("pending", "Add image frame");
+    await app.type("label:Image prompt", "Local sunset");
+    const saving = change === "pending" ? app.press("Generate image") : null;
+    try {
+      if (saving) await app.waitUntil(() => writes.length === 2);
+      await app.press("label:Workspace views >> Canvas");
+      await app.waitUntil(() => !app.shows("label:Image prompt"));
+      if (change === "recreated") recreate();
+      if (change !== "unchanged") {
+        canvas.revision++;
+        canvas.shapes = [{ ...canvas.shapes[0], prompt: "Collaborator sunrise" }];
+      }
+    } finally { settle(false); await saving; }
+    await app.press("label:Workspace views >> Design drafts");
+    await app.waitFor("label:Canvas drawing");
+    if (change === "recreated") expect(app.shows("label:Image prompt")).toBe(false);
+    else expect(app.value("label:Image prompt")).toBe("Local sunset");
+    expect(app.shows("The canvas changed. Review your draft before applying it.")).toBe(change === "updated");
+    expect(app.shows("Save unconfirmed. Check the latest version before editing.")).toBe(change === "pending");
+    expect(writes.length).toBe(saving ? 2 : 1);
+    expect(canvas.shapes[0].prompt).toBe(change === "unchanged" ? "" : "Collaborator sunrise");
+  });
 }
 
 for (const leave of ["close", "directory", "switch"] as const) for (const saved of [true, false]) {
