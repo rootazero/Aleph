@@ -60,7 +60,7 @@ Panel 和 TUI 在聊天区输入 `/thinking` 打开浮动列表。输入 `/think
 |---|---|---|---|
 | DeepSeek | 正档发 `thinking.type=enabled` 和 `reasoning_effort`，Off 只发 `thinking.type=disabled` | — | — |
 | Kimi K3 / K3.1 | 只发 `reasoning_effort` | — | 只发 `output_config.effort` |
-| MiniMax M4 系列、M3.1 Flash | 只发 `reasoning_effort` | 只发 `reasoning.effort` | `thinking.type=adaptive` 和 `output_config.effort` |
+| MiniMax M4 系列、M3.1 Flash | 只发 `reasoning_effort` | 发送 `reasoning.effort`，保留 `reasoning.summary=auto`，不带 Chat 的 `thinking` 或 `reasoning_effort` | `thinking.type=adaptive` 和 `output_config.effort` |
 | MiniMax M3 | Off 发 `thinking.type=disabled` 和 `reasoning_effort=none` | — | Off 只发 `thinking.type=disabled` |
 | GLM | 正档发 `thinking.type=enabled`、`thinking.clear_thinking=false` 和 `reasoning_effort`。仅 5.2 关闭时发 `thinking.type=disabled` 和 `reasoning_effort=none` | — | — |
 

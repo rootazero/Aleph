@@ -263,7 +263,9 @@ git commit -m "feat(providers): 更新国内厂商现役型号目录"
 
 - `just check`、`just check-chat-actions`、脚本 `--help` 和 `git diff --check` 通过。共享 UI 测试 438 项通过、1 项忽略，`aleph-slot-api` 402 项通过、2 项忽略。目录、协议、预设和计价定向测试 743 项通过。
 - 全仓格式检查在分支未改的 7 个文件报告差异，分支改动的 17 个 Rust 文件单独检查通过。`just clippy` 在未改的 `shared/protocol/src/loop_wakeups.rs:175` 报 `clippy::large_enum_variant`。
-- `just test` 在 `sessions_send_inside_the_harness_spawn_carries_the_requests_origin` 栈溢出中止。同一测试二进制设 `RUST_MIN_STACK=16777216` 补跑，原用例通过，合计 22,613 项通过、32 项失败、46 项忽略。精确复跑 32 项后仍有 28 项失败。失败均在 `providers` 和 `pricing` 之外，未在基线独立复现，不能断定全部为既有问题。
+- `just test` 在 `sessions_send_inside_the_harness_spawn_carries_the_requests_origin` 栈溢出中止。同一测试二进制设 `RUST_MIN_STACK=16777216` 补跑，原用例通过，合计 22,613 项通过、32 项失败、46 项忽略。精确复跑 32 项后仍有 28 项失败。这 28 项均在 `providers` 和 `pricing` 之外。
+- 基线 `accdefe78a` 复现了全部 28 项稳定失败、相同的 7 个文件格式差异和上述 Clippy 诊断，未发现分支新增的稳定回归。其余 4 项在两边精确复跑均通过，间歇性失败原因未确定。
+- 最终修复 `c3affbbb62ff` 保留精确声明优先级。缺档时按去重后的有效正档继承，自定义 MiniMax M4 菜单为 `[High, Max]` 时，Minimal 取 High。Core、Chat、Responses 和 Anthropic 的 4 项定向回归测试均通过。设置 16 MiB 线程栈后，扩大范围的 1,092 项测试全部通过，已含这 4 项。修复后未重跑全仓测试。
 - 本轮核对设计中的官方文档依据与精确序列化测试。真实供应商 E2E 和双端实跑均未执行。
 
 **Files:**

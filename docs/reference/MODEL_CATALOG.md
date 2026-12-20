@@ -313,7 +313,7 @@ The member projection reads only the immutable publication. Fresh discovery can 
 - `UNCATALOGUED_FAMILIES` — 按 preset id。"这家的窗口我们没有可核实的数据"。删一条是进步；加一条要写清为什么核实不了。这张表本身就是"哪些 provider 在 picker 里不会显示上下文窗口，以及为什么"的答案。
 - `ENDPOINT_LOCAL_ALIASES` — 按模型 id。只存在于某一个厂商端点、没有公开能力/价格数据的别名。**当前一条：`k2p5`**（`kimi-for-coding` 链仍在广告它，厂商没公布窗口）。目标状态是空——删一条是进步；而 `exemptions_still_name_something_real` 保证它一旦不再被任何 preset 广告就必须被删掉，所以这张表不会变成一份坟场。
 
-> **链要在"可定价性"上同质**。`advertised_models_of_priced_vendors_have_rates` 对"已定价 vendor"的定义是**按结果**的（这个 provider 的**另一个**模型能定价 ⇒ 这个也该能）。所以往一条全部走 vendor-inferred 定价的链里加一根开放权重的横杠（Together 的 Llama-3.3、Qianfan 的 DeepSeek V4）会被报成漂移——这不是守卫过严，而是"半条链能算钱、半条不能"本来就是个说不清的成本视图。
+> **回退链默认要求可定价性一致。** `advertised_models_of_priced_vendors_have_rates` 按实际计价结果判断。只要同一供应商有型号能定价，其他推荐型号原则上也应能定价。对经逐型号核实仍缺少可靠单价的型号，守卫按完整型号列出例外，并断言 `rate_card` 为 `None`（见 §5.4）。新增变体须单独核实。
 
 ---
 
@@ -482,7 +482,7 @@ RouteLLM 可提炼的三条资产——score→threshold 决策契约、"阈值=
 - **改 `novita` / `github-copilot` / `stepfun` 的 `base_url`** — openclaw 用的是 `api.novita.ai/openai/v1`、`api.individual.githubcopilot.com`、`api.stepfun.ai`，与 Aleph 现有的三个都不同。两边都可能是对的（这几家都有多条并存的兼容路径），而改 preset 默认 `base_url` 是**唯一一类能把已经在工作的配置弄坏**的改动。只刷新模型 id，端点不动。
 - **改 `xai` 默认** — Venice 转售 `grok-4-5`、openclaw 的 suppressions 提到 `grok-4.20-*`，但 openclaw 自己 xAI 那条链的 `targetModel` 仍然是 `grok-4.3`，和 Aleph 一致。没有比现状更强的证据，就不动。
 - **升级 `siliconflow` / `hunyuan`** — openclaw 没有对应 provider 条目（Tencent 那条走的是另一个 `tokenhub` 端点），凭猜测把默认改到 `deepseek-v4` / `hy3` 就是把"陈旧但能用"换成"可能 404"。
-- **把 `advertised_models_of_priced_vendors_have_rates` 放宽成"允许混合"** — 半条链能算钱半条不能，产生的成本视图比 `Unknown` 更难解释。正解是让链在可定价性上同质（§7）。
+- **允许回退链任意混用已定价和未定价型号** — 仅对经逐型号核实的未定价例外保留 `Unknown`。`advertised_models_of_priced_vendors_have_rates` 继续检查其余型号的定价一致性（§7）。
 
 以下是 2026-08 round-3（对标 pi）评估后**明确不做**的：
 
