@@ -32,8 +32,6 @@ use nsh_core::prelude::{
 #[cfg(feature = "embedded-core")]
 use nsh_core::prelude::{when, Interactive};
 use nsh_updater::Available;
-#[cfg(feature = "tsx-panel")]
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;

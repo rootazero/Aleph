@@ -204,8 +204,8 @@ cargo test -p alephcore --lib arena::
 **Change:** `pub(crate) mod arena` → `pub mod arena`
 **Severity:** Critical
 
-### Fix 5: ResourceGovernance.sh Compatibility
-**File:** `ResourceGovernance.sh`
+### Fix 5: resource_governance.sh Compatibility
+**File:** `scripts/tests/resource_governance.sh`
 **Change:** `pgrep -c cargo` → `pgrep cargo | wc -l` (macOS compatibility)
 **Severity:** Infrastructure
 

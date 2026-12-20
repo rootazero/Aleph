@@ -300,7 +300,7 @@ hyperfine --shell=sh --warmup 1 --runs 7 --export-json "$d/real-fast.json" 'just
 
 ### 9.1 基线与复现
 
-[工具和命令](qa/incremental_edits/README.md) · [机器摘要](qa/incremental_edits/summary.json) · [设计](docs/superpowers/specs/2026-12-17-incremental-real-edits-design.md)。原始目录 `/Volumes/TBU/Workspace/aleph-real-edits.AHMf0tcM`，保留逐轮 Cargo JSON、stderr、hyperfine JSON、timings HTML、切换日志、依赖树、历史和验收记录。本次约 60 GiB，含隔离缓存。复测另建目录，无需历史临时文件。
+[工具和命令](../../qa/incremental_edits/README.md) · [机器摘要](../../qa/incremental_edits/summary.json) · [设计](../../docs/superpowers/specs/2026-12-17-incremental-real-edits-design.md)。原始目录 `/Volumes/TBU/Workspace/aleph-real-edits.AHMf0tcM`，保留逐轮 Cargo JSON、stderr、hyperfine JSON、timings HTML、切换日志、依赖树、历史和验收记录。本次约 60 GiB，含隔离缓存。复测另建目录，无需历史临时文件。
 
 - 起点为干净 main 的 be07c3a5549c55fdba25e1c2b68f7079ab6b63f0，仅比 09ad673019 多任务书。原树只有一个检出。新建同卷独立工作树 perf/incremental-real-edits，测量工具提交 adf72d4afb。plugins 和 skills 未初始化。卷初始可用 237 GiB，复核阶段约 179 GiB。原树 Panel 五个文件约 17 MiB，复制后逐一比对 SHA-256。未改全局配置、原 target 或服务。
 - 本机 macOS 27.2.1（26B131）arm64，rustc/Cargo 1.99.1，LLVM 23.1.1，Apple ld-27200，hyperfine 2.0.0。隔离 Cargo home 离线，锁文件哈希和环境见摘要，默认 dev、8 jobs、incremental 开、RUSTC_WRAPPER 为空。Core 默认特性，壳全程启用 tsx-panel。各组使用固定源码路径，8 个独立 target。两组 Core 冷预构建有重叠，server 14m57s、lib 14m09s 仅作准备记录。所有正式构建串行，包含 Cargo 启动、原生编译、目标需要的链接和 JSON 输出。未测应用启动、运行性能或发布配置。第 6 节启动准备和本轮验收 check 不进入比较。
@@ -462,7 +462,7 @@ NSH 调用端首轮 12/14 对变慢，因此独立追加 14 对（原顺序与�
 
 ## 12. 恢复与验收
 
-macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、desktop 相对基线无差异。工具 6 项自测及 2 项复核脚本测试、bash qa/nsh_s2_shell/test_nsh_dev_fast.sh、四包 cargo test（638 通过、0 失败、2 忽略）、三端带 tsx-panel 的 cargo check、git diff --check 通过。保留既有编译警告，包括 NSH 未使用的 std::cell::Cell 导入。完整命令见[计划](docs/superpowers/plans/2026-12-17-04-incremental-real-edits.md)。仅增加 QA 工具、证据与文档。未运行变体、未做应用启动或打包验证，Linux、Windows 未测。
+macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、desktop 相对基线无差异。工具 6 项自测及 2 项复核脚本测试、bash qa/nsh_s2_shell/test_nsh_dev_fast.sh、四包 cargo test（638 通过、0 失败、2 忽略）、三端带 tsx-panel 的 cargo check、git diff --check 通过。保留既有编译警告，包括 NSH 未使用的 std::cell::Cell 导入。完整命令见[计划](../../docs/superpowers/plans/2026-12-17-04-incremental-real-edits.md)。仅增加 QA 工具、证据与文档。未运行变体、未做应用启动或打包验证，Linux、Windows 未测。
 
 ## 13. NSH 调用端 RPC 缓存交叉复核
 
@@ -524,7 +524,7 @@ macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、des
 
 本机 macOS 27.2.1 arm64，14 核、36 GiB，Rust/Cargo 1.99.1、Apple ld 27200、hyperfine 2.0.0。dev、8 jobs、增量开启、关闭 wrapper，离线独立 Cargo home，固定 tsx-panel 资源与锁文件。正式记录的一分钟负载为 4.04–14.94，可用空间约 167–168 GiB。正式准备耗时中位数为 2.77 秒，包含切换和全 fresh 校验，未计入墙钟样本。基线 connection.rs 与 09ad673019 相同，只以 59b61ff558 的同路径原件构造旧版，测试模块差异不参与本次 build。两阶段均经依赖树、反向树、独立 timings、dep-info 和库内标记核验。调用端保持客户端 fresh，共同逻辑额外重编客户端和桌面宿主。
 
-[复现与复算](qa/incremental_edits/crossover/README.md) · [编辑清单](qa/incremental_edits/crossover/manifest.json) · [独立摘要](qa/incremental_edits/crossover/summary.json)。原始证据位于 `/Volumes/TBU/Workspace/aleph-nsh-rpc-f2fc007b-c034-4507-bd64-0e6e562d812c`。140 次正式、140 次预热，无失败尝试。两次独立复算结果逐字节一致。已核对产品与旧摘要无差异。Python 主目录 22 项（含新增 16 项）、分析目录 2 项及 NSH 快路径脚本通过。四包 Cargo test 638 通过、2 忽略，三端带 tsx-panel 的 Cargo check 通过，保留 NSH 既有未使用导入警告。仅验证 macOS 原生构建，未运行编辑变体。
+[复现与复算](../../qa/incremental_edits/crossover/README.md) · [编辑清单](../../qa/incremental_edits/crossover/manifest.json) · [独立摘要](../../qa/incremental_edits/crossover/summary.json)。原始证据位于 `/Volumes/TBU/Workspace/aleph-nsh-rpc-f2fc007b-c034-4507-bd64-0e6e562d812c`。140 次正式、140 次预热，无失败尝试。两次独立复算结果逐字节一致。已核对产品与旧摘要无差异。Python 主目录 22 项（含新增 16 项）、分析目录 2 项及 NSH 快路径脚本通过。四包 Cargo test 638 通过、2 忽略，三端带 tsx-panel 的 Cargo check 通过，保留 NSH 既有未使用导入警告。仅验证 macOS 原生构建，未运行编辑变体。
 
 采样工具版本为 7970370c38。审阅后增加槽位目录描述符保护、已封存阶段只读校验和十进制阈值判断。原始批次的输入指纹保持不变，修订工具可离线复算该批次，重新采样应新建批次。修订后复算清单、摘要与第 13 节自动生成部分均与原输出逐字节一致。
 
@@ -532,7 +532,7 @@ macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、des
 
 **停止本轮计时选题。** 最近 200 个非合并提交只有 8 次全仓单文件生产编辑，分属 8 个文件。最多一次，连重复修改同一文件都没有，无法证明存在稳定的独立开发动作。没有启动新构建或计时。保留 09ad673019，暂缓装配上移和 PanelRefusal::stage 试拆，后者等到独立修改拒绝原因的实际需求出现再评估。
 
-[固定口径与复算命令](qa/incremental_edits/priorities/README.md) · [完整排名和旧样本](qa/incremental_edits/priorities/summary.json) · [逐提交证据](qa/incremental_edits/priorities/commits.jsonl)
+[固定口径与复算命令](../../qa/incremental_edits/priorities/README.md) · [完整排名和旧样本](../../qa/incremental_edits/priorities/summary.json) · [逐提交证据](../../qa/incremental_edits/priorities/commits.jsonl)
 
 ### 14.1 窗口与反例
 
@@ -571,4 +571,4 @@ macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、des
 
 重新考虑计时需要主窗口前五中出现至少两次可复现的同类独立单改，最近 50 次仍有一次，500 次排名前十，两个去批量检查仍在主窗口前五。届时先排除重复补丁，明确命令、特性、重编边界和等待证据，最多提请一个场景。提交记录无法推算保存、编译次数或每天损失。
 
-RPC 还须有可感知等待新证据。若另获批准，完整沿用[交叉设计](docs/superpowers/specs/2026-12-18-nsh-rpc-cache-crossover-design.md)与[执行和验收命令](docs/superpowers/plans/2026-12-18-nsh-rpc-cache-crossover.md)，含原生 macOS arm64、隔离离线、锁与资产校验、固定路径、新缓存双阶段交换、同向编辑正反配对、独立预热和热对照、逐样本证据、保留异常、事务恢复和复算。仅原 RPC 比较要求四组各至少 6/7 变慢且各组配对差中位数均超过对应两版热对照四分位距较大值，再结合频率与绝对成本考虑提请回退。第 13 节的 10/28 不支持回退，也不足以断言提速或归因缓存。
+RPC 还须有可感知等待新证据。若另获批准，完整沿用[交叉设计](../../docs/superpowers/specs/2026-12-18-nsh-rpc-cache-crossover-design.md)与[执行和验收命令](../../docs/superpowers/plans/2026-12-18-nsh-rpc-cache-crossover.md)，含原生 macOS arm64、隔离离线、锁与资产校验、固定路径、新缓存双阶段交换、同向编辑正反配对、独立预热和热对照、逐样本证据、保留异常、事务恢复和复算。仅原 RPC 比较要求四组各至少 6/7 变慢且各组配对差中位数均超过对应两版热对照四分位距较大值，再结合频率与绝对成本考虑提请回退。第 13 节的 10/28 不支持回退，也不足以断言提速或归因缓存。

@@ -83,26 +83,29 @@ def native_input(desktop, pid, kind, row):
                    check=True, timeout=15)
 
 
-def seed_history(aleph):
+def seed_history(aleph, *, session_key=None, total=None):
     """Populate the isolated committed projection, with its Gateway stopped."""
     db = aleph / 'data/sessions.db'
     with sqlite3.connect(f'{db.as_uri()}?mode=rw', uri=True) as connection:
-        matches = connection.execute(
-            "SELECT DISTINCT session_key FROM messages WHERE role = 'user' AND content LIKE '%desktophello'",
-        ).fetchall()
-        s2.require(len(matches) == 1, f'expected one committed desktop session: {matches}')
-        key = matches[0][0]
+        key = session_key
+        if key is None:
+            matches = connection.execute(
+                "SELECT DISTINCT session_key FROM messages WHERE role = 'user' AND content LIKE '%desktophello'",
+            ).fetchall()
+            s2.require(len(matches) == 1, f'expected one committed desktop session: {matches}')
+            key = matches[0][0]
         existing = connection.execute('SELECT COUNT(*) FROM messages WHERE session_key = ?', (key,)).fetchone()[0]
         s2.require(0 < existing < 200, f'fixture should have a small initial history: {existing}')
+        count = total - existing if total is not None else 205
         floor = connection.execute('SELECT MIN(id) FROM messages').fetchone()[0]
         # Insert a legacy prefix before the existing projected rows rather than
         # editing their immutable identity or reseeding the desktop send.
         connection.executemany(
             "INSERT INTO messages (id, session_key, role, content, timestamp) VALUES (?, ?, 'assistant', ?, 1)",
-            ((floor - 205 + index, key, OLDEST_MARKER if index == 0 else f'Fixture earlier answer {index:03d}')
-             for index in range(205)),
+            ((floor - count + index, key, OLDEST_MARKER if index == 0 else f'Fixture earlier answer {index:03d}')
+             for index in range(count)),
         )
-        return key, f'Fixture earlier answer {205 + existing - 200:03d}'
+        return key, f'Fixture earlier answer {count + existing - 200:03d}'
 
 
 def native_scrollback(desktop, key, first_tail_marker, reply_marker, evidence):
@@ -275,6 +278,11 @@ def native_restoration(desktop, pid):
     return {'group_chat': True, 'team_deliverables': True, 'aleph_hub': True}
 
 
+def send_accessible(desktop, pid, text):
+    native_control(desktop, pid, 'replace-text', 'Message', '消息', roles={'AXTextField', 'AXTextArea'}, value=text)
+    native_press(desktop, pid, 'Send', '发送')
+
+
 def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=None, reply_marker=None,
                   *, use_accessibility=False):
     """Keystrokes into the frontmost shell window (the Chat composer has
@@ -287,8 +295,7 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
         if attachment is not None:
             pick_attachment(desktop, pid, attachment)
         if use_accessibility:
-            native_control(desktop, pid, 'replace-text', 'Message', '消息', roles={'AXTextField', 'AXTextArea'}, value=text)
-            native_press(desktop, pid, 'Send', '发送')
+            send_accessible(desktop, pid, text)
         else:
             keys(pid, f'  keystroke {json.dumps(text)}')
             time.sleep(1)
@@ -406,7 +413,7 @@ def receipt(args):
         'platform': sys.platform,
         'server_sha256': s2.sha256(args.server),
         'shell_sha256': s2.sha256(args.shell),
-        'web_index_sha256': s2.sha256(args.web / 'index.html'),
+        'web_index_sha256': s2.sha256(args.web / 'index.html') if args.web else None,
         'input_source': input_source(),
     }
     with tempfile.TemporaryDirectory(prefix='aleph-s3-', dir='/tmp') as directory:
@@ -416,15 +423,21 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = s2.fixture_port()
         s2.write_config(aleph, port, args.web)
-        if args.continuity:
+        if args.continuity or args.motion == 'history':
             subprocess.run([sys.executable, str(HERE.parent / 'session_order/patch_backend.py'),
                             str(aleph / 'config.toml'), 'sqlite'], check=True, timeout=15)
         desktop_ready = root / 'desktop-reply-ready'
         desktop_release = root / 'release-desktop-reply'
         web_release = root / 'release-web-reply'
+        motion = None
+        if args.motion:
+            import motion_native_macos
+            motion = motion_native_macos.Replay(args, out)
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
         provider = fixture_provider.install(
-            aleph, desktop_ready, desktop_release, web_release, out / 'provider.log',
-        ) if args.rich or args.attachment or args.restoration else None
+            aleph, desktop_ready, desktop_release, web_release, out / 'provider.log', motion=motion,
+        ) if args.motion or args.rich or args.attachment or args.restoration else None
         if args.restoration:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
@@ -462,16 +475,21 @@ def receipt(args):
         with (out / 'gateway.log').open('w', encoding='utf-8') as log:
             gateway = s2.Gateway(args.server, root, env, port, log)
             try:
+                if motion:
+                    motion.prepare(desktop)
                 gateway.start('gw-1.sock')
                 ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
-                phases = [desktop.run('connected', ipc, settle=6)]
+                phases = [desktop.run('connected', ipc, settle=6, capture_screen=not motion)]
                 key, first = desktop.layout()
-                expected = s2.tabs('overview', 'sessions', 'chat', 'capabilities')
+                expected = s2.tabs('overview', 'chat')
                 s2.require([tab for tab in first['order'] if tab in expected] == expected,
                            f'default layout lacks the Chat module: {first}')
 
                 # Open Chat through the stored layout, type a message, Return.
                 desktop.write_layout(key, {**first, 'active': s2.tabs('chat')[0]})
+                if motion:
+                    motion.run(desktop, gateway, ipc, report, phases, key, first)
+                    return
                 capture = (desktop_ready, desktop_release) if args.rich else None
                 reply_marker = re.compile(r'^S3 Finish$' if args.rich else r'desktophello$', re.I)
                 continuity = {} if args.continuity else None
@@ -540,6 +558,8 @@ def receipt(args):
                 if provider is not None:
                     provider.shutdown()
                     provider.server_close()
+                if motion:
+                    motion.finish(report)
     if args.attachment:
         s2.require(report.get('gateway_exit') == 0, 'Gateway did not stop cleanly after attachment QA')
         print('PASS desktop attachment: native picker and exact Core archive bytes', flush=True)
@@ -551,8 +571,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--shell', type=Path, required=True, help='aleph-nsh-shell built with --features tsx-panel')
-    parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
-    parser.add_argument('--winlist', type=Path, required=True, help='compiled qa/nsh_s2_shell/winlist.swift')
+    parser.add_argument('--web', type=Path, help='interfaces/panel/out-web/Aleph Panel')
+    parser.add_argument('--winlist', type=Path, help='compiled qa/nsh_s2_shell/winlist.swift')
     parser.add_argument('--node-modules', type=Path, help='node_modules holding playwright, required for Web QA')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     parser.add_argument('--rich', action='store_true', help='exercise actual Write/Edit via a loopback scripted provider')
@@ -562,14 +582,22 @@ def main():
                         help='run native picker, archive and preview QA (image modes require Pillow)')
     parser.add_argument('--native-composer', choices=['baseline', 'restored'],
                         help='measure the native directory menu and verify restored actions')
+    import motion_native_macos
+    motion_native_macos.add_options(parser)
     args = parser.parse_args()
+    if args.motion and (not 1 <= args.fps <= 240 or args.tail < 0 or (args.timeout is not None and args.timeout <= 0)):
+        parser.error('--fps must be 1..240, --timeout positive and --tail nonnegative')
+    if not args.motion and not (args.web and args.winlist):
+        parser.error('--web and --winlist are required outside motion QA')
+    if args.motion and (args.rich or args.continuity or args.attachment or args.native_composer or args.restoration):
+        parser.error('--motion uses its own Desktop IPC fixture')
     if args.restoration and (args.rich or args.continuity or args.attachment or args.native_composer):
         parser.error('--restoration uses its own provider fixture')
     if args.native_composer and (args.rich or args.continuity or args.attachment):
         parser.error('--native-composer uses the default Desktop IPC fixture')
     if args.attachment and (args.rich or args.continuity):
         parser.error('--attachment has its own fixture and cannot be combined with --rich or --continuity')
-    if not args.attachment and not args.native_composer and args.node_modules is None:
+    if not args.motion and not args.attachment and not args.native_composer and args.node_modules is None:
         parser.error('--node-modules is required for Web QA')
     if sys.platform != 'darwin':
         parser.error('the desktop surface is macOS-only')

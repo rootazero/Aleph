@@ -111,24 +111,77 @@ pub fn parse_request_payload(text: &str) -> io::Result<Value> {
 }
 
 /// `accepts_synthesis_id` must match responses to a dispatched or pending synthesis call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopReply {
+    Ordinary,
+    VoiceSynthesis,
+    ChatHistory,
+}
+
+impl DesktopReply {
+    pub fn for_method(method: &str) -> Self {
+        match method {
+            aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD => Self::VoiceSynthesis,
+            "chat.history" => Self::ChatHistory,
+            _ => Self::Ordinary,
+        }
+    }
+}
+
+pub fn parse_desktop_response(
+    text: &str,
+    expected: impl FnOnce(&Value) -> Option<DesktopReply>,
+) -> io::Result<Value> {
+    parse_response(text, MAX_FRAME_BYTES as usize, expected)
+}
+
+fn parse_response(
+    text: &str,
+    budget: usize,
+    expected: impl FnOnce(&Value) -> Option<DesktopReply>,
+) -> io::Result<Value> {
+    if text.len() > budget {
+        return Err(invalid_data("IPC frame length exceeded"));
+    }
+    let value = parse_bounded_payload(text, Some(("result", budget)), false)?;
+    if text.len() <= MAX_STRING_BYTES {
+        return Ok(value);
+    }
+    let audio = has_long_voice_audio(&value, "result");
+    let history = value
+        .pointer("/result/messages")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.len() > MAX_STRING_BYTES)
+            })
+        });
+    let kind = match (audio, history) {
+        (false, false) => return Ok(value),
+        (true, false) => DesktopReply::VoiceSynthesis,
+        (false, true) => DesktopReply::ChatHistory,
+        (true, true) => return Err(invalid_data("IPC string limit exceeded")),
+    };
+    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || value.get("method").is_some()
+        || value.get("error").is_some()
+        || value.get("id").and_then(expected) != Some(kind)
+    {
+        return Err(invalid_data("IPC string limit exceeded"));
+    }
+    Ok(value)
+}
+
 pub fn parse_voice_response_payload(
     text: &str,
     frame_budget: usize,
     accepts_synthesis_id: impl FnOnce(&Value) -> bool,
 ) -> io::Result<Value> {
-    if text.len() > frame_budget {
-        return Err(invalid_data("IPC frame length exceeded"));
-    }
-    let value = parse_bounded_payload(text, Some(("result", frame_budget)), false)?;
-    if has_long_voice_audio(&value, "result")
-        && (value.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-            || value.get("method").is_some()
-            || value.get("error").is_some()
-            || !value.get("id").is_some_and(accepts_synthesis_id))
-    {
-        return Err(invalid_data("IPC string limit exceeded"));
-    }
-    Ok(value)
+    parse_response(text, frame_budget, |id| {
+        accepts_synthesis_id(id).then_some(DesktopReply::VoiceSynthesis)
+    })
 }
 
 fn has_long_voice_audio(value: &Value, parent: &str) -> bool {
@@ -169,6 +222,9 @@ enum JsonPosition {
     Root(&'static str, usize, bool),
     Payload(usize, bool),
     VoiceAudio(usize),
+    HistoryMessages,
+    HistoryMessage,
+    HistoryContent,
     ChatAttachments,
     ChatAttachment,
     ChatAttachmentData,
@@ -222,6 +278,7 @@ impl<'de> Visitor<'de> for JsonValue {
     fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
         let max = match self.position {
             JsonPosition::VoiceAudio(max) => max,
+            JsonPosition::HistoryContent => 512 * 1024,
             JsonPosition::ChatAttachmentData => CHAT_ATTACHMENTS_BASE64_BYTES,
             _ => MAX_STRING_BYTES,
         };
@@ -237,6 +294,7 @@ impl<'de> Visitor<'de> for JsonValue {
         }
         let mut items = Vec::new();
         let item = match self.position {
+            JsonPosition::HistoryMessages => JsonPosition::HistoryMessage,
             JsonPosition::ChatAttachments => JsonPosition::ChatAttachment,
             _ => JsonPosition::Ordinary,
         };
@@ -270,6 +328,10 @@ impl<'de> Visitor<'de> for JsonValue {
                 JsonPosition::Payload(max, _) if key == "audio_base64" => {
                     JsonPosition::VoiceAudio(max)
                 }
+                JsonPosition::Payload(_, false) if key == "messages" => {
+                    JsonPosition::HistoryMessages
+                }
+                JsonPosition::HistoryMessage if key == "content" => JsonPosition::HistoryContent,
                 JsonPosition::Payload(_, true) if key == "attachments" => {
                     JsonPosition::ChatAttachments
                 }

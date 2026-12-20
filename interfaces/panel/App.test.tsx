@@ -5525,6 +5525,7 @@ test("Skills reconciles changes on the current connection", async () => {
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
   writing.resolve({ skill: { ...skill, scope: "standalone" } });
+  await change;
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(rpcCalls(app, "skills.status")).toBe(2);
   expect(app.shows("Scope: standalone")).toBe(true);
@@ -14296,14 +14297,18 @@ test("a successful reply keeps revealing before terminal history replaces its li
   await app.host.send("aleph.event", chunk(reply, 1));
   await app.wait(200);
   expect(app.shows("text:" + reply)).toBe(false);
+  expect(app.shows("id:chat-reveal-edge")).toBe(true);
   const reads = rpcParams(app, "chat.history").length;
   ended = true;
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 2 } });
   await app.wait(200);
   expect(rpcParams(app, "chat.history").length).toBe(reads);
   expect(app.shows("text:" + reply)).toBe(false);
+  expect(app.shows("id:chat-reply-status")).toBe(true);
   await app.wait(6500);
   await app.waitFor("Thought blocks");
+  expect(app.shows("id:chat-reveal-edge")).toBe(false);
+  expect(app.shows("id:chat-reply-status")).toBe(false);
   expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
 });
 

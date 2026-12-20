@@ -623,6 +623,41 @@ fn v1_chat_queue_controls_use_waiting_only_methods() {
 
 #[cfg(test)]
 #[test]
+fn v1_long_stream_preserves_the_delta_and_drops_only_the_oversized_snapshot() {
+    let mut frame = serde_json::json!({
+        "jsonrpc": "2.0", "method": "stream.response_chunk",
+        "params": {"run_id":"r", "seq":22, "delta":"字", "content":"字", "full_text":"汉".repeat(22_000)}
+    });
+    let projected = v1_event_wire(frame.to_string(), true, "viewer").unwrap();
+    let parsed = aleph_client::local_ipc::parse_payload(&projected).unwrap();
+    frame["params"].as_object_mut().unwrap().remove("full_text");
+    assert_eq!(parsed, frame);
+    let complete = serde_json::json!({"jsonrpc":"2.0", "method":"stream.run_complete",
+        "params":{"run_id":"r", "seq":23, "summary":{"total_tokens":45, "final_response":"汉".repeat(22_000)}}});
+    let projected = v1_event_wire(complete.to_string(), true, "viewer").unwrap();
+    let parsed = aleph_client::local_ipc::parse_payload(&projected).unwrap();
+    assert_eq!(
+        parsed["params"]["summary"],
+        serde_json::json!({"total_tokens":45})
+    );
+    let trace = serde_json::json!({"jsonrpc":"2.0", "method":"stream.agent_trace",
+        "params":{"run_id":"r", "seq":22, "event":{"kind":"text_emitted","stream":"final","text":"汉".repeat(22_000)}}});
+    let projected = v1_event_wire(trace.to_string(), true, "viewer").unwrap();
+    let parsed = aleph_client::local_ipc::parse_payload(&projected).unwrap();
+    assert_eq!(parsed["params"]["event"]["truncated"], true);
+    assert_eq!(parsed["params"]["event"]["text"], "汉".repeat(21_845));
+    frame["params"]["full_text"] = serde_json::json!("汉字");
+    assert_eq!(
+        v1_event_wire(frame.to_string(), true, "viewer").unwrap(),
+        frame.to_string()
+    );
+    frame["params"]["content"] = serde_json::json!("汉".repeat(22_000));
+    let projected = v1_event_wire(frame.to_string(), true, "viewer").unwrap();
+    assert!(aleph_client::local_ipc::parse_payload(&projected).is_err());
+}
+
+#[cfg(test)]
+#[test]
 fn v1_team_changed_projects_a_directory_invalidation() {
     let wire = serde_json::json!({"topic":"team.changed", "data":{"team_id":"t1"}}).to_string();
     let projected =
@@ -954,6 +989,56 @@ fn v1_event_wire(wire: String, has_session_store: bool, conn_id: &str) -> Option
     }
     if !v1_frame_admitted(&frame, has_session_store) {
         return None;
+    }
+    // V1 folds response deltas and reads the settled body from chat.history.
+    // Oversized copies would turn every later delta and completion into a warning.
+    let copy = match topic {
+        "stream.response_chunk"
+            if frame
+                .pointer("/params/content")
+                .is_some_and(|v| v.is_string()) =>
+        {
+            Some(("/params", "full_text"))
+        }
+        "stream.agent_trace"
+            if frame.pointer("/params/event/kind").and_then(|v| v.as_str())
+                == Some("text_emitted")
+                && frame
+                    .pointer("/params/event/stream")
+                    .and_then(|v| v.as_str())
+                    == Some("final") =>
+        {
+            Some(("/params/event", "text"))
+        }
+        "stream.run_complete" => Some(("/params/summary", "final_response")),
+        _ => None,
+    };
+    if let Some((path, field)) = copy {
+        if frame.get("method").and_then(|m| m.as_str()) == Some(topic)
+            && frame
+                .pointer(path)
+                .and_then(|v| v.get(field))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.len() > aleph_client::local_ipc::MAX_STRING_BYTES)
+        {
+            let trace = topic == "stream.agent_trace";
+            let mut projected = frame;
+            let object = projected.pointer_mut(path)?.as_object_mut()?;
+            // TextEmitted requires a string. Preserve the sequence and identify the
+            // preview explicitly. The complete authoritative record stays in Core.
+            if trace {
+                let text = object.get(field)?.as_str()?;
+                let end = text.floor_char_boundary(aleph_client::local_ipc::MAX_STRING_BYTES);
+                object.insert(
+                    field.into(),
+                    serde_json::Value::String(text[..end].to_owned()),
+                );
+                object.insert("truncated".into(), serde_json::Value::Bool(true));
+            } else {
+                object.remove(field);
+            }
+            return serde_json::to_string(&projected).ok();
+        }
     }
     if !matches!(topic, "presence.joined" | "presence.left") {
         return Some(wire);

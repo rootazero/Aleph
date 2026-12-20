@@ -8,55 +8,86 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
   let following = true;
   let offset = 0;
   let target = 0;
+  let velocity = 0;
   let previousFrame: number | undefined;
+  function pause() {
+    previousFrame = undefined;
+    velocity = 0;
+  }
   let lastWrite: number | undefined;
+  let startEnd = 0;
+  let closestGap = Infinity;
 
   function interrupt() {
     following = false;
-    previousFrame = undefined;
+    startEnd = target;
+    closestGap = Infinity;
+    pause();
     lastWrite = undefined;
+  }
+
+  function resume(end = offset, pendingJump = false) {
+    following = true;
+    offset = target = Math.max(0, end);
+    pause();
+    // A virtual list can report zero between replacing rows and applying scrollToEnd.
+    lastWrite = pendingJump ? target : undefined;
   }
 
   return {
     following: () => following,
     interrupt,
-    resume() { following = true; },
-    measure(gap: number) {
-      target = Math.max(0, offset + gap);
+    resume,
+    pause,
+    layout(contentHeight: number, viewportHeight: number) {
+      if (!following) return false;
+      target = Math.max(0, contentHeight - viewportHeight);
+      return target !== (lastWrite ?? offset);
+    },
+    endDrag(start: number) {
+      const gap = target - offset;
+      const startGap = startEnd - start;
+      const towardEnd = offset > start && gap <= startGap && closestGap < startGap;
+      if (towardEnd && gap <= TAIL_DISTANCE) following = true;
+      return towardEnd;
     },
     observe(event: ScrollEvent, mayResume: boolean) {
       const next = event.offset.y;
       const end = Math.max(0, event.contentSize.height - event.size.height);
       // Virtual rows can change their estimates as they mount. A height
       // correction and its offset correction describe the same viewport.
-      const wentUp = next < offset - POSITION_EPSILON && Math.abs(end - target) <= POSITION_EPSILON;
+      const wentUp = next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON &&
+        Math.abs(end - target) <= POSITION_EPSILON;
       if (following && wentUp && lastWrite === undefined) interrupt();
-      if (!following && mayResume && end - next <= TAIL_DISTANCE && next >= offset) following = true;
-      offset = next;
-      target = end;
-      lastWrite = undefined;
+      // A growing list can move the anchor without closing the distance to the end.
+      if (!following) {
+        const gap = end - next;
+        closestGap = Math.min(closestGap, gap);
+        if (mayResume && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
+      }
+      if (!following || (lastWrite === undefined && target === offset)) target = end;
+      offset = lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON ? lastWrite : next;
+      if (lastWrite !== undefined && next >= lastWrite - POSITION_EPSILON) lastWrite = undefined;
     },
     frame(nowMs: number) {
       const remaining = target - (lastWrite ?? offset);
-      if (!following || remaining <= 0) {
-        previousFrame = undefined;
+      if (!following || remaining === 0) {
+        pause();
         return false;
       }
-      const elapsed = previousFrame === undefined ? 16 : Math.min(nowMs - previousFrame, 50);
+      // Exact critically damped step. Carry speed across new lines, never past the end.
+      const dt = previousFrame === undefined ? 16 : Math.max(0, Math.min(nowMs - previousFrame, 50));
       previousFrame = nowMs;
-      const movement = Math.max(2, remaining * (1 - Math.exp(-elapsed / FOLLOW_TIME_MS)));
-      const next = remaining <= movement ? target : (lastWrite ?? offset) + movement;
+      const decay = Math.exp(-dt / FOLLOW_TIME_MS);
+      const slope = remaining / FOLLOW_TIME_MS - velocity;
+      const gap = (remaining + slope * dt) * decay;
+      velocity = (velocity + slope * dt / FOLLOW_TIME_MS) * decay;
+      const next = gap <= POSITION_EPSILON || remaining <= 0 ? target : target - gap;
       lastWrite = next;
       writeOffset(next);
-      if (next === target) previousFrame = undefined;
+      if (next === target) pause();
       return next < target;
     },
-    reset() {
-      following = true;
-      offset = 0;
-      target = 0;
-      previousFrame = undefined;
-      lastWrite = undefined;
-    },
+    reset() { resume(0); },
   };
 }

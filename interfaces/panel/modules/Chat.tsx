@@ -1,7 +1,6 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
 import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import { ChatModel, PanelModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
 import { claimBandWorkspace, PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../ui";
@@ -9,7 +8,7 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
-import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
+import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { openPublishedBrowser } from "./chat/publishedBrowser";
@@ -2590,7 +2589,13 @@ export function Chat(props: {
   }
   const resyncingConversation = () => recovering() && !historyFailed();
   const awaitingApproval = () => approvals.pendingCount() > 0;
-  const replying = () => !recovering() && !awaitingApproval() && ((activeRun() && !canResume()) || sending());
+  const replying = () => !recovering() && !awaitingApproval() && ((activeRun() && !canResume()) || sending() || !!settling());
+  const replyLabel = () => {
+    if (!chinese()) return "Aleph · replying";
+    const tail = rows.get(keys().at(-1) ?? "")?.();
+    if (tail?.kind === "tool") return "正在处理…";
+    return settling() || (tail?.kind === "text" && tail.streaming && tail.text) ? "正在回复…" : "正在思考…";
+  };
   const showNewConversation = () => !props.projectRoom && (!desktop() || !props.desktop?.showSidebar());
   const showHistoryTools = () => historyReady() && !waitingForAdmission();
   const showConversationTitleRow = () => roomProjectId() || horizontalSizeClass() === "compact" ||
@@ -2759,7 +2764,7 @@ export function Chat(props: {
                 </PanelAction>
               </If>
               <If when={replying()}>
-                <Text class="text-xs text-primary" accessibilityLiveRegion="polite">Aleph · replying</Text>
+                <ReplyStatus foreground={sdk.chatForeground} label={replyLabel()} />
               </If>
               <If when={sessionKey()}>
                 <If when={showNewConversation()}>
@@ -2815,7 +2820,8 @@ export function Chat(props: {
             else={<TranscriptList keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
-            liveArrivals={liveArrivals} followRequest={followRequest}
+            liveArrivals={liveArrivals} followRequest={followRequest} recovering={recovering}
+            liveTimeline={() => !!activeRun() || !!settling() || sending()}
             outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {

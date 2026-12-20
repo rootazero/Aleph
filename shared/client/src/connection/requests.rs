@@ -6,7 +6,8 @@ use std::{
     time::Duration,
 };
 
-use aleph_protocol::{panel_voice::VOICE_TURN_SYNTHESIZE_METHOD, JsonRpcError};
+use crate::local_ipc::DesktopReply;
+use aleph_protocol::JsonRpcError;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -52,7 +53,7 @@ impl RequestLane {
 struct PendingRequest {
     lane: RequestLane,
     progress: RequestProgress,
-    voice_synthesis: bool,
+    reply: DesktopReply,
 }
 
 struct Requests {
@@ -132,7 +133,7 @@ impl RequestState {
         entry.insert(PendingRequest {
             lane,
             progress: RequestProgress::Waiting(sender),
-            voice_synthesis: method == VOICE_TURN_SYNTHESIZE_METHOD,
+            reply: DesktopReply::for_method(method),
         });
         Ok(PendingCall {
             requests: self.clone(),
@@ -143,9 +144,9 @@ impl RequestState {
     }
 
     #[cfg(any(unix, windows))]
-    pub(super) fn expects_voice_synthesis(&self, id: &str) -> bool {
-        self.lock().pending.get(id).is_some_and(|entry| {
-            entry.voice_synthesis && !matches!(entry.progress, RequestProgress::Resolved)
+    pub(super) fn expected_reply(&self, id: &str) -> Option<DesktopReply> {
+        self.lock().pending.get(id).and_then(|entry| {
+            (!matches!(entry.progress, RequestProgress::Resolved)).then_some(entry.reply)
         })
     }
 
@@ -263,7 +264,8 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn voice_turn_synthesis_is_correlated_only_until_reply() {
-        use super::VOICE_TURN_SYNTHESIZE_METHOD;
+        use aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD;
+        let synthesis_reply = Some(super::DesktopReply::VoiceSynthesis);
 
         let state = Arc::new(RequestState::new());
         assert!(state.mark_ready());
@@ -271,14 +273,17 @@ mod tests {
         let mut synthesis = state
             .reserve("2".into(), VOICE_TURN_SYNTHESIZE_METHOD, false)
             .unwrap();
-        assert!(!state.expects_voice_synthesis("1"));
-        assert!(state.expects_voice_synthesis("2"));
-        assert!(!state.expects_voice_synthesis("3"));
+        assert_eq!(
+            state.expected_reply("1"),
+            Some(super::DesktopReply::Ordinary)
+        );
+        assert_eq!(state.expected_reply("2"), synthesis_reply);
+        assert_eq!(state.expected_reply("3"), None);
         synthesis.retain_until_reply();
         drop(synthesis);
-        assert!(state.expects_voice_synthesis("2"));
+        assert_eq!(state.expected_reply("2"), synthesis_reply);
         state.resolve("2", Ok(serde_json::Value::Null));
-        assert!(!state.expects_voice_synthesis("2"));
+        assert_eq!(state.expected_reply("2"), None);
     }
     use serde_json::json;
 

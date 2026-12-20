@@ -620,7 +620,7 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
         <PanelAction label={busy() === "test" ? t("Testing...", "测试中...") : t("Test Connection", "测试连接")}
           disabled={locked()} onPress={() => void testProvider()} />
         {save()}
-        <If when={selected()}>{(row) => <PanelAction label={t("Delete", "删除")} tone="danger" disabled={locked() || confirmDelete()}
+        <If when={selected()}>{() => <PanelAction label={t("Delete", "删除")} tone="danger" disabled={locked() || confirmDelete()}
           onPress={() => setDeleteConfirmation()} />}</If>
       </PanelRow>
       {defaultAction()}{setDefaultAction()}

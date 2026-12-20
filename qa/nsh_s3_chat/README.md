@@ -100,6 +100,48 @@ NO_AT_BRIDGE=0 dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
 
 ## Streaming motion / 流式出字与跟随
 
+### macOS 原生窗口
+
+在仓库根目录运行。需要允许终端使用辅助功能，录制窗口还需要屏幕录制权限。回放操作独立测试窗口并写入临时数据，输出目录必须不存在。每次重新构建 Panel 后再构建桌面壳，确保二进制嵌入当前版本。
+
+```sh
+qa=qa/nsh_s3_chat
+just panel-tsx-bundle
+cargo build --locked --release -p alephcore --bin aleph-server
+cargo build --locked --release -p aleph-nsh-shell --features tsx-panel
+out=$(mktemp -d /tmp/aleph-motion.XXXXXX)
+python3 "$qa/motion_native_macos.py" capture Final "$out/Final-rows-video" --motion rows \
+  --shell "$PWD/target/release/aleph-nsh-shell" --server "$PWD/target/release/aleph-server"
+python3 "$qa/motion_video.py" "$out/Final-rows-video/window.mov" "$out/frames.json" --crop 16 418 322 98
+python3 "$qa/motion_score.py" "$out/frames.json" --refresh-ms 8.3333
+```
+
+示例裁剪对应 1180 × 800 窗口的两位行号。先确认实际位置与刷新率。窄区域保留数字笔画，宽区域按行取平均亮度。检查 `frames.jsonl` 的采集缺口，抽帧核对末行、反向和大位移。`events.jsonl` 的可访问性标记可能先于绘制，不能直接当作画面到位。只分析持续运动区间，单列换行、历史替换和主动滚动。`--motion interaction` 会在正文超出视口后上翻、输入并返回底部。`--help` 列出其他夹具。
+
+`--speed` 接受 50 至 400、步长 10，默认 100。用 `--motion zh100000 --speed 400 --timeout 360 --no-record` 检查长文完整落库及末尾可见性。原生驱动和网关通过 `desktop_long_history` 协商长正文读取。短时交互采样请保留录像并使用浅色主题。
+
+```sh
+ALEPH_QA_INPUT_TIMING=1 python3 "$qa/motion_native_macos.py" capture Final "$out/Final-typing" \
+  --motion typing --shell "$PWD/target/release/aleph-nsh-shell" \
+  --server "$PWD/target/release/aleph-server" > "$out/typing.log"
+python3 "$qa/motion_latency.py" "$out/Final-typing" "$out/typing.log"
+```
+
+`typing` 在出字期间发出 20 次数字 1 的物理按键事件。设置 `ALEPH_QA_IME=1` 改发 M 键，记录输入法预编辑。两组分开统计。驱动检查前台进程后发送，运行时保持目标窗口在前台。对每个按键，用输入框裁剪区中至少 50 个像素灰度变化超过 50 的首帧确定回显，要求下一键前仅有一次这样的变化。先逐帧核对裁剪位置和输入内容，输入法选词窗、字号或布局变化时需重新校准。将上例的 `typing` 换为 `rows` 可测粘贴和回复首字。时间分别从注入按键、注入粘贴和夹具发出首包开始，输出中的 `interval_ms` 是命中帧与上一采样帧的间隔。采集缺口、窗口尺寸不符或时间戳不唯一时，检查原始记录后重测。
+
+资源实验单独加 `--no-record`，所有版本使用同样的 `--tail`。同场景在一个目录下先运行 `V0-rows-noise-01-a` 和 `V0-rows-noise-01-b`，再交错运行 `V0-rows-first-01` 和 `Final-rows-first-01`，交换顺序复测 `repeat`。每组编号 01 至 05，使用对应版本二进制和 `capture` 标签。用 `python3 "$qa/motion_compare.py" compare "$out"` 对照同一回复摘要的配对差。异常轮保留原始记录，分析时说明是否剔除及理由。
+
+```sh
+python3 -m unittest discover -s "$qa" -p 'test_motion*.py'
+node --test "$qa/motion_contract.test.mjs"
+hyperfine --warmup 3 --runs 10 --export-json "$out/bench.json" \
+  "node $qa/motion_bench.mjs /path/to/baseline" "node $qa/motion_bench.mjs $PWD"
+```
+
+Node 需支持直接加载 TypeScript。对比前分别执行回放并检查 `delivered`、`frames` 与 `sha256`。这里只测控制器计算，无法据此推断桌面帧率或 Markdown 排版耗时。
+
+### Web Panel
+
 Build the Web Panel with `just panel-tsx-web`. The isolated fixture serves the same six bursts and 48 numbered rows to the Panel and TUI. Start a separate fixture for each surface when comparing traces. / 使用 `just panel-tsx-web` 构建 Web Panel。隔离夹具给 Panel 和 TUI 发送相同的六批、共 48 个编号段落。对比回放时，每端启动独立夹具。
 
 ```sh

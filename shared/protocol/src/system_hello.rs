@@ -53,6 +53,8 @@ pub enum Feature {
     LiveEvents,
     /// V1 presentation-only chat tool events, in addition to `live_events`.
     ChatTranscript,
+    /// Accept larger message bodies in correlated Desktop IPC history replies.
+    DesktopLongHistory,
     /// Caller-private workspace tray operations.
     WorkspaceTray,
     /// An unrecognized feature string from a newer version.
@@ -67,6 +69,7 @@ impl Serialize for Feature {
             Feature::BinaryChannel => s.serialize_str("binary_channel"),
             Feature::LiveEvents => s.serialize_str("live_events"),
             Feature::ChatTranscript => s.serialize_str("chat_transcript"),
+            Feature::DesktopLongHistory => s.serialize_str("desktop_long_history"),
             Feature::WorkspaceTray => s.serialize_str("workspace_tray"),
             Feature::Unknown(name) => s.serialize_str(name),
         }
@@ -82,6 +85,7 @@ impl<'de> Deserialize<'de> for Feature {
             "binary_channel" => Feature::BinaryChannel,
             "live_events" => Feature::LiveEvents,
             "chat_transcript" => Feature::ChatTranscript,
+            "desktop_long_history" => Feature::DesktopLongHistory,
             "workspace_tray" => Feature::WorkspaceTray,
             _ => Feature::Unknown(s),
         })
@@ -98,6 +102,7 @@ impl Feature {
                 | Feature::BinaryChannel
                 | Feature::LiveEvents
                 | Feature::ChatTranscript
+                | Feature::DesktopLongHistory
                 | Feature::WorkspaceTray
         )
     }

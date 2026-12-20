@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, horizontalSizeClass, List, signal, Text, untracked, View, type JSX } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, List, signal, Text, untracked, View } from "nsh";
 import {
   NavigationRow, PaneFrame, PANEL_NAVIGATION, PANEL_PAGE_BODY, PanelAction, PanelBadge, PanelEmpty, PanelSegmented, PanelSelect,
   PanelStatus, PanelTabs, type SegmentChoice,

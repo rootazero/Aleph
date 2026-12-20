@@ -101,7 +101,8 @@
       "size": 125436,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "47105f814c84911de2266de63a4e1b2af1bc4c9d1705d21a92fa93dfd3a0ba42"
     },
@@ -114,7 +115,8 @@
       "size": 14954,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "c1e0b0151d14c55e6f4cf395b8bd603d11582b4910de907b8b83edd6b2d03177"
     },
@@ -127,7 +129,8 @@
       "size": 73197635,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "ccac8f3e0b506ba595e66151431b3852cb4e10ec68c49956a9a275d0feb763d3"
     },
@@ -140,7 +143,8 @@
       "size": 3888899,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "bd5786935a02df6147f87bb6d97ffdfc9077c5576e5ded82f5bcfc99413b878c"
     },
@@ -153,7 +157,8 @@
       "size": 7425,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "01ba38ba50b53babbd3a48d42cf51d47f9102b729deb36c64e2a7be60c6b8d43"
     },
@@ -166,7 +171,8 @@
       "size": 2575,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "592703426e6d493d424eb6b99b985a2af12af3d457a03ee6d9e8ab32ab299059"
     },
@@ -179,7 +185,8 @@
       "size": 5109,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "6b729d2c4a33ef2283b46dacdda18ce896352c10df3f4ad650cad0b993a30967"
     },
@@ -192,7 +199,8 @@
       "size": 154499,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "6e4ddbd2aad5d0c182ce2332ddbacef43d3ac9d08eccb2ab596fa354c0e0dee5"
     },
@@ -205,7 +213,8 @@
       "size": 20734,
       "removal_slice": "retire-leptos-panel",
       "disposition": "deleted",
-      "archive": "aleph-leptos-panel-tracked-dist.tar.gz",
+      "archive": null,
+      "provenance": "git-blob",
       "replacement": "interfaces/panel",
       "sha256": "d5a2b218930156d0094add2ba11a0eb7b4eb0101f3d8e2bbbdd38fb1e43f9d1c"
     },

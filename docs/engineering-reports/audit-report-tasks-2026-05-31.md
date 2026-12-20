@@ -81,13 +81,13 @@ The `src/tasks` module implements Aleph's periodic and event-driven task schedul
 
 ### Compilation
 ```bash
-$ bash ResourceGovernance.sh check -p alephcore
+$ bash scripts/tests/resource_governance.sh check -p alephcore
 # Result: PASS (alephcore compiles cleanly)
 ```
 
 ### Unit Tests
 ```bash
-$ bash ResourceGovernance.sh test -p alephcore --lib tasks
+$ bash scripts/tests/resource_governance.sh test -p alephcore --lib tasks
 # Result: PASS (348 tests passed)
 ```
 
