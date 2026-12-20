@@ -15,11 +15,13 @@ use super::compaction_window::{
     snap_boundary_forward, strip_context_summary_prefix,
 };
 use super::preserve::{preserved_user_messages, PRESERVED_USER_TOKEN_BUDGET, SUMMARY_MARKER};
+use super::request::HandoffCheck;
 use super::summary_utils::{
     build_summary_update_prompt, build_window_summary_prompt, cap_transcript_text,
     latest_user_task, prepend_user_instructions, strip_analysis_block,
     SUMMARIZER_INPUT_TOKEN_BUDGET,
 };
+use crate::context::fabric::ContextFabricError;
 use crate::memory::session_compactor::summary_source::SessionSummarySource;
 use crate::memory::store::raw_memory::RawMemoryStore;
 use crate::providers::adapter::{ProviderResponse, RequestPayload};
@@ -230,18 +232,32 @@ impl ContextCompactor {
     /// The three call sites (window, extend-merge, slice) all go through here
     /// so the cancellation contract cannot hold on two of them and not the
     /// third — the shape that produced this gap in the first place.
-    async fn summarize_bounded(&self, stage: &'static str, prompt: &str) -> SummarizerOutcome {
+    async fn summarize_bounded(
+        &self,
+        stage: &'static str,
+        prompt: &str,
+        check: Option<&HandoffCheck<'_>>,
+    ) -> Result<SummarizerOutcome, ContextFabricError> {
         let call = async {
-            let llm_result = tokio::time::timeout(self.config.timeout, self.call_llm(prompt)).await;
-            accept_summary(stage, self.config.timeout, llm_result)
+            let result =
+                tokio::time::timeout(self.config.timeout, self.call_llm(prompt, check)).await;
+            let llm_result = match result {
+                Ok(response) => Ok(response?),
+                Err(elapsed) => Err(elapsed),
+            };
+            Ok(SummarizerOutcome::from(accept_summary(
+                stage,
+                self.config.timeout,
+                llm_result,
+            )))
         };
         let Some(cancel) = self.cancel.as_ref() else {
-            return SummarizerOutcome::from(call.await);
+            return call.await;
         };
         tokio::select! {
             biased;
-            () = cancel.cancelled() => SummarizerOutcome::Cancelled,
-            out = call => SummarizerOutcome::from(out),
+            () = cancel.cancelled() => Ok(SummarizerOutcome::Cancelled),
+            out = call => out,
         }
     }
 
@@ -459,21 +475,21 @@ impl ContextCompactor {
         messages: &mut Vec<UnifiedMessage>,
         fresh_tail: usize,
         transient_tail: usize,
-    ) -> SummarizerOutcome {
+    ) -> Result<SummarizerOutcome, ContextFabricError> {
         let Some(window) = self.compression_window(messages, fresh_tail, transient_tail) else {
-            return SummarizerOutcome::Failed;
+            return Ok(SummarizerOutcome::Failed);
         };
         let tail = fresh_tail
             .max(self.config.fresh_tail)
             .saturating_add(transient_tail);
         let cut_end = snap_boundary_forward(messages, messages.len() - tail);
         if cut_end <= 1 {
-            return SummarizerOutcome::Failed;
+            return Ok(SummarizerOutcome::Failed);
         }
         let focus = latest_user_task(&messages[cut_end..]);
         let outcome = self
-            .summarize_slice_strict(&messages[window.clone()], focus.as_deref(), None)
-            .await;
+            .summarize_slice_strict(&messages[window.clone()], focus.as_deref(), None, None)
+            .await?;
         if let SummarizerOutcome::Summary(summary) = &outcome {
             let preserved =
                 preserved_user_messages(&messages[window.clone()], PRESERVED_USER_TOKEN_BUDGET);
@@ -484,7 +500,7 @@ impl ContextCompactor {
                 UnifiedMessage::user(format!("{SUMMARY_MARKER}\n{summary}")),
             );
         }
-        outcome
+        Ok(outcome)
     }
 
     /// Body of [`compact`](Self::compact) — all strategy selection and early
@@ -687,7 +703,7 @@ impl ContextCompactor {
         // entire window into an empty "[Context Summary]" — permanent context
         // loss reported as a successful LlmSummary. Stripping first routes the
         // degenerate case to the deterministic-truncation fallback below.
-        let summary = match self.summarize_bounded("window", &prompt).await {
+        let summary = match self.summarize_bounded("window", &prompt, None).await? {
             SummarizerOutcome::Summary(s) => Some(s),
             SummarizerOutcome::Failed => None,
             // Return BEFORE the splice and before `store_cache`: a stopped turn
@@ -1087,7 +1103,7 @@ impl ContextCompactor {
             None => build_window_summary_prompt(&transcript, token_budget, focus.as_deref()),
         };
 
-        let merged = match self.summarize_bounded("merge", &prompt).await {
+        let merged = match self.summarize_bounded("merge", &prompt, None).await? {
             SummarizerOutcome::Summary(s) => Some(s),
             SummarizerOutcome::Failed => None,
             // Same contract as the window path: the extend-merge arm also
@@ -1200,8 +1216,8 @@ impl ContextCompactor {
 
         Ok(
             match self
-                .summarize_slice_strict(messages, focus, instructions)
-                .await
+                .summarize_slice_strict(messages, focus, instructions, None)
+                .await?
             {
                 SummarizerOutcome::Summary(s) => s,
                 SummarizerOutcome::Failed | SummarizerOutcome::Cancelled => {
@@ -1217,9 +1233,10 @@ impl ContextCompactor {
         messages: &[UnifiedMessage],
         focus: Option<&str>,
         instructions: Option<&str>,
-    ) -> SummarizerOutcome {
+        check: Option<&HandoffCheck<'_>>,
+    ) -> Result<SummarizerOutcome, ContextFabricError> {
         if messages.is_empty() {
-            return SummarizerOutcome::Failed;
+            return Ok(SummarizerOutcome::Failed);
         }
         let transcript = serialize_transcript(messages);
         let tokens_before = estimate_tokens(&transcript);
@@ -1230,7 +1247,7 @@ impl ContextCompactor {
             instructions,
         );
 
-        self.summarize_bounded("slice", &prompt).await
+        self.summarize_bounded("slice", &prompt, check).await
     }
 
     /// Side-channel LLM call for summarization. Routes to the cheap-tier
@@ -1250,19 +1267,28 @@ impl ContextCompactor {
     /// the cheap `(provider, model)` process-wide (bounded by a TTL); the two
     /// transient-derived Fallback reasons (overload / network) retry without
     /// poisoning, so one blip does not mute the cheap tier.
-    async fn call_llm(&self, prompt: &str) -> anyhow::Result<String> {
+    async fn call_llm(
+        &self,
+        prompt: &str,
+        check: Option<&HandoffCheck<'_>>,
+    ) -> Result<anyhow::Result<String>, ContextFabricError> {
         let system =
             "You are a precise conversation summarizer. Output the analysis block followed by the summary block. No other text.";
         // `msgs` outlives both attempts: `RequestPayload` borrows it.
         let msgs = [UnifiedMessage::user(prompt)];
-        let build_payload = || RequestPayload::new(&msgs).with_system(Some(system));
+        let summarize = async |provider: &dyn AiProvider| {
+            crate::providers::dispatch::before_provider(provider).await?;
+            provider
+                .process(RequestPayload::new(&msgs).with_system(Some(system)))
+                .await
+        };
         let first = self.summarizer().clone();
         let tried_cheap = self
             .cheap_provider
             .as_ref()
             .is_some_and(|cheap| Arc::ptr_eq(cheap, &first));
-        let response: ProviderResponse = match first.process(build_payload()).await {
-            Ok(r) => r,
+        let response = match HandoffCheck::dispatch(check, summarize(first.as_ref())).await? {
+            Ok(r) => Ok(r),
             Err(e) => {
                 let verdict = crate::providers::llm_retry::classify_exhausted(&e.to_string());
                 // The fallback target exists only when the failed attempt ran
@@ -1274,7 +1300,7 @@ impl ContextCompactor {
                             | crate::providers::llm_retry::RetryVerdict::CompactAndRetry { .. }
                     );
                 if !fallback_worthwhile {
-                    return Err(e.into());
+                    return Ok(Err(e.into()));
                 }
                 if let crate::providers::llm_retry::RetryVerdict::Fallback { ref reason } = verdict
                 {
@@ -1307,10 +1333,12 @@ impl ContextCompactor {
                          on the main provider",
                     );
                 }
-                self.provider.process(build_payload()).await?
+                HandoffCheck::dispatch(check, summarize(self.provider.as_ref())).await?
             }
         };
-        Ok(response.text.unwrap_or_default())
+        Ok(response
+            .map(|r: ProviderResponse| r.text.unwrap_or_default())
+            .map_err(Into::into))
     }
 }
 
@@ -1508,7 +1536,7 @@ pub(crate) fn deterministic_truncation(messages: &[UnifiedMessage]) -> String {
 // === Tests ===
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::compaction_cache::CARRYOVER_MAX_SESSIONS;
     use super::super::summary_utils::TRANSCRIPT_MSG_MAX_CHARS;
     use super::*;
@@ -2425,27 +2453,27 @@ mod tests {
     /// Provider that records the prompt text of the last `process()` call so a
     /// test can assert what actually reached the summarizer.
     #[derive(Clone)]
-    struct CapturingProvider {
+    pub(in crate::context::compact) struct CapturingProvider {
         last_prompt: Arc<crate::sync_primitives::Mutex<String>>,
         calls: Arc<crate::sync_primitives::Mutex<usize>>,
         response: String,
     }
 
     impl CapturingProvider {
-        fn new(response: impl Into<String>) -> Self {
+        pub(in crate::context::compact) fn new(response: impl Into<String>) -> Self {
             Self {
                 last_prompt: Arc::new(crate::sync_primitives::Mutex::new(String::new())),
                 calls: Arc::new(crate::sync_primitives::Mutex::new(0)),
                 response: response.into(),
             }
         }
-        fn prompt(&self) -> String {
+        pub(in crate::context::compact) fn prompt(&self) -> String {
             self.last_prompt
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
         }
-        fn call_count(&self) -> usize {
+        pub(in crate::context::compact) fn call_count(&self) -> usize {
             *self.calls.lock().unwrap_or_else(|e| e.into_inner())
         }
     }

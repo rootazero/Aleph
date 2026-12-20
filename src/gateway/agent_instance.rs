@@ -627,6 +627,7 @@ impl RemovedAgent {
 /// Registry of agent instances
 pub struct AgentRegistry {
     agents: Arc<RwLock<HashMap<String, AgentEntry>>>,
+    access_changes: tokio::sync::watch::Sender<()>,
     default_agent: String,
     /// Optional L0 writer carried onto every agent this registry
     /// instantiates. Set once at startup. Nothing on [`AgentInstance`] reads
@@ -665,6 +666,7 @@ impl AgentRegistry {
     pub fn new() -> Self {
         Self {
             agents: Arc::new(RwLock::new(HashMap::new())),
+            access_changes: tokio::sync::watch::channel(()).0,
             default_agent: "main".to_string(),
             raw_memory_writer: Arc::new(RwLock::new(None)),
         }
@@ -698,6 +700,9 @@ impl AgentRegistry {
             instance
         };
         let mut agents = self.agents.write().await;
+        if agents.contains_key(&id) {
+            self.access_changes.send_replace(());
+        }
         agents.insert(id.clone(), AgentEntry::Instance(Arc::new(instance)));
         info!("Registered agent: {}", id);
     }
@@ -710,6 +715,9 @@ impl AgentRegistry {
     ) {
         let id = config.agent_id.clone();
         let mut agents = self.agents.write().await;
+        if agents.contains_key(&id) {
+            self.access_changes.send_replace(());
+        }
         agents.insert(
             id.clone(),
             AgentEntry::Config {
@@ -718,6 +726,13 @@ impl AgentRegistry {
             },
         );
         info!("Registered agent config (lazy): {}", id);
+    }
+
+    pub(crate) async fn is_current_instance(&self, expected: &AgentInstance) -> bool {
+        matches!(
+            self.agents.read().await.get(expected.id()),
+            Some(AgentEntry::Instance(current)) if std::ptr::eq(current.as_ref(), expected)
+        )
     }
 
     /// Get an agent by ID, instantiating lazily if needed.
@@ -830,6 +845,12 @@ impl AgentRegistry {
         })
     }
 
+    /// A queue can outlive an authorization read. Invalidate before mutating
+    /// the entry, while the next authorization read still waits for the writer.
+    pub(crate) fn watch_access(&self) -> tokio::sync::watch::Receiver<()> {
+        self.access_changes.subscribe()
+    }
+
     /// Install a new `allowed_users` admission list on a registered agent
     /// without a restart. Returns `false` when `agent_id` is not registered —
     /// nothing was applied and no caller may report that it was.
@@ -859,20 +880,23 @@ impl AgentRegistry {
         allowed_users: Option<Vec<String>>,
     ) -> bool {
         let mut agents = self.agents.write().await;
-        match agents.get_mut(agent_id) {
+        let Some(entry) = agents.get_mut(agent_id) else {
+            return false;
+        };
+        self.access_changes.send_replace(());
+        match entry {
             // Lazy entry: the config in the map IS the one `get` will
             // instantiate from, so writing it here is the whole job.
-            Some(AgentEntry::Config { config, .. }) => {
+            AgentEntry::Config { config, .. } => {
                 config.allowed_users = allowed_users;
                 true
             }
             // Instantiated: `AgentInstanceConfig` is not mutable behind the
             // `Arc`, so swap in a sibling instance that shares the live state.
-            Some(AgentEntry::Instance(inst)) => {
+            AgentEntry::Instance(inst) => {
                 *inst = Arc::new(inst.with_allowed_users(allowed_users));
                 true
             }
-            None => false,
         }
     }
 
@@ -886,6 +910,9 @@ impl AgentRegistry {
     /// registry entry was gone.
     pub async fn remove(&self, agent_id: &str) -> Option<RemovedAgent> {
         let mut agents = self.agents.write().await;
+        if agents.contains_key(agent_id) {
+            self.access_changes.send_replace(());
+        }
         match agents.remove(agent_id) {
             Some(AgentEntry::Instance(inst)) => Some(RemovedAgent::Instance(inst)),
             Some(AgentEntry::Config { config, .. }) => Some(RemovedAgent::Lazy(Box::new(config))),

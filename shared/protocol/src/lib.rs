@@ -27,6 +27,7 @@ pub mod capability_settings;
 pub mod channel_pairing;
 pub mod channels;
 pub mod chat_actions;
+pub mod chat_handoff;
 pub mod chat_transcript;
 pub mod clarification;
 pub mod commands;

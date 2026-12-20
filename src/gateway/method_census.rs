@@ -180,6 +180,7 @@ pub(crate) mod tests {
         ("chat.queue.withdraw", Class::Open),
         ("chat.rewind", Class::Open),
         ("chat.send", Class::Open),
+        ("chat.switch_agent", Class::Open),
         (
             aleph_protocol::chat_transcript::CHAT_TRANSCRIPT_DETAILS_METHOD,
             Class::Open,

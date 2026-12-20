@@ -14,6 +14,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+#[cfg(feature = "handoff-bench")]
+use crate::gateway::handoff::ChatAdmission;
 use crate::session::events::{EventSeq, SessionEvent, ToolOutput, TurnId};
 use crate::sync_primitives::Arc;
 use aleph_protocol::providers::ChatModelsListResult;
@@ -205,6 +207,8 @@ pub struct EstimateParams {
 /// A chat message in the history
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_agent_id: Option<String>,
     /// Stable projection row ID, emitted only on an opt-in history read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
@@ -533,6 +537,9 @@ pub fn retry_message_id(
 /// Chat send preserves `agent.run` inputs and adds an explicit exact-run opt-in.
 #[derive(Debug, Deserialize)]
 pub struct ChatSendParams {
+    #[serde(default)]
+    pub independent_chat: bool,
+    pub expected_revision: Option<u64>,
     #[serde(flatten)]
     pub agent: AgentRunParams,
     /// Unlike `chat.abort.run_only`, this opts the receipt into exact cancellation;
@@ -712,6 +719,46 @@ pub async fn handle_queue_recovery_ack(
     }
 }
 
+/// Independent chat sends must be admitted before routing to a worker.
+pub fn requires_chat_admission(key: &SessionKey) -> bool {
+    crate::gateway::handoff::desktop_key(key)
+}
+
+pub async fn handle_switch_agent(
+    request: JsonRpcRequest,
+    runs: Arc<AgentRunManager>,
+) -> JsonRpcResponse {
+    #[cfg(feature = "handoff-bench")]
+    let timer = crate::gateway::handoff::bench::HandoffTimer::received();
+    let change = match parse_params(&request) {
+        Ok(change) => change,
+        Err(error) => return error,
+    };
+    let Some(service) = runs.handoff() else {
+        return crate::gateway::handoff::HandoffError::Unavailable.into_response(request.id);
+    };
+    let switch = service.switch_agent(change);
+    #[cfg(feature = "handoff-bench")]
+    let switch = crate::gateway::handoff::bench::scope(timer, switch);
+    match switch.await {
+        Ok(binding) => JsonRpcResponse::success(request.id, json!(binding)),
+        Err(error) => error.into_response(request.id),
+    }
+}
+
+#[cfg(feature = "handoff-bench")]
+pub fn chat_send_timer() -> impl FnOnce(ChatAdmission) -> ChatAdmission {
+    use crate::gateway::handoff::bench::{HandoffTimer, SendTimer};
+
+    let timer = HandoffTimer::received();
+    move |mut admission| {
+        if admission.turn.binding.revision > 0 {
+            admission.turn.timer = SendTimer::new(timer);
+        }
+        admission
+    }
+}
+
 /// Handle chat.send RPC request
 ///
 /// Sends a message and starts agent execution. This is a high-level wrapper
@@ -720,10 +767,14 @@ pub async fn handle_send(
     request: JsonRpcRequest,
     run_manager: Arc<AgentRunManager>,
 ) -> JsonRpcResponse {
+    #[cfg(feature = "handoff-bench")]
+    let install_timer = chat_send_timer();
     let parsed = match request.params.as_ref() {
         // Positional requests use the shared field order and cannot opt in to exact runs.
         Some(params) if params.is_array() => AgentRunParams::deserialize(params.clone())
             .map(|agent| ChatSendParams {
+                independent_chat: false,
+                expected_revision: None,
                 agent,
                 run_only: false,
                 queue_mode: None,
@@ -752,6 +803,26 @@ pub async fn handle_send(
             "Chat queue and force insert require the real execution engine. Your draft was not sent.",
         );
     }
+    let mut route = match run_manager.route_chat(&params).await {
+        Ok(route) => route,
+        Err(error) => return error.into_response(request.id),
+    };
+    if route.admission.is_some()
+        && request
+            .params
+            .as_ref()
+            .is_some_and(|params| params.get("retry_message_id").is_some())
+    {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Independent chat retries require the real execution engine. Your message was not sent.",
+        );
+    }
+    #[cfg(feature = "handoff-bench")]
+    {
+        route.admission = route.admission.map(install_timer);
+    }
     let ChatSendParams {
         agent: params,
         run_only,
@@ -766,19 +837,21 @@ pub async fn handle_send(
         ..params
     };
 
-    let started = if run_only {
-        run_manager.start_chat_run(agent_params).await
-    } else {
-        run_manager.start_run(agent_params).await
-    };
-    match started {
+    match run_manager
+        .start_chat_run(agent_params, run_only, &mut route)
+        .await
+    {
         Ok(result) => {
             let response = SendResponse {
                 run_id: result.run_id,
                 session_key: result.session_key,
                 streaming: stream,
             };
-            JsonRpcResponse::success(request.id, json!(response))
+            let mut receipt = json!(response);
+            if let Some(admission) = route.admission {
+                receipt["agent_binding"] = json!(admission.binding());
+            }
+            JsonRpcResponse::success(request.id, receipt)
         }
         Err(refusal) => refusal.into_response(request.id),
     }
@@ -1247,6 +1320,9 @@ pub async fn handle_history(
                 crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
             if let Some(manager) = &run_manager {
                 session_snapshot.default_mode = manager.default_session_mode().await;
+                if let Some(service) = manager.handoff() {
+                    session_snapshot.agent_binding = service.snapshot(&session_key).await;
+                }
             }
             // What the newest run did, from the event log this session already
             // keeps — the fact a re-attaching client had no way to learn. A
@@ -1338,6 +1414,9 @@ pub async fn handle_history(
                         None
                     };
                     ChatMessage {
+                        author_agent_id: (m.role == "assistant")
+                            .then(|| field("author_agent_id").map(String::from))
+                            .flatten(),
                         message_id: scrollback.is_some().then_some(m.id),
                         source_seq,
                         role: m.role,
@@ -1434,6 +1513,7 @@ pub async fn handle_history(
 pub async fn handle_clear(
     request: JsonRpcRequest,
     session_manager: Arc<dyn SessionStore>,
+    run_manager: Option<Arc<crate::gateway::handlers::agent::AgentRunManager>>,
 ) -> JsonRpcResponse {
     // Parse params
     let params: ClearParams = match parse_params(&request) {
@@ -1464,12 +1544,33 @@ pub async fn handle_clear(
 
     debug!(session_key = %params.session_key, "Clearing chat history");
 
+    let _admission = if let Some(runs) = run_manager {
+        match runs
+            .lock_session_for_clear(&session_key.to_key_string())
+            .await
+        {
+            Ok(permit) => permit,
+            Err(_) => {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Failed to stop the active session writer",
+                )
+            }
+        }
+    } else {
+        None
+    };
+
     // Retire the event log BEFORE the projection. `reset_session` only empties
     // the `messages` table the Panel reads; the model replays `session_events`,
     // so clearing the projection alone would blank the screen while the model
     // still remembers every word. Doing the SSOT first means a later failure
     // leaves recoverable ghost rows on screen rather than a conversation the
     // model secretly still holds.
+    let _compression =
+        crate::gateway::handoff::guard::retire_compression(session_manager.as_ref(), &session_key)
+            .await;
     let retired = match crate::session::store::retire_live_events(&session_key, 1).await {
         Ok(n) => n,
         Err(e) => {
@@ -1480,6 +1581,20 @@ pub async fn handle_clear(
             );
         }
     };
+
+    if let Some(projector) = crate::gateway::session_projector::global_message_projector() {
+        if projector
+            .flush(std::time::Duration::from_secs(5))
+            .await
+            .is_err()
+        {
+            return JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                "Failed to drain the message projection before clearing history",
+            );
+        }
+    }
 
     // Clearing the conversation must also clear the `/btw` side session it
     // derives. Not for residue — the key is unchanged, so the side session is
@@ -2446,6 +2561,7 @@ mod tests {
             SessionEvent::AssistantRunMeta {
                 turn_id: uuid::Uuid::new_v4(),
                 run_id: "rename".into(),
+                author_agent_id: None,
                 context_tokens: None,
                 context_window: None,
                 total_tokens: None,
@@ -2700,6 +2816,7 @@ mod tests {
             context_window: Some(200_000),
             total_tokens: Some(55_000),
             author_user_id: None,
+            author_agent_id: None,
         };
 
         let json = serde_json::to_value(&message).unwrap();
@@ -2726,6 +2843,7 @@ mod tests {
             context_window: None,
             total_tokens: None,
             author_user_id: None,
+            author_agent_id: None,
         };
 
         let json = serde_json::to_value(&message).unwrap();
@@ -4137,6 +4255,7 @@ mod tests {
                     handle_clear(
                         request("chat.clear", json!({ "session_key": alice_key_str })),
                         store.clone(),
+                        None,
                     ),
                 )
                 .await;

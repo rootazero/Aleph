@@ -440,6 +440,14 @@ pub trait ExecutionAdapter: Send + Sync {
         Ok(None)
     }
 
+    /// Adapters without cooperative cancellation may only clear an idle session.
+    async fn lock_session_for_clear(
+        &self,
+        session_key: &str,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, SessionBusy> {
+        self.lock_idle_session(session_key).await
+    }
+
     fn active_run_for_session(&self, _session_key: &str) -> Option<String> {
         None
     }

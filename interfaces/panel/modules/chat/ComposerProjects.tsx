@@ -3,23 +3,26 @@ import type { PanelSdk } from "../../shell/sdk";
 import { ComposerDirectoryBrowser } from "./ComposerDirectoryBrowser";
 import type { createSessionDirectory, DirectoryChoice } from "./directory";
 import { PanelAction, PanelStatus } from "../../ui";
-import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay } from "./ComposerPopover";
 
 type ProjectChoice = { id: string; name: string; workspace_path?: string | null };
 
 export function DirectoryStatus(props: {
   state: ReturnType<typeof createSessionDirectory>;
   draftPath: string | null;
+  defaultInMenu: boolean;
   chinese: boolean;
   disabled: boolean;
 }) {
   const current = () => props.state.snapshot();
+  const visiblePath = () => props.defaultInMenu && !props.state.showDefaultPath() && !props.state.busy() && !props.state.correction()
+    ? undefined : props.draftPath ?? current()?.cwd;
   const label = (zh: string, en: string) => props.chinese ? zh : en;
   return <>
     <If when={props.state.busy() && !current()}>
       <PanelStatus message={label("正在刷新工作目录…", "Refreshing working directory…")} />
     </If>
-    <If when={props.draftPath ?? current()?.cwd}>{(path) => <View class="flex-row items-center gap-2">
+    <If when={visiblePath()}>{(path) => <View class="flex-row items-center gap-2">
       <Text class="text-xs text-muted-foreground">{props.draftPath ? label("Core 主机 · 首发时验证", "Core host · checked on send") : label("Core 主机", "Core host")}</Text>
       <Text class="flex-1 truncate text-xs text-foreground" accessibilityLabel={path()}>{path()}</Text>
     </View>}</If>
@@ -48,10 +51,12 @@ export function DirectoryStatus(props: {
 }
 
 export function ComposerProjects(props: {
+  toolDisplay?: ComposerToolDisplay;
   sdk: PanelSdk;
   chinese: boolean;
   workingDirectory: {
     selected: string | null | undefined;
+    defaultPath?: string;
     draft: boolean;
     select: (choice: DirectoryChoice) => void;
     disabled: boolean;
@@ -108,19 +113,27 @@ export function ComposerProjects(props: {
     change(false);
   }
 
+  const defaultChoice = () => <ComposerChoice title={label("智能体默认目录", "Agent default directory")}
+    description={directory().defaultPath ? `${label("Core 主机", "Core host")} · ${directory().defaultPath}` : undefined}
+    selected={directory().selected === null} disabled={directory().disabled} onPress={() => selectDirectory({ action: "reset" })} />;
+
   return (
     <ComposerPopover open={opened()} change={change} trigger={
-      <PanelAction class="self-start"
-        accessibilityLabel={label("选择工作目录", "Choose working directory")}
-        accessibilityDescription={directory().selected ?? undefined}>
-        <Text class="text-xs text-foreground">{label("工作目录", "Working directory")}</Text>
-      </PanelAction>
+      <ComposerTool display={props.toolDisplay} icon="projects" label={label("选择工作目录", "Choose working directory")}
+        value={label("工作目录", "Working directory")} description={directory().selected ?? undefined}>
+        <PanelAction class="self-start"
+          accessibilityLabel={label("选择工作目录", "Choose working directory")}
+          accessibilityDescription={directory().selected ?? undefined}>
+          <Text class="text-xs text-foreground">{label("工作目录", "Working directory")}</Text>
+        </PanelAction>
+      </ComposerTool>
     }>
       <If when={browserMode()} else={
         <View class="gap-1">
           <If when={projectMode()} else={
-            <ComposerChoice title={label("智能体默认目录", "Agent default directory")}
-              selected={directory().selected === null} disabled={directory().disabled} onPress={() => selectDirectory({ action: "reset" })} />
+            <If when={directory().defaultPath} else={defaultChoice()}>
+              <Scroll class="max-h-32" scrollbar>{defaultChoice()}</Scroll>
+            </If>
           }>
             <ComposerChoice title={label("返回工作目录选项", "Back to working directory choices")} onPress={() => menu.set("folders")} />
             <ComposerChoice title={label("所有项目", "All projects")} onPress={() => navigate()} />

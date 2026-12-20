@@ -1043,7 +1043,9 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                 agent_registry.clone(),
                 engine_arc.clone(),
             )
-            .with_app_config(app_config_arc.clone()),
+            .with_app_config(app_config_arc.clone())
+            .with_approvals(server.exec_approval_manager.clone())
+            .with_session_store(session_store.clone()),
         );
         let chat_run_manager = real_run_manager.clone();
         run_manager = Some(real_run_manager);
@@ -1051,7 +1053,6 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         // chat.send also uses real ExecutionEngine
         let engine_chat = engine.clone();
         let event_bus_chat = event_bus.clone();
-        let router_chat = router.clone();
         let agent_registry_chat = agent_registry.clone();
         let shell_owners =
             sandbox
@@ -1071,7 +1072,6 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         server.handlers_mut().register("chat.send", move |req| {
             let engine = engine_chat.clone();
             let event_bus = event_bus_chat.clone();
-            let router = router_chat.clone();
             let agent_registry = agent_registry_chat.clone();
             let shell_owners = shell_owners.clone();
             let cfg = app_config_chat.clone();
@@ -1089,7 +1089,6 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                     shell_owners,
                     engine,
                     event_bus,
-                    router,
                     agent_registry,
                     cfg,
                     wm,
@@ -1593,6 +1592,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                 simple_adapter,
             )
             .with_app_config(app_config_arc.clone())
+            .with_approvals(server.exec_approval_manager.clone())
             .with_session_store(session_store.clone()),
         );
         let run_manager_clone = fallback_run_manager.clone();

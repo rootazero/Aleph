@@ -92,12 +92,13 @@ pub(in crate::commands::start) fn register_session_handlers(
                 }
             });
     }
-    register_handler!(
-        server,
-        "session.create",
-        session_handlers::handle_create_db,
-        session_store
-    );
+    let create_store = session_store.clone();
+    let create_runs = run_manager.clone();
+    server
+        .handlers_mut()
+        .register("session.create", move |request| {
+            session_handlers::handle_create_db(request, create_store.clone(), create_runs.clone())
+        });
     register_handler!(
         server,
         "session.usage",

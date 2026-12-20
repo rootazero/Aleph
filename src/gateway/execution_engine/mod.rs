@@ -46,6 +46,8 @@ mod slash_command_body;
 mod slash_skill_pregrant;
 pub(crate) mod slash_skill_scope;
 mod steering;
+#[cfg(test)]
+pub(crate) use steering::tests::{reconciled_steering, REMINDER_TEXT};
 pub(crate) mod tool_refresh;
 pub(crate) mod tool_service_builder;
 pub(crate) mod topic;
@@ -64,7 +66,22 @@ mod btw_wire_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{assert_exact_chat_worker_origin, run_compact_alias};
+pub(crate) use tests::{
+    assert_exact_chat_worker_origin, interrupt_fast_compact, open_fast_command, run_compact_alias,
+};
+
+#[cfg(test)]
+pub(crate) fn blocked_wakeup_engine(
+    agent: &str,
+) -> (
+    std::sync::Arc<dyn crate::gateway::execution_adapter::ExecutionAdapter>,
+    impl Send,
+) {
+    let engine = std::sync::Arc::new(tests::test_engine());
+    let permits: Vec<_> = std::iter::from_fn(|| engine.concurrency.try_acquire(agent)).collect();
+    assert!(!permits.is_empty());
+    (engine, permits)
+}
 
 pub(crate) use agent_trace_emit_sink::AgentTraceEmitSink;
 pub use concurrency::{AgentSlotUsage, ConcurrencySnapshot};
@@ -483,6 +500,13 @@ impl Drop for LiveUserTurn {
 }
 
 impl RunRequest {
+    /// Identity for tools. The transcript, admission lane and events always use session_key.
+    pub(crate) fn execution_key(&self) -> SessionKey {
+        crate::gateway::handoff::AdmittedTurn::capture(&self.run_id, &self.session_key)
+            .map(|turn| turn.execution_key)
+            .unwrap_or_else(|| self.session_key.clone())
+    }
+
     /// Revalidate queued user selections against the live mounted-route publication.
     pub(crate) fn run_model_directive(
         &self,
@@ -666,6 +690,7 @@ pub(crate) struct ActiveRun {
     pub(crate) steps_completed: u32,
     pub(crate) current_tool: Option<String>,
     pub(crate) cancel_tx: Option<mpsc::Sender<()>>,
+    wake_cancellation: Option<crate::looping::wakeups::WakeCancellation>,
     /// The run's fine-grained cancellation token. `ExecutionEngine::cancel`
     /// marks it, so a dispatch that does not run the run loop's select — the
     /// slash-command fast path — still observes a stop.
@@ -675,6 +700,18 @@ pub(crate) struct ActiveRun {
 }
 
 impl ActiveRun {
+    fn signal_cancel(&self) -> bool {
+        let Some(tx) = &self.cancel_tx else {
+            return false;
+        };
+        if let Some(wake) = &self.wake_cancellation {
+            wake.record_cancellation();
+        }
+        let _ = tx.try_send(());
+        self.cancel_token.cancel();
+        true
+    }
+
     pub(crate) fn next_seq(&self) -> u64 {
         self.seq_counter.fetch_add(1, Ordering::SeqCst)
     }
@@ -698,6 +735,9 @@ pub enum ExecutionError {
 
     #[error("Run was cancelled")]
     Cancelled,
+
+    #[error("Goal registration refused")]
+    GoalRegistrationRejected(crate::gateway::handoff::HandoffError),
 
     #[error("Run timed out")]
     Timeout,
@@ -785,7 +825,8 @@ impl ExecutionError {
             Self::Failed(msg) => crate::gateway::i18n::classify_error_text(msg),
             // Routing / lookup errors the user cannot act on — keep generic and
             // never echo the raw internal string.
-            Self::RunNotFound(_)
+            Self::GoalRegistrationRejected(_)
+            | Self::RunNotFound(_)
             | Self::RunNotActive(_)
             | Self::Fallthrough { .. }
             | Self::Orchestrator(_) => ReceiptKind::Failed,

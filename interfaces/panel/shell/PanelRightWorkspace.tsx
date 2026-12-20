@@ -9,7 +9,7 @@ import { ConversationFiles } from "../modules/chat/ConversationFiles";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "../modules/chat/BrowserWorkspace";
 import { createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
 import { WorkspaceTray } from "../modules/chat/WorkspaceTray";
-import { claimBandWorkspace, PanelAction, PanelFloat, PanelTabs, touchLayout } from "../ui";
+import { PanelAction, PanelFloat, PanelTabs, touchLayout } from "../ui";
 import { WorkspacePane, WorkspaceToggle } from "./WorkspacePane";
 import type { PanelSdk } from "./sdk";
 import type { PanelTab } from "./view";
@@ -171,10 +171,6 @@ export function PanelRightWorkspace(props: {
   };
   const workspaceButtonRef = (node: ViewRef) => { openButton = node; };
   const toggleWorkspace = () => { if (open()) close(); else openOverride.set(true); };
-  effect(() => {
-    if (touchLayout()) return;
-    claimBandWorkspace({ open, unread: () => 0, toggle: toggleWorkspace, buttonRef: workspaceButtonRef });
-  });
   const browserPane = () => (
     <BrowserWorkspace sdk={props.sdk} selectedTab={browserSelection()} onSelectTab={browserSelection.set}
       initialTabs={browserTabs()} onBinding={(available, tabs) => {
@@ -230,6 +226,7 @@ export function PanelRightWorkspace(props: {
 
   return (
     <WorkspacePane open={open()} preferredWidth={props.width()} onCommitWidth={props.changeWidth}
+      band={{ unread: () => 0, toggle: toggleWorkspace, buttonRef: workspaceButtonRef }}
       title={slotLabel(selected())} closeLabel={props.chinese() ? "关闭工作区" : "Close workspace"}
       chinese={props.chinese()} close={close}
       main={<View class="min-h-0 min-w-0 flex-1">

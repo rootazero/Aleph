@@ -1,6 +1,6 @@
 import { mount, signal, Text, View } from "nsh";
 import { PanelAction } from "./Button";
-import { PanelTitleBand } from "./TitleBand";
+import { PanelPaneTitle, PanelTitleBand } from "./TitleBand";
 
 function TitleBandFixture() {
   const leftPresses = signal(0);
@@ -12,6 +12,9 @@ function TitleBandFixture() {
     <Text>{`Left presses: ${leftPresses()}`}</Text>
     <Text>{`Right presses: ${rightPresses()}`}</Text>
     <Text>{`Content presses: ${contentPresses()}`}</Text>
+    <View class="w-72" testID="title-region">
+      <PanelPaneTitle title="这是一个很长的工作区标题 A long workspace title that needs truncation" leftInset={24} rightInset={138} />
+    </View>
     <PanelTitleBand
       left={<PanelAction icon accessibilityLabel="Left button" onPress={() => leftPresses.set(leftPresses() + 1)} />}
       right={<PanelAction class="w-16" accessibilityLabel="Right button" onPress={() => rightPresses.set(rightPresses() + 1)} />}

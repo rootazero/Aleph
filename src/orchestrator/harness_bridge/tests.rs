@@ -1,5 +1,7 @@
 //! Consolidated unit tests for the harness_bridge module.
 
+mod handoff;
+
 use crate::sync_primitives::Arc;
 use std::collections::HashMap;
 

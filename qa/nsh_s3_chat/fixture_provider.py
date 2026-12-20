@@ -72,6 +72,12 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
         def log_message(self, *_):
             pass
 
+        def handle(self):
+            try:
+                super().handle()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+
         def do_POST(self):
             if self.path.split('?', 1)[0] != '/v1/messages':
                 self.send_error(404)

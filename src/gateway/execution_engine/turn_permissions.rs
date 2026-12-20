@@ -75,7 +75,7 @@ impl TurnPermissions {
         unattended: bool,
     ) -> crate::tools::turn_context::TurnContext {
         crate::tools::turn_context::TurnContext {
-            session_key: request.session_key.clone(),
+            session_key: request.execution_key(),
             run_id: run_id.to_string(),
             // Channel id / conversation id come from the inbound router's
             // metadata; empty for non-channel turns (cron, webhook) — the HITL

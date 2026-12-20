@@ -8,7 +8,7 @@ use crate::gateway::router::SessionKey;
 use crate::gateway::routing_config::DmScope;
 use crate::routing::identity_links::resolve_linked_peer_id;
 
-use super::InboundMessageRouter;
+use super::{InboundMessageRouter, RoutingError};
 
 #[cfg(target_os = "macos")]
 use crate::gateway::interfaces::imessage::normalize_phone;
@@ -193,6 +193,17 @@ impl InboundMessageRouter {
         msg: &InboundMessage,
         agent_id: &str,
         resolved_route: Option<&crate::routing::resolve::ResolvedRoute>,
+    ) -> Result<InboundContext, RoutingError> {
+        let mut context = self.base_context_with_agent(msg, agent_id, resolved_route);
+        self.resolve_context_epoch(&mut context).await?;
+        Ok(context)
+    }
+
+    pub(super) fn base_context_with_agent(
+        &self,
+        msg: &InboundMessage,
+        agent_id: &str,
+        resolved_route: Option<&crate::routing::resolve::ResolvedRoute>,
     ) -> InboundContext {
         let reply_route = ReplyRoute::new(msg.channel_id.clone(), msg.conversation_id.clone())
             .with_inbound_message_id(msg.id.clone());
@@ -202,18 +213,6 @@ impl InboundMessageRouter {
         } else {
             // Fallback: use old-style session key construction
             self.resolve_session_key_with_agent(msg, agent_id)
-        };
-
-        // Resolve current epoch from session manager so messages route to
-        // the latest session created by /new
-        let session_key = if let Some(ref sm) = self.session_store {
-            let base_pattern = base_key.base_key_pattern();
-            match sm.get_current_epoch(&base_pattern).await {
-                Ok(epoch) if epoch > 0 => base_key.with_epoch(epoch),
-                _ => base_key,
-            }
-        } else {
-            base_key
         };
 
         let sender_normalized = if msg.channel_id.as_str() == "imessage" {
@@ -243,9 +242,33 @@ impl InboundMessageRouter {
                 None
             });
 
-        InboundContext::new(msg.clone(), reply_route, session_key)
+        InboundContext::new(msg.clone(), reply_route, base_key)
             .with_sender_normalized(sender_normalized)
             .with_workspace(binding_workspace)
+    }
+
+    pub(super) async fn resolve_context_epoch(
+        &self,
+        context: &mut InboundContext,
+    ) -> Result<(), RoutingError> {
+        if let Some(store) = self
+            .session_store
+            .as_ref()
+            .filter(|_| context.session_key.rolls_to_new_epoch())
+        {
+            let base_pattern = context.session_key.base_key_pattern();
+            match store.get_current_epoch(&base_pattern).await {
+                Ok(0) => {}
+                Ok(epoch) => context.session_key = context.session_key.with_epoch(epoch),
+                Err(error) => {
+                    warn!(%error, "Cannot determine current session epoch, refusing stale route");
+                    return Err(RoutingError::Execution(format!(
+                        "Session epoch lookup failed: {error}"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Resolve `SessionKey` for a message with pre-resolved agent ID

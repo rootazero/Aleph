@@ -373,6 +373,7 @@ impl MemorySearchTool {
         use super::{notify_tool_result, notify_tool_start};
 
         use crate::gateway::agent_env::AgentEnvFilter;
+        use crate::gateway::handoff::guard::MemorySources;
 
         // Resolve search scope: "all" (default), "current_session", or "both".
         // The previous shape silently treated any other string as "all" (both
@@ -542,21 +543,16 @@ impl MemorySearchTool {
         // records stored under the active session's path prefix.
         // This restores the search path that was gutted when the facts table
         // was removed (Task 24); session data now lives in raw_memories.
-        let session_facts: Vec<FactResult> = if scope.wants_session_facts() {
-            // Per-run truth first: the shared handle is process-global and
-            // rewritten at every run start, so a concurrent run of another
-            // agent can overwrite it mid-turn and this search would read the
-            // wrong session. The task-local is scoped per tool call by the
-            // dispatch chokepoint and cannot race. When the task-local is
-            // absent (cron / tests / direct RPC), fall back to the boot
-            // default of `"main"` rather than reading the shared handle — the
-            // shared handle is process-global state and a long-running search
-            // triggered outside any turn can race against the next request's
-            // session write.
-            let session_key = match crate::tools::turn_context::current_session_key() {
-                Some(sk) => sk,
-                None => "main".to_string(),
-            };
+        let session_key =
+            crate::tools::turn_context::current_session_key().unwrap_or_else(|| "main".into());
+        let restricted = crate::gateway::handoff::guard::restricted_memory_chat(&session_key).await;
+        if restricted.is_some() && scope == Scope::CurrentSession {
+            return Err(ToolError::Execution(
+                crate::gateway::handoff::guard::RAW_HISTORY_DENIED.into(),
+            ));
+        }
+        let session_facts: Vec<FactResult> = if scope.wants_session_facts() && restricted.is_none()
+        {
             if session_key.is_empty() {
                 Vec::new()
             } else {
@@ -829,23 +825,73 @@ impl MemorySearchTool {
                 AgentEnvFilter::All => default_read_ids.clone(),
             };
             let transcript_cap = args.max_results.min(MAX_TRANSCRIPT_RESULTS);
-            let mut transcripts: Vec<TranscriptResult> = Vec::new();
-            for agent in &transcript_agents {
-                if transcripts.len() >= transcript_cap {
-                    break;
+            let mut revoked = std::collections::HashSet::new();
+            let transcripts = loop {
+                let mut candidates = Vec::with_capacity(transcript_cap);
+                for agent in &transcript_agents {
+                    let remaining = transcript_cap - candidates.len();
+                    if remaining == 0 {
+                        break;
+                    }
+                    let mut window = remaining;
+                    loop {
+                        let prefix = crate::memory::transcript_indexer::TRANSCRIPT_PATH_PREFIX;
+                        let raws = self
+                            .raw_store
+                            .search_raw_by_path_prefix(prefix, agent, &args.query, window)
+                            .await
+                            .map_err(|e| {
+                                ToolError::Execution(format!("Transcript recall failed: {e}"))
+                            })?;
+                        let exhausted = raws.len() < window;
+                        let mut sources = MemorySources::current();
+                        let mut allowed = Vec::with_capacity(remaining);
+                        for raw in raws {
+                            let path_key = raw.path.as_deref().and_then(|path| {
+                                path.strip_prefix(prefix)?
+                                    .rsplit_once('/')
+                                    .map(|(key, _)| key)
+                            });
+                            let Some(source) = raw.session_id.as_deref().or(path_key) else {
+                                continue;
+                            };
+                            if path_key.is_some_and(|key| key != source)
+                                || restricted
+                                    .as_deref()
+                                    .is_some_and(|chat| source == chat || source == session_key)
+                                || revoked.contains(source)
+                                || !sources.allows(source).await
+                            {
+                                continue;
+                            }
+                            allowed.push((source.to_owned(), raw_transcript_to_result(raw)));
+                            if allowed.len() == remaining {
+                                break;
+                            }
+                        }
+                        #[cfg(test)]
+                        tests::pause_after_first_transcript_window().await;
+                        if exhausted || allowed.len() == remaining || window == usize::MAX {
+                            candidates.extend(allowed);
+                            break;
+                        }
+                        window = window.saturating_mul(2);
+                    }
                 }
-                let raws = self
-                    .raw_store
-                    .search_raw_by_path_prefix(
-                        crate::memory::transcript_indexer::TRANSCRIPT_PATH_PREFIX,
-                        agent,
-                        &args.query,
-                        transcript_cap - transcripts.len(),
-                    )
-                    .await
-                    .map_err(|e| ToolError::Execution(format!("Transcript recall failed: {e}")))?;
-                transcripts.extend(raws.into_iter().map(raw_transcript_to_result));
-            }
+                let mut current = MemorySources::current();
+                let count = candidates.len();
+                let mut visible = Vec::with_capacity(count);
+                for (source, transcript) in candidates {
+                    if current.allows(&source).await {
+                        visible.push(transcript);
+                    } else {
+                        revoked.insert(source);
+                    }
+                }
+                if visible.len() == count {
+                    break visible;
+                }
+            };
 
             (
                 facts,
@@ -1015,9 +1061,180 @@ mod tests {
         }
     }
 
+    tokio::task_local! {
+        static FIRST_WINDOW: std::cell::Cell<Option<Arc<tokio::sync::Barrier>>>;
+    }
+
+    pub(super) async fn pause_after_first_transcript_window() {
+        if let Ok(Some(barrier)) = FIRST_WINDOW.try_with(std::cell::Cell::take) {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_transcript_search_refills_after_a_source_switch() {
+        use crate::gateway::handoff::guard::MEMORY_SESSIONS;
+        use crate::gateway::router::{DesktopChat, SessionKey};
+        use crate::gateway::session_store::file_backend::{
+            FileSessionStore, FileSessionStoreConfig,
+        };
+        use crate::gateway::session_store::SessionStore;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        for needs_expansion in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let db: MemoryBackend =
+                Arc::new(SqliteMemoryBackend::new(&root.path().join("mem.db")).unwrap());
+            let raw = Arc::new(MarkdownSessionStore::new(root.path()).await.unwrap());
+            let sessions: Arc<dyn SessionStore> = Arc::new(
+                FileSessionStore::new(FileSessionStoreConfig {
+                    base_dir: root.path().join("sessions"),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            let tool = build_tool_on(&db, raw.clone());
+            let indexer = crate::memory::transcript_indexer::TranscriptIndexer::new(raw);
+            let search = async {
+                let create = || async {
+                    sessions
+                        .create_desktop_chat(DesktopChat::new("main").unwrap())
+                        .await
+                        .unwrap()
+                        .to_key_string()
+                };
+                let source = create().await;
+                let other = create().await;
+                let denied = SessionKey::desktop_chat("main", "missing").to_key_string();
+                let mut rows = vec![(&other, "older"), (&other, "newer"), (&source, "X2")];
+                if needs_expansion {
+                    rows.push((&denied, "denied"));
+                }
+                rows.push((&source, "X1"));
+                for (seq, (session, reply)) in rows.into_iter().enumerate() {
+                    indexer
+                        .index_turn_text(
+                            session,
+                            seq as u32,
+                            "quantum sprocket",
+                            reply,
+                            "owner",
+                            "main",
+                        )
+                        .await;
+                }
+                let mut args = default_args("quantum sprocket");
+                args.max_results = 2;
+                args.workspace = Some("main".into());
+                args.scope = Some("all".into());
+                let replies = |out: MemorySearchOutput| {
+                    out.transcripts
+                        .into_iter()
+                        .map(|row| row.ai_output)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    replies(tool.call_impl(args.clone()).await.unwrap()),
+                    ["X1", "X2"]
+                );
+                let gate = Arc::new(tokio::sync::Barrier::new(2));
+                let recall = FIRST_WINDOW.scope(
+                    std::cell::Cell::new(Some(gate.clone())),
+                    tool.call_impl(args),
+                );
+                let switch = async {
+                    gate.wait().await;
+                    sessions
+                        .switch_chat_agent(&aleph_protocol::chat_handoff::SwitchAgent {
+                            session_key: source,
+                            agent_id: "second".into(),
+                            expected_revision: 0,
+                            request_id: "switch".into(),
+                        })
+                        .await
+                        .unwrap();
+                    gate.wait().await;
+                };
+                let (out, ()) = tokio::join!(recall, switch);
+                assert_eq!(replies(out.unwrap()), ["newer", "older"]);
+            };
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                crate::scope::with_scope(
+                    Some(crate::scope::ScopeAttribution::personal("alice")),
+                    MEMORY_SESSIONS.scope(sessions.clone(), search),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+    }
+
     /// End-to-end over the real seam: rows written by `TranscriptIndexer`
     /// must come back out of `memory_search`'s transcripts leg, split back
     /// into user/assistant halves, and rows owned by another agent must not.
+    #[tokio::test]
+    async fn handoff_unverified_session_cannot_recall_its_transcript_through_mixed_search() {
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let root = tempfile::tempdir().unwrap();
+        let db: MemoryBackend =
+            Arc::new(SqliteMemoryBackend::new(&root.path().join("mem.db")).unwrap());
+        let store = Arc::new(MarkdownSessionStore::new(root.path()).await.unwrap());
+        let key = crate::routing::SessionKey::desktop_chat("main", "private");
+        let indexer = crate::memory::transcript_indexer::TranscriptIndexer::new(store.clone());
+        for session in [
+            "other".into(),
+            key.to_key_string(),
+            crate::routing::SessionKey::desktop_chat("main", "different").to_key_string(),
+        ] {
+            indexer
+                .index_turn_text(&session, 0, "quantum sprocket", &session, "owner", "main")
+                .await;
+        }
+        let tool = build_tool_on(&db, store.clone());
+        let turn = TurnContext {
+            session_key: key.clone(),
+            run_id: "run".into(),
+            channel_id: String::new(),
+            conversation_id: String::new(),
+            caller_role: None,
+            channel_tool_permissions: None,
+            unattended: false,
+            plan_gate: None,
+            side_question: false,
+            telecom_authority: None,
+        };
+        TURN_CONTEXT
+            .scope(turn, async {
+                let mut args = default_args("quantum sprocket");
+                args.scope = Some("current_session".into());
+                assert!(tool.call_impl(args).await.is_err());
+                for scope in ["both", "all"] {
+                    let mut args = default_args("quantum sprocket");
+                    args.scope = Some(scope.into());
+                    args.max_results = 1;
+                    let out = tool.call_impl(args).await.unwrap();
+                    assert_eq!(out.transcripts.len(), 1);
+                    assert_eq!(out.transcripts[0].ai_output, "other");
+                }
+                let recall = crate::builtin_tools::RecallContextTool::new(
+                    store,
+                    key.to_key_string(),
+                    "main",
+                );
+                assert!(recall
+                    .call_impl(crate::builtin_tools::recall_context::RecallContextArgs {
+                        query: "quantum sprocket".into(),
+                        max_results: 3,
+                    })
+                    .await
+                    .is_err());
+            })
+            .await;
+    }
+
     #[tokio::test]
     async fn transcripts_leg_recalls_indexed_rows_and_stays_within_the_agent() {
         let _home_guard = crate::utils::paths::ALEPH_HOME_TEST_GUARD

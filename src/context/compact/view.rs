@@ -10,7 +10,7 @@ use crate::{
     providers::message::ContentBlock,
     session::{
         events::{MessageContent, SessionEvent, SessionEventRecord},
-        raw_view::read_bodies,
+        raw_view::{read_bodies, verify_bodies, RawBody},
         service::{SessionError, SessionId},
         store::SessionEventStore,
         tool_execution::call_key,
@@ -21,6 +21,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) type Span = (u64, u64);
+
+pub(super) enum HydrationSource<'a> {
+    Store(&'a dyn SessionEventStore, &'a RawRevision),
+    Handoff(RawSnapshot),
+}
 
 pub(crate) struct HydratedSnapshot {
     raw: RawSnapshot,
@@ -84,26 +89,31 @@ impl HydratedSnapshot {
         revision: &RawRevision,
         folds: &[ViewFold],
     ) -> Result<Self, SessionError> {
-        Self::hydrate_inner(store, caller, id, revision, folds, None).await
+        Self::hydrate_inner(
+            HydrationSource::Store(store, revision),
+            caller,
+            id,
+            folds,
+            None,
+        )
+        .await
     }
 
     pub(super) async fn hydrate_model(
-        store: &dyn SessionEventStore,
+        source: HydrationSource<'_>,
         caller: &AuthenticatedCaller,
         id: &SessionId,
-        revision: &RawRevision,
         folds: &[ViewFold],
         receipts: &ModelReceipts,
         policy: Option<&PolicySnapshot>,
     ) -> Result<Self, SessionError> {
-        Self::hydrate_inner(store, caller, id, revision, folds, Some((receipts, policy))).await
+        Self::hydrate_inner(source, caller, id, folds, Some((receipts, policy))).await
     }
 
     async fn hydrate_inner(
-        store: &dyn SessionEventStore,
+        source: HydrationSource<'_>,
         caller: &AuthenticatedCaller,
         id: &SessionId,
-        revision: &RawRevision,
         folds: &[ViewFold],
         model: Option<(&ModelReceipts, Option<&PolicySnapshot>)>,
     ) -> Result<Self, SessionError> {
@@ -113,7 +123,7 @@ impl HydratedSnapshot {
         spans.sort_unstable();
         let mut spans = spans.into_iter().peekable();
         let mut covered = None;
-        let raw = read_bodies(store, caller, id, revision, None, |row, body, tool| {
+        let bind = |row: &mut SessionEventRecord, body: Option<RawBody>, tool: Option<&str>| {
             // Recheck even folded objects: existence alone cannot detect corruption.
             result_hashes.insert(row.seq, row_hash(row)?);
             while let Some((_, end)) = spans.next_if(|&(start, _)| start <= row.seq) {
@@ -165,14 +175,26 @@ impl HydratedSnapshot {
                 }
             };
             Ok(())
-        })
-        .await?;
+        };
+        let raw = match source {
+            HydrationSource::Store(store, revision) => {
+                read_bodies(store, caller, id, revision, None, bind).await?
+            }
+            HydrationSource::Handoff(mut view) => {
+                verify_bodies(&mut view, caller, id, None, bind)?;
+                view
+            }
+        };
         Ok(Self {
             raw,
             result_hashes,
             withheld,
         })
     }
+    pub(super) fn summarize_prefix(&mut self, end: usize, summary: &SessionEventRecord) {
+        self.raw.events.splice(1..end, [summary.clone()]);
+    }
+
     pub(crate) fn revision(&self) -> &RawRevision {
         &self.raw.revision
     }
@@ -252,7 +274,7 @@ impl HydratedSnapshot {
             .map(|_| ())
             .map_err(|_| SessionError::Other("stale or invalid fold range".into()))
     }
-    fn originals(&self) -> &[SessionEventRecord] {
+    pub(super) fn originals(&self) -> &[SessionEventRecord] {
         &self.raw.events
     }
     pub(crate) fn source_digest(&self, span: Span) -> Result<String, ViewError> {
@@ -334,7 +356,7 @@ pub(crate) struct ProjectedView {
 }
 
 /// Historical text can neither supply tool calls nor become a system instruction.
-fn historical(seq: u64, text: String) -> SessionEventRecord {
+pub(super) fn historical(seq: u64, text: String) -> SessionEventRecord {
     SessionEventRecord {
         seq,
         created_at_ms: 0,

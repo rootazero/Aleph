@@ -626,6 +626,8 @@ impl AgentHarness {
                 "context request failed: {error}"
             )))
         };
+        #[cfg(feature = "handoff-bench")]
+        let (run, timer) = crate::gateway::handoff::AdmittedTurn::take_timer(session_id).unzip();
         let mut originals_only = false;
         let assemble = async {
             let mut admitted = false;
@@ -656,9 +658,11 @@ impl AgentHarness {
                         return Ok(None);
                     }
                 }
+                #[cfg(feature = "handoff-bench")]
+                let projection = crate::gateway::handoff::bench::projection();
                 let (mut messages, mut transient_tail) = history.render();
-                // Keep candidate metadata inside this loop. A raced policy or input
-                // reload must discard it along with the unsubmitted messages.
+                #[cfg(feature = "handoff-bench")]
+                drop(projection);
                 let mut omitted = Vec::new();
                 let notices = transient_tail;
                 if let Some(recall) = self.deps.recall_context.as_deref() {
@@ -675,11 +679,14 @@ impl AgentHarness {
                 }
                 let prepared = history
                     .preflight(
+                        service,
+                        session_id,
                         &mut messages,
                         transient_tail,
                         self.deps.context_budget.as_deref(),
                         system_prompt,
                         budget_tool_tokens,
+                        self.deps.context_compactor.as_deref(),
                         parent_cancel,
                     )
                     .await;
@@ -798,8 +805,21 @@ impl AgentHarness {
                     admitted = true;
                 }
                 // The summary and phase gate can both race input or policy changes.
+                #[cfg(feature = "handoff-bench")]
+                crate::gateway::handoff::bench::start_prefix();
                 if !history.current(service, session_id).await.map_err(failed)? {
+                    #[cfg(feature = "handoff-bench")]
+                    crate::gateway::handoff::bench::discard_prefix();
                     continue;
+                }
+                #[cfg(feature = "handoff-bench")]
+                if let Some(run) = run.as_deref() {
+                    crate::gateway::handoff::bench::ready(
+                        run,
+                        session_id,
+                        &messages[..messages.len() - transient_tail],
+                    )
+                    .map_err(|_| failed(anyhow::anyhow!("handoff measurement failed")))?;
                 }
                 *self
                     .fold_nudge_tracker
@@ -811,9 +831,12 @@ impl AgentHarness {
                     super::current_turn_id(&history.events),
                     FittedRequest { messages, omitted },
                     suffix,
+                    history,
                 )));
             }
         };
+        #[cfg(feature = "handoff-bench")]
+        let assemble = crate::gateway::handoff::bench::scope(timer, assemble);
         let prepared = tokio::select! {
             biased;
             _ = parent_cancel.cancelled() => return Err(HarnessError::Cancelled),
@@ -822,7 +845,7 @@ impl AgentHarness {
         if parent_cancel.is_cancelled() {
             return Err(HarnessError::Cancelled);
         }
-        let Some((turn_id, mut request, suffix)) = prepared else {
+        let Some((turn_id, mut request, suffix, history)) = prepared else {
             return Ok(TurnStep::done());
         };
         // Provider failover stays inside the provider. Context retries share
@@ -851,7 +874,13 @@ impl AgentHarness {
             mut carried,
             max_tokens_retries,
         } = self
-            .call_model(&mut rescue_cx, &mut request, callback, parent_cancel)
+            .call_model(
+                &mut rescue_cx,
+                &mut request,
+                history,
+                callback,
+                parent_cancel,
+            )
             .await?;
         // Provenance of the ONE LLM call that produced the surviving response:
         // read the live wrapper's last-request target NOW, immediately after the
@@ -1240,6 +1269,7 @@ impl AgentHarness {
         &self,
         rescue_cx: &mut RescueCx<'_>,
         request: &mut FittedRequest,
+        history: RequestHistory<'_>,
         callback: &mut dyn HarnessCallback,
         parent_cancel: &CancellationToken,
     ) -> Result<ModelReply, HarnessError> {
@@ -1252,30 +1282,35 @@ impl AgentHarness {
             self.deps.guardrails.as_deref(),
             self.deps.llm.supports_streaming(),
         );
-        let (call, preview_bytes) = if provider_streams {
-            let payload = build_request_payload(
-                self.deps.system_prompt.as_deref(),
-                self.deps.system_prompt_parts.as_deref(),
-                &request.messages,
-                rescue_cx.tools,
-                session_id,
-            );
-            self.stream_llm_call(payload, callback, parent_cancel, rescue_cx.started)
-                .await?
-        } else {
-            (
+        let initial = async {
+            if provider_streams {
+                let payload = build_request_payload(
+                    self.deps.system_prompt.as_deref(),
+                    self.deps.system_prompt_parts.as_deref(),
+                    &request.messages,
+                    rescue_cx.tools,
+                    session_id,
+                );
+                self.stream_llm_call(payload, callback, parent_cancel, rescue_cx.started)
+                    .await
+            } else {
                 self.call_llm(rescue_cx, &request.messages, parent_cancel)
-                    .await?,
-                0,
-            )
+                    .await
+                    .map(|call| (call, 0))
+            }
         };
-        // Whether the SURVIVING `response` was produced by the live streaming
-        // call. Every retry/rescue below re-issues the request through the
-        // non-streaming `race_llm_call`, so its text was never delta-streamed
-        // and must keep the one-shot `on_delta` emit further down — otherwise
-        // recovered text silently never reaches live stream consumers
-        // (BroadcastCallback → FlowStreamEvent::Delta has no other source).
-        let mut response_was_streamed = provider_streams && call.is_ok();
+        let result = history
+            .dispatch_model(rescue_cx.service, session_id, initial)
+            .await?;
+        let streamed = provider_streams && result.is_some();
+        let (call, preview_bytes) = match result {
+            Some(call) => call?,
+            None => (
+                rescue::retry(self, rescue_cx, request, parent_cancel, false).await?,
+                0,
+            ),
+        };
+        let mut response_was_streamed = streamed && call.is_ok();
         let mut response = rescue::drain_context_overflow(
             self,
             call,
@@ -1451,11 +1486,9 @@ impl AgentHarness {
         Ok((response, sink.emitted_text_bytes()))
     }
 
-    /// Fire one tool-less LLM call so the user gets a terminal text response on
-    /// a forced termination (iteration cap, verifier veto, consecutive-failure
-    /// cap, tool-loop halt, timeout, diminishing returns). `reason` selects the
-    /// nudge; the call path is identical otherwise. Fail-soft: any error logs at
-    /// WARN and returns without persisting. The runner owns completion.
+    /// Request a terminal text response after forced termination. `reason`
+    /// selects the nudge. Failures log a warning and leave completion to the
+    /// runner without persisting an answer.
     ///
     /// Skip an already delivered answer based on the fresh live log, never
     /// on a projected summary. Screen projected input in redact-only mode.
@@ -1488,7 +1521,7 @@ impl AgentHarness {
                         .await
                         .map_err(anyhow::Error::msg)?;
                 }
-                if let Some(messages) = history
+                if let Some(request) = history
                     .prepare_grace(
                         service,
                         session_id,
@@ -1496,64 +1529,44 @@ impl AgentHarness {
                         self.deps.context_budget.as_deref(),
                         &self.budget_system_prompt(),
                         &grace_tools,
+                        self.deps.context_compactor.as_deref(),
                         parent_cancel,
                     )
                     .await?
                 {
-                    return Ok(Some((super::current_turn_id(&history.events), messages)));
+                    let turn_id = super::current_turn_id(&history.events);
+                    let payload = build_request_payload(
+                        self.deps.system_prompt.as_deref(),
+                        self.deps.system_prompt_parts.as_deref(),
+                        &request.messages,
+                        (!grace_tools.is_empty()).then(|| grace_tools.as_ref()),
+                        session_id,
+                    )
+                    .with_tool_choice(Some(crate::providers::adapter::ToolChoice::None));
+                    let call = async {
+                        self.race_llm_call(
+                            self.deps.llm.process(payload),
+                            parent_cancel,
+                            std::time::Instant::now(),
+                        )
+                        .await
+                    };
+                    if let Some(response) =
+                        history.dispatch_model(service, session_id, call).await?
+                    {
+                        return Ok(Some((turn_id, request, response??)));
+                    }
                 }
             }
         };
-        let (turn_id, grace_request) = tokio::select! {
+        let (turn_id, grace_request, mut resp) = tokio::select! {
             biased;
             _ = parent_cancel.cancelled() => return,
             result = tokio::time::timeout_at(deadline, prepare) => match result {
                 Ok(Ok(Some(request))) if !parent_cancel.is_cancelled() => request,
-                Ok(Err(error)) => { tracing::warn!(%error, "boundary grace projection failed"); return; }
-                Err(_) => { tracing::warn!("boundary grace projection timed out"); return; }
+                Ok(Err(error)) => { tracing::warn!(%error, "boundary grace request failed"); return; }
+                Err(_) => { tracing::warn!("boundary grace request timed out"); return; }
                 _ => return,
-            }
-        };
-        // Keep the warmed schema prefix but prohibit further actions.
-        let grace_payload = build_request_payload(
-            self.deps.system_prompt.as_deref(),
-            self.deps.system_prompt_parts.as_deref(),
-            &grace_request.messages,
-            (!grace_tools.is_empty()).then(|| grace_tools.as_ref()),
-            session_id,
-        )
-        .with_tool_choice(Some(crate::providers::adapter::ToolChoice::None));
-        let started = std::time::Instant::now();
-        let mut resp = match tokio::time::timeout_at(
-            deadline,
-            self.race_llm_call(self.deps.llm.process(grace_payload), parent_cancel, started),
-        )
-        .await
-        {
-            Ok(Ok(Ok(resp))) => resp,
-            Ok(Ok(Err(e))) => {
-                tracing::warn!(
-                    ?session_id,
-                    ?e,
-                    "grace turn LLM call failed; falling through to short-circuit",
-                );
-                return;
-            }
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    ?session_id,
-                    ?e,
-                    "grace turn cancelled or timed out; falling through to short-circuit",
-                );
-                return;
-            }
-            Err(_) => {
-                tracing::warn!(
-                    ?session_id,
-                    grace_budget_secs = super::GRACE_TIMEOUT_BUDGET.as_secs(),
-                    "grace turn exceeded its budget; falling through to short-circuit",
-                );
-                return;
             }
         };
         // Provenance: capture the grace call's target right after `resp`

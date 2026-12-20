@@ -177,9 +177,12 @@ mod tests {
         ] {
             assert!(HostSettings::from_launch(&args, url, nonce).is_err());
         }
-        let qa =
-            HostSettings::from_launch(&[], Some("http://127.0.0.1:29871/"), Some(&nonce)).unwrap();
-        assert_eq!(qa.qa_nonce.as_deref(), Some(nonce.as_str()));
+        let qa = HostSettings::from_launch(&[], Some("http://127.0.0.1:29871/"), Some(&nonce));
+        if cfg!(debug_assertions) {
+            assert_eq!(qa.unwrap().qa_nonce.as_deref(), Some(nonce.as_str()));
+        } else {
+            assert!(qa.is_err());
+        }
     }
 
     #[test]
@@ -190,12 +193,16 @@ mod tests {
     }
 
     #[test]
-    fn debug_host_accepts_an_owned_loopback_endpoint_with_nonce() {
+    fn host_accepts_an_owned_loopback_endpoint_with_nonce_only_in_debug_builds() {
         let nonce = "a1".repeat(32);
-        let settings =
-            HostSettings::from_inputs(Some("http://127.0.0.1:29871/"), Some(&nonce)).unwrap();
-        assert_eq!(settings.url, "http://127.0.0.1:29871/");
-        assert_eq!(settings.qa_nonce.as_deref(), Some(nonce.as_str()));
+        let settings = HostSettings::from_inputs(Some("http://127.0.0.1:29871/"), Some(&nonce));
+        if cfg!(debug_assertions) {
+            let settings = settings.unwrap();
+            assert_eq!(settings.url, "http://127.0.0.1:29871/");
+            assert_eq!(settings.qa_nonce.as_deref(), Some(nonce.as_str()));
+        } else {
+            assert!(settings.is_err());
+        }
     }
 
     #[test]

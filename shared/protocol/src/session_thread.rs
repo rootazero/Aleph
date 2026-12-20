@@ -368,6 +368,8 @@ pub struct ModeRouteSnapshot {
 /// "following global", never as a concrete value it picked itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_binding: Option<crate::chat_handoff::AgentBinding>,
     /// Canonical session key this snapshot describes.
     pub session_key: String,
 

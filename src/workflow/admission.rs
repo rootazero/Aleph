@@ -267,6 +267,7 @@ impl UserTurn {
             message.scope,
             message.turn,
             message.original,
+            message.desktop_binding,
             retry,
             key,
         )
@@ -274,12 +275,14 @@ impl UserTurn {
 
     /// A retry must present an authentic receipt, plus fresh session access.
     /// The random nonce separates two deliberate requests with identical text.
+    #[allow(clippy::too_many_arguments)]
     fn issue(
         principal: &str,
         root: &str,
         scope: &str,
         turn_id: &str,
         text: &str,
+        desktop_binding: Option<(&str, u64)>,
         retry: Option<&str>,
         key: &[u8; 32],
     ) -> Result<Self> {
@@ -337,15 +340,28 @@ impl UserTurn {
         let replay_only = matches!(&binding, Binding::FreeText(_))
             && retry.is_some()
             && hmac_verify(key, &revision, &watermark).is_err();
-        let payload = canonical(&(
-            "workflow-message-v1",
-            &nonce,
-            principal,
-            root,
-            scope,
-            text,
-            &watermark,
-        ))?;
+        let payload = match desktop_binding {
+            Some((agent, revision)) => canonical(&(
+                "desktop-workflow-message-v1",
+                &nonce,
+                principal,
+                root,
+                scope,
+                text,
+                &watermark,
+                agent,
+                revision,
+            ))?,
+            None => canonical(&(
+                "workflow-message-v1",
+                &nonce,
+                principal,
+                root,
+                scope,
+                text,
+                &watermark,
+            ))?,
+        };
         let prefix = if matches!(&binding, Binding::FreeText(_)) {
             format!("{nonce}.{watermark}.")
         } else {
@@ -562,6 +578,7 @@ mod tests {
             "turn",
             text,
             None,
+            None,
             &[3; 32],
         )
         .unwrap()
@@ -716,6 +733,7 @@ mod tests {
                 "personal:alice",
                 "retry",
                 turn.text(),
+                None,
                 Some(turn.message_id()),
                 &[3; 32],
             )
@@ -811,6 +829,7 @@ mod tests {
                 "turn",
                 "/workflow run audit lib",
                 None,
+                None,
                 &[3; 32],
             )
         };
@@ -878,7 +897,7 @@ mod tests {
         let _home = IsolatedAlephHome::new();
         let original = turn("Use a workflow");
         let retry = |who: &str, root: &str, scope: &str, text: &str, id: &str| {
-            UserTurn::issue(who, root, scope, "new-turn", text, Some(id), &[3; 32])
+            UserTurn::issue(who, root, scope, "new-turn", text, None, Some(id), &[3; 32])
         };
         let id = original.message_id();
         assert_eq!(

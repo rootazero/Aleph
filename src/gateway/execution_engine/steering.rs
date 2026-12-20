@@ -33,9 +33,13 @@ use std::sync::OnceLock;
 use tokio::sync::RwLock;
 
 use super::{ActiveRun, RunRequest, RunState};
+use crate::gateway::handoff::AdmittedTurn;
 use crate::orchestrator::Orchestrator;
 use crate::routing::session_key::SessionKey;
-use crate::session::events::{now_ms, MessageContent, SessionEvent, SessionEventRecord};
+use crate::session::events::{
+    now_ms, HandoffInput, MessageContent, RunHandoff, SessionEvent, SessionEventRecord, Timestamp,
+    TurnId,
+};
 use crate::session::service::SessionId;
 use crate::sync_primitives::Arc;
 
@@ -242,24 +246,31 @@ pub(super) fn has_steering_content(request: &RunRequest) -> bool {
     !request.input.trim().is_empty() || !request.attachments.is_empty()
 }
 
-/// Prepended to a steering message when the target session has an active
-/// scratchpad execution list, so the model reconciles its task list before
-/// continuing. The model decides append / insert / reprioritize (R7 — the
-/// harness never splices `scratchpad.md` for the user).
-const RECONCILE_PREAMBLE: &str =
-    "[user added mid-task] The user sent new input while you are executing a \
-     task list. Reconcile your scratchpad first — call the scratchpad tool to \
-     append, insert, or reprioritize steps as you judge appropriate — then \
-     continue.\n\nNew input: ";
-
-/// Prepend [`RECONCILE_PREAMBLE`] to `text` iff the session has an active
-/// scratchpad. Pure so the policy is unit-tested without a registry global,
-/// mirroring [`find_steering_target`].
-pub(super) fn apply_reconcile_preamble(text: String, has_active_scratchpad: bool) -> String {
-    if !has_active_scratchpad {
-        return text;
+fn steering_batch(
+    request: &RunRequest,
+    turn_id: TurnId,
+    at: Timestamp,
+    marker: Option<SessionEvent>,
+    reconcile: bool,
+) -> Vec<SessionEvent> {
+    let mut events = Vec::with_capacity(1 + usize::from(marker.is_some()) + usize::from(reconcile));
+    events.extend(marker);
+    events.push(SessionEvent::UserMessage {
+        turn_id,
+        content: MessageContent {
+            text: request.input.clone(),
+            blocks: Vec::new(),
+            thinking: None,
+            thinking_signature: None,
+        },
+        at,
+        synthetic: false,
+        author_user_id: crate::scope::room_author_from_metadata(&request.metadata),
+    });
+    if reconcile {
+        events.push(SessionEvent::ScratchpadReconcile { turn_id, at });
     }
-    format!("{RECONCILE_PREAMBLE}{text}")
+    events
 }
 
 /// Default upper bound on un-consumed steering messages a single run may
@@ -301,9 +312,9 @@ pub(super) const MAX_PENDING_STEERING: usize = 16;
 /// user is most likely to add "oh, and also…". Two things went wrong there:
 ///
 /// * **coalescing inverted.** [`try_inject_steering`] suppresses the scratchpad
-///   reconcile preamble when `pending > 0` ("an earlier message in this burst
+///   reconcile reminder when `pending > 0` ("an earlier message in this burst
 ///   already carries it"). With the seed counted, the *first* steer of a run
-///   looked like the second and lost the preamble — the opposite of the rule.
+///   looked like the second and lost the reminder — the opposite of the rule.
 /// * **the cap was off by one**, bounding 15 injected steers instead of the
 ///   configured 16.
 ///
@@ -458,11 +469,7 @@ pub(super) const STEERING_TAIL_EVENTS: u64 = 256;
 /// session that is megabytes of allocation to answer a question about the last
 /// handful of events.
 ///
-/// The window is trailing, so the answer is exact unless it happens to contain
-/// no assistant message; in that case we re-read in full rather than guess (a
-/// truncated view would read as "no burst pending" and quietly disable both the
-/// coalescing rule and the backpressure cap). Any read error yields `None`, and
-/// callers fail open exactly as they did against the single full read.
+/// Desktop steering also needs the latest run envelope to bind the new receipt.
 async fn read_steering_events(
     orchestrator: &Orchestrator,
     session_id: &SessionId,
@@ -480,10 +487,12 @@ async fn read_steering_events(
             .get_events(session_id, Some(from), None)
             .await
             .ok()?;
-        if tail
-            .iter()
-            .any(|r| matches!(r.event, SessionEvent::AssistantMessage { .. }))
-        {
+        let desktop = crate::gateway::handoff::desktop_key(session_id);
+        if tail.iter().any(|r| match r.event {
+            SessionEvent::RunStarted { .. } => desktop,
+            SessionEvent::AssistantMessage { .. } => !desktop,
+            _ => false,
+        }) {
             return Some(tail);
         }
     }
@@ -517,6 +526,30 @@ pub(super) fn next_rescue_depth(metadata: &HashMap<String, String>) -> Option<us
     (depth < MAX_STEERING_RESCUE_DEPTH).then_some(depth + 1)
 }
 
+fn rescue_seed(
+    request: &RunRequest,
+    turn: &AdmittedTurn,
+    events: &[SessionEventRecord],
+) -> Option<crate::session::events::TurnId> {
+    if turn.chat_key != request.session_key
+        || turn.execution_key.agent_id() != turn.binding.agent_id
+    {
+        return None;
+    }
+    let parent = events.iter().rev().find_map(|row| match &row.event {
+        SessionEvent::RunStarted { run_id, .. } => Some(run_id),
+        _ => None,
+    })?;
+    if parent != &request.run_id {
+        return None;
+    }
+    let first = crate::gateway::handoff::live_boundary(turn, parent, events, events).ok()?;
+    match crate::session::reduction::unanswered_seed_marker(events, first)? {
+        SessionEvent::SeedProvenance { turn_id, .. } => Some(*turn_id),
+        _ => None,
+    }
+}
+
 /// Build the run that closes the steering teardown race (codex
 /// `maybe_start_turn_for_pending_work` parity).
 ///
@@ -539,6 +572,7 @@ pub(super) async fn build_steering_rescue_request(
     orchestrator: &OnceLock<Arc<Orchestrator>>,
     request: &RunRequest,
     mode: &super::turn_mode::ResolvedMode,
+    turn: Option<&mut AdmittedTurn>,
 ) -> Option<RunRequest> {
     let Some(next_depth) = next_rescue_depth(&request.metadata) else {
         tracing::warn!(
@@ -553,6 +587,18 @@ pub(super) async fn build_steering_rescue_request(
     let events = read_steering_events(orchestrator, &session_id).await?;
     if count_pending_steering(&events) == 0 {
         return None;
+    }
+    if let Some(turn) = turn {
+        let mut seed = rescue_seed(request, turn, &events);
+        if seed.is_none() && events.first().is_some_and(|event| event.seq > 1) {
+            let log = orchestrator
+                .session_service
+                .get_events(&session_id, None, None)
+                .await
+                .ok()?;
+            seed = rescue_seed(request, turn, &log);
+        }
+        turn.seed_turn_id = Some(seed?);
     }
 
     let mut metadata = request.metadata.clone();
@@ -610,10 +656,7 @@ pub(super) async fn build_steering_rescue_request(
 ///
 /// # Coalescing
 ///
-/// When an earlier steering message in the same un-answered burst is still
-/// pending ([`count_pending_steering`] `> 0`), the scratchpad reconcile preamble
-/// is suppressed: the first message of the burst already carries that directive,
-/// so one copy covers the coalesced batch instead of repeating it per message.
+/// Only the first interjection in a pending burst triggers a scratchpad reminder.
 ///
 /// # Boundary
 ///
@@ -716,16 +759,56 @@ fn fold_is_admissible(enabled: bool, request: &RunRequest, sibling: &BusySibling
     true
 }
 
+fn steering_proof(
+    mut admitted: RunHandoff,
+    sibling: &str,
+    turn_id: TurnId,
+    log: &[SessionEventRecord],
+) -> Option<RunHandoff> {
+    let start = log
+        .iter()
+        .rposition(|r| matches!(r.event, SessionEvent::RunStarted { .. }))?;
+    let SessionEvent::RunStarted {
+        run_id,
+        envelope: Some(env),
+        ..
+    } = &log[start].event
+    else {
+        return None;
+    };
+    let parent = env.handoff.as_ref()?;
+    if run_id != sibling
+        || parent.seed_turn_id.is_none()
+        || admitted.seed_turn_id.is_some()
+        || parent.owner_user_id != admitted.owner_user_id
+        || parent.agent_id != admitted.agent_id
+        || parent.revision != admitted.revision
+    {
+        return None;
+    }
+    if parent.input == HandoffInput::FastCommand {
+        let finished = log[start + 1..].iter().any(|row| {
+            matches!(&row.event, SessionEvent::RunFinished { run_id, .. } if run_id == sibling)
+        });
+        if !finished {
+            return None;
+        }
+    }
+    admitted.seed_turn_id = Some(turn_id);
+    admitted.input = HandoffInput::Steering;
+    Some(admitted)
+}
+
 pub(super) async fn try_inject_steering(
-    enabled: bool,
-    max_pending: usize,
+    config: &super::ExecutionEngineConfig,
+    registry: &super::session_run_registry::SessionRunRegistry,
     sibling: &BusySibling,
     orchestrator: &OnceLock<Arc<Orchestrator>>,
     request: &RunRequest,
     new_run_id: &str,
     chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
 ) -> Result<bool, super::ExecutionError> {
-    if !fold_is_admissible(enabled, request, sibling) {
+    if !fold_is_admissible(config.mid_turn_steering, request, sibling) {
         return Ok(false);
     }
 
@@ -737,10 +820,6 @@ pub(super) async fn try_inject_steering(
     // harness session id verbatim — no translation needed.
     let session_id: SessionId = request.session_key.clone();
 
-    // Read the running session's tail once to make the injection both bounded
-    // and coalescing-aware (Hermes / Pi / OpenSquilla parity), then decide from
-    // that single snapshot. Fail open: a transient read error falls back to the
-    // legacy always-inject-with-preamble path, never dropping the message.
     let read = read_steering_events(orchestrator, &session_id);
     let events = if let Some(cancellation) = chat_cancellation {
         let token = cancellation.token();
@@ -757,6 +836,7 @@ pub(super) async fn try_inject_steering(
     // Bound: cap the un-consumed steering burst. Past the cap, reject so the
     // busy wait lane redelivers once the loop drains the burst or goes idle —
     // backpressure against a flooding channel, not a drop.
+    let max_pending = config.max_pending_steering;
     if pending >= max_pending {
         return Ok(defer_for_backpressure(
             &request.session_key.to_key_string(),
@@ -766,54 +846,60 @@ pub(super) async fn try_inject_steering(
         ));
     }
 
-    // If this session is driving a scratchpad execution list, tell the model to
-    // reconcile it before continuing — but only on the *first* message of an
-    // un-answered burst. A follow-up that lands while an earlier steering
-    // message is still pending would otherwise repeat the identical reconcile
-    // directive N times (pure noise the model re-reads each turn); one directive
-    // covers the whole coalesced batch (Hermes burst-merge / Pi queue parity).
-    // The model decides append / insert / reprioritize (R7 — the harness never
-    // splices `scratchpad.md` for the user). Mechanical lookup, no extra I/O.
-    let has_active_scratchpad = pending == 0
+    let turn_id = uuid::Uuid::new_v4();
+    let at = now_ms();
+    let marker = if crate::gateway::handoff::desktop_key(&session_id) {
+        let Some(turn) = crate::gateway::handoff::AdmittedTurn::capture(new_run_id, &session_id)
+            .filter(|_| super::turn_mode::is_human_turn(request))
+        else {
+            return Ok(false);
+        };
+        let Some(proof) = events
+            .as_deref()
+            .and_then(|log| steering_proof(turn.run_handoff(), &sibling.run_id, turn_id, log))
+        else {
+            return Ok(false);
+        };
+        if turn.revalidate(None).await.is_err() {
+            return Ok(false);
+        }
+        Some(SessionEvent::SeedProvenance {
+            turn_id,
+            source_run_id: Some(sibling.run_id.clone()),
+            handoff: Some(proof),
+            telecom_provenance:
+                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::capture(
+                    request.telecom_public.as_ref(),
+                ),
+            loop_wakeup: None,
+            at,
+        })
+    } else {
+        None
+    };
+
+    let reconcile = pending == 0
         && crate::builtin_tools::scratchpad_registry::active(&request.session_key.to_key_string())
             .is_some();
-    // The raw input, and nothing derived from it. `carries_more_than_text`
-    // above has already deferred every attachment-bearing request to the lane,
-    // so there is no second content channel left to represent here — the
-    // attachment-marker renderer this line used to call had no reachable
-    // production input and was cut (P6). Do NOT reintroduce markers: the normal
-    // path deliberately keeps the stored message and the derived session title
-    // equal to the raw input, and a marker would make a steered turn read
-    // differently from the same text sent while idle.
-    let text = apply_reconcile_preamble(request.input.clone(), has_active_scratchpad);
-    let event = SessionEvent::UserMessage {
-        turn_id: uuid::Uuid::new_v4(),
-        content: MessageContent {
-            text,
-            blocks: Vec::new(),
-            thinking: None,
-            thinking_signature: None,
-        },
-        at: now_ms(),
-        // `false` → the prompt builder (G2) wraps this in `<system-reminder>`
-        // as a real user interjection, exactly the designed steering path.
-        synthetic: false,
-        // The INTERRUPTING request's scope, not the running one's: in a room
-        // the whole point is that whoever steers is not necessarily whoever
-        // started the run, and the transcript has to say which.
-        author_user_id: crate::scope::room_author_from_metadata(&request.metadata),
-    };
+    let batch = steering_batch(request, turn_id, at, marker, reconcile);
+
+    let session = session_id.to_key_string();
+    let _permit = registry.lock_after_clear(&session).await;
+    if crate::gateway::busy_queue::ticket_cancelled(&session, new_run_id) {
+        return Err(super::ExecutionError::Cancelled);
+    }
+    if registry.run_id_for(&session).as_deref() != Some(sibling.run_id.as_str()) {
+        return Ok(false);
+    }
 
     // All retryable preparation is done. Once submitted, the actor may still
     // append even if this future is dropped; wait for its explicit decision.
     let inline = chat_cancellation
         .map(|cancellation| cancellation.begin_inline_attempt())
         .transpose()?;
-    match orchestrator
-        .session_service
-        .emit_event(&session_id, event)
-        .await
-    {
+    let service = &orchestrator.session_service;
+    let result = service.emit_batch(&session_id, batch, None).await;
+    match result {
         Ok(_) => {
             if let Some(inline) = inline {
                 inline.complete();
@@ -843,7 +929,7 @@ pub(super) async fn try_inject_steering(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A steering event is a plain-text `UserMessage`; everything else a request
@@ -1100,6 +1186,7 @@ mod tests {
                 current_tool: None,
                 cancel_token: Default::default(),
                 cancel_tx: None,
+                wake_cancellation: None,
                 seq_counter: AtomicU64::new(0),
                 chunk_counter: AtomicU32::new(0),
             },
@@ -1258,14 +1345,136 @@ mod tests {
         drop(c);
     }
 
-    #[test]
-    fn preamble_added_only_when_scratchpad_active() {
-        let with = apply_reconcile_preamble("do X".to_string(), true);
-        assert!(with.contains("do X"));
-        assert!(with.starts_with(RECONCILE_PREAMBLE));
+    pub(crate) const REMINDER_TEXT: &str = "<system-reminder>\n\
+        The user sent new input while you are executing a task list. Reconcile your \
+        scratchpad first — call the scratchpad tool to append, insert, or reprioritize \
+        steps as you judge appropriate — then continue.\n\
+        </system-reminder>";
 
-        let without = apply_reconcile_preamble("do X".to_string(), false);
-        assert_eq!(without, "do X");
+    pub(crate) fn reconciled_steering() -> Vec<SessionEventRecord> {
+        let request = run_request("s1", REMINDER_TEXT);
+        let mut batch = steering_batch(&request, TurnId::new_v4(), 0, None, true);
+        batch.push(SessionEvent::synthetic_user(
+            TurnId::new_v4(),
+            "promoted /btw".into(),
+        ));
+        batch
+            .into_iter()
+            .enumerate()
+            .map(|(index, event)| SessionEventRecord {
+                seq: index as u64 + 1,
+                event: serde_json::from_slice(&serde_json::to_vec(&event).unwrap()).unwrap(),
+                created_at_ms: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scratchpad_reminder_reaches_only_the_pending_steering_prompt() {
+        use crate::harness::agent::prompt::{build_projected_prompt, build_prompt};
+        use crate::session::events::{RunOutcome, TurnTrigger};
+
+        let mut live = reconciled_steering();
+        let rows = [live[0].clone(), live.last().unwrap().clone()];
+        let (prompt, _) = build_projected_prompt(&rows, 0, &live, None);
+        let text = |messages: Vec<crate::providers::message::UnifiedMessage>| {
+            messages
+                .iter()
+                .map(|m| m.text_content())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            text(prompt),
+            [REMINDER_TEXT, REMINDER_TEXT, "promoted /btw"]
+        );
+        assert_eq!(
+            text(build_prompt(&live, 0)),
+            [REMINDER_TEXT, REMINDER_TEXT, "promoted /btw"]
+        );
+        for event in [
+            SessionEvent::TurnStarted {
+                turn_id: TurnId::new_v4(),
+                trigger: TurnTrigger::UserMessage,
+                at: 1,
+            },
+            SessionEvent::RunFinished {
+                run_id: "parent".into(),
+                outcome: RunOutcome::Completed,
+                at: 1,
+            },
+        ] {
+            live.push(SessionEventRecord {
+                seq: 4,
+                event,
+                created_at_ms: 1,
+            });
+            assert_eq!(
+                text(build_prompt(&live, 0)),
+                [REMINDER_TEXT, "promoted /btw"]
+            );
+            live.pop();
+        }
+    }
+
+    #[test]
+    fn scratchpad_reminder_leaves_the_original_input_unanswered() {
+        use crate::session::reduction::{reduce_run, RunDisposition};
+
+        assert_eq!(
+            reduce_run(&reconciled_steering()).unwrap().disposition,
+            RunDisposition::Unanswered {
+                user_seq: 1,
+                attempts: 0
+            }
+        );
+    }
+
+    #[test]
+    fn active_scratchpad_preserves_steering_input_verbatim() {
+        let input = format!("{REMINDER_TEXT}do X");
+        let request = run_request("s1", &input);
+        let turn = TurnId::new_v4();
+        let marker = SessionEvent::SeedProvenance {
+            turn_id: turn,
+            source_run_id: Some("parent".into()),
+            handoff: Some(RunHandoff {
+                agent_id: "second".into(),
+                revision: 1,
+                owner_user_id: "alice".into(),
+                seed_turn_id: Some(turn),
+                input: HandoffInput::Steering,
+            }),
+            telecom_provenance:
+                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+            loop_wakeup: None,
+            at: 0,
+        };
+        let batch = steering_batch(&request, turn, 0, Some(marker), true);
+        let [SessionEvent::SeedProvenance { turn_id: seed, .. }, SessionEvent::UserMessage {
+            turn_id,
+            content,
+            synthetic: false,
+            ..
+        }, SessionEvent::ScratchpadReconcile {
+            turn_id: reminder_turn,
+            ..
+        }] = batch.as_slice()
+        else {
+            panic!("expected a proven input followed by a reconciliation request");
+        };
+        assert_eq!(*seed, turn);
+        assert_eq!(*turn_id, turn);
+        assert_eq!(content.text, input);
+        assert_eq!(*reminder_turn, turn);
+    }
+
+    #[test]
+    fn steering_without_reconciliation_only_writes_the_interjection() {
+        let request = run_request("s1", "do X");
+        let batch = steering_batch(&request, TurnId::new_v4(), 0, None, false);
+        assert!(matches!(batch.as_slice(),
+            [SessionEvent::UserMessage { content, synthetic: false, .. }] if content.text == "do X"
+        ));
     }
 
     #[test]
@@ -1360,6 +1569,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn steering_proof_requires_the_current_sibling_and_an_independent_input() {
+        use crate::session::events::{RunEnvelopeSnapshot, RunOutcome};
+        let admitted = RunHandoff {
+            agent_id: "second".into(),
+            revision: 1,
+            owner_user_id: "alice".into(),
+            seed_turn_id: None,
+            input: HandoffInput::Unverified,
+        };
+        let mut start = rec_run_started();
+        let SessionEvent::RunStarted {
+            run_id, envelope, ..
+        } = &mut start.event
+        else {
+            unreachable!()
+        };
+        *run_id = "fast".into();
+        *envelope = Some(RunEnvelopeSnapshot {
+            handoff: Some(RunHandoff {
+                seed_turn_id: Some(TurnId::new_v4()),
+                input: HandoffInput::FastCommand,
+                ..admitted.clone()
+            }),
+            ..Default::default()
+        });
+        let id = TurnId::new_v4();
+        let mut log = vec![start];
+        assert!(steering_proof(admitted.clone(), "fast", id, &log).is_none());
+        log.push(SessionEventRecord {
+            seq: 1,
+            created_at_ms: 0,
+            event: SessionEvent::RunFinished {
+                run_id: "fast".into(),
+                outcome: RunOutcome::Completed,
+                at: 0,
+            },
+        });
+        let proof = steering_proof(admitted.clone(), "fast", id, &log).unwrap();
+        assert_eq!(proof.input, HandoffInput::Steering);
+        assert_eq!(proof.seed_turn_id, Some(id));
+        assert!(steering_proof(proof, "fast", id, &log).is_none());
+        assert!(steering_proof(admitted.clone(), "stale", id, &log).is_none());
+        let foreign = RunHandoff {
+            owner_user_id: "bob".into(),
+            ..admitted
+        };
+        assert!(steering_proof(foreign, "fast", id, &log).is_none());
+    }
+
     /// Round-10 — the run's own opening message is not a steering message, on
     /// **every** run and not merely the first one on a session.
     ///
@@ -1369,7 +1628,7 @@ mod tests {
     /// boundary fell behind the new seed and counted it — for the whole of that
     /// run's first provider call. Two visible consequences, both silent:
     /// the *first* steer of the run looked like the second and lost the
-    /// scratchpad reconcile preamble, and the burst cap bound N-1.
+    /// scratchpad reconcile reminder, and the burst cap bound N-1.
     #[test]
     fn a_later_runs_seed_prompt_is_not_counted_as_a_steer() {
         // Turn 1 answered, then turn 2 starts. Nothing has been steered yet.
@@ -1388,7 +1647,7 @@ mod tests {
         );
 
         // ...and the first real steer of that run is its first, so the
-        // reconcile preamble applies to it.
+        // reconcile reminder applies to it.
         let mut steered = fresh.to_vec();
         steered.push(rec_user("actually, also do X", false));
         assert_eq!(count_pending_steering(&steered), 1);
@@ -1542,6 +1801,248 @@ mod tests {
             rec_user("steer-2", false),
         ];
         assert_eq!(count_pending_steering(&events), 1);
+    }
+
+    #[tokio::test]
+    async fn steering_rescue_after_directory_switch_uses_the_selected_file_root() {
+        use super::super::helpers::{assert_selected_run, RunOutput};
+        use crate::gateway::handlers::flow_admin::tests::mk_test_orchestrator;
+        use crate::projects::{resolve_directory, DirectoryBinding, DIRECTORY_KEY};
+        use crate::sandbox::context::ExecWorkspace;
+
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let original = DirectoryBinding {
+            revision: 1,
+            selection: Some(resolve_directory(a.path()).unwrap()),
+        };
+        let selected = DirectoryBinding {
+            revision: 2,
+            selection: Some(resolve_directory(b.path()).unwrap()),
+        };
+        let key = SessionKey::main("switch-rescue").to_key_string();
+        let (_, mut active) = active_run("r-x", &key, RunState::Running);
+        let cwd = &original.selection.as_ref().unwrap().cwd;
+        active.request.workspace_override = Some(ExecWorkspace::Directory(cwd.clone()));
+        active
+            .request
+            .metadata
+            .insert("project_root".into(), cwd.display().to_string());
+        active.request.metadata.insert(
+            DIRECTORY_KEY.into(),
+            serde_json::to_string(&original).unwrap(),
+        );
+        let initial = active.request.clone();
+        let output = RunOutput::default();
+        output
+            .start_directory_phase(&mut active, &initial, &selected, Some(4))
+            .unwrap();
+
+        let orchestrator = mk_test_orchestrator();
+        let service = &orchestrator.session_service;
+        service.attach(initial.session_key.clone()).await.unwrap();
+        service
+            .emit_batch(
+                &initial.session_key,
+                vec![
+                    rec_assistant("switched").event,
+                    rec_user("write a relative file", false).event,
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+        let rescue = build_steering_rescue_request(
+            &OnceLock::from(orchestrator),
+            output.final_request(&initial),
+            &Default::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_ne!(rescue.run_id, initial.run_id);
+        assert_eq!(rescue.max_iterations_override, Some(4));
+        assert_selected_run(&rescue, &selected).await;
+        assert_selected_run(&initial, &original).await;
+    }
+
+    #[tokio::test]
+    async fn handoff_rescue_keeps_the_original_seed_and_rebinds_only_the_new_run() {
+        let (fixture, mut turn) = crate::gateway::handoff::HandoffFixture::switched().await;
+        let chat = fixture.key.clone();
+        let parent = run_request(&chat.to_key_string(), "first");
+        let user = rec_user("first", false);
+        let SessionEvent::UserMessage { turn_id, .. } = &user.event else {
+            unreachable!()
+        };
+        let seed = *turn_id;
+        let mut start = rec_run_started();
+        let SessionEvent::RunStarted {
+            run_id, envelope, ..
+        } = &mut start.event
+        else {
+            unreachable!()
+        };
+        *run_id = parent.run_id.clone();
+        let mut proof = turn.run_handoff();
+        proof.seed_turn_id = Some(seed);
+        proof.input = crate::session::events::HandoffInput::Human;
+        *envelope = Some(crate::session::events::RunEnvelopeSnapshot {
+            handoff: Some(proof.clone()),
+            human_turn_id: Some(seed),
+            ..Default::default()
+        });
+        let marker = |proof: crate::session::events::RunHandoff| SessionEventRecord {
+            seq: 0,
+            created_at_ms: now_ms(),
+            event: SessionEvent::SeedProvenance {
+                turn_id: proof.seed_turn_id.unwrap(),
+                source_run_id: Some(parent.run_id.clone()),
+                handoff: Some(proof),
+                loop_wakeup: None,
+                telecom_provenance:
+                    crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+                at: now_ms(),
+            },
+        };
+        let pending = rec_user("pending", false);
+        let SessionEvent::UserMessage {
+            turn_id: pending_id,
+            ..
+        } = &pending.event
+        else {
+            unreachable!()
+        };
+        let pending_id = *pending_id;
+        let mut steering = proof.clone();
+        steering.input = crate::session::events::HandoffInput::Steering;
+        steering.seed_turn_id = Some(pending_id);
+        let mut log = [
+            marker(proof.clone()),
+            user,
+            start,
+            rec_assistant("answer"),
+            SessionEventRecord {
+                seq: 0,
+                created_at_ms: now_ms(),
+                event: SessionEvent::RunFinished {
+                    run_id: parent.run_id.clone(),
+                    outcome: crate::session::events::RunOutcome::Completed,
+                    at: now_ms(),
+                },
+            },
+            marker(steering),
+            pending,
+        ];
+        for (index, record) in log.iter_mut().enumerate() {
+            record.seq = index as u64 + 1;
+        }
+        assert_eq!(rescue_seed(&parent, &turn, &log[1..]), None);
+        let mut fast = log.clone();
+        proof.input = crate::session::events::HandoffInput::FastCommand;
+        let SessionEvent::RunStarted {
+            envelope: Some(snapshot),
+            ..
+        } = &mut fast[2].event
+        else {
+            unreachable!()
+        };
+        snapshot.handoff = Some(proof.clone());
+        assert_eq!(rescue_seed(&parent, &turn, &fast), None);
+        fast[0].event = marker(proof).event;
+        assert_eq!(rescue_seed(&parent, &turn, &fast), Some(pending_id));
+        assert_eq!(rescue_seed(&parent, &turn, &fast[..5]), None);
+        let SessionEvent::SeedProvenance { source_run_id, .. } = &mut fast[5].event else {
+            unreachable!()
+        };
+        *source_run_id = Some("unrelated".into());
+        assert_eq!(rescue_seed(&parent, &turn, &fast), None);
+        let mut wrong = turn.clone();
+        wrong.binding.revision += 1;
+        assert_eq!(rescue_seed(&parent, &wrong, &log), None);
+        wrong = turn.clone();
+        wrong.owner_user_id = "other".into();
+        assert_eq!(rescue_seed(&parent, &wrong, &log), None);
+        wrong = turn.clone();
+        wrong.execution_key = chat.clone();
+        assert_eq!(rescue_seed(&parent, &wrong, &log), None);
+        assert_rescue_registers_after_replacement(&fixture, &turn, &parent, &log).await;
+        let mut rescue = parent.clone();
+        rescue.run_id = "new-run".into();
+        assert_eq!(rescue_seed(&rescue, &turn, &log), None);
+        turn.seed_turn_id = rescue_seed(&parent, &turn, &log);
+        assert_eq!(turn.seed_turn_id, Some(seed));
+        AdmittedTurn::scope(Some(turn), rescue.run_id.clone(), async {
+            assert_eq!(rescue.execution_key().agent_id(), "second");
+            assert_eq!(parent.execution_key(), chat);
+            assert_eq!(
+                AdmittedTurn::author(&rescue.run_id).as_deref(),
+                Some("second")
+            );
+            assert_eq!(AdmittedTurn::author(&parent.run_id), None);
+            assert_eq!(
+                AdmittedTurn::capture(&rescue.run_id, &chat)
+                    .unwrap()
+                    .seed_turn_id,
+                Some(seed)
+            );
+        })
+        .await;
+        assert_eq!(rescue.execution_key(), chat);
+    }
+
+    async fn assert_rescue_registers_after_replacement(
+        fixture: &crate::gateway::handoff::HandoffFixture,
+        turn: &AdmittedTurn,
+        parent: &RunRequest,
+        log: &[SessionEventRecord],
+    ) {
+        let chat = &parent.session_key;
+        let original = fixture.agents.get("second").await.unwrap();
+        assert!(
+            fixture
+                .agents
+                .set_allowed_users("second", Some(vec!["alice".into()]))
+                .await
+        );
+        let engine = super::super::tests::test_engine();
+        let orchestrator = crate::gateway::handlers::flow_admin::tests::mk_test_orchestrator();
+        for row in log {
+            orchestrator
+                .session_service
+                .emit_event(chat, row.event.clone())
+                .await
+                .unwrap();
+        }
+        assert!(engine.orchestrator_cell().set(orchestrator).is_ok());
+        engine.concurrency.reconfigure(1, 1);
+        let _permit = engine.concurrency.try_acquire("second").unwrap();
+        let emitter = Arc::new(crate::gateway::event_emitter::CollectingEventEmitter::new());
+        let mode = Default::default();
+        let mut run = Box::pin(AdmittedTurn::scope(
+            Some(turn.clone()),
+            parent.run_id.clone(),
+            engine.post_run_steering_rescue(parent, &original, &emitter, &mode),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                assert!(futures::poll!(&mut run).is_pending());
+                if let Some(id) = engine
+                    .session_run_registry
+                    .run_id_for(&chat.to_key_string())
+                {
+                    assert_ne!(id, parent.run_id);
+                    if engine.get_status(&id).await.is_some() {
+                        engine.cancel(&id).await.unwrap();
+                        break;
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+            run.await;
+        })
+        .await
+        .expect("the pending steering message must register on the replacement agent");
     }
 
     // ---- next_rescue_depth (post-run rescue bound) ----

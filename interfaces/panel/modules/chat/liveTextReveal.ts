@@ -6,7 +6,7 @@ const REGIONAL_INDICATOR = /[\u{1f1e6}-\u{1f1ff}]/u;
 const segmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
   ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : undefined;
 
-function* graphemeEnds(text: string): Iterable<number> {
+export function* graphemeEnds(text: string): Iterable<number> {
   if (segmenter) {
     for (const { index, segment } of segmenter.segment(text)) yield index + segment.length;
     return;

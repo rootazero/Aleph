@@ -189,8 +189,6 @@ impl SessionManager {
         topic: Option<String>,
     ) -> Result<(), SessionManagerError> {
         let key_str = key.to_key_string();
-        let base_key_pattern = key.base_key_pattern();
-        let epoch = key.epoch();
         let raw_memory_writer = self.raw_memory_writer.clone();
 
         let capture = self
@@ -285,11 +283,7 @@ impl SessionManager {
         let Some((capture, switched)) = capture else {
             return Ok(());
         };
-        crate::builtin_tools::scratchpad_registry::clear_superseded_epochs(
-            &base_key_pattern,
-            epoch,
-        )
-        .await;
+        crate::builtin_tools::scratchpad_registry::clear_superseded_epochs(key).await;
         if let Some((writer, tail, scope)) = capture {
             let raw = crate::memory::project_scope::history::session_end_projection(
                 key, tail, false, switched,

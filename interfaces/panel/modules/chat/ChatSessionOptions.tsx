@@ -2,7 +2,7 @@ import { cleanup, effect, Scroll, signal, Text, untracked, View, type Signal } f
 import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
 import { PanelAction } from "../../ui";
-import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay } from "./ComposerPopover";
 import { modeLabel } from "./modeCommands";
 import type { ModeCatalog } from "./sessionModes";
 
@@ -47,6 +47,7 @@ const NOTES: Record<SessionOption, [string, string]> = {
 };
 
 export function ChatSessionOptions(props: {
+  toolDisplay?: ComposerToolDisplay;
   sdk: PanelSdk;
   kind: SessionOption;
   value: string | null;
@@ -77,6 +78,8 @@ export function ChatSessionOptions(props: {
   };
 
   const triggerName = () => name(props.value ?? (props.inheritedMode?.() === "auto" ? "auto" : null));
+  const optionLabel = (prefix: string = title()) => `${prefix} · ${triggerName()}${props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}`;
+  const shortPermissions = () => props.kind === "exec_tier" && props.toolDisplay === "label";
 
   async function loadOptions(request: number) {
     options.set(null);
@@ -110,10 +113,14 @@ export function ChatSessionOptions(props: {
   return (
     <ComposerPopover open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
       trigger={
-        <PanelAction class="self-start max-w-full flex-row gap-1" disabled={props.disabled || props.fixed}>
-          <Text class="min-w-0 shrink text-xs text-foreground">{title()} · {triggerName()}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
-          <If when={!props.fixed}><WorkbenchIcon name={opened() ? "expand" : "collapse"} color="muted-foreground" /></If>
-        </PanelAction>
+        <ComposerTool display={props.toolDisplay} icon={props.kind === "mode" ? "galaxy" : "check"}
+          label={optionLabel()} value={shortPermissions() ? optionLabel(props.chinese ? "权限" : "Permissions") : undefined}
+          description={shortPermissions() ? "" : undefined} disabled={props.disabled || props.fixed}>
+          <PanelAction class="self-start max-w-full flex-row gap-1" disabled={props.disabled || props.fixed}>
+            <Text class="min-w-0 shrink text-xs text-foreground">{optionLabel()}</Text>
+            <If when={!props.fixed}><WorkbenchIcon name={opened() ? "expand" : "collapse"} color="muted-foreground" /></If>
+          </PanelAction>
+        </ComposerTool>
       }>
         <View class="gap-1">
           <Text class="px-2 pt-1 text-xs font-semibold text-foreground">{title()}</Text>

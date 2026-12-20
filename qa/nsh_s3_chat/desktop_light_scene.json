@@ -1,0 +1,42 @@
+{
+  "references": {
+    "light": "2026-12-20-desktop-chat-a-light.png",
+    "dark": "2026-12-20-desktop-chat-a-dark.png"
+  },
+  "window": [1200, 815],
+  "reference_scale": 2,
+  "tolerance": 2,
+  "rail_width": 252,
+  "column_width": 758.39,
+  "composer_height": 56,
+  "bottom_margin": 24,
+  "last_visible_gap": 48.17,
+  "font_scale": 1,
+  "cursor_visible": false,
+  "scroll": "bottom",
+  "left_open": true,
+  "right_open": false,
+  "title": "西湖清晨散步路线",
+  "messages": [
+    {
+      "role": "user",
+      "text": "这周末想在杭州走走，最好早上出发，午饭前结束。"
+    },
+    {
+      "role": "assistant",
+      "name": "Aleph",
+      "text": "你想沿湖散步，还是去茶园爬一段山路？"
+    },
+    {
+      "role": "user",
+      "text": "沿湖吧。想拍几张清晨的西湖，也想找个安静的地方喝茶。"
+    },
+    {
+      "role": "assistant",
+      "name": "Aleph",
+      "text": "建议从**断桥**出发，沿白堤向西走到**曲院风荷**。这条路线一路贴着湖岸，早上顺光，拍照和休息都不用赶时间。",
+      "map": {"title": "西湖北线 · 步行", "summary": "约 4 公里　·　2 小时", "stops": ["断桥", "平湖秋月", "孤山", "曲院风荷"]},
+      "after_map": "## 把最早的一小时留给白堤\n\n**07:00　断桥 → 平湖秋月**\n\n沿白堤慢慢走，到锦带桥附近回头拍断桥。清晨湖面平静的时候，低一点的机位能把柳枝和倒影一起收进画面。\n\n**08:00　孤山 → 曲院风荷**\n\n从孤山南麓穿过，找一处临湖的长椅歇脚。过西泠桥后沿北山街向西，最后在曲院风荷附近喝茶。\n\n如果周末下小雨，可以多留一会儿在孤山，顺路看看西泠印社。"
+    }
+  ]
+}

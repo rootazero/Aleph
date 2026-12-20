@@ -89,6 +89,7 @@ impl RunContextOccupancy {
 #[derive(Default)]
 pub(crate) struct RunOutput {
     pub occupancy: std::sync::Mutex<Option<RunContextOccupancy>>,
+    pub(super) cancellation_complete_sent: std::sync::OnceLock<()>,
     pub(super) mode: std::sync::OnceLock<super::turn_mode::ResolvedMode>,
     pub(super) compaction: std::sync::OnceLock<CompactionTarget>,
     pub(super) directory_turn:
@@ -210,6 +211,7 @@ pub(super) fn run_meta_event(
     crate::session::events::SessionEvent::AssistantRunMeta {
         turn_id: uuid::Uuid::new_v4(),
         run_id: run_id.to_string(),
+        author_agent_id: crate::gateway::handoff::AdmittedTurn::author(run_id),
         context_tokens: gauge.0,
         context_window: gauge.1,
         total_tokens: gauge.2,
@@ -398,7 +400,7 @@ pub async fn run_dispatch_and_drain(
 ) -> Result<String, ExecutionError> {
     // Integration-test wrapper: occupancy persistence is the production loop's
     // concern, so discard it through a throwaway slot.
-    let occupancy = std::sync::Mutex::new(None);
+    let output = RunOutput::default();
     run_dispatch_and_drain_classified(
         orchestrator,
         req,
@@ -406,7 +408,7 @@ pub async fn run_dispatch_and_drain(
         run_id,
         cancel_token,
         locale,
-        &occupancy,
+        &output,
         // Never withholds the terminal frame: this wrapper has no retry loop
         // above it, so an attempt of its is always the run's last word.
         false,
@@ -420,14 +422,14 @@ pub async fn run_dispatch_and_drain(
 /// so the outer retry loop can distinguish retryable transient errors.
 /// Used by `run_agent_loop` in production; integration tests use the simpler
 /// `run_dispatch_and_drain` wrapper above.
-pub async fn run_dispatch_and_drain_classified(
+pub(crate) async fn run_dispatch_and_drain_classified(
     orchestrator: Arc<Orchestrator>,
     req: FlowRequest,
     emitter: Arc<dyn EventEmitter>,
     run_id: &str,
     cancel_token: CancellationToken,
     locale: Locale,
-    occupancy_out: &std::sync::Mutex<Option<RunContextOccupancy>>,
+    output: &RunOutput,
     may_retry: bool,
     chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
 ) -> Result<String, DispatchFailure> {
@@ -557,14 +559,9 @@ pub async fn run_dispatch_and_drain_classified(
                 may_retry && matches!(failure, DispatchFailure::Transient { .. });
             // Managed failures get their one scoped RunError from execute().
             if chat_cancellation.is_none() && !superseded_by_a_retry {
-                match held {
-                    Some(held) => {
-                        if let Err(err) = emit_held_complete(&emitter, run_id, &held).await {
-                            warn!(run_id, error = %err, "failed to emit the held RunComplete");
-                        }
-                    }
-                    None => emit_error_run_complete(&emitter, run_id, &failure, locale).await,
-                }
+                output
+                    .emit_failure_complete(&emitter, run_id, held, &failure, locale)
+                    .await;
             }
             return Err(failure);
         }
@@ -612,7 +609,7 @@ pub async fn run_dispatch_and_drain_classified(
         || spent
         || outcome.cost_coverage.is_some()
     {
-        if let Ok(mut slot) = occupancy_out.lock() {
+        if let Ok(mut slot) = output.occupancy.lock() {
             let mut latest = RunContextOccupancy {
                 context_tokens: outcome.context_tokens,
                 context_window: outcome.context_window,
@@ -749,13 +746,8 @@ async fn settle_dropped_completion(
         Ok(joined) => joined.ok().flatten(),
         Err(_) => None,
     };
-    match held {
-        Some(held) => {
-            if let Err(err) = emit_held_complete(emitter, run_id, &held).await {
-                warn!(run_id, error = %err, "failed to emit the held RunComplete");
-            }
-        }
-        None => emit_error_run_complete(emitter, run_id, failure, locale).await,
+    if let Err(err) = emit_error_run_complete(emitter, run_id, held, failure, locale).await {
+        warn!(run_id, error = %err, "failed to emit the dropped-completion RunComplete");
     }
 }
 
@@ -844,16 +836,25 @@ fn correction_for(
     })
 }
 
-/// Emit a terminal `RunComplete` stream event for a run that failed before the
-/// harness produced a `FlowOutcome` — an unknown agent/flow, a session
-/// conflict, a cancel at admission. Those never reach the harness loop, so
-/// nothing settled and no terminal frame was broadcast; without this one,
-/// channel/Panel consumers hang on a run end that never comes.
-///
-/// A run that failed *inside* the loop does not come here: the bridge settles
-/// on both arms and the drain forwards the real frame (see the
-/// `complete_forwarded` discriminator at the `Ok(Err(..))` arm above).
-///
+impl RunOutput {
+    async fn emit_failure_complete(
+        &self,
+        emitter: &Arc<dyn EventEmitter>,
+        run_id: &str,
+        held: Option<HeldComplete>,
+        failure: &DispatchFailure,
+        locale: Locale,
+    ) {
+        match emit_error_run_complete(emitter, run_id, held, failure, locale).await {
+            Ok(()) if matches!(failure, DispatchFailure::Cancelled) => {
+                self.cancellation_complete_sent.get_or_init(|| ());
+            }
+            Err(err) => warn!(run_id, error = %err, "failed to emit the error-path RunComplete"),
+            Ok(()) => {}
+        }
+    }
+}
+
 /// # Why the text comes from `user_receipt` and not from `{err}`
 ///
 /// `summary.final_response` is not a log line — `OriginFanoutEmitter` reads it
@@ -873,14 +874,18 @@ fn correction_for(
 /// `RunComplete` (`_ => None` for everything else), so dropping the text would
 /// leave channel-bound runs silent instead of merely terse.
 async fn emit_error_run_complete(
-    emitter: &Arc<dyn crate::gateway::event_emitter::EventEmitter>,
+    emitter: &Arc<dyn EventEmitter>,
     run_id: &str,
+    held: Option<HeldComplete>,
     failure: &DispatchFailure,
     locale: Locale,
-) {
+) -> Result<(), crate::gateway::event_emitter::EventEmitError> {
+    if let Some(held) = held {
+        return emit_held_complete(emitter, run_id, &held).await;
+    }
     let summary = pre_outcome_summary(failure, locale);
     let seq = emitter.next_seq();
-    if let Err(e) = emitter
+    emitter
         .emit(crate::gateway::event_emitter::StreamEvent::RunComplete {
             run_id: run_id.to_string(),
             seq,
@@ -888,13 +893,6 @@ async fn emit_error_run_complete(
             total_duration_ms: 0,
         })
         .await
-    {
-        tracing::warn!(
-            run_id,
-            error = %e,
-            "failed to emit the error-path RunComplete stream event"
-        );
-    }
 }
 
 /// The summary a run that died before producing any outcome reports.
@@ -1109,7 +1107,9 @@ mod pre_outcome_receipt_tests {
     async fn final_response_for(failure: &DispatchFailure, locale: Locale) -> String {
         let inner = Arc::new(CollectingEventEmitter::new());
         let emitter: Arc<dyn EventEmitter> = Arc::clone(&inner) as Arc<dyn EventEmitter>;
-        emit_error_run_complete(&emitter, "run-1", failure, locale).await;
+        emit_error_run_complete(&emitter, "run-1", None, failure, locale)
+            .await
+            .unwrap();
         let events = inner.events().await;
         let StreamEvent::RunComplete { summary, .. } = &events[0] else {
             panic!("expected a synthetic RunComplete, got {:?}", events[0]);
@@ -1289,6 +1289,58 @@ mod dropped_completion_tests {
 
     fn failure() -> DispatchFailure {
         DispatchFailure::Fatal("completion dropped: channel closed".to_string())
+    }
+
+    #[tokio::test]
+    async fn clear_records_both_prepared_and_synthetic_cancellation_frames() {
+        for held in [None, Some(prepared_frame(7).await)] {
+            let sink = Arc::new(CollectingEventEmitter::new());
+            let emitter: Arc<dyn EventEmitter> = sink.clone();
+            let output = super::RunOutput::default();
+            output
+                .emit_failure_complete(
+                    &emitter,
+                    "run-1",
+                    held,
+                    &DispatchFailure::Cancelled,
+                    Locale::En,
+                )
+                .await;
+            assert!(output.cancellation_complete_sent.get().is_some());
+            assert!(
+                matches!(sink.events().await.as_slice(), [StreamEvent::RunComplete { run_id, .. }] if run_id == "run-1")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_cancellation_frame_keeps_the_error_receipt_available() {
+        use crate::gateway::event_emitter::EventEmitError;
+
+        struct Closed;
+        #[async_trait::async_trait]
+        impl EventEmitter for Closed {
+            async fn emit(&self, _: StreamEvent) -> Result<(), EventEmitError> {
+                Err(EventEmitError::ChannelClosed)
+            }
+
+            fn next_seq(&self) -> u64 {
+                1
+            }
+        }
+
+        let emitter: Arc<dyn EventEmitter> = Arc::new(Closed);
+        let output = super::RunOutput::default();
+        output
+            .emit_failure_complete(
+                &emitter,
+                "run-1",
+                None,
+                &DispatchFailure::Cancelled,
+                Locale::En,
+            )
+            .await;
+        assert!(output.cancellation_complete_sent.get().is_none());
     }
 
     /// The frame the drain prepared is the one the client gets — the numbers a

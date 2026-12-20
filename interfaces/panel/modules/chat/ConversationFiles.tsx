@@ -1,8 +1,8 @@
-import { cleanup, effect, host, Image, openUrl, platform, Scroll, signal, Text, View } from "nsh";
-import { Button, TextView } from "nsh/base";
-import { PanelModel } from "aleph/panel";
+import { cleanup, effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
+import { TextView } from "nsh/base";
+import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
-import { newIdempotencyKey } from "../chatIdempotency";
+import { conversationFileHost, downloadConversationFile, exportConversationArtifact } from "./conversationExport";
 import { ProjectWorkspace } from "../ProjectWorkspace";
 
 type Artifact = {
@@ -28,14 +28,7 @@ function isMarkdown(mime: string | undefined) {
   return mediaType === "text/markdown" || mediaType === "text/x-markdown";
 }
 
-export async function exportConversationArtifact(sdk: PanelSdk, sessionKey: string, format: "html" | "markdown") {
-  const result = await sdk.invoke("session.export_html", {
-    session_key: sessionKey, format, idempotency_key: newIdempotencyKey(),
-  }) as { filename?: unknown } | null;
-  if (typeof result?.filename !== "string" || !result.filename) throw new Error("Invalid export receipt");
-  return result.filename;
-}
-
+export { exportConversationArtifact, saveConversationMarkdown } from "./conversationExport";
 
 export function createConversationFiles(sdk: PanelSdk, session: () => string | null, onArrival?: (count: number) => void) {
   const rows = signal<Artifact[] | null>(null);
@@ -112,6 +105,10 @@ export function ConversationFiles(props: {
   const preview = signal<Preview | null>(null);
   const selected = signal<Artifact | null>(null);
   const failure = signal<string | null>(null);
+  const errorMessage = () => {
+    const loadError = listFailure();
+    return failure() ?? (loadError && label("无法加载会话文件。", loadError));
+  };
   const downloading = signal(false);
   const pinning = signal(false);
   async function pin(id: string) {
@@ -146,7 +143,7 @@ export function ConversationFiles(props: {
   function failImage(src: string) {
     if (!active() || imageSource() !== src) return;
     clearPreview();
-    failure.set("Could not preview this file.");
+    failure.set(label("无法预览此文件。", "Could not preview this file."));
   }
 
   effect(() => {
@@ -185,7 +182,7 @@ export function ConversationFiles(props: {
         rows.set(null);
         void refresh();
       }
-      failure.set("Could not preview this file.");
+      failure.set(label("无法预览此文件。", "Could not preview this file."));
     }
   }
 
@@ -195,10 +192,11 @@ export function ConversationFiles(props: {
     exportStatus.set(null);
     try {
       const filename = await exportConversationArtifact(props.sdk, props.sessionKey, format);
-      if (active()) exportStatus.set(`Exported ${filename}`);
+      if (active()) exportStatus.set(label(`已导出 ${filename}`, `Exported ${filename}`));
     } catch (error) {
       if (active()) exportStatus.set(error instanceof RpcError
-        ? error.message : "The export could not be confirmed. Check the file list before trying again.");
+        ? error.message : label("无法确认是否已导出。请先检查文件列表再重试。",
+          "The export could not be confirmed. Check the file list before trying again."));
     } finally {
       if (active()) {
         await refresh();
@@ -207,7 +205,8 @@ export function ConversationFiles(props: {
     }
   }
 
-  const nativeSave = PanelModel.nativeArtifactSaveAvailable();
+  const output = conversationFileHost();
+  const nativeSave = !!output.saveNativeArtifact;
 
   async function openInBrowser(row: Artifact) {
     const origin = props.sdk.connection().browser_origin;
@@ -223,7 +222,7 @@ export function ConversationFiles(props: {
       const { opened } = await openUrl(`${origin}${url}`);
       if (!opened) throw new Error();
     } catch {
-      if (active()) failure.set("Could not open this document in a browser.");
+      if (active()) failure.set(label("无法在浏览器中打开此文档。", "Could not open this document in a browser."));
     } finally {
       if (active()) openingBrowser.set(false);
     }
@@ -234,16 +233,10 @@ export function ConversationFiles(props: {
     downloading.set(true);
     failure.set(null);
     try {
-      if (nativeSave) {
-        await PanelModel.saveNativeArtifact(props.sessionKey, row.id);
-        return;
-      }
-      const answer = await host.call("aleph.downloadArtifact", {
-        session_key: props.sessionKey, id: row.id, size: row.size,
-      }) as { ok?: boolean } | null;
-      if (!answer?.ok) throw new Error();
+      await downloadConversationFile(output, { session_key: props.sessionKey, id: row.id, size: row.size });
     } catch {
-      if (active()) failure.set(nativeSave ? "Could not save this file." : "Could not download this file.");
+      if (active()) failure.set(nativeSave ? label("无法保存此文件。", "Could not save this file.")
+        : label("无法下载此文件。", "Could not download this file."));
     } finally {
       if (active()) downloading.set(false);
     }
@@ -255,45 +248,54 @@ export function ConversationFiles(props: {
     <View class="min-h-0 flex-1 gap-2 p-3">
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={props.projectId}>
-          <Button onPress={() => workspace.set(!workspace())}>
-            <Text>{showWorkspace() ? label("已发布文件", "Published files") : label("项目工作区", "Project workspace")}</Text>
-          </Button>
+          <PanelAction onPress={() => workspace.set(!workspace())}
+            label={showWorkspace() ? label("已发布文件", "Published files") : label("项目工作区", "Project workspace")} />
         </If>
         <If when={!showWorkspace()}>
-          <Button accessibilityLabel="Refresh conversation files" onPress={() => { failure.set(null); void refresh(); }}><Text>Refresh</Text></Button>
-          <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>Export HTML</Text></Button>
-          <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>Export Markdown</Text></Button>
+          <PanelAction label={label("刷新", "Refresh")} accessibilityLabel={label("刷新会话文件", "Refresh conversation files")}
+            onPress={() => { failure.set(null); void refresh(); }} />
+          <PanelAction label={label("导出 HTML", "Export HTML")} disabled={exporting()} onPress={() => void exportConversation("html")} />
+          <PanelAction label={label("导出 Markdown", "Export Markdown")} disabled={exporting()} onPress={() => void exportConversation("markdown")} />
         </If>
       </View>
       <If when={!showWorkspace()}>
-        <If when={failure() ?? listFailure()}>{(error) => <Text class="text-destructive">{error()}</Text>}</If>
-        <If when={exportStatus()}><Text accessibilityLiveRegion="polite">{exportStatus()}</Text></If>
+        <If when={errorMessage()}>{(error) => <PanelStatus error message={error()} />}</If>
+        <If when={exportStatus()}>{(status) => <PanelStatus message={status()} />}</If>
         <If when={selected()} else={
           <Scroll class="flex-1" scrollbar>
-            <If when={!failure() && !listFailure() && rows() === null}><Text>Loading files…</Text></If>
-            <If when={rows()?.length === 0}><Text>No files in this conversation.</Text></If>
+            <If when={!errorMessage() && rows() === null}>
+              <PanelStatus message={label("正在加载文件…", "Loading files…")} />
+            </If>
+            <If when={rows()?.length === 0}>
+              <PanelEmpty text={label("当前会话暂无文件。", "No files in this conversation.")} />
+            </If>
             <Each of={rows() ?? []} key={(row) => row.id}>
               {(row) => (
-                <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2">
-                  <View class="min-w-0 flex-1">
+                <View class="gap-2 border-b border-border py-2">
+                  <View class="min-w-0">
                     <Text>{row().filename}</Text>
-                    <Text class="text-muted-foreground">{row().size.toLocaleString()} bytes</Text>
+                    <Text class="text-muted-foreground">{row().size.toLocaleString()} {label("字节", "bytes")}</Text>
                   </View>
-                  <If when={row().text_preview || row().image_preview}>
-                    <Button accessibilityLabel={`Preview ${row().filename}`} onPress={() => void open(row())}><Text>Preview</Text></Button>
-                  </If>
-                  <If when={row().browser_preview && props.sdk.connection().browser_origin}>
-                    <Button accessibilityLabel={`Open ${row().filename} in browser`} disabled={openingBrowser()}
-                      onPress={() => void openInBrowser(row())}><Text>Open in browser</Text></Button>
-                  </If>
-                  <If when={!!props.pin}>
-                    <Button accessibilityLabel={`${label("固定", "Pin")} ${row().filename}`}
-                      disabled={pinning()} onPress={() => void pin(row().id)}><Text>{label("固定", "Pin")}</Text></Button>
-                  </If>
-                  <If when={nativeSave || (platform.os === "web" && host.available())}>
-                    <Button accessibilityLabel={`${nativeSave ? "Save" : "Download"} ${row().filename}`} disabled={downloading()}
-                      onPress={() => void download(row())}><Text>{nativeSave ? "Save As…" : "Download"}</Text></Button>
-                  </If>
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    <If when={row().text_preview || row().image_preview}>
+                      <PanelAction label={label("预览", "Preview")} accessibilityLabel={`${label("预览", "Preview")} ${row().filename}`}
+                        onPress={() => void open(row())} />
+                    </If>
+                    <If when={row().browser_preview && props.sdk.connection().browser_origin}>
+                      <PanelAction label={label("在浏览器中打开", "Open in browser")}
+                        accessibilityLabel={label(`在浏览器中打开 ${row().filename}`, `Open ${row().filename} in browser`)}
+                        disabled={openingBrowser()} onPress={() => void openInBrowser(row())} />
+                    </If>
+                    <If when={!!props.pin}>
+                      <PanelAction label={label("固定", "Pin")} accessibilityLabel={`${label("固定", "Pin")} ${row().filename}`}
+                        disabled={pinning()} onPress={() => void pin(row().id)} />
+                    </If>
+                    <If when={nativeSave || !!output.downloadArtifact}>
+                      <PanelAction label={nativeSave ? label("另存为…", "Save As…") : label("下载", "Download")}
+                        accessibilityLabel={`${nativeSave ? label("另存为", "Save") : label("下载", "Download")} ${row().filename}`}
+                        disabled={downloading()} onPress={() => void download(row())} />
+                    </If>
+                  </View>
                 </View>
               )}
             </Each>
@@ -301,12 +303,12 @@ export function ConversationFiles(props: {
         }>
           {(file) => (
             <View class="flex-1 gap-2">
-              <Button class="self-start" onPress={clearPreview}><Text>Back to files</Text></Button>
+              <PanelAction class="self-start" onPress={clearPreview} label={label("返回文件列表", "Back to files")} />
               <Text class="font-medium">{file().filename}</Text>
-              <If when={preview() === null}><Text>Loading preview…</Text></If>
+              <If when={preview() === null}><PanelStatus message={label("正在加载预览…", "Loading preview…")} /></If>
               <If when={imageSource()}>
                 {(src) => (
-                  <Image src={src()} accessibilityLabel={`Image preview for ${file().filename}`}
+                  <Image src={src()} accessibilityLabel={label(`${file().filename} 的图片预览`, `Image preview for ${file().filename}`)}
                     class="flex-1 object-contain"
                     onError={() => failImage(src())} />
                 )}
@@ -317,7 +319,7 @@ export function ConversationFiles(props: {
                     <If when={isMarkdown(text().mime_type)} else={<Text class="font-mono">{text().content}</Text>}>
                       <TextView markdown={text().content} options={{ html: false, mdx: false }} links="report" selectable />
                     </If>
-                    <If when={text().truncated}><Text class="text-muted-foreground">Preview truncated.</Text></If>
+                    <If when={text().truncated}><PanelStatus message={label("预览已截断。", "Preview truncated.")} /></If>
                   </Scroll>
                 )}
               </If>

@@ -5,12 +5,14 @@ import { saveMemoryExport } from "../MemoryExport";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { acceptResearchUpdate, listResearch, revisionAtLeast, type ResearchAction, type ResearchIdentity, type ResearchSnapshot, type ResearchSummary } from "./research";
 
+export type ResearchSelection = ResearchIdentity & { manual?: true };
+
 type ResearchPaneProps = {
   sdk: PanelSdk;
   sessionKey: string;
   chinese: () => boolean;
   run: () => string | null;
-  selected: ResearchIdentity | null;
+  selected: ResearchSelection | null;
   onSelect: (identity: ResearchIdentity | null) => void;
 };
 
@@ -42,10 +44,10 @@ export function ResearchPane(props: ResearchPaneProps) {
   const inputBusy = () => busy() && updating() !== "pause";
   let alive = true;
   let request = 0;
-  let manual = false;
   // Notifications carry a minimum revision, but no run identity.
   let notified: string | null = null;
   let selected = props.selected?.generation === sdk.generation && props.selected.session_key === sessionKey ? props.selected : null;
+  let manual = selected?.manual === true;
   const current = () => alive && sdk.active() && props.sessionKey === sessionKey;
   const message = (cause: unknown) => cause instanceof Error ? cause.message : t("Research unavailable", "无法读取研究");
   cleanup(() => { alive = false; });

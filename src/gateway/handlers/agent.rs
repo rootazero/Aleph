@@ -2,6 +2,7 @@
 //!
 //! RPC handlers for agent operations: run, wait, cancel, status.
 
+use crate::gateway::handoff::{AdmittedTurn, ChatAdmission, HandoffError, HandoffService};
 use crate::sync_primitives::Arc;
 use aleph_protocol::metrics::RunRegistration;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -195,6 +196,7 @@ pub(crate) struct AuthenticatedMessage<'a> {
     pub(crate) scope: &'a str,
     pub(crate) turn: &'a str,
     pub(crate) original: &'a str,
+    pub(crate) desktop_binding: Option<(&'a str, u64)>,
     _verified: (),
 }
 
@@ -251,14 +253,22 @@ fn receipt_key_at(dir: &std::path::Path) -> std::io::Result<[u8; 32]> {
         .map_err(|_| ErrorKind::InvalidData.into())
 }
 
-/// Called only after session publication and authorization by the real live
-/// chat.send/agent.run handlers. Use the incumbent's scope, never request metadata.
+/// Only the authenticated handlers may supply the session and desktop admission.
 pub fn accept_message(
     request: &RunRequest,
     session: &crate::gateway::session_store::types::SessionMetadata,
     retry: Option<&str>,
 ) -> Result<AcceptedMessage, String> {
-    accept_message_with(request, session, retry, || {
+    accept_chat_message(request, session, retry, None)
+}
+
+pub fn accept_chat_message(
+    request: &RunRequest,
+    session: &crate::gateway::session_store::types::SessionMetadata,
+    retry: Option<&str>,
+    admission: Option<&ChatAdmission>,
+) -> Result<AcceptedMessage, String> {
+    accept_message_with(request, session, retry, admission, || {
         crate::utils::paths::get_config_dir()
             .ok()
             .and_then(|dir| receipt_key_at(&dir).ok())
@@ -269,9 +279,18 @@ fn accept_message_with(
     request: &RunRequest,
     session: &crate::gateway::session_store::types::SessionMetadata,
     retry: Option<&str>,
+    admission: Option<&ChatAdmission>,
     key: impl FnOnce() -> Option<[u8; 32]>,
 ) -> Result<AcceptedMessage, String> {
     use crate::workflow::admission::{parse_command, UserTurn};
+    let desktop_binding = match admission {
+        Some(admitted) if admitted.session() == &request.session_key => {
+            let binding = &admitted.turn.binding;
+            Some((binding.agent_id.as_str(), binding.revision))
+        }
+        None if !crate::gateway::handoff::desktop_key(&request.session_key) => None,
+        _ => return Err("Independent chats require matching chat admission.".into()),
+    };
     let command = parse_command(&request.input).map_err(|e| e.to_string())?;
     let unavailable = || {
         if retry.is_some() || command.is_some() {
@@ -312,6 +331,7 @@ fn accept_message_with(
         scope: &scope.render(),
         turn: &request.run_id,
         original: &request.input,
+        desktop_binding,
         _verified: (),
     };
     let turn = UserTurn::from_authenticated(proof, retry, &key).map_err(|e| e.to_string())?;
@@ -362,7 +382,7 @@ mod admission_tests {
             ..Default::default()
         };
         let accept = |request: &RunRequest, session: &SessionMetadata, retry: Option<&str>| {
-            accept_message_with(request, session, retry, || Some([42; 32]))
+            accept_message_with(request, session, retry, None, || Some([42; 32]))
         };
         let mut launch_count = usize::from(
             accept(&request, &session, None)
@@ -657,8 +677,15 @@ pub enum RunStatus {
     Cancelled,
 }
 
+pub struct ChatRoute {
+    pub session_key: SessionKey,
+    pub admission: Option<ChatAdmission>,
+}
+
 /// Manager for agent runs
 pub struct AgentRunManager {
+    handoff: std::sync::OnceLock<HandoffService>,
+    approvals: Option<Arc<crate::exec::ExecApprovalManager>>,
     router: Arc<AgentRouter>,
     event_bus: Arc<GatewayEventBus>,
     active_runs: Arc<RwLock<HashMap<String, RunState>>>,
@@ -713,6 +740,8 @@ impl AgentRunManager {
         execution_adapter: Arc<dyn ExecutionAdapter>,
     ) -> Self {
         Self {
+            handoff: Default::default(),
+            approvals: None,
             router,
             event_bus,
             active_runs: Arc::new(RwLock::new(HashMap::new())),
@@ -740,6 +769,103 @@ impl AgentRunManager {
     pub fn with_app_config(mut self, config: Arc<RwLock<crate::Config>>) -> Self {
         self.app_config = Some(config);
         self
+    }
+
+    pub fn with_approvals(
+        mut self,
+        approvals: Option<Arc<crate::exec::ExecApprovalManager>>,
+    ) -> Self {
+        self.approvals = approvals;
+        self
+    }
+
+    pub(crate) fn handoff(self: &Arc<Self>) -> Option<&HandoffService> {
+        let sessions = self.sessions.as_ref()?;
+        Some(self.handoff.get_or_init(|| {
+            HandoffService::new(
+                sessions.clone(),
+                self.agent_registry.clone(),
+                Arc::downgrade(self),
+            )
+        }))
+    }
+
+    pub async fn route_chat(
+        self: &Arc<Self>,
+        params: &super::chat::ChatSendParams,
+    ) -> Result<ChatRoute, HandoffError> {
+        let agent = &params.agent;
+        let requested = agent
+            .session_key
+            .as_deref()
+            .and_then(SessionKey::from_key_string)
+            .unwrap_or_else(|| SessionKey::main("main"));
+        let admission = self.admit_chat(params, &requested).await?;
+        let session_key = match &admission {
+            Some(chat) => chat.session().clone(),
+            None => {
+                self.router
+                    .route(
+                        agent.session_key.as_deref(),
+                        agent.channel.as_deref(),
+                        None,
+                        agent.agent_id.as_deref(),
+                    )
+                    .await
+            }
+        };
+        Ok(ChatRoute {
+            session_key,
+            admission,
+        })
+    }
+
+    pub async fn admit_chat(
+        self: &Arc<Self>,
+        params: &super::chat::ChatSendParams,
+        routed: &SessionKey,
+    ) -> Result<Option<ChatAdmission>, HandoffError> {
+        if !params.independent_chat
+            && params.expected_revision.is_none()
+            && !crate::gateway::handoff::desktop_key(routed)
+        {
+            return Ok(None);
+        }
+        self.handoff()
+            .ok_or(HandoffError::Unavailable)?
+            .send(params, routed)
+            .await
+            .map(Some)
+    }
+
+    pub(crate) async fn handoff_block(
+        &self,
+        key: &SessionKey,
+    ) -> Option<aleph_protocol::chat_handoff::SwitchBlock> {
+        use aleph_protocol::chat_handoff::SwitchBlock;
+        let session = key.to_key_string();
+        if self.approvals.as_ref().is_some_and(|manager| {
+            manager
+                .list_pending()
+                .iter()
+                .any(|item| item.record.session_key == session)
+        }) {
+            return Some(SwitchBlock::Approval);
+        }
+        if self.active_run_for_session(&session).is_some()
+            || self
+                .active_run_for_session(&crate::gateway::btw::side_key_for(key).to_key_string())
+                .is_some()
+            || self
+                .active_runs
+                .read()
+                .await
+                .values()
+                .any(|run| run.session_key == *key && run.status == RunStatus::Running)
+        {
+            return Some(SwitchBlock::Running);
+        }
+        None
     }
 
     pub(super) async fn directory_default(&self, agent_id: &str) -> Option<std::path::PathBuf> {
@@ -775,15 +901,22 @@ impl AgentRunManager {
 
     /// Start a new agent run
     pub async fn start_run(&self, params: AgentRunParams) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, None, None).await
+        self.start_run_with_control(params, None, None, None).await
     }
 
     pub(super) async fn start_chat_run(
         &self,
         params: AgentRunParams,
+        run_only: bool,
+        route: &mut ChatRoute,
     ) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, self.chat_run_control(), None)
-            .await
+        self.start_run_with_control(
+            params,
+            run_only.then(|| self.chat_run_control()).flatten(),
+            None,
+            Some(route),
+        )
+        .await
     }
 
     pub(super) async fn resume_research(
@@ -791,7 +924,7 @@ impl AgentRunManager {
         params: AgentRunParams,
         ticket: crate::research::runtime::Continuation,
     ) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, self.chat_run_control(), Some(ticket))
+        self.start_run_with_control(params, self.chat_run_control(), Some(ticket), None)
             .await
     }
 
@@ -839,20 +972,26 @@ impl AgentRunManager {
         params: AgentRunParams,
         chat_cancellation: Option<ChatRunControl>,
         continuation: Option<crate::research::runtime::Continuation>,
+        chat_route: Option<&mut ChatRoute>,
     ) -> Result<AgentRunResult, StartRunError> {
         // Generate run ID
         let run_id = uuid::Uuid::new_v4().to_string();
 
         // Resolve session key
-        let session_key = self
-            .router
-            .route(
-                params.session_key.as_deref(),
-                params.channel.as_deref(),
-                params.peer_id.as_deref(),
-                params.agent_id.as_deref(),
-            )
-            .await;
+        let (session_key, mut admission) = if let Some(route) = chat_route {
+            (route.session_key.clone(), route.admission.as_mut())
+        } else {
+            let key = self
+                .router
+                .route(
+                    params.session_key.as_deref(),
+                    params.channel.as_deref(),
+                    params.peer_id.as_deref(),
+                    params.agent_id.as_deref(),
+                )
+                .await;
+            (key, None)
+        };
 
         let session_key_str = session_key.to_key_string();
         let accepted_at = chrono::Utc::now().to_rfc3339();
@@ -877,13 +1016,22 @@ impl AgentRunManager {
         // as Running and before `run_accepted` is published — a refused
         // request must not read as an admitted run.
         let agent_id = session_key.agent_id();
-        let agent = match self.agent_registry.get(agent_id).await {
-            Some(a) => a,
-            None => {
-                error!("Agent not found: {}", agent_id);
-                return Err(StartRunError::Refused(format!(
-                    "Agent not found: {agent_id}"
-                )));
+        let agent = if let Some(admission) = admission.as_deref() {
+            admission.agent()
+        } else {
+            if crate::gateway::handoff::desktop_key(&session_key) {
+                return Err(StartRunError::Refused(
+                    "Independent chats require chat.send".into(),
+                ));
+            }
+            match self.agent_registry.get(agent_id).await {
+                Some(a) => a,
+                None => {
+                    error!("Agent not found: {}", agent_id);
+                    return Err(StartRunError::Refused(format!(
+                        "Agent not found: {agent_id}"
+                    )));
+                }
             }
         };
 
@@ -913,7 +1061,15 @@ impl AgentRunManager {
         }
         // An exact receipt can be cancelled before engine admission. Persist
         // and authorize the same session row the event filter will consult.
-        if chat_cancellation.is_some() {
+        if let Some(first) = admission
+            .as_deref_mut()
+            .filter(|a| a.first_session().is_some())
+        {
+            first
+                .publish_first_send(&request, &self.event_bus)
+                .await
+                .map_err(|_| StartRunError::Refused("Session unavailable".into()))?;
+        } else if chat_cancellation.is_some() {
             let metadata =
                 crate::gateway::execution_engine::prepare_session_for_run(&agent, &request)
                     .await
@@ -1009,19 +1165,24 @@ impl AgentRunManager {
 
         use crate::gateway::execution_engine::ThinkingOrigin;
         let origin = ThinkingOrigin::capture(&request);
-        tokio::spawn(ThinkingOrigin::scope(origin, async move {
-            let _continuation = continuation;
-            let result = match &chat_cancellation {
-                Some(control) => {
-                    execution_adapter
-                        .execute_chat_run(request, agent, emitter, control.cancellation.clone())
-                        .await
-                }
-                None => execution_adapter.execute(request, agent, emitter).await,
-            };
+        let turn = admission.map(|admission| admission.turn.clone());
+        tokio::spawn(AdmittedTurn::scope(
+            turn,
+            run_id.clone(),
+            ThinkingOrigin::scope(origin, async move {
+                let _continuation = continuation;
+                let result = match &chat_cancellation {
+                    Some(control) => {
+                        execution_adapter
+                            .execute_chat_run(request, agent, emitter, control.cancellation.clone())
+                            .await
+                    }
+                    None => execution_adapter.execute(request, agent, emitter).await,
+                };
 
-            settle_run(&mut *active_runs.write().await, &run_id_for_spawn, &result);
-        }));
+                settle_run(&mut *active_runs.write().await, &run_id_for_spawn, &result);
+            }),
+        ));
 
         Ok(AgentRunResult {
             run_id,
@@ -1205,6 +1366,18 @@ impl AgentRunManager {
         crate::gateway::execution_adapter::SessionBusy,
     > {
         self.execution_adapter.lock_idle_session(session_key).await
+    }
+
+    pub(crate) async fn lock_session_for_clear(
+        &self,
+        session_key: &str,
+    ) -> Result<
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+        crate::gateway::execution_adapter::SessionBusy,
+    > {
+        self.execution_adapter
+            .lock_session_for_clear(session_key)
+            .await
     }
 
     /// How long the run in flight has been running, in milliseconds.
@@ -1782,28 +1955,37 @@ pub async fn build_run_request_with_services(
                     {
                         return Err("directory conflict".to_owned().into());
                     }
-                    let store = sessions.ok_or_else(|| "session store unavailable".to_string())?;
-                    let meta = crate::scope::with_scope(
-                        attribution.clone(),
-                        store.get_or_create(session_key),
-                    )
-                    .await
-                    .map_err(|_| "session unavailable".to_owned())?;
-                    if !crate::gateway::visibility::session_visible(&meta)
-                        || meta.message_count != 0
-                        || super::session::is_room(&meta)
-                    {
-                        return Err("directory conflict".to_owned().into());
+                    if existing.is_none() && crate::gateway::handoff::desktop_key(session_key) {
+                        // The first send commits its selection with the desktop creation record.
+                        binding = crate::projects::DirectoryBinding {
+                            revision: 1,
+                            selection: Some(selected),
+                        };
+                    } else {
+                        let store =
+                            sessions.ok_or_else(|| "session store unavailable".to_string())?;
+                        let meta = crate::scope::with_scope(
+                            attribution.clone(),
+                            store.get_or_create(session_key),
+                        )
+                        .await
+                        .map_err(|_| "session unavailable".to_owned())?;
+                        if !crate::gateway::visibility::session_visible(&meta)
+                            || meta.message_count != 0
+                            || super::session::is_room(&meta)
+                        {
+                            return Err("directory conflict".to_owned().into());
+                        }
+                        binding = super::session::commit_directory(
+                            store.as_ref(),
+                            session_key,
+                            0,
+                            Some(selected),
+                            bus,
+                        )
+                        .await
+                        .map_err(|_| "directory conflict".to_owned())?;
                     }
-                    binding = super::session::commit_directory(
-                        store.as_ref(),
-                        session_key,
-                        0,
-                        Some(selected),
-                        bus,
-                    )
-                    .await
-                    .map_err(|_| "directory conflict".to_owned())?;
                 }
             }
             if crate::gateway::caller_identity::caller_may_choose_directory() {
@@ -3282,6 +3464,37 @@ mod tests {
         // Should be able to get status
         let status = manager.get_run_status(&result.run_id).await;
         assert!(status.is_some());
+    }
+
+    #[tokio::test]
+    async fn handoff_admission_fallback_refuses_a_stale_send_without_starting_a_run() {
+        use crate::gateway::router::DesktopChat;
+        let (registry, tmp) = registry_with_main_agent().await;
+        let sessions: Arc<dyn SessionStore> = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: tmp.path().join("chat"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let manager = Arc::new(
+            AgentRunManager::new(
+                Arc::new(AgentRouter::new()),
+                Arc::new(GatewayEventBus::new()),
+                registry,
+                Arc::new(MockExecutionAdapter),
+            )
+            .with_session_store(sessions.clone()),
+        );
+        crate::gateway::caller_identity::with_verified_caller_identity(Some("member".into()), Some("alice".into()), true, None, Some("alice".into()), async {
+            let key = sessions.create_desktop_chat(DesktopChat::new("main").unwrap()).await.unwrap();
+            let response = crate::gateway::handlers::chat::handle_send(JsonRpcRequest::with_id(
+                "chat.send", Some(json!({"message":"hi", "session_key":key.to_key_string(), "expected_revision":1})), json!(1),
+            ), manager.clone()).await;
+            assert_eq!(response.error.and_then(|error| error.data).unwrap_or_default()["reason"], "conflict");
+            assert!(manager.active_runs.read().await.is_empty());
+            assert_eq!(sessions.chat_binding(&key).await.unwrap().unwrap().revision, 0);
+        }).await;
     }
 
     /// The Simulated-execution fallback answers `chat.send` / `agent.run` for

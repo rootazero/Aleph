@@ -223,6 +223,10 @@ pub(crate) const SESSION_SERVICE_READERS: &[(&str, &str)] = &[
         "an `AlephError` to the model (\"session service unavailable\")",
     ),
     (
+        "src/builtin_tools/sessions/context_view.rs",
+        "the history tool refuses handoff reads without the authoritative session service",
+    ),
+    (
         "src/gateway/execution_engine/execute.rs",
         "the run's `AssistantRunMeta` stamp (run_id + occupancy) is skipped, at `debug`; the \
          harness already journaled the `AssistantMessage`, so no content is lost",

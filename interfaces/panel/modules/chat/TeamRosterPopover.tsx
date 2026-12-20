@@ -15,12 +15,13 @@ export function TeamRosterPopover(props: {
   conversation: () => string | null;
   disabled: () => boolean;
   density?: Density;
+  triggerClass?: string;
   onCreated: (team: TeamConversation) => void;
 }) {
   const label = (en: string, zh: string) => props.chinese() ? zh : en;
   const open = signal(false);
-  const roster = signal<{ agents: RosterAgent[]; default_id?: string | null } | null>(null);
-  const leaderId = () => props.leader() ?? roster()?.default_id ?? null;
+  const roster = signal<{ agents: RosterAgent[]; leaderId: string | null } | null>(null);
+  const leaderId = () => roster()?.leaderId;
   const selected = signal<string[]>([]);
   const name = signal("");
   const saving = signal(false);
@@ -54,10 +55,10 @@ export function TeamRosterPopover(props: {
       const reply = await props.sdk.invoke("agents.list", { runnable_only: true }) as { agents?: RosterAgent[]; default_id?: string | null } | null;
       if (!current(version)) return;
       if (!Array.isArray(reply?.agents)) throw new Error(label("Invalid agent roster.", "智能体名册格式错误。"));
-      const leader = props.leader() ?? reply.default_id;
       const allowed = new Set(reply.agents.map(agent => agent.id));
+      const leader = props.leader() ?? (reply.default_id && allowed.has(reply.default_id) ? reply.default_id : "main");
       selected.update(ids => ids.filter(id => allowed.has(id) && id !== leader));
-      roster.set({ agents: reply.agents, default_id: reply.default_id });
+      roster.set({ agents: reply.agents, leaderId: allowed.has(leader) ? leader : null });
     } catch (failure) {
       if (current(version)) error.set((failure as Error).message);
     }
@@ -91,14 +92,13 @@ export function TeamRosterPopover(props: {
   }
 
   const candidates = () => roster()?.agents.filter(agent => agent.id !== leaderId()) ?? [];
-  const leaderAvailable = () => roster()?.agents.some(agent => agent.id === leaderId()) === true;
   const title = () => label("Team chats", "团队群聊");
   return <PanelPopover open={open()} setOpen={next => {
     if (saving()) return;
     open.set(next);
     if (next) void load();
   }} returnFocus={() => trigger} placement="right" align="start" class="w-64 p-3"
-  trigger={<NavigationRow label={title()} density={props.density} expanded={open()}
+  trigger={<NavigationRow label={title()} class={props.triggerClass} density={props.density} expanded={open()}
     disabled={props.disabled()} buttonRef={ref => { trigger = ref; }}>
     <WorkbenchIcon name="teams" color="muted-foreground" />
     <Text class="text-sm text-sidebar-foreground">{title()}</Text>
@@ -110,9 +110,8 @@ export function TeamRosterPopover(props: {
         <Text class="text-sm text-muted-foreground">{label("Loading agents…", "正在加载智能体…")}</Text>
       </If>
       <If when={roster() !== null}>
-        <Text class="text-sm text-muted-foreground">{label("Leader", "组长")} · {roster()?.agents.find(agent => agent.id === leaderId())?.name || leaderId()}</Text>
-        <If when={!leaderAvailable()}>
-          <Text class="text-sm text-destructive">{label("The current agent is unavailable for this team.", "当前智能体无法加入此群聊。")}</Text>
+        <If when={leaderId()} else={<Text class="text-sm text-destructive">{label("The current agent is unavailable for this team.", "当前智能体无法加入此群聊。")}</Text>}>
+          <Text class="text-sm text-muted-foreground">{label("Leader", "组长")} · {roster()?.agents.find(agent => agent.id === leaderId())?.name || leaderId()}</Text>
         </If>
         <If when={candidates().length === 0}>
           <Text class="text-sm text-muted-foreground">{label("No other agents available.", "暂无其他可用智能体。")}</Text>
@@ -130,7 +129,7 @@ export function TeamRosterPopover(props: {
       </If>
       <If when={error()}>{message => <PanelStatus error message={message()} />}</If>
       <If when={error() && roster() === null} else={<PanelAction tone="primary"
-        disabled={saving() || props.disabled() || !leaderAvailable() || !selected().length}
+        disabled={saving() || props.disabled() || !leaderId() || !selected().length}
         onPress={() => void create()} label={label("Create group chat", "创建群聊")} />}>
         <PanelAction onPress={() => void load()} label={label("Retry agent list", "重试加载智能体")} />
       </If>

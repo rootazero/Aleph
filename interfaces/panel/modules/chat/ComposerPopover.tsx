@@ -1,6 +1,32 @@
 import { Text, View, type JSX } from "nsh";
-import { PanelAction, PanelPopover } from "../../ui";
-import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
+import { floatingToolClass, PanelAction, PanelPopover } from "../../ui";
+import { WorkbenchIcon, type WorkbenchIconName } from "../../shell/WorkbenchIcon";
+
+export type ComposerToolDisplay = "label" | "icon";
+
+export function ComposerTool(props: {
+  display?: ComposerToolDisplay;
+  icon: WorkbenchIconName;
+  label: string;
+  value?: string;
+  description?: string;
+  disabled?: boolean;
+  children: JSX.Element;
+}) {
+  const iconOnly = () => props.display === "icon";
+  const description = () => props.description ?? props.value;
+  const tooltip = () => description() ? `${props.label} · ${description()}` : props.label;
+  return <If when={props.display} else={props.children}>
+    <PanelAction tone="quiet" icon={iconOnly()} disabled={props.disabled}
+      class={floatingToolClass(iconOnly() ? "icon" : "label")}
+      accessibilityLabel={props.label} accessibilityDescription={description()} tooltip={tooltip()}>
+      <WorkbenchIcon name={props.icon} color="muted-foreground" />
+      <If when={!iconOnly()}>
+        <Text class="min-w-0 shrink truncate text-xs text-foreground">{props.value ?? props.label}</Text>
+      </If>
+    </PanelAction>
+  </If>;
+}
 
 export function ComposerChoice(props: {
   title: string;

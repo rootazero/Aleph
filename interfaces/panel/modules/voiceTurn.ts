@@ -1,4 +1,4 @@
-import { matchesChatTerminal, readChatTerminalRun, type ChatRunReceipt, type ChatTerminalRun, type OwnedChatSend, type PanelEvent, type PanelSdk } from "../shell/sdk";
+import { matchesChatTerminal, readChatTerminalRun, type AgentBinding, type ChatRunReceipt, type ChatTerminalRun, type OwnedChatSend, type PanelEvent, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 export type VoiceCaptureResult =
@@ -9,6 +9,7 @@ export type ComposerVoiceScope = {
   sessionKey: string | null;
   projectId: string | null;
   agentId?: string | null;
+  expectedBinding?: AgentBinding | null;
   turnOptions?: Record<string, unknown>;
   canSubmit?: () => boolean;
   active: () => boolean;
@@ -247,7 +248,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
         ...(requestedSession === undefined || requestedSession === null ? {} : { session_key: requestedSession }),
         ...(turn.scope?.projectId == null ? {} : { project_id: turn.scope.projectId }),
         ...(requestedSession == null && turn.scope?.agentId != null ? { agent_id: turn.scope.agentId } : {}),
-      }, turn.scope?.canSubmit);
+      }, turn.scope?.canSubmit, turn.scope?.expectedBinding);
       run = await turn.send.receipt;
     } catch {
       fail(turn, "send");

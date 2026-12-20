@@ -2413,6 +2413,12 @@ async fn wiring_proof_guard_terminates_bridge_on_unwind() {
 // ─────────────────────────────────────────────────────────────────────────
 
 /// Build a tool whose background sub-agents are owned by `session`.
+impl SubagentTool {
+    pub(crate) fn for_batch_test(tracker: Arc<BackgroundAgentTracker>, session: &str) -> Self {
+        tool_for_session(tracker, session)
+    }
+}
+
 fn tool_for_session(tracker: Arc<BackgroundAgentTracker>, session: &str) -> SubagentTool {
     let provider: Arc<dyn AiProvider> = Arc::new(MockAiProvider);
     SubagentTool::new(

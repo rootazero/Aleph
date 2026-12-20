@@ -230,12 +230,12 @@ impl HarnessRunner for AgentHarnessRunner {
         if cancel.is_cancelled() {
             return Err(FlowError::Cancelled);
         }
-        let seeded_turn_id = session_seed::seed_session(
+        let seeded_turn = session_seed::seed_session(
             self.session_service.as_ref(),
             &session_id,
             input,
             telecom_provenance.clone(),
-            Some(&run_id),
+            Some((&run_id, envelope.human_turn)),
         )
         .await?;
 
@@ -293,9 +293,9 @@ impl HarnessRunner for AgentHarnessRunner {
             &envelope,
             think_level,
             snapshot_model.as_ref(),
-            seeded_turn_id,
+            seeded_turn.framed_turn_id,
         );
-
+        run_envelope_snapshot.handoff = seeded_turn.handoff;
         let memory_partition = crate::memory::project_scope::session_write_id(
             &spec.agent,
             self.memory_project_scoped,
@@ -460,22 +460,6 @@ impl HarnessRunner for AgentHarnessRunner {
                         ..CompactorConfig::default()
                     },
                 )
-                // Cross-run fingerprint-cache carry-over (session-keyed twin
-                // of CALIBRATION_CARRYOVER above): the compactor is per-run,
-                // but its summary fingerprint cache is only worth anything
-                // ACROSS runs — without the carry-over every new user message
-                // re-paid the side-channel summarization call and re-keyed
-                // the provider prompt cache with freshly-worded summary text.
-                // Hash-validated on read, so a history rewritten between runs
-                // (post-turn compression, splits) simply misses.
-                .with_cache_carryover(session_key_str.clone())
-                // This run's stop signal. The harness races every LLM call it
-                // makes itself against this token; the compaction step was the
-                // one that was not, so stopping mid-compaction waited out the
-                // summarizer's full 15 s timeout and then COMMITTED its result
-                // into the cross-run cache above. Wired here, beside the
-                // carry-over, because both are per-run facts about this same
-                // compactor instance.
                 // rust-doctor-disable-next-line excessive-clone
                 .with_cancel(cancel.clone())
                 // Scope watchdog resets to this conversation — the same
@@ -490,20 +474,13 @@ impl HarnessRunner for AgentHarnessRunner {
                         Some(&session_key_str),
                     ),
                 );
-                // Wire the zero-API-cost session-summary reuse path: the
-                // memory backend holding the d0/d1/d2 facts plus the owning
-                // agent id they were written under. The writes resolve the
-                // storage id via `session_write_id` (post_turn_compress /
-                // prepare_history), so the read side must resolve identically —
-                // the bare agent id matches nothing when project/personal
-                // scoping is on.
-                // `current_project_root()` is task-local and re-established
-                // inside this run's spawned task, so build-time resolution here
-                // sees the same root the writes see at call time.
-                // rust-doctor-disable-next-line excessive-clone
-                if let Some(backend) = self.raw_memory_store.clone() {
-                    compactor_inner =
-                        compactor_inner.with_summary_reuse(backend, memory_partition.clone());
+                // Both caches can contain summaries of the unprojected chat.
+                if crate::gateway::handoff::guard::original_turn(&session_id) {
+                    compactor_inner = compactor_inner.with_cache_carryover(session_key_str.clone());
+                    if let Some(backend) = self.raw_memory_store.clone() {
+                        compactor_inner =
+                            compactor_inner.with_summary_reuse(backend, memory_partition.clone());
+                    }
                 }
                 // Cheap-tier summarization (Reasonix parity).
                 // When the bridge was built with `with_cheap_provider(...)`
@@ -769,6 +746,7 @@ impl HarnessRunner for AgentHarnessRunner {
             .filter(|_| !owned_checkout)
             .and_then(|p| p.to_str())
             .map(str::to_owned);
+        let requires_handoff = run_envelope_snapshot.handoff.is_some();
         let start = self
             .session_service
             .emit_event(
@@ -785,6 +763,9 @@ impl HarnessRunner for AgentHarnessRunner {
             )
             .await
             .inspect_err(|e| tracing::warn!(error = %e, "failed to emit RunStarted marker"));
+        if requires_handoff && start.is_err() {
+            return Err(FlowError::Internal("could not record chat handoff".into()));
+        }
         crate::tools::directory_transition::record_start(start)
             .map_err(|_| FlowError::Internal("could not record directory continuation".into()))?;
 

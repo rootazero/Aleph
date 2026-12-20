@@ -140,6 +140,18 @@ test("downward dragging can finish near the bottom without a later scroll report
   expect(follow.following()).toBe(false);
 });
 
+test("a reflow ahead of a pending scroll does not turn its reply into an upward gesture", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(142);
+  follow.layout(569, 300);
+  follow.frame(0);
+  follow.observe(scroll(169, 269), false);
+  follow.observe(scroll(writes[0], 269), false);
+  for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(269);
+});
+
 test("a delayed scroll report cannot replace a newer layout target", () => {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));
@@ -149,4 +161,35 @@ test("a delayed scroll report cannot replace a newer layout target", () => {
   follow.observe(scroll(writes[0], 100), false);
   for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
   expect(writes.at(-1)).toBe(300);
+});
+
+test("anchored while dock grows and a tool expands above the reading position", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(400);
+  follow.interrupt();
+  follow.observe(scroll(280, 400), false);
+  // Native key anchoring corrects the offset by 140 for the tool, not for the 36pt footer.
+  expect(follow.layout(876, 300)).toBe(false);
+  follow.observe(scroll(420, 576), true);
+  expect(follow.frame(16)).toBe(false);
+  expect(follow.following()).toBe(false);
+  expect(writes).toEqual([]);
+  follow.layout(780, 300);
+  follow.observe(scroll(430, 490), true);
+  expect(follow.following()).toBe(false);
+  follow.observe(scroll(440, 490), true);
+  expect(follow.following()).toBe(true);
+});
+
+test("a tool remeasurement cannot resume following within the tail distance", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(300);
+  follow.interrupt();
+  follow.observe(scroll(250, 300), false);
+  follow.layout(630, 300);
+  follow.observe(scroll(280, 330), true);
+  expect(follow.following()).toBe(false);
+  follow.observe(scroll(290, 330), true);
+  expect(follow.following()).toBe(true);
 });

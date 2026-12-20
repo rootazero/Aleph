@@ -5,6 +5,7 @@ import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "ns
 import { DesktopUpdateAction, type DesktopUpdate } from "./desktopUpdate";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
 import { NavigationRow, PaneFrame } from "../ui";
+import { compactSidebarInset } from "../ui/titleBandModel";
 import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import { CHINESE_TABS, tabLabel, type PanelView } from "./view";
@@ -64,6 +65,7 @@ type SidebarModulesProps = {
   chinese: () => boolean;
   onOpen: (key: string) => void;
   registerFilterFocus?: FilterFocusRegistration;
+  compactActions?: () => JSX.Element;
   activeChildren?: () => (() => JSX.Element) | null;
 };
 
@@ -81,14 +83,17 @@ export function SidebarModules(props: SidebarModulesProps) {
   });
   const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
+  const actions = () => props.compact() ? props.compactActions : undefined;
   return (
-    <View class={`flex-1 min-h-0 ${DENSITY_CLASSES[props.density()].gap}`}>
+    <View class={`flex-1 min-h-0 ${DENSITY_CLASSES[props.density()].gap}`}
+      style={{ marginTop: actions() ? compactSidebarInset() : 0 }}>
       <If when={!props.compact()}>
         <ListFilter label={props.chinese() ? "搜索标签页" : "Search tabs"} value={query} onChange={query.set}
           registerFocus={props.registerFilterFocus} />
       </If>
       <Scroll class="flex-1">
         <View class={DENSITY_CLASSES[props.density()].gap}>
+          <If when={actions()}>{render => render()()}</If>
           <Each of={slots()} key={(slot) => `${slot.key}#${slot.state}`}>
           {(slot) => (
             <If when={slot().state === "live"}
@@ -148,7 +153,7 @@ export function Sidebar(props: SidebarModulesProps & {
       <If when={!props.hideModules?.()} else={<View class="flex-1" />}>
         <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
           density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus}
-          activeChildren={props.activeChildren} />
+          compactActions={props.compactActions} activeChildren={props.activeChildren} />
       </If>
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
         <NavigationRow onPress={props.onMore} label={moreLabel()} density={props.density()} selected={false}

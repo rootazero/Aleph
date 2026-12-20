@@ -7,6 +7,7 @@ use crate::config::types::policies::session_mode::ToolPresentation;
 use crate::config::types::policies::{ModeChoice, SessionMode, MODE_SESSION_KEY};
 use crate::executor::ToolRegistry;
 use crate::gateway::agent_instance::AgentInstance;
+use crate::gateway::handoff::{desktop_key, AdmittedTurn};
 use crate::gateway::router::SessionKey;
 use crate::gateway::session_store::SessionStore;
 use crate::gateway::visibility::ambient_transcript_visible;
@@ -322,6 +323,7 @@ async fn decide(
 fn latest_exchange(
     history: &[SessionEventRecord],
     current_run: &str,
+    admitted: Option<&AdmittedTurn>,
 ) -> (Option<String>, Option<String>, Option<SessionMode>) {
     let text = |s: &str| s.chars().take(768).collect::<String>();
     // Newest first. The seed precedes RunStarted, its replies follow it.
@@ -342,13 +344,33 @@ fn latest_exchange(
         let Some(id) = envelope.human_turn_id else {
             continue;
         };
+        match (admitted, envelope.handoff.as_ref()) {
+            (Some(turn), Some(proof))
+                if proof.input == crate::session::events::HandoffInput::Human
+                    && proof.seed_turn_id == Some(id)
+                    && proof.owner_user_id == turn.owner_user_id
+                    && proof.agent_id == turn.binding.agent_id
+                    && proof.revision == turn.binding.revision => {}
+            (None, None) => {}
+            _ => return (None, None, None),
+        }
         let question = history[end..].iter().find_map(|row| match &row.event {
             SessionEvent::UserMessage {
                 turn_id,
                 synthetic: false,
                 content,
+                author_user_id,
                 ..
-            } if *turn_id == id && !content.text.trim().is_empty() => Some(text(&content.text)),
+            } if *turn_id == id
+                && !content.text.trim().is_empty()
+                && admitted.is_none_or(|turn| {
+                    author_user_id
+                        .as_ref()
+                        .is_none_or(|user| user == &turn.owner_user_id)
+                }) =>
+            {
+                Some(text(&content.text))
+            }
             _ => None,
         });
         if question.is_none() {
@@ -387,7 +409,16 @@ async fn route_context(
                 .recent_routing_events(key, 12)
                 .await
                 .unwrap_or_default();
-            latest_exchange(&history, &request.run_id)
+            if desktop_key(key) {
+                match AdmittedTurn::capture(&request.run_id, key) {
+                    Some(turn) if turn.revalidate(None).await.is_ok() => {
+                        latest_exchange(&history, &request.run_id, Some(&turn))
+                    }
+                    _ => (None, None, None),
+                }
+            } else {
+                latest_exchange(&history, &request.run_id, None)
+            }
         }
         _ => (None, None, None),
     };
@@ -406,6 +437,90 @@ async fn route_context(
         "attachments": attachments, "previous_mode": previous.map(SessionMode::id),
         "previous_user": user, "previous_answer": assistant})
     .to_string()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn handoff_auto_sends_only_verified_same_binding_human_text() {
+    use crate::gateway::handoff::{AdmittedTurn, HandoffFixture};
+    use crate::scope::{with_scope, ScopeAttribution};
+    use crate::session::events::{HandoffInput, MessageContent, RunEnvelopeSnapshot, TurnId};
+    use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+    let (fixture, turn) = HandoffFixture::switched().await;
+    let sessions = fixture.agents.get("second").await.unwrap().session_store();
+    let mut request = super::tests::gate_test_request(&fixture.key, "current");
+    request.input = "continue".into();
+    mark_user_turn(&mut request.metadata);
+    for (input, foreign, visible) in [
+        (HandoffInput::Human, true, false),
+        (HandoffInput::FastCommand, false, false),
+        (HandoffInput::Unverified, false, false),
+        (HandoffInput::Human, false, true),
+    ] {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let events = SqliteEventStore::new(conn);
+        let id = TurnId::new_v4();
+        let mut proof = turn.run_handoff();
+        proof.seed_turn_id = Some(id);
+        proof.input = input;
+        if foreign {
+            proof.agent_id = "main".into();
+            proof.revision = 0;
+        }
+        let text = |s: &str| MessageContent {
+            text: s.into(),
+            blocks: vec![],
+            thinking: None,
+            thinking_signature: None,
+        };
+        let [_, user] = SessionEvent::user_turn(id, text("prior-arguments"), None, 1);
+        let start = SessionEvent::RunStarted {
+            run_id: "prior".into(),
+            at: 1,
+            workspace_evidence: None,
+            project_root: None,
+            telecom_provenance:
+                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+            envelope: Some(RunEnvelopeSnapshot {
+                handoff: Some(proof),
+                human_turn_id: Some(id),
+                ..Default::default()
+            }),
+        };
+        let answer = SessionEvent::AssistantMessage {
+            turn_id: id,
+            at: 1,
+            usage: None,
+            model: None,
+            model_provider: None,
+            model_generation: None,
+            content: text("prior-output"),
+        };
+        for (seq, event) in (1..).zip([user, start, answer]) {
+            events.append(&fixture.key, seq, &event, 1).await.unwrap();
+        }
+        let payload = || {
+            AdmittedTurn::scope(
+                Some(turn.clone()),
+                request.run_id.clone(),
+                with_scope(
+                    Some(ScopeAttribution::personal("alice")),
+                    route_context(&request, Some(sessions.as_ref()), Some(&events)),
+                ),
+            )
+        };
+        let current = payload().await;
+        assert!(current.contains("continue"));
+        assert_eq!(current.contains("prior-arguments"), visible);
+        assert_eq!(current.contains("prior-output"), visible);
+        if visible {
+            fixture.agents.remove("second").await.unwrap();
+            let revoked = payload().await;
+            assert!(revoked.contains("continue"));
+            assert!(!revoked.contains("prior-"));
+        }
+    }
 }
 
 #[cfg(test)]

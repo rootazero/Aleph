@@ -557,6 +557,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("sessions.delete", Treatment::KeyChecked),
     ("sessions.reset", Treatment::KeyChecked),
     ("chat.send", Treatment::KeyChecked),
+    ("chat.switch_agent", Treatment::KeyChecked),
     ("chat.abort", Treatment::KeyChecked),
     ("chat.history", Treatment::KeyChecked),
     ("chat.queue.withdraw", Treatment::KeyChecked),

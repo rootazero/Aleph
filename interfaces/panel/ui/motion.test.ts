@@ -37,3 +37,9 @@ test("a jump lands at once, and a placement that travels still honours reduced m
   springTo(value, 4, "snap", { jump: false, reduced: true });
   expect(calls).toEqual(["set 3", "set 4"]);
 });
+
+test("springTo reports an interrupted glide and skips animation for reduced motion", async () => {
+  const value = { set: () => {}, spring: async () => ({ finished: false }) };
+  expect(await springTo(value, 1, "glide", { reduced: false })).toEqual({ finished: false });
+  expect(springTo(value, 1, "glide", { reduced: true })).toBeUndefined();
+});

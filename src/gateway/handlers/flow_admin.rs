@@ -71,7 +71,7 @@ pub fn register_flow_admin_handlers(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::gateway) mod tests {
     use super::*;
     use crate::sync_primitives::Arc;
 
@@ -113,7 +113,7 @@ mod tests {
     /// Build a minimal Orchestrator for the reload test — only the
     /// `reload_flows` path is exercised, so we stub the rest with
     /// non-functional defaults.
-    fn mk_test_orchestrator() -> Arc<Orchestrator> {
+    pub(in crate::gateway) fn mk_test_orchestrator() -> Arc<Orchestrator> {
         use crate::orchestrator::flow_registry::{FlowRegistry, FlowSet};
         use crate::orchestrator::sandbox_factory::build_sandbox_factory;
         use crate::sandbox::Sandbox;

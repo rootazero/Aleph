@@ -13,6 +13,7 @@ use super::{turn_mode::ResolvedMode, ExecutionError, RunRequest};
 use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::event_emitter::{EventEmitter, StreamEvent};
 use crate::gateway::execution_adapter::ChatRunCancellation;
+use crate::gateway::handoff::AdmittedTurn;
 
 use crate::executor::ToolRegistry;
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
@@ -587,7 +588,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             request.telecom_public.as_ref(),
         );
         journal.workspace_evidence = Some(crate::gateway::busy_queue::workspace_evidence(request));
-        if chat_cancellation.is_some() || tool_id == "workflow" {
+        let mut admitted = AdmittedTurn::capture(run_id, &request.session_key);
+        if let Some(turn) = &mut admitted {
+            turn.seed_turn_id = Some(journal.turn_id);
+            let mut proof = turn.run_handoff();
+            proof.input = crate::session::events::HandoffInput::FastCommand;
+            envelope.handoff = Some(proof);
+            envelope.human_turn_id =
+                super::turn_mode::is_human_turn(request).then_some(journal.turn_id);
+        }
+        if admitted.is_some() || chat_cancellation.is_some() || tool_id == "workflow" {
             journal.run_id = run_id.to_owned();
         }
         let (_, execution_journal) = journal
@@ -644,6 +654,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             )
         });
         let (progress_tx, progress_rx) = tokio::sync::mpsc::unbounded_channel();
+        let owner_run = run_id.to_owned();
         let progress_run = run_id.to_owned();
         let compact_cancel = owner_cancel.clone();
         let execution = async move {
@@ -692,6 +703,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 }
             };
             let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
+            let owner = AdmittedTurn::scope(admitted, owner_run, owner);
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
                 tokio::spawn(crate::memory::runtime::carry(Box::pin(async move {

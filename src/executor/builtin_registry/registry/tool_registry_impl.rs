@@ -383,7 +383,14 @@ impl ToolRegistry for BuiltinToolRegistry {
                 let tool = self.memory_search_tool.as_ref().ok_or_else(|| {
                     AlephError::tool("memory_search not available: no memory backend or embedding provider configured")
                 })?;
-                tool.call_json(arguments).await
+                let call = tool.call_json(arguments);
+                if let Some(ctx) = self.gateway_context.get() {
+                    crate::gateway::handoff::guard::MEMORY_SESSIONS
+                        .scope(ctx.session_store().clone(), call)
+                        .await
+                } else {
+                    call.await
+                }
             }),
             "memory_browse" => Box::pin(async move {
                 let tool = self.memory_browse_tool.as_ref().ok_or_else(|| {

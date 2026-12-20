@@ -15,7 +15,7 @@ export type MoreModulesProps = {
   alertCount: () => number;
 };
 
-export function MoreModules(props: MoreModulesProps & { showUnavailable?: boolean }) {
+export function MoreModules(props: MoreModulesProps & { showUnavailable?: boolean; hideSettings?: boolean }) {
   const slots = () => props.view()?.slots.filter((slot) => props.showUnavailable || slot.state === "live") ?? [];
   const label = (key: string) => tabLabel(props.view(), key, props.chinese());
   const moreLabel = (text: string) => `${props.chinese() ? "更多：" : "More: "}${text}`;
@@ -23,9 +23,11 @@ export function MoreModules(props: MoreModulesProps & { showUnavailable?: boolea
   const alerts = () => props.chinese() ? "提醒" : "Alerts";
   return (
     <View>
-      <NavigationRow label={moreLabel(settings())} selected={props.settingsOpen()} density={props.density()} onPress={props.openSettings}>
-        <Text class="text-sm text-sidebar-foreground">{settings()}</Text>
-      </NavigationRow>
+      <If when={!props.hideSettings}>
+        <NavigationRow label={moreLabel(settings())} selected={props.settingsOpen()} density={props.density()} onPress={props.openSettings}>
+          <Text class="text-sm text-sidebar-foreground">{settings()}</Text>
+        </NavigationRow>
+      </If>
       <NavigationRow label={moreLabel(alerts())} selected={false} density={props.density()} onPress={props.openAlerts}>
         <Text class="text-sm text-sidebar-foreground">{alerts()}</Text>
         <If when={props.pendingApprovals() > 0}>

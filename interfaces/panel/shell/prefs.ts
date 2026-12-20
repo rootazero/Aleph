@@ -134,7 +134,12 @@ export async function loadStored(): Promise<string | null | undefined> {
 
 /** The preferences a stored text (or none) gives, repaired if needed. */
 export function readPrefs(stored: string | null): Prefs {
-  return PanelModel.prefs(stored, backdropBlurred()) as Prefs;
+  const prefs = PanelModel.prefs(stored, backdropBlurred()) as Prefs & {
+    theme: Theme & { desktop: Pick<Theme["cssVars"], "light" | "dark"> };
+  };
+  const { cssVars, desktop } = prefs.theme;
+  const native = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
+  return { ...prefs, theme: { cssVars: native ? { ...cssVars, ...desktop } : cssVars } };
 }
 
 // Writes run one after another, so the last edit is the one that stays

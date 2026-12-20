@@ -661,6 +661,7 @@ impl HttpProvider {
         // the failover/retry path already classifies as transient, so the next
         // provider in the chain gets a turn.
         let ttfb_secs = crate::providers::protocols::stream_idle::effective_idle_secs(&self.config);
+        crate::providers::dispatch::before_attempt().await?;
         let send_fut = request.send();
         let send_result = if ttfb_secs == 0 {
             send_fut.await
@@ -908,6 +909,7 @@ impl HttpProvider {
         // TTFB watchdog — mirrors the `execute` path so a stalled upstream
         // produces a typed Timeout instead of hanging the turn.
         let ttfb_secs = crate::providers::protocols::stream_idle::effective_idle_secs(&self.config);
+        crate::providers::dispatch::before_attempt().await?;
         let send_fut = request.send();
         let send_result = if ttfb_secs == 0 {
             send_fut.await

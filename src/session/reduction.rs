@@ -1571,6 +1571,7 @@ mod tests {
 
     fn carrier(turn_id: TurnId, m: PersistedTelecomMarker) -> SessionEvent {
         SessionEvent::SeedProvenance {
+            handoff: None,
             turn_id,
             source_run_id: None,
             loop_wakeup: None,
@@ -1669,6 +1670,7 @@ mod tests {
         SessionEvent::AssistantRunMeta {
             turn_id: TurnId::new_v4(),
             run_id: run.to_string(),
+            author_agent_id: None,
             context_tokens: Some(1),
             context_window: Some(2),
             total_tokens: Some(3),

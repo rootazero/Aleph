@@ -1,3 +1,6 @@
+use super::types::ChatBindingRecord;
+use crate::gateway::router::DesktopChat;
+use aleph_protocol::chat_handoff::{AgentBinding, SwitchAgent};
 use async_trait::async_trait;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
@@ -47,6 +50,27 @@ fn search_result_to_hit(r: crate::gateway::session_manager::SessionSearchResult)
 // editors. It is imported from there now: a positional mapper and its
 // `SELECT` list are one contract (`SESSION_COLUMNS`), and two of each is two
 // places to forget a column.
+
+fn read_chat_binding(
+    conn: &rusqlite::Connection,
+    key: &str,
+) -> Result<Option<ChatBindingRecord>, SessionStoreError> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT chat_binding FROM sessions WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(thinking::db)?
+        .flatten();
+    let record: Option<ChatBindingRecord> = json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(thinking::db)?;
+    Ok(record.filter(|r| r.for_session(key)))
+}
 
 #[async_trait]
 impl SessionStore for SessionManager {
@@ -180,6 +204,80 @@ impl SessionStore for SessionManager {
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
         Ok(expected)
+    }
+
+    async fn create_desktop_chat(
+        &self,
+        chat: DesktopChat,
+    ) -> Result<SessionKey, SessionStoreError> {
+        let (key, draft) = chat.into_parts();
+        let metadata = draft
+            .identity_meta
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(thinking::db)?;
+        let now = chrono::Utc::now().timestamp();
+        let record = serde_json::to_string(&ChatBindingRecord::new(&key)).map_err(thinking::db)?;
+        let conn = self.conn.lock().map_err(thinking::db)?;
+        let inserted = conn.execute(
+            "INSERT INTO sessions (key, agent_id, session_type, created_at, last_active_at, state,
+                owner_user_id, scope_id, chat_binding, metadata)
+             VALUES (?1, ?2, 'main', ?3, ?3, 'created', ?4, ?5, ?6, ?7) ON CONFLICT(key) DO NOTHING",
+            params![
+                key.to_key_string(),
+                key.agent_id(),
+                now,
+                draft.owner_user_id,
+                draft.scope_id,
+                record,
+                metadata,
+            ],
+        ).map_err(thinking::db)?;
+        if inserted == 0 {
+            return Err(SessionStoreError::AlreadyExists(key.to_key_string()));
+        }
+        Ok(key)
+    }
+
+    async fn chat_binding(
+        &self,
+        key: &SessionKey,
+    ) -> Result<Option<AgentBinding>, SessionStoreError> {
+        let conn = self.conn.lock().map_err(thinking::db)?;
+        Ok(read_chat_binding(&conn, &key.to_key_string())?.map(|r| r.binding))
+    }
+
+    fn compression_slot(&self, session: &str) -> Option<std::sync::Arc<tokio::sync::Mutex<u64>>> {
+        Some(self.compression.slot(session))
+    }
+
+    async fn switch_chat_agent(
+        &self,
+        change: &SwitchAgent,
+    ) -> Result<AgentBinding, SessionStoreError> {
+        let _compression = self
+            .compression
+            .slot(&change.session_key)
+            .lock_owned()
+            .await;
+        let mut conn = self.conn.lock().map_err(thinking::db)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(thinking::db)?;
+        let mut record =
+            read_chat_binding(&tx, &change.session_key)?.ok_or(SessionStoreError::Unsupported)?;
+        let (receipt, changed) = record.switch(change)?;
+        if changed {
+            let json = serde_json::to_string(&record).map_err(thinking::db)?;
+            tx.execute(
+                "UPDATE sessions SET chat_binding = ?1 WHERE key = ?2",
+                params![json, change.session_key],
+            )
+            .map_err(thinking::db)?;
+        }
+        tx.commit().map_err(thinking::db)?;
+        Ok(receipt)
     }
 
     async fn get_or_create(&self, key: &SessionKey) -> Result<SessionMetadata, SessionStoreError> {
@@ -807,14 +905,14 @@ impl SessionStore for SessionManager {
 ///
 /// The ambiguous cases answer `true`, i.e. LEAVE IT ALONE:
 ///
-/// * metadata that is present but not JSON, or JSON without a `run_id` — this
+/// * malformed or foreign metadata without a `run_id` — this
 ///   row was not written by the projector's stamp, so overwriting it would
 ///   destroy somebody else's data and bill for a row we do not own;
 /// * a metadata bag with no `run_id` of its own — there is nothing to compare,
 ///   so a replay could not be told from a first pass, and "bill again" is the
 ///   answer that cannot be undone.
 ///
-/// Only an empty row, or a row carrying a DIFFERENT run's id, answers `false`.
+/// A projected author alone is not a stamp. Unknown keys stay protected.
 pub(crate) fn already_stamped_by(existing: Option<&str>, run_id: Option<&str>) -> bool {
     let Some(existing) = existing.filter(|e| !e.trim().is_empty()) else {
         return false;
@@ -825,7 +923,13 @@ pub(crate) fn already_stamped_by(existing: Option<&str>, run_id: Option<&str>) -
     match serde_json::from_str::<serde_json::Value>(existing) {
         Ok(v) => match v.get("run_id").and_then(serde_json::Value::as_str) {
             Some(existing_run) => existing_run == run_id,
-            None => true,
+            None => !v.as_object().is_some_and(|fields| {
+                fields.len() == 1
+                    && fields
+                        .get("author_agent_id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|agent| crate::routing::normalize_agent_id(agent) == agent)
+            }),
         },
         Err(_) => true,
     }

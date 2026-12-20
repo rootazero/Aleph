@@ -1,8 +1,8 @@
 import { defaultKey } from "../../shell/commands";
 import { batch, cleanup, effect, keymap, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
-import type { PanelSdk } from "../../shell/sdk";
+import { readAgentBinding, type AgentBinding, type PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelStatus } from "../../ui";
-import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay } from "./ComposerPopover";
 import type { ChatModelChoice } from "./ModelPicker";
 
 interface ThinkingView {
@@ -33,7 +33,8 @@ const descriptions: Record<string, [string, string, string, string]> = {
 export function createThinking(opts: {
   sdk: PanelSdk; session: () => string | null; model: () => ChatModelChoice | null;
   prepareSession?: (key: string, current: () => boolean) => Promise<void>;
-  agent: () => string | null; bind: (key: string) => void; chinese: () => boolean;
+  agent: () => string | null; ready: () => boolean; independent: () => boolean; chinese: () => boolean;
+  bind: (key: string, agent: AgentBinding | null) => () => void;
   disabled: () => boolean; shortcut: () => boolean; focus: () => void; notice: (text: string | null) => void;
 }) {
   const { sdk } = opts;
@@ -69,16 +70,17 @@ export function createThinking(opts: {
       if (reset) opts.notice(changed());
     });
   }
-  async function read() {
+  async function read(refresh = false) {
     background = null;
     const id = generation;
     const ticket = ++readId;
     const key = opts.session();
     const model = opts.model();
-    const next = await sdk.invoke("thinking.get", {
+    const params = {
       ...(key ? { session_key: key } : {}),
       ...(model ? { model_override: { kind: "qualified", provider: model.provider, model: model.model } } : {}),
-    }) as ThinkingView;
+    };
+    const next = await (refresh ? sdk.refreshSession("thinking.get", params).result : sdk.invoke("thinking.get", params)) as ThinkingView;
     if (!current(id) || ticket !== readId) return null;
     if (!Array.isArray(next?.choices)) throw new Error(unavailable());
     accept(next);
@@ -87,7 +89,7 @@ export function createThinking(opts: {
   function refresh() {
     if (busy()) return;
     const id = generation;
-    const reading = read();
+    const reading = read(true);
     const ticket = readId;
     background = reading;
     void reading.catch(() => {
@@ -96,11 +98,12 @@ export function createThinking(opts: {
   }
   effect(() => {
     opts.session(); opts.model(); opts.agent();
+    const ready = opts.ready();
     untracked(() => {
       if (binding) return;
       generation++;
       busy.set(false); open.set(false); view.set(null); error.set(null);
-      refresh();
+      if (ready) refresh();
     });
   });
   function close() {
@@ -122,6 +125,7 @@ export function createThinking(opts: {
     const save = typeof operation === "object" && "save_default" in operation;
     if (save && !confirmed.can_save) return false;
     const id = generation;
+    let refreshBoundSession: (() => void) | undefined;
     busy.set(true);
     error.set(null);
     try {
@@ -135,14 +139,21 @@ export function createThinking(opts: {
       let key = opts.session();
       if (!key) {
         const agent = opts.agent();
-        const result = await sdk.invoke("session.create", agent ? { name: agent } : {}) as { session_key: string };
+        const independent = opts.independent();
+        const result = await sdk.invoke("session.create", {
+          ...(agent ? { name: agent } : {}), ...(independent ? { independent_chat: true } : {}),
+        }) as { session_key: string; agent_binding?: unknown };
         if (!current(id)) return false;
         if (!result?.session_key) throw new Error(unavailable());
+        const target = independent ? readAgentBinding(result.agent_binding) : null;
+        if (independent && target?.agent_id !== (agent ?? "main")) {
+          throw new Error(copy("无法确认新聊天的 Agent，请重试。", "Could not confirm the new chat agent. Try again."));
+        }
         key = result.session_key;
         if (opts.prepareSession) await opts.prepareSession(key, () => current(id));
         if (!current(id)) return false;
         binding = true;
-        try { opts.bind(key); } finally { binding = false; }
+        try { refreshBoundSession = opts.bind(key, target); } finally { binding = false; }
         const preview = confirmed;
         confirmed = await read();
         if (!confirmed || !current(id)) return false;
@@ -168,6 +179,7 @@ export function createThinking(opts: {
       return false;
     } finally {
       if (current(id)) busy.set(false);
+      refreshBoundSession?.();
     }
   }
   async function command(argument: string, legacy: boolean) {
@@ -209,6 +221,7 @@ export function createThinking(opts: {
 }
 
 export function ReasoningPicker(props: {
+  toolDisplay?: ComposerToolDisplay;
   state: ReturnType<typeof createThinking>; disabled: boolean; compact: boolean; chinese: boolean;
 }) {
   const t = props.state;
@@ -237,11 +250,14 @@ export function ReasoningPicker(props: {
   return <If when={t.levels().length > 0}>
     <ComposerPopover open={t.open()} change={(next) => next ? t.show() : t.close()}
       placement={props.compact ? "top" : "bottom"} trigger={
-        <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
-          accessibilityLabel={copy("选择推理深度", "Choose reasoning depth")} accessibilityDescription={summary()}
-          disabled={props.disabled || t.busy()}>
-          <Text class="text-xs text-foreground">{title()} · {summary()}</Text>
-        </PanelAction>
+        <ComposerTool display={props.toolDisplay} icon="settings" label={copy("选择推理深度", "Choose reasoning depth")}
+          value={`${title()} · ${summary()}`} disabled={props.disabled || t.busy()}>
+          <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
+            accessibilityLabel={copy("选择推理深度", "Choose reasoning depth")} accessibilityDescription={summary()}
+            disabled={props.disabled || t.busy()}>
+            <Text class="text-xs text-foreground">{title()} · {summary()}</Text>
+          </PanelAction>
+        </ComposerTool>
       }>
       <View class="gap-1">
         <Scroll class="max-h-80" scrollbar>

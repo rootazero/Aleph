@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 
 use once_cell::sync::Lazy;
 
+use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::Mutex;
 
 type Bindings = HashMap<String, String>;
@@ -261,13 +262,21 @@ pub(crate) async fn prepare_session_deletion(session: &str) -> std::io::Result<P
     })
 }
 
-pub async fn clear_superseded_epochs(base_key: &str, current_epoch: u32) {
-    if base_key.is_empty() || current_epoch == 0 {
+pub async fn clear_superseded_epochs(session: &SessionKey) {
+    let current_epoch = session.epoch();
+    if current_epoch == 0 {
         return;
     }
+    let zero = session.with_epoch(0).to_key_string();
+    let base = session.base_key_pattern();
     let stale: Vec<_> = active_lock()
         .keys()
-        .filter(|key| is_superseded_epoch(key, base_key, current_epoch))
+        .filter(|key| {
+            **key == zero
+                || SessionKey::epoch_after_base(&base, key, &[':']).is_some_and(|epoch| {
+                    epoch < current_epoch && session.with_epoch(epoch).to_key_string() == **key
+                })
+        })
         .cloned()
         .collect();
     for session in stale {
@@ -278,25 +287,6 @@ pub async fn clear_superseded_epochs(base_key: &str, current_epoch: u32) {
             super::scratchpad::version::forget(&session);
         }
     }
-}
-
-/// Does `key` name an epoch of `base_key` older than `current_epoch`?
-///
-/// Only exact epoch spellings count: a key that merely starts with `base_key`
-/// (a different chat whose name is a prefix extension) is left alone.
-fn is_superseded_epoch(key: &str, base_key: &str, current_epoch: u32) -> bool {
-    let Some(rest) = key.strip_prefix(base_key) else {
-        return false;
-    };
-    let epoch = if rest.is_empty() {
-        0
-    } else {
-        match rest.strip_prefix(":s").and_then(|n| n.parse::<u32>().ok()) {
-            Some(n) => n,
-            None => return false,
-        }
-    };
-    epoch < current_epoch
 }
 
 #[cfg(test)]
@@ -350,7 +340,7 @@ mod tests {
         // swept up by the prefix match.
         set_active("agent:prune:main-notes", "proj-other");
 
-        clear_superseded_epochs(base, 2).await;
+        clear_superseded_epochs(&SessionKey::main("prune").with_epoch(2)).await;
 
         assert_eq!(active(base), None, "epoch 0 is dead once epoch 2 closed");
         assert_eq!(active("agent:prune:main:s1"), None);
@@ -366,6 +356,37 @@ mod tests {
         );
         clear("agent:prune:main:s2");
         clear("agent:prune:main-notes");
+    }
+
+    #[tokio::test]
+    async fn closing_desktop_epoch_prunes_zero_and_older_epochs_only() {
+        use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
+        let root = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: root.path().join("sessions.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        let current = SessionKey::desktop_chat("prune", "a").with_epoch(2);
+        manager.get_or_create(&current).await.unwrap();
+        let stale = ["agent:prune:desktop.61", "agent:prune:desktop:chat:61:s1"];
+        let keep = [
+            "agent:prune:desktop.61:s1",
+            "agent:prune:desktop:chat:61:s2",
+            "agent:prune:desktop.6161",
+            "agent:prune:desktop:chat:61:s01",
+        ];
+        for key in stale.into_iter().chain(keep) {
+            set_active(key, "desktop-project");
+        }
+        manager.close_session(&current, None).await.unwrap();
+        for key in stale {
+            assert_eq!(active(key), None, "{key}");
+        }
+        for key in keep {
+            assert_eq!(active(key).as_deref(), Some("desktop-project"), "{key}");
+            clear(key);
+        }
     }
 
     #[cfg(unix)]

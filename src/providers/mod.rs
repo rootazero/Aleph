@@ -64,6 +64,7 @@ pub mod catalog;
 pub mod codex;
 pub mod default_handle;
 pub mod delta;
+pub(crate) mod dispatch;
 pub mod failover;
 #[cfg(test)]
 mod forwarding_census;

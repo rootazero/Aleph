@@ -314,6 +314,56 @@ impl MessageProjector {
     }
 }
 
+fn handoff_author(event: &SessionEvent) -> Option<&str> {
+    let SessionEvent::RunStarted { envelope, .. } = event else {
+        return None;
+    };
+    let proof = envelope.as_ref()?.handoff.as_ref()?;
+    (crate::routing::normalize_agent_id(&proof.agent_id) == proof.agent_id
+        && !proof.owner_user_id.trim().is_empty())
+    .then_some(proof.agent_id.as_str())
+}
+
+struct ProjectedRun {
+    start: EventSeq,
+    through: EventSeq,
+    author: Option<String>,
+}
+
+fn observe_run<'a>(
+    runs: &'a mut HashMap<SessionId, ProjectedRun>,
+    id: &SessionId,
+    rec: &SessionEventRecord,
+) -> (EventSeq, Option<&'a str>) {
+    const RUN_START_CACHE_CAPACITY: usize = 1024;
+    if matches!(rec.event, SessionEvent::RunStarted { .. }) {
+        if runs.len() >= RUN_START_CACHE_CAPACITY {
+            if let Some(evict_key) = runs.keys().next().cloned() {
+                runs.remove(&evict_key);
+            }
+        }
+        runs.insert(
+            id.clone(),
+            ProjectedRun {
+                start: rec.seq,
+                through: rec.seq,
+                author: handoff_author(&rec.event).map(str::to_owned),
+            },
+        );
+    }
+    let Some(run) = runs.get_mut(id) else {
+        return (0, None);
+    };
+    // A missed marker may have changed the author even if the billing floor is still usable.
+    if matches!(rec.event, SessionEvent::RunFinished { .. })
+        || (rec.seq != run.start && run.through.checked_add(1) != Some(rec.seq))
+    {
+        run.author = None;
+    }
+    run.through = rec.seq;
+    (run.start, run.author.as_deref())
+}
+
 /// Spawn the single ordered writer.
 fn spawn_drain(
     store: Arc<dyn SessionStore>,
@@ -327,26 +377,19 @@ fn spawn_drain(
         // Lives in the task rather than on the struct because the task is the
         // only reader and the only writer — see the module doc's "single
         // writer" note.
-        const RUN_START_CACHE_CAPACITY: usize = 1024;
-        let mut run_start: HashMap<SessionId, EventSeq> = HashMap::new();
+        let mut run_start: HashMap<SessionId, ProjectedRun> = HashMap::new();
         while let Some(msg) = rx.recv().await {
             match msg {
                 ProjectorMsg::Event(id, rec) => {
-                    if matches!(rec.event, SessionEvent::RunStarted { .. }) {
-                        if run_start.len() >= RUN_START_CACHE_CAPACITY {
-                            if let Some(evict_key) = run_start.keys().next().cloned() {
-                                run_start.remove(&evict_key);
-                            }
-                        }
-                        run_start.insert(id.clone(), rec.seq);
-                    }
+                    let (start, run_author) = observe_run(&mut run_start, &id, &rec);
                     let events = resolve_events(&pinned_events);
                     let never = |_: EventSeq| false;
                     let ctx = ProjectionCtx {
                         store: &store,
                         events: events.as_ref(),
                         present: &never,
-                        run_start: run_start.get(&id).copied().unwrap_or(0),
+                        run_start: start,
+                        run_author,
                         bus: bus.as_ref(),
                     };
                     match project_event(&id, &rec, &ctx).await {
@@ -468,7 +511,7 @@ async fn heal_session(
     id: &SessionId,
     missed: &Arc<StdMutex<MissedSeqs>>,
     pinned_events: &Option<Arc<dyn SessionEventStore>>,
-    run_start: &mut HashMap<SessionId, EventSeq>,
+    run_start: &mut HashMap<SessionId, ProjectedRun>,
     scope: HealScope,
 ) -> RepairReport {
     let mut pending = vec![id.clone()];
@@ -512,7 +555,7 @@ async fn heal_one_session(
     id: &SessionId,
     missed: &Arc<StdMutex<MissedSeqs>>,
     pinned_events: &Option<Arc<dyn SessionEventStore>>,
-    run_start: &mut HashMap<SessionId, EventSeq>,
+    run_start: &mut HashMap<SessionId, ProjectedRun>,
     scope: HealScope,
     children: &mut Vec<SessionId>,
 ) -> RepairReport {
@@ -571,14 +614,13 @@ async fn heal_one_session(
     let present = |s: EventSeq| seqs.contains(&s);
     let mut retry: BTreeSet<EventSeq> = BTreeSet::new();
     for rec in &events {
-        if matches!(rec.event, SessionEvent::RunStarted { .. }) {
-            run_start.insert(id.clone(), rec.seq);
-        }
+        let (start, run_author) = observe_run(run_start, id, rec);
         let ctx = ProjectionCtx {
             store,
             events: Some(&event_store),
             present: &present,
-            run_start: run_start.get(id).copied().unwrap_or(0),
+            run_start: start,
+            run_author,
             // A heal replays messages typed in a previous process (or before
             // the gap was noticed). Announcing them as live would replay a
             // finished conversation into every Panel that is open.
@@ -763,8 +805,38 @@ pub(crate) struct ProjectionCtx<'a> {
     /// replay window began after it. Bounds the row an `AssistantRunMeta`
     /// stamp may land on.
     pub run_start: EventSeq,
+    pub run_author: Option<&'a str>,
     /// Live peer echo sink. Absent on the heal path by construction.
     pub bus: Option<&'a Arc<GatewayEventBus>>,
+}
+
+async fn assistant_author(
+    id: &SessionId,
+    seq: EventSeq,
+    ctx: &ProjectionCtx<'_>,
+) -> Result<Option<String>, crate::session::service::SessionError> {
+    if !crate::gateway::handoff::desktop_key(id) {
+        return Ok(None);
+    }
+    if let Some(author) = ctx.run_author {
+        return Ok(Some(author.to_owned()));
+    }
+    let Some(events) = ctx.events else {
+        return Ok(None);
+    };
+    // The log may already contain later runs when a drain restarts or fills a gap.
+    let floor = fold_floor(ctx.run_start, seq);
+    let slice = events.load_events_range(id, Some(floor), Some(seq)).await?;
+    for row in slice.iter().rev() {
+        match row.event {
+            SessionEvent::RunStarted { .. } => {
+                return Ok(handoff_author(&row.event).map(str::to_owned))
+            }
+            SessionEvent::RunFinished { .. } => break,
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 /// What happened to a run's spend when its stamp landed.
@@ -880,6 +952,13 @@ pub(crate) async fn project_event(
             // was written. Both events are gone; the number now rides on the
             // message that spent it.
             let usage = usage.clone().unwrap_or_default();
+            let metadata = match assistant_author(id, rec.seq, ctx).await {
+                Ok(author) => author.map(|agent| serde_json::json!({"author_agent_id": agent})),
+                Err(error) => {
+                    tracing::warn!(session = ?id, %error, "projector: assistant author read failed");
+                    return Projected::Retry;
+                }
+            };
             if let Err(e) = ctx
                 .store
                 .append_message(
@@ -889,7 +968,7 @@ pub(crate) async fn project_event(
                         role: "assistant".into(),
                         content: content.text.clone(),
                         timestamp: rec.created_at_ms,
-                        metadata: None,
+                        metadata,
                         input_tokens: i64::from(usage.input),
                         output_tokens: i64::from(usage.output),
                         tool_call_id: None,
@@ -905,6 +984,7 @@ pub(crate) async fn project_event(
         }
         SessionEvent::AssistantRunMeta {
             run_id,
+            author_agent_id,
             context_tokens,
             context_window,
             total_tokens,
@@ -931,11 +1011,14 @@ pub(crate) async fn project_event(
                 ),
                 _ => None,
             };
-            let Some(meta) =
+            let Some(mut meta) =
                 crate::gateway::agent_instance::build_message_metadata(Some(run_id), occupancy)
             else {
                 return Projected::Nothing;
             };
+            if let Some(author) = author_agent_id {
+                meta["author_agent_id"] = author.clone().into();
+            }
             // Fold BEFORE the stamp (F10): the stamp is the bill's idempotence
             // guard, so a stamp that landed without its bill could never be
             // billed again. A failed read writes nothing and retries.
@@ -943,7 +1026,7 @@ pub(crate) async fn project_event(
                 id,
                 rec.seq,
                 ctx,
-                run_id,
+                &mut meta,
                 *cost_usd,
                 cost_coverage.as_ref(),
                 model.as_deref(),
@@ -1154,7 +1237,7 @@ async fn fold_run_bill(
     id: &SessionId,
     meta_seq: EventSeq,
     ctx: &ProjectionCtx<'_>,
-    run_id: &str,
+    meta: &mut serde_json::Value,
     cost_usd: Option<f64>,
     cost_coverage: Option<&aleph_protocol::team_usage::UsageCostTotal>,
     model: Option<&str>,
@@ -1173,17 +1256,28 @@ async fn fold_run_bill(
     {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(session = ?id, run_id, error = %e, "projector: usage fold read failed; nothing written, retried");
+            tracing::warn!(session = ?id, run_id = ?meta["run_id"], error = %e, "projector: usage fold read failed; nothing written, retried");
             return FoldedBill::ReadFailed;
         }
     };
     let Some((anchor, totals)) = crate::session::usage_fold::run_usage_totals(&slice) else {
         return FoldedBill::Unfoldable;
     };
+    // Both stores replace the entire metadata object, including on a synthesized stamp.
+    if crate::gateway::handoff::desktop_key(id) && meta.get("author_agent_id").is_none() {
+        if let Some(author) = slice
+            .iter()
+            .rev()
+            .find(|r| r.seq == anchor)
+            .and_then(|r| handoff_author(&r.event))
+        {
+            meta["author_agent_id"] = author.into();
+        }
+    }
     if totals.without_usage > 0 {
         tracing::debug!(
             session = ?id,
-            run_id,
+            run_id = ?meta["run_id"],
             with_usage = totals.with_usage,
             without_usage = totals.without_usage,
             "projector: run bill is a floor; some assistant messages carried no usage"
@@ -1308,6 +1402,7 @@ mod tests {
             events: None,
             present: never,
             run_start: 0,
+            run_author: None,
             bus,
         }
     }
@@ -1493,6 +1588,7 @@ mod tests {
         SessionEvent::AssistantRunMeta {
             turn_id: tid,
             run_id: run.into(),
+            author_agent_id: None,
             context_tokens: Some(1234),
             context_window: Some(200_000),
             total_tokens: Some(70),
@@ -1510,6 +1606,7 @@ mod tests {
         SessionEvent::AssistantRunMeta {
             turn_id: tid,
             run_id: run.into(),
+            author_agent_id: None,
             context_tokens: None,
             context_window: None,
             total_tokens: None,
@@ -1754,6 +1851,7 @@ mod tests {
             events: Some(&events),
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         let tid = uuid::Uuid::new_v4();
@@ -1801,6 +1899,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         manager
@@ -1915,6 +2014,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         project_event(&id, &rec(2, assistant_msg_billed(tid_a, 10, 5)), &ctx_a).await;
@@ -1933,6 +2033,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 0,
+            run_author: None,
             bus: None,
         };
         assert_eq!(
@@ -1994,6 +2095,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 5,
+            run_author: None,
             bus: None,
         };
         project_event(&id, &rec(2, assistant_msg_billed(tid, 45, 25)), &ctx).await;
@@ -2044,6 +2146,7 @@ mod tests {
             events: Some(&events),
             present: &never,
             run_start: 0,
+            run_author: None,
             bus: None,
         };
         let outcome = project_event(&id, &rec(1, user_msg(uuid::Uuid::new_v4())), &ctx).await;
@@ -2171,6 +2274,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scratchpad_reminder_stays_out_of_live_and_rebuilt_history() {
+        use crate::gateway::execution_engine::{reconciled_steering, REMINDER_TEXT};
+        use crate::session::store::test_support::CountingStore;
+
+        let temp = tempdir().unwrap();
+        let id = SessionId::ephemeral("projector-scratchpad");
+        let log = CountingStore::in_memory();
+        let store = sqlite_store(temp.path(), "live.db");
+        store.get_or_create(&id).await.unwrap();
+        let projector =
+            MessageProjector::with_event_store(store.clone(), None, Some(log.inner.clone()));
+        for record in reconciled_steering() {
+            log.append(&id, record.seq, &record.event, 0).await.unwrap();
+            projector.on_appended(&id, &record);
+        }
+        projector
+            .flush(std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        let rebuilt = sqlite_store(temp.path(), "rebuilt.db");
+        rebuilt.get_or_create(&id).await.unwrap();
+        let replay =
+            MessageProjector::with_event_store(rebuilt.clone(), None, Some(log.inner.clone()));
+        replay.request_repair(&id).await;
+        for projection in [&store, &rebuilt] {
+            let rows = projection.get_history(&id, None).await.unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| (row.role.as_str(), row.content.as_str()))
+                    .collect::<Vec<_>>(),
+                [("user", REMINDER_TEXT), ("user", "promoted /btw")]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn attachment_seed_receipt_projects_by_exact_turn_after_rebuild() {
         use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
         use crate::session::events::TurnTrigger;
@@ -2188,6 +2327,7 @@ mod tests {
         let superseded = uuid::Uuid::new_v4();
         let marker = |turn_id, source_run_id: Option<&str>, telecom_provenance| {
             SessionEvent::SeedProvenance {
+                handoff: None,
                 turn_id,
                 source_run_id: source_run_id.map(String::from),
                 loop_wakeup: None,
@@ -2368,6 +2508,7 @@ mod tests {
         let summary = uuid::Uuid::new_v4();
         let receipt = "attachment-retry-receipt";
         let marker = |turn_id| SessionEvent::SeedProvenance {
+            handoff: None,
             turn_id,
             source_run_id: Some(receipt.into()),
             loop_wakeup: None,
@@ -2617,6 +2758,7 @@ mod tests {
             events: None,
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         assert_eq!(
@@ -2667,6 +2809,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         let out = project_event(&id, &rec(4, run_meta(tid, "run_a")), &ctx).await;
@@ -2686,7 +2829,8 @@ mod tests {
         let missed = Arc::new(StdMutex::new(MissedSeqs::default()));
         lock_missed(&missed).record(&id, 2);
         let pinned: Option<Arc<dyn SessionEventStore>> = Some(log.clone());
-        let mut run_start = HashMap::from([(id.clone(), 1)]);
+        let mut run_start = HashMap::new();
+        observe_run(&mut run_start, &id, &rec(1, events[0].1.clone()));
         let report = heal_session(
             &store,
             &id,
@@ -2746,6 +2890,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         for (seq, ev) in events.iter().filter(|(s, _)| [1, 2].contains(s)) {
@@ -2771,7 +2916,8 @@ mod tests {
         lock_missed(&missed).record(&id, 3);
         lock_missed(&missed).record(&id, 4);
         let pinned: Option<Arc<dyn SessionEventStore>> = Some(log.clone());
-        let mut run_start = HashMap::from([(id.clone(), 1)]);
+        let mut run_start = HashMap::new();
+        observe_run(&mut run_start, &id, &rec(1, events[0].1.clone()));
         let report = heal_session(
             &store,
             &id,
@@ -2892,6 +3038,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         assert_eq!(
@@ -2946,6 +3093,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         assert_eq!(
@@ -3017,6 +3165,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 1,
+            run_author: None,
             bus: None,
         };
         let meta_rec = rec(4, run_meta(tid, "run_a"));
@@ -3073,6 +3222,7 @@ mod tests {
             events: Some(&log),
             present: &never,
             run_start: 0,
+            run_author: None,
             bus: None,
         };
         assert_eq!(
@@ -3396,6 +3546,153 @@ mod tests {
             45,
             "…and the totals are unchanged"
         );
+    }
+
+    #[tokio::test]
+    async fn handoff_authors_survive_tools_drain_restart_switch_back_and_repair() {
+        use crate::gateway::router::DesktopChat;
+        use crate::gateway::session_store::file_backend::{
+            FileSessionStore, FileSessionStoreConfig,
+        };
+        use crate::scope::{with_scope, ScopeAttribution};
+        use crate::session::events::{HandoffInput, RunEnvelopeSnapshot, RunHandoff};
+        use aleph_protocol::chat_handoff::SwitchAgent;
+
+        let temp = tempdir().unwrap();
+        let file = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: temp.path().to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        for store in [sqlite_store(temp.path(), "authors.db"), Arc::new(file)] {
+            let id = with_scope(Some(ScopeAttribution::personal("alice")), async {
+                store
+                    .create_desktop_chat(DesktopChat::new("main").unwrap())
+                    .await
+                    .unwrap()
+            })
+            .await;
+            let switch = |agent: &str, expected_revision| SwitchAgent {
+                session_key: id.to_key_string(),
+                agent_id: agent.into(),
+                expected_revision,
+                request_id: agent.into(),
+            };
+            store.switch_chat_agent(&switch("second", 0)).await.unwrap();
+            let start = |run: &str, agent: &str, revision, tid| {
+                let mut event = run_started(run);
+                if let SessionEvent::RunStarted { envelope, .. } = &mut event {
+                    *envelope = Some(RunEnvelopeSnapshot {
+                        handoff: Some(RunHandoff {
+                            input: HandoffInput::Human,
+                            agent_id: agent.into(),
+                            revision,
+                            owner_user_id: "alice".into(),
+                            seed_turn_id: Some(tid),
+                        }),
+                        human_turn_id: Some(tid),
+                        ..Default::default()
+                    });
+                }
+                event
+            };
+            let first = TurnId::new_v4();
+            let next = TurnId::new_v4();
+            let mut meta = run_meta(first, "r1");
+            if let SessionEvent::AssistantRunMeta {
+                author_agent_id, ..
+            } = &mut meta
+            {
+                *author_agent_id = Some("second".into());
+            }
+            let events = [
+                (1, start("r1", "second", 1, first)),
+                (2, assistant_msg_billed(first, 10, 5)),
+                (3, tool_req(first)),
+                (4, tool_res(first)),
+                (5, assistant_msg_billed(first, 45, 25)),
+                (6, run_finished("r1")),
+                (7, meta),
+                (8, start("r2", "main", 2, next)),
+                (9, assistant_msg_billed(next, 2, 1)),
+                (10, run_finished("r2")),
+                (11, run_started("legacy")),
+                (12, assistant_msg(TurnId::new_v4())),
+            ];
+            let log = own_event_log(&id, &events).await;
+            let projector = MessageProjector::with_event_store(store.clone(), None, Some(log));
+            for (seq, event) in &events[..3] {
+                projector.on_appended(&id, &rec(*seq, event.clone()));
+            }
+            projector.flush(Duration::from_secs(5)).await.unwrap();
+            let author = serde_json::json!({"author_agent_id": "second"});
+            let history = store.get_history(&id, None).await.unwrap();
+            assert_eq!(history[0].metadata.as_ref(), Some(&author));
+
+            projector.kill_drain();
+            projector.ensure_drain();
+            for (seq, event) in &events[3..5] {
+                projector.on_appended(&id, &rec(*seq, event.clone()));
+            }
+            projector.flush(Duration::from_secs(5)).await.unwrap();
+            let history = store.get_history(&id, None).await.unwrap();
+            assert_eq!(history.last().unwrap().metadata.as_ref(), Some(&author));
+            for (seq, event) in &events[5..7] {
+                projector.on_appended(&id, &rec(*seq, event.clone()));
+            }
+            projector.flush(Duration::from_secs(5)).await.unwrap();
+            let billed = store.get_metadata(&id).await.unwrap().unwrap();
+            assert_eq!((billed.input_tokens, billed.output_tokens), (55, 30));
+            store.switch_chat_agent(&switch("main", 1)).await.unwrap();
+
+            for pass in 0..2 {
+                let report = projector.request_repair(&id).await;
+                assert_eq!(report.up_to_date, pass == 1, "{report:?}");
+                let rows = store.get_history(&id, None).await.unwrap();
+                let mut replies = rows.iter().filter(|m| m.role == "assistant");
+                assert_eq!(replies.next().unwrap().metadata.as_ref(), Some(&author));
+                let last = replies.next().unwrap().metadata.as_ref().unwrap();
+                assert_eq!(last["author_agent_id"], "second");
+                assert_eq!(last["run_id"], "r1");
+                let resumed = replies.next().unwrap().metadata.as_ref().unwrap();
+                assert_eq!(resumed["author_agent_id"], "main");
+                assert_eq!(resumed["run_id"], "r2");
+                assert!(replies.next().unwrap().metadata.is_none());
+                assert!(replies.next().is_none());
+                let billed = store.get_metadata(&id).await.unwrap().unwrap();
+                assert_eq!((billed.input_tokens, billed.output_tokens), (57, 31));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_stamp_leaves_unrecognized_assistant_metadata_alone() {
+        let temp = tempdir().unwrap();
+        let store = sqlite_store(temp.path(), "protected.db");
+        let id = SessionId::ephemeral("protected");
+        store.get_or_create(&id).await.unwrap();
+        for (seq, metadata) in (1..).zip([
+            serde_json::json!({"author_agent_id": ""}),
+            serde_json::json!({"author_agent_id": "invalid id"}),
+            serde_json::json!({"author_agent_id": 1}),
+            serde_json::json!({"author_agent_id": "second", "other": true}),
+        ]) {
+            let row = MessageRecord {
+                id: row_id(&id.to_key_string(), seq),
+                role: "assistant".into(),
+                metadata: Some(metadata),
+                ..row_for("hello")
+            };
+            store.append_message(&id, row).await.unwrap();
+            let stamp = serde_json::json!({"run_id": "r1"});
+            assert_eq!(
+                store
+                    .stamp_and_bill_in_range(&id, seq - 1, seq, &stamp, None)
+                    .await
+                    .unwrap(),
+                StampOutcome::AlreadyStamped
+            );
+        }
     }
 
     /// The shape `qa/resume_boundary` `holes` measures, at the store: a run
@@ -3992,6 +4289,7 @@ mod tests {
             events: Some(&events),
             present: &never,
             run_start: 0,
+            run_author: None,
             bus: None,
         };
         for (seq, ev) in &turn {
@@ -4067,6 +4365,7 @@ mod tests {
             events: None,
             present: &present,
             run_start: 0,
+            run_author: None,
             bus: None,
         };
         let tid = uuid::Uuid::new_v4();

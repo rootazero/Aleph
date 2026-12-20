@@ -319,6 +319,149 @@ pub fn terminate_session_continuations(
     );
 }
 
+pub(crate) async fn handoff_block(
+    key: &SessionKey,
+) -> Result<Option<aleph_protocol::chat_handoff::SwitchBlock>, crate::gateway::handoff::HandoffError>
+{
+    use crate::gateway::handoff::HandoffError;
+    use aleph_protocol::chat_handoff::SwitchBlock;
+    if has_unfinished_work(
+        &key.to_key_string(),
+        crate::looping::global().as_deref(),
+        crate::goal::global().as_deref(),
+    )? {
+        return Ok(Some(SwitchBlock::Continuation));
+    }
+    let Some(events) = crate::session::store::global_session_event_store() else {
+        return Ok(None);
+    };
+    let snapshot = events
+        .load_recovery_events(key)
+        .await
+        .map_err(|_| HandoffError::Blocked(SwitchBlock::Uncertain))?;
+    Ok(recovery_block(&snapshot))
+}
+
+fn has_unfinished_work(
+    session: &str,
+    loops: Option<&crate::looping::LoopRegistry>,
+    goals: Option<&crate::goal::GoalStore>,
+) -> Result<bool, crate::gateway::handoff::HandoffError> {
+    use crate::gateway::handoff::HandoffError;
+    if let Some(loops) = loops {
+        if loops
+            .read(session)
+            .map_err(|_| HandoffError::Unavailable)?
+            .is_some_and(|row| row.state.status != crate::looping::LoopStatus::Stopped)
+        {
+            return Ok(true);
+        }
+    }
+    if let Some(goals) = goals {
+        if goals
+            .get(session)
+            .map_err(|_| HandoffError::Unavailable)?
+            .is_some_and(|goal| {
+                matches!(
+                    goal.status,
+                    crate::goal::GoalStatus::Active | crate::goal::GoalStatus::Paused
+                )
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn recovery_block(
+    snapshot: &crate::session::store::RecoveryEvents,
+) -> Option<aleph_protocol::chat_handoff::SwitchBlock> {
+    use crate::session::reduction::{reduce_recovery_run, RunDisposition};
+    use aleph_protocol::chat_handoff::SwitchBlock;
+    let Ok(reduction) = reduce_recovery_run(snapshot) else {
+        return Some(SwitchBlock::Uncertain);
+    };
+    if !reduction.dangling.is_empty() || !reduction.contradictions.is_empty() {
+        return Some(SwitchBlock::Uncertain);
+    }
+    (!matches!(reduction.disposition, RunDisposition::Clean)).then_some(SwitchBlock::Continuation)
+}
+
+#[cfg(test)]
+mod handoff_admission {
+    use super::*;
+    use crate::session::{
+        events::{SessionEvent, SessionEventRecord},
+        store::RecoveryEvents,
+    };
+    use aleph_protocol::chat_handoff::SwitchBlock;
+
+    #[test]
+    fn scheduled_loop_and_paused_goal_stay_intact_between_ticks() {
+        use crate::looping::{Cadence, LoopRegistry, LoopState, LoopStore};
+        let root = tempfile::tempdir().unwrap();
+        let loops =
+            LoopRegistry::with_store(LoopStore::open(&root.path().join("loop.db")).unwrap())
+                .unwrap();
+        let goals = crate::goal::GoalStore::open(&root.path().join("goal.db")).unwrap();
+        let blocked = |session| has_unfinished_work(session, Some(&loops), Some(&goals)).unwrap();
+        let key = SessionKey::desktop_chat("main", "scheduled").to_key_string();
+        let paused = SessionKey::desktop_chat("main", "paused").to_key_string();
+        assert!(!blocked(&key));
+        loops.put(LoopState::new(
+            &key,
+            "tick",
+            Cadence::Fixed { interval_ms: 60000 },
+            1,
+        ));
+        assert!(blocked(&key));
+        assert!(!blocked(&paused));
+        let mut goal = crate::goal::Goal::new(&paused, "work", 0, 1);
+        goal.status = crate::goal::GoalStatus::Paused;
+        goals.put_with_origin(&goal, None).unwrap();
+        assert!(blocked(&paused));
+        assert_eq!(
+            goals.get(&paused).unwrap().unwrap().status,
+            crate::goal::GoalStatus::Paused
+        );
+        assert!(loops.get_active(&key).is_some());
+    }
+
+    #[test]
+    fn interrupted_run_and_unknown_tool_result_block_switching() {
+        let mut log = RecoveryEvents::default();
+        assert_eq!(recovery_block(&log), None);
+        log.events.push(SessionEventRecord {
+            seq: 1,
+            created_at_ms: 1,
+            event: SessionEvent::RunStarted {
+                run_id: "wake".into(),
+                at: 1,
+                project_root: None,
+                workspace_evidence: None,
+                envelope: None,
+                telecom_provenance:
+                    crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+            },
+        });
+        assert_eq!(recovery_block(&log), Some(SwitchBlock::Continuation));
+        log.events.push(SessionEventRecord {
+            seq: 2,
+            created_at_ms: 2,
+            event: SessionEvent::ToolCallRequested {
+                identity: None,
+                turn_id: uuid::Uuid::new_v4(),
+                call_id: "pending".into(),
+                name: "file_read".into(),
+                input: serde_json::json!({}),
+                at: 2,
+            },
+        });
+        assert_eq!(recovery_block(&log), Some(SwitchBlock::Uncertain));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

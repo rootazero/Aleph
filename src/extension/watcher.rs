@@ -509,9 +509,6 @@ fn canonicalize_best_effort(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Only the (non-Windows) file-change-detection test uses these.
-    #[cfg(not(windows))]
-    use crate::sync_primitives::{AtomicBool, Ordering};
     use std::fs;
     use std::thread;
     use tempfile::TempDir;
@@ -700,12 +697,14 @@ mod tests {
         // Canonicalize for macOS symlink resolution
         let path = temp_dir.path().canonicalize().unwrap();
 
-        let called = Arc::new(AtomicBool::new(false));
-        let called_clone = Arc::clone(&called);
-
+        let skill_file = path.join("skills/test.md");
+        let expected = skill_file.clone();
+        let (changed, received) = std::sync::mpsc::channel();
         let watcher = ExtensionWatcher::new_with_dirs(vec![path], move |event| {
-            if event.change_type == ExtensionChangeType::Skill {
-                called_clone.store(true, Ordering::SeqCst);
+            if event.change_type == ExtensionChangeType::Skill
+                && event.changed_paths.contains(&expected)
+            {
+                let _ = changed.send(());
             }
         });
 
@@ -714,15 +713,12 @@ mod tests {
         // Wait for watcher to initialize
         thread::sleep(Duration::from_millis(200));
 
-        // Create a skill file
-        let skill_file = skills_dir.join("test.md");
         fs::write(&skill_file, "# Test Skill").unwrap();
 
-        // Wait for debounce + processing
-        thread::sleep(Duration::from_millis(1200));
-
-        // Callback should have been called
-        assert!(called.load(Ordering::SeqCst));
+        // Wait for the actual edit. OS delivery can lag beyond the debounce interval.
+        received
+            .recv_timeout(Duration::from_secs(15))
+            .expect("missing skill change for skills/test.md");
 
         watcher.stop().unwrap();
     }

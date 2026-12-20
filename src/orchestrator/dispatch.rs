@@ -1366,6 +1366,8 @@ impl Orchestrator {
         let sandbox_clone = sandbox.clone();
         let cancel_clone = cancel.clone();
         let session_key = session_res.session_key.clone();
+        let admitted_turn = crate::routing::session_key::SessionKey::from_key_string(&session_key)
+            .and_then(|key| crate::gateway::handoff::AdmittedTurn::capture(&run_id, &key));
         // Sixth capture at the same boundary: the run-origin task-local
         // (`telecom::run_origin`) is seeded by `run_loop::with_request_scope`
         // on the gateway side and dies at this `tokio::spawn`, so a tool
@@ -1449,6 +1451,7 @@ impl Orchestrator {
             // (`~/.aleph/agents/<id>/skills`) reads `current_agent_id()`. Capture
             // the id before `spec_clone` is moved into `harness.run`.
             // rust-doctor-disable-next-line excessive-clone
+            let admitted_run_id = run_id.clone();
             let agent_id_for_scope = spec_clone.agent.clone();
             // P1 data isolation: re-derive the `ScopeAttribution` from the
             // captured owner/scope strings and re-seed it as a task-local
@@ -1530,6 +1533,11 @@ impl Orchestrator {
                         ),
                     ),
                 ),
+            );
+            let harness_run = crate::gateway::handoff::AdmittedTurn::scope(
+                admitted_turn,
+                admitted_run_id,
+                harness_run,
             );
             let harness_run =
                 crate::tools::directory_transition::scope(directory_turn, harness_run);

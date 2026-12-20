@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, type Signal } from "nsh";
+import { cleanup, computed, effect, linkedSignal, signal, type Signal } from "nsh";
 import { type PanelSdk, RpcError } from "../../shell/sdk";
 
 export function parseDirectoryCommand(input: string): string | null {
@@ -39,6 +39,11 @@ const errors: Record<string, [string, string]> = {
 
 export function createSessionDirectory(sdk: PanelSdk, session: () => string | null, draft: Signal<string>, chinese: () => boolean) {
   const snapshot = signal<Directory | null>(null);
+  const clearPath = () => snapshot.update(current => current?.state === "restricted" ? current : null);
+  const showDefaultPath = linkedSignal(() => {
+    draft();
+    return false;
+  });
   const correction = signal<Correction | null>(null);
   const registrationFailure = signal<number | null>(null);
   const pendingRead = signal<number | null>(null);
@@ -76,7 +81,7 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
       (read === null || read === pendingRead());
     if (read === null) changing.set(true);
     else pendingRead.set(read);
-    if (background) snapshot.set(null);
+    if (background) clearPath();
     else correction.set(null);
     try {
       const revision = read === null ? snapshot()?.revision : undefined;
@@ -105,8 +110,10 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
         correction.set({ message, creating, suggestions: creating ? [] : reply.suggestions?.slice(0, 5),
           target: "path" in action ? action.path : undefined, confirmation: reply.confirmation, command });
       } else if (command && draft() === command) draft.set("");
+      showDefaultPath.set(!background && reply.state === "default");
     } catch (error) {
       if (!current()) return;
+      if (read !== null) clearPath();
       correction.set({ message: error instanceof RpcError ? error.message : failed() });
     } finally {
       if (current()) {
@@ -138,5 +145,5 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
     void request({ action: "inspect" }, undefined, true);
   }));
   const recentsFailed = () => snapshot()?.state === "selected" && registrationFailure() === snapshot()?.revision;
-  return { snapshot, busy, correction, recentsFailed, request, guardSubmission, prepareSession };
+  return { snapshot, showDefaultPath, busy, correction, recentsFailed, request, guardSubmission, prepareSession };
 }

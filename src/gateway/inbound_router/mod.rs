@@ -39,6 +39,12 @@ pub(crate) enum BoundRoute {
     Pairing(InboundContext),
 }
 
+#[derive(Debug)]
+pub(crate) enum BoundRouteError {
+    Ignored,
+    ContextUnavailable,
+}
+
 #[derive(Clone)]
 pub(crate) struct BoundRouteAuthority {
     pairing: PairingAuthority,
@@ -478,9 +484,9 @@ impl InboundMessageRouter {
     pub(crate) async fn capture_bound_route(
         &self,
         message: &InboundMessage,
-    ) -> Option<(BoundRoute, Arc<ChannelConfig>, BoundRouteAuthority)> {
+    ) -> Result<(BoundRoute, Arc<ChannelConfig>, BoundRouteAuthority), BoundRouteError> {
         if executor::telecom_public_from_message_meta(&message.metadata).is_some() {
-            return None;
+            return Err(BoundRouteError::Ignored);
         }
         let (agent_id, resolved_route) = self
             .resolve_agent_id_async(message)
@@ -488,12 +494,11 @@ impl InboundMessageRouter {
             .unwrap_or_else(|| (self.default_agent_id.clone(), None));
         if let Some(registry) = &self.agent_registry {
             if let Some(allowed_links) = registry.get_allowed_links(&agent_id).await {
-                check_link_access(&allowed_links, message.channel_id.as_str(), &agent_id).ok()?;
+                check_link_access(&allowed_links, message.channel_id.as_str(), &agent_id)
+                    .map_err(|_| BoundRouteError::Ignored)?;
             }
         }
-        let context = self
-            .build_context_with_agent(message, &agent_id, resolved_route.as_ref())
-            .await;
+        let context = self.base_context_with_agent(message, &agent_id, resolved_route.as_ref());
         let policy = self
             .channel_policy
             .capture(message.channel_id.as_str())
@@ -501,14 +506,19 @@ impl InboundMessageRouter {
         let authority = self
             .pairing_store
             .capture_authority(message.channel_id.as_str(), &context.sender_normalized);
-        let (route, linked_user) = match self
+        let (mut route, linked_user) = match self
             .evaluate_permission(context, (*policy).clone())
             .await
-            .ok()?
+            .map_err(|_| BoundRouteError::Ignored)?
         {
             permission::PermissionDecision::Authorized(context, user) => {
                 let linked = match user {
-                    Some(user) => Some((self.security_store.as_ref()?.clone(), user)),
+                    Some(user) => Some((
+                        self.security_store
+                            .clone()
+                            .ok_or(BoundRouteError::Ignored)?,
+                        user,
+                    )),
                     None => None,
                 };
                 (BoundRoute::Authorized(context), linked)
@@ -517,7 +527,11 @@ impl InboundMessageRouter {
                 (BoundRoute::Pairing(context), None)
             }
         };
-        Some((
+        let (BoundRoute::Authorized(context) | BoundRoute::Pairing(context)) = &mut route;
+        self.resolve_context_epoch(context)
+            .await
+            .map_err(|_| BoundRouteError::ContextUnavailable)?;
+        Ok((
             route,
             policy,
             BoundRouteAuthority {
@@ -999,7 +1013,7 @@ impl InboundMessageRouter {
             // Build context with resolved agent
             let ctx = self
                 .build_context_with_agent(&msg, &agent_id, resolved_route.as_ref())
-                .await;
+                .await?;
 
             // Check permissions
             match self.check_permission(ctx).await {
@@ -3275,6 +3289,310 @@ mod tests {
         assert_eq!(k_tg.to_key_string(), "agent:main:main");
         assert_eq!(k_sl.to_key_string(), "agent:main:main");
         assert_eq!(k_tg.to_key_string(), k_sl.to_key_string());
+    }
+
+    #[tokio::test]
+    async fn independent_chat_preserves_main_dm_and_next_epoch_on_sqlite() {
+        use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
+        let root = tempfile::tempdir().unwrap();
+        let store = SessionManager::new(SessionManagerConfig {
+            db_path: root.path().join("sessions.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        check_independent_chat_main_dm(Arc::new(store)).await;
+    }
+
+    #[tokio::test]
+    async fn independent_chat_preserves_main_dm_and_next_epoch_on_files() {
+        use crate::gateway::session_store::file_backend::{
+            FileSessionStore, FileSessionStoreConfig,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let store = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: root.path().to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        check_independent_chat_main_dm(Arc::new(store)).await;
+    }
+
+    async fn check_independent_chat_main_dm(
+        store: Arc<dyn crate::gateway::session_store::SessionStore>,
+    ) {
+        use crate::gateway::{
+            caller_identity::with_verified_caller_identity,
+            event_bus::GatewayEventBus,
+            execution_engine::SimpleExecutionEngine,
+            handlers::{agent::AgentRunManager, chat::ChatSendParams},
+            router::{AgentRouter, SessionKey},
+        };
+        use aleph_protocol::chat_handoff::SwitchAgent;
+        use serde_json::json;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        crate::session::in_process::install_test_session_service();
+        let (_scratch, agents) = runtime_registry_with(&["main", "second"]).await;
+        let mut router = AgentRouter::new();
+        router.set_session_store(store.clone());
+        let bus = Arc::new(GatewayEventBus::new());
+        let runs = Arc::new(
+            AgentRunManager::new(
+                Arc::new(router),
+                bus.clone(),
+                agents.clone(),
+                Arc::new(SimpleExecutionEngine::new(Default::default())),
+            )
+            .with_session_store(store.clone()),
+        );
+        let mut inbound = InboundMessageRouter::new(
+            Arc::new(ChannelRegistry::new()),
+            Arc::new(SqlitePairingStore::in_memory().unwrap()),
+            RoutingConfig::default().with_dm_scope(DmScope::Main),
+        )
+        .with_session_store(store.clone());
+        inbound.agent_registry = Some(agents);
+        inbound.register_channel_config(
+            "telegram",
+            ChannelConfig {
+                dm_policy: DmPolicy::Allowlist,
+                allow_from: vec!["owner".into()],
+                ..Default::default()
+            },
+        );
+        let ordinary: ChatSendParams = serde_json::from_value(json!({"message":"hello"})).unwrap();
+        let original = runs.route_chat(&ordinary).await.unwrap().session_key;
+        assert_eq!(original, SessionKey::main("main").with_epoch(1));
+        store.get_or_create(&original).await.unwrap();
+
+        let check_dm = async |id: &str| {
+            let mut dm = dm_on("telegram");
+            dm.id = MessageId::new(id);
+            let (agent, _) = inbound.resolve_agent_id_async(&dm).await.unwrap();
+            let (route, _, _) = inbound.capture_bound_route(&dm).await.unwrap();
+            let BoundRoute::Authorized(context) = route else {
+                panic!("allowlisted sender was redirected to pairing");
+            };
+            assert_eq!(agent, "main");
+            assert_eq!(context.session_key, original);
+        };
+        check_dm("before").await;
+        with_verified_caller_identity(
+            Some("member".into()),
+            Some("alice".into()),
+            true,
+            None,
+            Some("alice".into()),
+            async {
+                let independent = serde_json::from_value(json!({
+                    "message":"private", "independent_chat":true, "agent_id":"main"
+                }))
+                .unwrap();
+                let route = runs.route_chat(&independent).await.unwrap();
+                let key = route.session_key;
+                assert_ne!(key, original);
+                let mut admission = route.admission.unwrap();
+                assert_eq!(admission.binding().agent_id, "main");
+                let request = crate::gateway::handlers::agent::build_run_request(
+                    "first-dm-isolation".into(),
+                    &key,
+                    independent.agent,
+                    None,
+                    Some(&store),
+                    admission.agent().config(),
+                )
+                .await
+                .unwrap();
+                admission.publish_first_send(&request, &bus).await.unwrap();
+                drop(admission);
+                let binding = runs
+                    .handoff()
+                    .unwrap()
+                    .switch_agent(SwitchAgent {
+                        session_key: key.to_key_string(),
+                        agent_id: "second".into(),
+                        expected_revision: 0,
+                        request_id: "switch".into(),
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(binding.agent_id, "second");
+            },
+        )
+        .await;
+        check_dm("after").await;
+        let next = runs.route_chat(&ordinary).await.unwrap();
+        assert_eq!(next.session_key, SessionKey::main("main").with_epoch(2));
+    }
+
+    #[tokio::test]
+    async fn lossy_windows_recovery_does_not_route_to_zero_on_scan_errors() {
+        use crate::gateway::session_store::{
+            file_backend::{FileSessionStore, FileSessionStoreConfig, WINDOWS_SESSION_DIRS},
+            SessionStore,
+        };
+        use crate::routing::session_key::SessionKey;
+
+        WINDOWS_SESSION_DIRS
+            .scope((), async {
+                let tmp = tempfile::tempdir().unwrap();
+                let store = Arc::new(
+                    FileSessionStore::new(FileSessionStoreConfig {
+                        base_dir: tmp.path().to_owned(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                );
+                let base = SessionKey::main("main");
+                let current = base.with_epoch(2);
+                store.get_or_create(&base).await.unwrap();
+                store.get_or_create(&current).await.unwrap();
+                store.close_session(&base, None).await.unwrap();
+                let router = InboundMessageRouter::new(
+                    Arc::new(ChannelRegistry::new()),
+                    Arc::new(SqlitePairingStore::in_memory().unwrap()),
+                    RoutingConfig::default().with_dm_scope(DmScope::Main),
+                )
+                .with_session_store(store.clone());
+                let mut message = cb_message();
+                message.id = MessageId::new("dm-epoch");
+                message.text = "hello".into();
+                let recovered = tmp.path().join(".recovered");
+                std::fs::write(&recovered, b"not a directory").unwrap();
+                let (route, _, _) = router.capture_bound_route(&message).await.unwrap();
+                let (BoundRoute::Pairing(context) | BoundRoute::Authorized(context)) = route;
+                assert_eq!(context.session_key, current);
+                assert_eq!(
+                    store
+                        .get_current_epoch(&base.base_key_pattern())
+                        .await
+                        .unwrap(),
+                    2
+                );
+                #[cfg(unix)]
+                {
+                    std::fs::remove_file(&recovered).unwrap();
+                    std::os::unix::fs::symlink(&recovered, &recovered).unwrap();
+                    assert!(store
+                        .reserve_next_epoch(&base.base_key_pattern())
+                        .await
+                        .is_err());
+                    let mut group = message.clone();
+                    group.is_group = true;
+                    group.conversation_id = ConversationId::new("group-123");
+                    let context = router
+                        .build_context_with_agent(&group, "main", None)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        context.session_key,
+                        SessionKey::group(
+                            "main",
+                            "telegram",
+                            crate::routing::session_key::PeerKind::Group,
+                            "group-123"
+                        )
+                    );
+                    assert!(matches!(
+                        router.capture_bound_route(&message).await,
+                        Err(BoundRouteError::ContextUnavailable)
+                    ));
+                    assert!(matches!(
+                        router.handle_message(message).await,
+                        Err(RoutingError::Execution(_))
+                    ));
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn lossy_windows_recovery_routes_the_next_dm_past_the_closed_epoch() {
+        use crate::gateway::session_store::{
+            file_backend::{FileSessionStore, FileSessionStoreConfig, WINDOWS_SESSION_DIRS},
+            migration::repair_session_metadata,
+            types::MessageRecord,
+            SessionStore,
+        };
+        use crate::routing::session_key::SessionKey;
+
+        WINDOWS_SESSION_DIRS
+            .scope((), async {
+                let tmp = tempfile::tempdir().unwrap();
+                let config = FileSessionStoreConfig {
+                    base_dir: tmp.path().to_owned(),
+                    ..Default::default()
+                };
+                let base = SessionKey::main("main");
+                let current = base.with_epoch(1);
+                let store = FileSessionStore::new(config.clone()).unwrap();
+                store.get_or_create(&base).await.unwrap();
+                store.get_or_create(&current).await.unwrap();
+                store.close_session(&base, None).await.unwrap();
+                drop(store);
+                let dir = tmp.path().join("agent_main_main_s1");
+                std::fs::write(dir.join("metadata.json"), "{torn").unwrap();
+                assert_eq!(repair_session_metadata(tmp.path()).await.quarantined, 1);
+                assert!(!dir.exists());
+                assert_eq!(repair_session_metadata(tmp.path()).await.quarantined, 0);
+
+                let store = Arc::new(FileSessionStore::new(config.clone()).unwrap());
+                let router = InboundMessageRouter::new(
+                    Arc::new(ChannelRegistry::new()),
+                    Arc::new(SqlitePairingStore::in_memory().unwrap()),
+                    RoutingConfig::default().with_dm_scope(DmScope::Main),
+                )
+                .with_session_store(store.clone());
+                let mut message = cb_message();
+                message.text = "hello".into();
+                let context = router
+                    .build_context_with_agent(&message, "main", None)
+                    .await
+                    .unwrap();
+                assert_eq!(context.session_key, current);
+                assert_eq!(
+                    store
+                        .get_current_epoch(&base.base_key_pattern())
+                        .await
+                        .unwrap(),
+                    1
+                );
+                assert!(store.get_metadata(&current).await.unwrap().is_none());
+                store.get_or_create(&context.session_key).await.unwrap();
+                assert!(store.get_history(&current, None).await.unwrap().is_empty());
+                store
+                    .append_message(
+                        &context.session_key,
+                        MessageRecord {
+                            id: "post-recovery".into(),
+                            role: "user".into(),
+                            content: message.text,
+                            timestamp: message.timestamp.timestamp(),
+                            metadata: None,
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            tool_call_id: None,
+                            tool_name: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                drop(router);
+                drop(store);
+                let store = FileSessionStore::new(config).unwrap();
+                assert!(store.get_history(&base, None).await.unwrap().is_empty());
+                let rows = store.get_history(&current, None).await.unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].content, "hello");
+                assert_eq!(
+                    store
+                        .reserve_next_epoch(&base.base_key_pattern())
+                        .await
+                        .unwrap(),
+                    2
+                );
+            })
+            .await;
     }
 
     /// Reverse guard: default PerPeer keeps DM isolated by peer (zero regression).

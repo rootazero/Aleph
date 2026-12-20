@@ -161,19 +161,28 @@ tokio::task_local! {
 /// Revalidate the projection before delivery and after lifecycle observers.
 async fn restore(host: &Host, args: &SessionDecompressArgs) -> Result<SessionDecompressResult> {
     let history = args.source == Some(RestoreSource::History);
-    let view = host.read(!history && host.fabric.is_some()).await?;
-    let folds = &view.committed.folds;
-    let fold = match &args.fold_id {
-        Some(id) => folds.iter().find(|f| &f.record.fold_id == id),
-        None => folds.last(),
-    };
-    let page = if history {
+    let range = if history {
         if args.depth.is_some() || args.fold_id.is_some() {
             return Err(failure("history takes only original range coordinates"));
         }
         let (Some(start), Some(end)) = (args.from_seq, args.to_seq) else {
             return Err(failure("history requires from_seq and to_seq"));
         };
+        if !crate::gateway::handoff::guard::original_turn(&host.id) {
+            let rows = host.handoff_history(start, end).await?;
+            return render_rows(&rows, "", start, end, args);
+        }
+        Some((start, end))
+    } else {
+        None
+    };
+    let view = host.read(!history && host.fabric.is_some()).await?;
+    let folds = &view.committed.folds;
+    let fold = match &args.fold_id {
+        Some(id) => folds.iter().find(|f| &f.record.fold_id == id),
+        None => folds.last(),
+    };
+    let page = if let Some((start, end)) = range {
         let projected = view.project(&[]).await?;
         let raw = crate::session::raw_view::load(view.store.as_ref(), &host.id)
             .await

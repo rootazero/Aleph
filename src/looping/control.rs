@@ -25,6 +25,7 @@ use crate::config::types::policies::SessionMode;
 use crate::gateway::caller_identity::{
     current_caller_conn_id, current_caller_role, current_session_control_user,
 };
+use crate::gateway::handoff::{desktop_key, AdmittedTurn};
 use crate::gateway::router::SessionKey;
 use crate::gateway::session_manager::{SessionMetadata, SessionState};
 use crate::gateway::session_store::SessionStore;
@@ -40,6 +41,7 @@ const NO_SESSION: &str = "Session not found or unavailable for this operation";
 
 pub(crate) struct LoopBinding {
     pub(crate) principal: String,
+    pub(crate) agent_binding: Option<aleph_protocol::chat_handoff::AgentBinding>,
     pub(crate) inherited_mode: Option<SessionMode>,
     pub(crate) role: Option<String>,
     pub(crate) channel_tool_permissions: Option<String>,
@@ -64,6 +66,8 @@ struct WakeupControl {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct TaskSubscriptionRequest {
     session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding_revision: Option<u64>,
     selector: aleph_protocol::loop_wakeups::TaskSettlementSelector,
 }
 
@@ -161,16 +165,32 @@ fn register(
     Ok(capability_id(CAPABILITY_NAME))
 }
 
-pub(crate) async fn invoke_tool(operation: LoopOperation) -> Result<LoopOperationResult, String> {
-    if current_turn_context().is_none() {
-        return Err("Session wakeup operations require a conversation turn".into());
+pub(crate) async fn invoke_tool(
+    mut operation: LoopOperation,
+) -> Result<LoopOperationResult, String> {
+    let mut turn =
+        current_turn_context().ok_or("Session wakeup operations require a conversation turn")?;
+    let invoke_current = |operation| {
+        invoke(
+            operation,
+            CapabilityCallContext::for_current_turn(uuid::Uuid::new_v4().to_string()),
+            CapabilityInvocationOrigin::CanonicalIngress,
+        )
+    };
+    let Some(proof) = AdmittedTurn::capture_tool(&turn.run_id, &turn.session_key) else {
+        return invoke_current(operation).await;
+    };
+    if operation
+        .session
+        .as_ref()
+        .is_some_and(|target| *target == turn.session_key.to_key_string())
+    {
+        operation.session = None;
     }
-    invoke(
-        operation,
-        CapabilityCallContext::for_current_turn(uuid::Uuid::new_v4().to_string()),
-        CapabilityInvocationOrigin::CanonicalIngress,
-    )
-    .await
+    turn.session_key = proof.chat_key;
+    crate::tools::turn_context::TURN_CONTEXT
+        .scope(turn, async { invoke_current(operation).await })
+        .await
 }
 
 pub(crate) async fn invoke_rpc(operation: LoopOperation) -> Result<LoopOperationResult, String> {
@@ -284,9 +304,25 @@ impl CapabilityHandler for TaskSettlementSource {
             .tasks
             .clone()
             .ok_or_else(|| execution("Task event source is unavailable"))?;
+        let root = if let Some(revision) = request.binding_revision {
+            let key = SessionKey::from_key_string(&request.session)
+                .filter(desktop_key)
+                .ok_or_else(|| execution(NO_SESSION))?;
+            let binding = self
+                .0
+                .sessions
+                .chat_binding(&key)
+                .await
+                .map_err(execution)?
+                .filter(|live| live.revision == revision)
+                .ok_or_else(|| execution("Desktop chat agent changed before task subscription"))?;
+            super::monitor::tool_session_key(&key, Some(&binding)).to_key_string()
+        } else {
+            request.session
+        };
         let watch = tokio::select! {
             _ = cancel.cancelled() => return Err(CapabilityDispatchError::Cancelled),
-            watch = grant.carried().reestablish(async move { tasks.subscribe(&request.session, request.selector).await }) => watch.map_err(execution)?,
+            watch = grant.carried().reestablish(async move { tasks.subscribe(&root, request.selector).await }) => watch.map_err(execution)?,
         };
         serde_json::to_value(watch).map_err(execution)
     }
@@ -361,9 +397,14 @@ impl WakeupControl {
         } else {
             None
         };
+        let key = SessionKey::from_key_string(target)
+            .filter(|key| !key.is_tool_operation())
+            .ok_or_else(|| execution(NO_SESSION))?;
         let session = self
-            .metadata(target)
-            .await?
+            .sessions
+            .get_metadata(&key)
+            .await
+            .map_err(execution)?
             .ok_or_else(|| execution(NO_SESSION))?;
         let operator = role_is_operator(role.as_deref());
         let previous = self.registry.read(target).map_err(execution)?;
@@ -410,6 +451,46 @@ impl WakeupControl {
         if cancel.is_cancelled() {
             return Err(CapabilityDispatchError::Cancelled);
         }
+        let agent_binding = if desktop_key(&key)
+            && matches!(
+                action,
+                LoopAction::Start | LoopAction::Update | LoopAction::Resume
+            ) {
+            let live = self
+                .sessions
+                .chat_binding(&key)
+                .await
+                .map_err(execution)?
+                .ok_or_else(|| execution("Desktop chat binding is unavailable"))?;
+            let expected = if action == LoopAction::Start {
+                match context.actor() {
+                    OwnerRef::Run(id) if in_session => {
+                        let proof = AdmittedTurn::capture(&id.0, &key)
+                            .filter(|turn| turn.owner_user_id == principal)
+                            .ok_or_else(|| {
+                                execution("Start the wakeup in a verified desktop chat turn")
+                            })?;
+                        Some(proof.binding)
+                    }
+                    _ => None,
+                }
+            } else {
+                previous
+                    .as_ref()
+                    .and_then(|row| row.state.agent_binding.clone())
+            };
+            if !expected.as_ref().map_or_else(
+                || live.revision == 0 && live.agent_id == key.agent_id(),
+                |binding| binding == &live,
+            ) {
+                return Err(execution(
+                    "Desktop chat agent changed. Start a new wakeup in the current chat turn.",
+                ));
+            }
+            Some(live)
+        } else {
+            None
+        };
         if action == LoopAction::Update && operation.next_wake.is_some() {
             let current =
                 current_turn_context().filter(|turn| turn.session_key.to_key_string() == target);
@@ -437,6 +518,7 @@ impl WakeupControl {
                 }
                 let request = TaskSubscriptionRequest {
                     session: target.to_owned(),
+                    binding_revision: agent_binding.as_ref().map(|binding| binding.revision),
                     selector,
                 };
                 let invocation = if context.session_key().is_some() {
@@ -464,9 +546,11 @@ impl WakeupControl {
                 LoopAction::Start | LoopAction::Update,
             ) => {
                 verify_principal(&session, principal, role.as_deref())?;
-                let key = SessionKey::from_key_string(target)
-                    .ok_or_else(|| execution("Invalid session key"))?;
-                Some(super::monitor::ProcessWatch::attach(&key, *id, *idle_ms).map_err(execution)?)
+                let owner = super::monitor::tool_session_key(&key, agent_binding.as_ref());
+                Some(
+                    super::monitor::ProcessWatch::attach(&owner, *id, *idle_ms)
+                        .map_err(execution)?,
+                )
             }
             _ => None,
         };
@@ -598,6 +682,7 @@ impl WakeupControl {
                 )
         });
         let binding = LoopBinding {
+            agent_binding,
             principal: principal.to_owned(),
             inherited_mode,
             role,

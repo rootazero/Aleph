@@ -56,18 +56,21 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       const end = Math.max(0, event.contentSize.height - event.size.height);
       // Virtual rows can change their estimates as they mount. A height
       // correction and its offset correction describe the same viewport.
-      const wentUp = next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON &&
-        Math.abs(end - target) <= POSITION_EPSILON;
+      const stableEnd = Math.abs(end - target) <= POSITION_EPSILON;
+      const wentUp = stableEnd && next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON;
       if (following && wentUp && lastWrite === undefined) interrupt();
       // A growing list can move the anchor without closing the distance to the end.
       if (!following) {
         const gap = end - next;
         closestGap = Math.min(closestGap, gap);
-        if (mayResume && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
+        if (mayResume && stableEnd && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
       }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
-      offset = lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON ? lastWrite : next;
-      if (lastWrite !== undefined && next >= lastWrite - POSITION_EPSILON) lastWrite = undefined;
+      // Reflow can report an anchor beyond the pending write before its own scroll event arrives.
+      if (lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON) {
+        offset = lastWrite;
+        lastWrite = undefined;
+      } else offset = next;
     },
     frame(nowMs: number) {
       const remaining = target - (lastWrite ?? offset);

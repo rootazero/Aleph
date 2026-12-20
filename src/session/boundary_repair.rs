@@ -55,12 +55,12 @@ impl DegradeNote {
 }
 
 /// What [`repair_boundary`] actually wrote.
-///
-/// A count, not a bool: "did the repair run" is answerable by a caller that
-/// appended nothing, and the two must not read alike.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RepairReport {
+    /// Tool calls answered by this repair.
     pub appended: usize,
+    /// Event rows written, including any missing fold settlement.
+    pub appended_rows: usize,
     pub deferred: usize,
 }
 
@@ -407,7 +407,7 @@ pub async fn repair_boundary_with_policy(
     let mut report = RepairReport::default();
     let generation = reduction.recovery_cut.map(|cut| cut.retirement_generation);
     for (call, event) in reduction.dangling.iter().zip(repairs) {
-        match store
+        let rows = match store
             .append_tool_execution_repair(
                 session,
                 call.seq,
@@ -418,10 +418,16 @@ pub async fn repair_boundary_with_policy(
             )
             .await?
         {
-            RepairWrite::Appended(_) | RepairWrite::RecoveredFold(_) => report.appended += 1,
-            RepairWrite::AlreadyAnswered => {}
-            RepairWrite::Deferred => report.deferred += 1,
-        }
+            RepairWrite::Appended(_) => 1,
+            RepairWrite::RecoveredFold(rows) => rows.len(),
+            RepairWrite::AlreadyAnswered => continue,
+            RepairWrite::Deferred => {
+                report.deferred += 1;
+                continue;
+            }
+        };
+        report.appended += 1;
+        report.appended_rows += rows;
     }
     Ok(report)
 }
