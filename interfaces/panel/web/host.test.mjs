@@ -273,10 +273,11 @@ test("first_frame_is_hello", async () => {
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, workspace_v1: false, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
+  assert.equal((await host.call("aleph.connection")).max_message_bytes, undefined);
   assert.equal((await host.call("aleph.connection")).live_events, undefined);
   await host.call("aleph.connect", null);
   socket().open();
@@ -1455,6 +1456,7 @@ test("voice_rpc_bounds_queued_wire_bytes_and_count_without_using_the_cancel_slot
   peer.result.limits.max_message_bytes = 600000;
   socket().open();
   socket().reply(peer);
+  assert.equal((await host.call("aleph.connection")).max_message_bytes, 600000);
   const { voice_binding } = await host.call("aleph.connection", null);
   const rpc = (method, text) => host.call("aleph.rpc", {
     method, params: { text, turn_id: voiceRpcTurn(method === "voice.turn.cancel" ? 2 : 1) }, voice_binding,

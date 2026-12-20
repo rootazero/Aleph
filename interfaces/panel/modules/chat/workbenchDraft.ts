@@ -19,6 +19,92 @@ export function source(grid: Grid, row: string, column: string): CellValue {
 export function cellStyle(grid: Grid, row: string, column: string): Style {
   return grid.styles?.[row]?.[column] ?? { bold: false, italic: false };
 }
+export function legacyGrid(grid: Grid) {
+  return grid.rows.length > 4096 || grid.columns.length > 256 || grid.rows.length * grid.columns.length > 16384 ||
+    [...grid.rows, ...grid.columns].some(id => id.length > 32 && new TextEncoder().encode(id).length > 128);
+}
+
+type AxisOp = Extract<Op, { id: string }>;
+function axisInverse(grid: Grid, op: AxisOp, updated?: Grid): Op[] {
+  const rows = op.op === "insert_row" || op.op === "delete_row";
+  const deleting = !("index" in op);
+  const axis = rows ? grid.rows : grid.columns;
+  const restore: Op[] = deleting
+    ? [{ op: rows ? "insert_row" : "insert_column", id: op.id, index: axis.indexOf(op.id) }]
+    : [{ op: rows ? "delete_row" : "delete_column", id: op.id }];
+  // Each source occurs once. The stored and edited grids each passed Core's
+  // 65,536-unit evaluation bound. Binding both plus scanning at most 16,384
+  // cells and validating literal inputs fits the 262,144-unit edit budget.
+  // The preflight bounds all formula candidates. After confirmation keep only
+  // changed sources, including ranges that expanded across an inserted axis.
+  for (const row_id of grid.rows) {
+    let run: CellValue[] | undefined;
+    for (const column_id of grid.columns) {
+      const removed = deleting && (rows ? row_id : column_id) === op.id;
+      const value = source(grid, row_id, column_id);
+      const next = updated?.sources?.[row_id]?.[column_id];
+      const changed = typeof value !== "string" && "formula" in value &&
+        (!updated || !next || typeof next === "string" || !("formula" in next) || next.formula !== value.formula);
+      if ((removed && value !== "") || changed) {
+        if (!run) {
+          run = [];
+          restore.push({ op: "paste", row_id, column_id, values: [run] });
+        }
+        run.push(value);
+      } else run = undefined;
+      const style = grid.styles?.[row_id]?.[column_id];
+      if (removed && style) restore.push({ op: "set_style", row_id, column_id, style });
+    }
+  }
+  return restore;
+}
+
+function fits(ops: Op[], key: ResourceKey, session_instance: string, limit: number) {
+  if (ops.length > 16384) return false;
+  // Bound RPC framing using full-width IDs, including a future undo revision.
+  const edit = { key, request_id: "0".repeat(36), base_revision: "0".repeat(20), ops };
+  const frame = { jsonrpc: "2.0", id: "0".repeat(36), method: "workbench.apply", params: { edit, session_instance } };
+  return new TextEncoder().encode(JSON.stringify(frame)).length <= limit;
+}
+
+type Input = Extract<Op, { op: "set_cell" | "paste" }>;
+function inputAt(grid: Grid, op: Op, row: string, column: string): CellValue | undefined {
+  if (op.op === "set_cell") return op.row_id === row && op.column_id === column ? op.text : undefined;
+  if (op.op !== "paste") return;
+  const r = grid.rows.indexOf(row) - grid.rows.indexOf(op.row_id);
+  const c = grid.columns.indexOf(column) - grid.columns.indexOf(op.column_id);
+  return op.values[r]?.[c];
+}
+
+function correct(grid: Grid, prior: Op[], input: Input): Op[] | undefined {
+  let overlap = false;
+  const edits: Op[] = [];
+  for (const old of prior) {
+    if (old.op === "set_cell" && inputAt(grid, input, old.row_id, old.column_id) !== undefined) {
+      overlap = true;
+    } else if (old.op === "paste") {
+      const r = grid.rows.indexOf(old.row_id), c = grid.columns.indexOf(old.column_id);
+      if (r + old.values.length > grid.rows.length || old.values.some(line => c + line.length > grid.columns.length)) {
+        if (old.row_id === input.row_id && old.column_id === input.column_id) overlap = true;
+        else edits.push(old);
+        continue;
+      }
+      // Split around the corrected cells. Never send a bad value before its
+      // replacement: Core validates every operation, even overwritten ones.
+      old.values.forEach((line, i) => {
+        let run: CellValue[] | undefined;
+        line.forEach((value, j) => {
+          const row_id = grid.rows[r + i], column_id = grid.columns[c + j];
+          if (inputAt(grid, input, row_id, column_id) !== undefined) { overlap = true; run = undefined; return; }
+          if (!run) { run = []; edits.push({ op: "paste", row_id, column_id, values: [run] }); }
+          run.push(value);
+        });
+      });
+    } else edits.push(old);
+  }
+  return overlap ? edits : undefined;
+}
+
 function inverse(grid: Grid, op: Op): Op[] {
   switch (op.op) {
     case "set_cell": {
@@ -30,24 +116,7 @@ function inverse(grid: Grid, op: Op): Op[] {
       const r = grid.rows.indexOf(op.row_id), c = grid.columns.indexOf(op.column_id);
       return [{ ...op, values: op.values.map((row, i) => row.map((_, j) => source(grid, grid.rows[r + i], grid.columns[c + j]))) }];
     }
-    case "insert_row": case "insert_column":
-      return [{ op: op.op === "insert_row" ? "delete_row" : "delete_column", id: op.id }];
-    case "delete_row": case "delete_column": {
-      const rows = op.op === "delete_row";
-      const index = (rows ? grid.rows : grid.columns).indexOf(op.id);
-      const restore: Op[] = [{ op: rows ? "insert_row" : "insert_column", id: op.id, index }];
-      // Restore the deleted cells and any formulas invalidated by the deletion.
-      for (const row_id of grid.rows) for (const column_id of grid.columns) {
-        const value = source(grid, row_id, column_id);
-        const deleted = (rows ? row_id : column_id) === op.id;
-        if ((deleted && value !== "") || (typeof value !== "string" && "formula" in value)) {
-          restore.push({ op: "paste", row_id, column_id, values: [[value]] });
-        }
-        const style = grid.styles?.[row_id]?.[column_id];
-        if (deleted && style) restore.push({ op: "set_style", row_id, column_id, style });
-      }
-      return restore;
-    }
+    default: return axisInverse(grid, op);
   }
 }
 export type Receipt = { key: ResourceKey; request_id: string; revision: string };
@@ -95,26 +164,38 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   const redo = signal<Change[]>([]);
   const selected = signal(memory.selected);
   const writable = () => current() && sheetPermission(sdk, key.session, "workbench.apply") && editable() && (status() === "saved" || status() === "saving" || status() === "rejected");
+  const blocked = signal<"legacy" | "size" | undefined>(undefined);
+  const limit = () => {
+    const state = sdk.connection();
+    return Math.min(state.max_message_bytes ?? Infinity, state.endpoint === "desktop-ipc" ? 8388608 : 1048576);
+  };
+  function latest(row: string, column: string) {
+    const grid = document()?.body;
+    if (!grid || status() === "replaced") return;
+    for (const op of [...(memory.pending?.edit.ops ?? []), ...memory.staged].reverse()) {
+      const value = inputAt(grid, op, row, column);
+      if (value !== undefined) return value;
+    }
+  }
   function text(row: string, column: string) {
-    const doc = document();
-    if (status() === "replaced") return doc?.body.cells[row]?.[column] ?? "";
-    const pending = [...(memory.pending?.edit.ops ?? []), ...memory.staged].reverse().find(o => o.op === "set_cell" && o.row_id === row && o.column_id === column);
-    return pending?.op === "set_cell" ? pending.text : doc?.body.cells[row]?.[column] ?? "";
+    const local = latest(row, column);
+    return local === undefined ? document()?.body.cells[row]?.[column] ?? "" : typeof local === "string" ? local : "formula" in local ? local.formula : local.number;
   }
   function stage(ops: Op[], base = document()?.revision) {
     if (!writable()) return;
+    const grid = document()!.body;
+    blocked.set(undefined);
+    if (ops.some(op => op.op !== "set_cell") && legacyGrid(grid)) { blocked.set("legacy"); return; }
     for (const op of ops) {
-      if (op.op === "set_cell" && op.text === text(op.row_id, op.column_id) && !document()?.body.sources?.[op.row_id]?.[op.column_id]) continue;
       if (memory.rejected) {
-        // Replace a rejected paste as a unit. Keeping a malformed formula in
-        // front of the correction would make every subsequent retry invalid.
+        if (op.op !== "set_cell" && op.op !== "paste") return;
         const rejected = memory.pending?.edit.ops ?? [];
-        const correction = rejected.length === 1 && rejected[0].op === "paste" &&
-          (op.op === "set_cell" || op.op === "paste") && rejected[0].row_id === op.row_id && rejected[0].column_id === op.column_id;
-        memory.staged = correction ? memory.staged : [...rejected, ...memory.staged];
+        const remaining = correct(grid, rejected, op);
+        if (!remaining) { memory.staged.push(op); continue; }
+        memory.staged = [...remaining, ...memory.staged];
         memory.pending = undefined;
         memory.rejected = false;
-      }
+      } else if (op.op === "set_cell" && op.text === (latest(op.row_id, op.column_id) ?? source(grid, op.row_id, op.column_id))) continue;
       memory.base ??= base;
       if (op.op === "set_cell") memory.staged = memory.staged.filter(o => o.op !== "set_cell" || o.row_id !== op.row_id || o.column_id !== op.column_id);
       memory.staged.push({ ...op });
@@ -155,6 +236,11 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     }
     if (receipt && revision === receipt.revision && memory.pending) {
       const { change, direction } = memory.pending;
+      const axis = change.forward[0];
+      if (direction === "edit" && change.forward.length === 1 && "id" in axis && document()?.revision === memory.pending.edit.base_revision) {
+        const compact = axisInverse(document()!.body, axis, next.document.body);
+        if (fits(compact, key, instance!, limit())) change.inverse = compact;
+      }
       if (direction === "undo") {
         undo.set(undo().slice(0, -1)); redo.set([...redo(), change]);
       } else {
@@ -184,7 +270,14 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
       if (memory.base && memory.base !== document()!.revision) { status.set("conflict"); return null; }
       if (!memory.pending) {
         const ops = history ? direction === "undo" ? history.inverse : history.forward : memory.staged;
-        const change = history ?? { forward: ops, inverse: ops.slice().reverse().flatMap(op => inverse(document()!.body, op)) };
+        const change = fits(ops, key, instance, limit())
+          ? history ?? { forward: ops, inverse: ops.slice().reverse().flatMap(op => inverse(document()!.body, op)) }
+          : undefined;
+        if (!change || (!history && !fits(change.inverse, key, instance, limit()))) {
+          blocked.set("size");
+          if (!history) { memory.staged = []; memory.base = undefined; }
+          status.set("saved"); return null;
+        }
         const base_revision = memory.base = document()!.revision;
         memory.pending = { edit: { key, request_id: newIdempotencyKey(), base_revision, ops }, change, direction };
         memory.staged = [];
@@ -245,7 +338,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     forgetHistory(); status.set("saved");
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
   }
-  return { key, document, selected, current, editable, writable, status, stage, flush, recover, resolve, text,
+  return { key, document, selected, blocked, current, editable, writable, status, stage, flush, recover, resolve, text,
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     select(row: string, column: string) {
       memory.selected = [row, column]; memory.selectionRevision = document()?.revision; selected.set(memory.selected);

@@ -2,7 +2,7 @@ import { cleanup, Clipboard, effect, keymap, signal, Scroll, Text, View } from "
 import { PanelAction, PanelInput, panelInputClass } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { cellStyle, source, type CellValue, type Op, readSheet, sameKey, sheetAvailable, sheetPermission, type Draft, type Grid, type ResourceKey, type SheetMemory } from "./workbenchDraft";
+import { cellStyle, legacyGrid, source, type CellValue, type Op, readSheet, sameKey, sheetAvailable, sheetPermission, type Draft, type Grid, type ResourceKey, type SheetMemory } from "./workbenchDraft";
 import { WorkbenchPreview } from "./WorkbenchPreview";
 
 export function cellInput(initial: string, commit: (text: string) => void) {
@@ -44,6 +44,10 @@ function Cell(props: Editor & { row: string; column: string; label: string; high
   const style = () => cellStyle(props.grid, row, column);
   function submit(text: string, base = compositionBase) {
     if (props.readOnly || !draft.writable()) return;
+    if (legacyGrid(props.grid)) {
+      draft.stage([{ op: "set_cell", row_id: row, column_id: column, text }], base);
+      void draft.flush(); return;
+    }
     const lines = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
     const values = lines.map(line => line.split("\t").map(typed));
     const value = values[0][0];
@@ -117,7 +121,8 @@ export function SheetEditor(props: Editor) {
     const column = props.grid.columns[c + Number(arrow === "ArrowRight") - Number(arrow === "ArrowLeft")];
     nodes.get(key(next, column))?.focus();
   }
-  const locked = () => props.readOnly || draft.status() !== "saved";
+  const legacy = () => legacyGrid(props.grid);
+  const locked = () => legacy() || props.readOnly || draft.status() !== "saved";
   function commit(ops: Op[]) {
     if (locked()) return;
     anchor.set(undefined); draft.stage(ops); void draft.flush();
@@ -147,6 +152,8 @@ export function SheetEditor(props: Editor) {
       <PanelAction label={t("Delete row", "删除行")} disabled={locked() || !range()} onPress={() => commit([{ op: "delete_row", id: draft.selected()![0] }])} />
       <PanelAction label={t("Delete column", "删除列")} disabled={locked() || !range()} onPress={() => commit([{ op: "delete_column", id: draft.selected()![1] }])} />
     </View>
+    <If when={legacy()}><Text>{t("Legacy sheet exceeds editing limits. Text edits only.", "旧表超出新表限额，仅支持文本编辑。")}</Text></If>
+    <If when={draft.blocked() === "size"}><Text>{t("Edit or undo exceeds the connection limit. Nothing sent.", "编辑或撤销超出连接限额，未发送。")}</Text></If>
     <If when={anchor() && range()}>{box => <Text>{`${columnLabel(box().left)}${box().top + 1}:${columnLabel(box().right)}${box().bottom + 1}`}</Text>}</If>
     <If when={draft.selected() && !props.readOnly}><Text class="text-xs text-muted-foreground">{t("Enter to save · Esc to cancel", "回车保存 · Esc 取消")}</Text></If>
     <If when={selectedSource()}>{text => <Text>{text()}</Text>}</If>

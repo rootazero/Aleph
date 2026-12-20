@@ -440,6 +440,7 @@ export async function createHost(player, env = globalThis) {
       delete state.voice_binding;
       delete state.workspace_tray;
       delete state.workspace_v1;
+      delete state.max_message_bytes;
       delete state.live_events;
       delete state.can_disconnect;
     }
@@ -548,7 +549,7 @@ export async function createHost(player, env = globalThis) {
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
       const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, workspace_v1: features.includes("workspace_v1"), can_disconnect: true });
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, max_message_bytes: maxPayload, workspace_v1: features.includes("workspace_v1"), can_disconnect: true });
       pump();
       return;
     }

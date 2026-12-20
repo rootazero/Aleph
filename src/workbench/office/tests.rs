@@ -159,3 +159,69 @@ fn deleting_one_target_preserves_the_rest_of_the_formula() {
         json!({"formula":"=#REF!*A1+1"})
     );
 }
+
+#[test]
+fn new_sheet_still_limits_axes() {
+    let mut long = grid();
+    long.rows[0] = "x".repeat(129);
+    assert!(apply(&mut long, vec![]).is_err());
+    let mut tall = grid();
+    tall.rows = (0..4097).map(|i| i.to_string()).collect();
+    assert!(apply(&mut tall, vec![]).is_err());
+    assert!(apply(
+        &mut grid(),
+        vec![Op::InsertRow {
+            id: "z".repeat(129),
+            index: 0
+        }]
+    )
+    .is_err());
+}
+
+#[test]
+fn restore_range_after_interior_axis_undo_and_redo() {
+    for row in [true, false] {
+        let mut g = grid();
+        let (formula, expanded, cells, insert, delete) = if row {
+            (
+                "=SUM(A1:A2)*2",
+                "=SUM(A1:A3)*2",
+                json!([[{"number":"2"}],[{"number":"3"}]]),
+                Op::InsertRow {
+                    index: 1,
+                    id: "x".into(),
+                },
+                Op::DeleteRow { id: "x".into() },
+            )
+        } else {
+            (
+                "=SUM(A1:B1)*2",
+                "=SUM(A1:C1)*2",
+                json!([[{"number":"2"},{"number":"3"}]]),
+                Op::InsertColumn {
+                    index: 1,
+                    id: "x".into(),
+                },
+                Op::DeleteColumn { id: "x".into() },
+            )
+        };
+        let restore = operation(
+            json!({"op":"paste","row_id":"s","column_id":"b","values":[[{"formula":formula}]]}),
+        );
+        apply(&mut g, vec![paste(cells), restore.clone()]).unwrap();
+        let original = g.clone();
+        for _ in 0..2 {
+            apply(&mut g, vec![insert.clone()]).unwrap();
+            assert_eq!(g.cells["s"]["b"], "10");
+            assert_eq!(
+                g.sources["s"]["b"],
+                CellValue::Formula {
+                    formula: expanded.into()
+                }
+            );
+            apply(&mut g, vec![delete.clone(), restore.clone()]).unwrap();
+            g = serde_json::from_slice(&serde_json::to_vec(&g).unwrap()).unwrap();
+            assert_eq!(g, original);
+        }
+    }
+}

@@ -5,7 +5,7 @@ use WorkbenchError::{Invalid, TooLarge};
 
 fn axis(ids: &[String]) -> Result<HashSet<&str>, WorkbenchError> {
     let unique: HashSet<_> = ids.iter().map(String::as_str).collect();
-    if unique.len() != ids.len() || ids.iter().any(|id| id.trim().is_empty() || id.len() > 128) {
+    if unique.len() != ids.len() || ids.iter().any(|id| id.trim().is_empty()) {
         return Err(Invalid);
     }
     Ok(unique)
@@ -103,7 +103,27 @@ fn structure(grid: &mut Grid, op: Op) -> Result<(), WorkbenchError> {
 }
 
 pub(super) fn apply(grid: &mut Grid, ops: Vec<Op>) -> Result<(), WorkbenchError> {
-    bounds(grid)?;
+    // Empty operations are creation. Existing legacy text grids may exceed
+    // today's limits, but must remain editable and shrinkable without growth.
+    let legacy = bounds(grid).is_err()
+        || grid
+            .rows
+            .iter()
+            .chain(&grid.columns)
+            .any(|id| id.len() > 128);
+    if legacy
+        && (ops.is_empty()
+            || !grid.sources.is_empty()
+            || !grid.styles.is_empty()
+            || ops.iter().any(|op| {
+                !matches!(
+                    op,
+                    Op::SetCell { .. } | Op::DeleteRow { .. } | Op::DeleteColumn { .. }
+                )
+            }))
+    {
+        return Err(TooLarge);
+    }
     let rows = axis(&grid.rows)?;
     let cols = axis(&grid.columns)?;
     validate(&grid.cells, &rows, &cols)?;
@@ -118,6 +138,15 @@ pub(super) fn apply(grid: &mut Grid, ops: Vec<Op>) -> Result<(), WorkbenchError>
         return Err(Invalid);
     }
     if ops.len() > 16384 {
+        return Err(TooLarge);
+    }
+    if legacy
+        && ops.len() > 1
+        && ops
+            .len()
+            .saturating_mul(grid.rows.len() + grid.columns.len())
+            > 262144
+    {
         return Err(TooLarge);
     }
     let mut budget = 262144usize;
@@ -175,6 +204,7 @@ pub(super) fn apply(grid: &mut Grid, ops: Vec<Op>) -> Result<(), WorkbenchError>
                     }
                 }
             }
+            op if legacy => structure(grid, op)?,
             op => {
                 budget = budget
                     .checked_sub(

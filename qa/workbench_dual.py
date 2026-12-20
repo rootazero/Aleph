@@ -170,6 +170,69 @@ def require_reconnect(before, after):
     assert before['connection_id'] and after['connection_id'] and before['connection_id'] != after['connection_id']
 
 
+def panel_sheet_edits(output):
+    # Capture the exact edits emitted by the shared Panel queue, including
+    # inverse and redo. Never synthesize the inverse in this verifier.
+    log = output / 'panel-sheet.log'
+    with log.open('w') as stream:
+        subprocess.run(['nsh', 'test', 'interfaces/panel/modules/chat/WorkbenchEditing.test.tsx',
+                        '--filter', 'sheet structural edits for Core replay'],
+                       check=True, stdout=stream, stderr=subprocess.STDOUT)
+    traces = [json.loads(line.split('SHEET_REPLAY ', 1)[1]) for line in log.read_text().splitlines()
+              if 'SHEET_REPLAY ' in line]
+    assert [t['axis'] for t in traces] == ['row', 'column', 'dense']
+    return traces
+
+
+def replay_sheet_structure(calls, run, connect, key, instance, traces):
+    first, second = run['order']
+    evidence = run['panel_structure'] = []
+    for trace in traces:
+        axis = trace['axis']
+        dense = axis == 'dense'
+        resource = dict(key, id='structure-' + axis)
+        rows = [f'r{i}' for i in range(64 if dense else 2)]
+        columns = [f'c{i}' for i in range(256 if dense else 2)]
+        body = dict(kind='sheet', rows=rows, columns=columns, cells={})
+        if dense:
+            body['sources'] = {r: {c: {'formula': '=1'} for c in columns} for r in rows}
+            body['styles'] = {'r1': {'c0': {'bold': True, 'italic': True}}}
+        else:
+            r, c, end = ('r1', 'c0', 'A2') if axis == 'row' else ('r0', 'c1', 'B1')
+            body['sources'] = {'r0': {'c0': {'number': '2'}}, 'r1': {'c1': {'formula': f'=SUM(A1:{end})*2'}}}
+            body['sources'][r][c] = {'number': '3'}
+        calls[first]('workbench.create', dict(document=dict(key=resource, revision='0', body=body),
+                                             request_id=str(uuid4()), session_instance=instance))
+        original = calls[second]('workbench.get', dict(key=resource))['body']
+        if dense:
+            assert sum(map(len, original['cells'].values())) == 16384 and original['styles'] == body['styles']
+        else:
+            assert original['cells']['r1']['c1'] == '10'
+        assert len(trace['writes']) == 4
+        steps = []
+        for base, ops in enumerate(trace['writes'], 1):
+            edit = dict(key=resource, base_revision=str(base), request_id=str(uuid4()), ops=ops)
+            written = calls[first]('workbench.apply', dict(edit=edit, session_instance=instance))
+            doc = calls[second]('workbench.get', dict(key=resource))
+            assert written['revision'] == doc['revision'] == str(base + 1)
+            with connect(first) as reopened:
+                assert reopened('workbench.get', dict(key=resource)) == doc
+            grid = doc['body']
+            if base % 2 == 0:
+                assert grid == original
+            elif dense:
+                assert 'r1' not in grid['rows'] and not grid.get('styles')
+            else:
+                end = 'A3' if axis == 'row' else 'C1'
+                assert grid['sources']['r1']['c1']['formula'] == f'=SUM(A1:{end})*2'
+                assert grid['cells']['r1']['c1'] == '10'
+            steps.append(dict(revision=doc['revision'], ops=len(ops), restored=grid == original,
+                              cells=sum(map(len, grid['cells'].values())), style=grid.get('styles'),
+                              formula=grid['sources'].get('r1', {}).get('c1'), value=grid['cells'].get('r1', {}).get('c1')))
+        evidence.append(dict(axis=axis, steps=steps))
+    run['assertions'].append('panel_structure_undo_redo_reopened')
+
+
 def verify_sheet(calls, run, connect, key, instance):
     first, second = run['order']
     key = dict(key, id='formula')
@@ -210,7 +273,7 @@ def verify_sheet(calls, run, connect, key, instance):
     run['assertions'].append('sheet_atomic_paste_recalculate_undo_preview_reopen')
 
 
-def verify_editing(calls, run, sessions, connect, home, sheet=False):
+def verify_editing(calls, run, sessions, connect, home, traces=None):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
     assert all(run[side]['sheet'] == 'enabled' for side in run['order'])
@@ -258,8 +321,9 @@ def verify_editing(calls, run, sessions, connect, home, sheet=False):
         assert reopened('workbench.get', dict(key=key)) == default
         run['reconnect'] = [original.hello['connection_id'], reopened.hello['connection_id']]
 
-    if sheet:
+    if traces:
         verify_sheet(calls, run, connect, key, instance)
+        replay_sheet_structure(calls, run, connect, key, instance, traces)
 
     # Reuse both the session key and revision after the client has read its base.
     marker = str(uuid4())
@@ -452,6 +516,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 return None
         return 'Fixture answer'
 
+    traces = panel_sheet_edits(output) if receipt['case'] == 'sheet' else None
     design = DesignTurn() if receipt['case'] == 'design' else None
     with desktop_profile(output, reply, web=True, tool_turn=design) as (home, port):
         config = home / 'config.toml'
@@ -537,7 +602,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                         if design:
                             verify_design(calls, run, sessions, connect, home, design)
                         else:
-                            verify_editing(calls, run, sessions, connect, home, sheet=receipt['case'] == 'sheet')
+                            verify_editing(calls, run, sessions, connect, home, traces)
                     if receipt['case'] == 'legacy':
                         canvas = calls[order[0]]('canvas.create', {'title': markers[0], 'idempotency_key': str(uuid4())})['canvas']
 

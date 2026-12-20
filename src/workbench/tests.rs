@@ -647,3 +647,47 @@ fn bad_last_cell_rolls_back() {
     assert_eq!(doc.body, document().body);
     assert!(store.receipt(&access(), &key(), "paste").unwrap().is_none());
 }
+
+#[test]
+fn legacy_sheet_edit_shrink_and_reopen() {
+    for long in [true, false] {
+        let (dir, mut db) = setup();
+        let mut old = db.get(&access(), &key()).unwrap();
+        let Body::Sheet(grid) = &mut old.body;
+        let last = if long { "x".repeat(129) } else { "4096".into() };
+        if long {
+            grid.rows.push(last.clone());
+        } else {
+            grid.rows.extend((1..=4096).map(|i| i.to_string()));
+        }
+        grid.cells
+            .insert(last.clone(), [("c".into(), "=literal".into())].into());
+        db.db
+            .execute(
+                "UPDATE documents SET document=?",
+                [serde_json::to_string(&old).unwrap()],
+            )
+            .unwrap();
+        let mut update = edit("legacy", 1, "");
+        update.ops = vec![Op::SetCell {
+            row_id: last.clone(),
+            column_id: "c".into(),
+            text: "=old".into(),
+        }];
+        db.apply(&access(), update).unwrap();
+        drop(db);
+        let mut db = Store::open(dir.path().join("workbench.db")).unwrap();
+        let Body::Sheet(read) = db.get(&access(), &key()).unwrap().body;
+        assert_eq!(read.cells[&last]["c"], "=old");
+        let mut update = edit("grow", 2, "");
+        update.ops = vec![Op::InsertRow {
+            index: 0,
+            id: "new".into(),
+        }];
+        assert!(db.apply(&access(), update).is_err());
+        let mut update = edit("shrink", 2, "");
+        update.ops = vec![Op::DeleteRow { id: last }];
+        db.apply(&access(), update).unwrap();
+        assert_eq!(db.get(&access(), &key()).unwrap().revision, Revision(3));
+    }
+}

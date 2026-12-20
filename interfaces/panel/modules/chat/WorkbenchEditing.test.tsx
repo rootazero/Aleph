@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { cellInput } from "./SheetEditor";
 import { offlineTable } from "./WorkbenchPreview";
-import { createDraft, type SheetMemory } from "./workbenchDraft";
+import { createDraft, type Grid, type Op, type SheetMemory } from "./workbenchDraft";
 import type { PanelSdk } from "../../shell/sdk";
 
 const key = { session: "s", kind: "sheet" as const, id: "a" };
@@ -200,8 +200,32 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
             const edit = params.edit;
             if (edit.ops[0].op !== "set_cell") {
               batches.push(edit.ops);
-              const cells = batches.length === 1 ? { "1": { A: "2", B: "10" }, "2": { A: "3" } } : { "1": { A: "中国" } };
-              doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells } };
+              const body: Grid = JSON.parse(JSON.stringify(doc!.body));
+              for (const action of edit.ops as Op[]) {
+                if ("id" in action) {
+                  const row = action.op.endsWith("row");
+                  const axis = row ? body.rows : body.columns;
+                  if ("index" in action) axis.splice(action.index, 0, action.id);
+                  else {
+                    axis.splice(axis.indexOf(action.id), 1);
+                    for (const map of [body.cells, body.styles, body.sources]) if (map) {
+                      if (row) delete map[action.id];
+                      else for (const line of Object.values(map)) delete line[action.id];
+                    }
+                  }
+                } else if (action.op === "set_style") {
+                  ((body.styles ??= {})[action.row_id] ??= {})[action.column_id] = action.style;
+                } else if (action.op === "paste") {
+                  action.values.forEach((line, i) => line.forEach((v, j) => {
+                    const r = body.rows[body.rows.indexOf(action.row_id) + i];
+                    const c = body.columns[body.columns.indexOf(action.column_id) + j];
+                    if (typeof v === "string") { if (body.sources?.[r]) delete body.sources[r][c]; }
+                    else ((body.sources ??= {})[r] ??= {})[c] = v;
+                    (body.cells[r] ??= {})[c] = typeof v === "string" ? v : "number" in v ? v.number : v.formula === "=3+5" ? "8" : "10";
+                  }));
+                }
+              }
+              doc = { ...doc!, revision: String(++revision), body };
               return ok({ key: doc.key, request_id: edit.request_id, revision: doc.revision });
             }
             writes.push(edit.ops[0].text);
@@ -276,13 +300,23 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
     await app.press("Delete row");
     await app.waitFor("Saved v10");
     expect(batches[5]).toEqual([{ op: "delete_row", id: "1" }]);
+    expect(app.shows("label:Selection note")).toBe(false);
+    await app.compose("label:C 1", "");
     await app.press("Delete column");
     await app.waitFor("Saved v11");
     expect(batches[6]).toEqual([{ op: "delete_column", id: "B" }]);
+    expect(app.shows("label:Selection note")).toBe(false);
+    for (let rev = 12; rev <= 15; rev++) {
+      await app.press("Undo"); await app.waitFor(`Saved v${rev}`);
+    }
+    expect(doc!.body.rows[0]).toBe("1");
+    expect(doc!.body.columns[1]).toBe("B");
+    expect((doc!.body as Grid).styles?.["1"]?.B.bold).toBe(true);
+    expect(app.value("label:A 1")).toBe("中国");
     await app.type("label:C 1", "=3+5");
     await app.keyboard.press("Enter");
-    await app.waitFor("Saved v12");
-    expect(batches[7]).toEqual([{ op: "paste", row_id: "1", column_id: "C", values: [[{ formula: "=3+5" }]] }]);
+    await app.waitFor("Saved v16");
+    expect(batches[11]).toEqual([{ op: "paste", row_id: "1", column_id: "C", values: [[{ formula: "=3+5" }]] }]);
     await app.compose("label:A 1", "");
   }
   const beforePreview = String(revision);
@@ -503,9 +537,8 @@ test("delete column undo restores typed input, styles and affected formula in on
   expect(draft.selected()).toBe(undefined);
   await draft.undo();
   expect(writes[1]).toEqual([{ op: "insert_column", id: "a", index: 0 },
-    { op: "paste", row_id: "r", column_id: "a", values: [[{ number: "2" }]] },
-    { op: "set_style", row_id: "r", column_id: "a", style: { bold: true, italic: false } },
-    { op: "paste", row_id: "r", column_id: "b", values: [[{ formula: "=A1*2" }]] }]);
+    { op: "paste", row_id: "r", column_id: "a", values: [[{ number: "2" }, { formula: "=A1*2" }]] },
+    { op: "set_style", row_id: "r", column_id: "a", style: { bold: true, italic: false } }]);
   await draft.redo();
   expect(writes[2]).toEqual(writes[0]);
 });
@@ -526,4 +559,157 @@ test("invalid formula correction replaces the rejected paste", async () => {
   draft.stage([paste("=unknown()")]); await draft.flush();
   draft.stage([paste("=2+2")]); await draft.flush();
   expect(writes[1]).toEqual([paste("=2+2")]);
+});
+
+for (const column_id of ["c", "d"]) test(`pending matrix paste preserves old text typed again at ${column_id}`, async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const writes: unknown[][] = [];
+  const draft = createDraft(fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      if (writes.length === 1) await gate;
+      return { key, request_id: params.edit.request_id, revision: String(writes.length + 1) };
+    }
+    const page = presentation(String(writes.length + 1));
+    page.document.body.columns.push("d");
+    page.document.body.cells = { r: { c: "old", d: "old" } };
+    return page;
+  }), key);
+  await draft.recover();
+  draft.stage([{ op: "paste", row_id: "r", column_id: "c", values: [[{ number: "2" }, { number: "3" }]] }]);
+  const pending = draft.flush();
+  draft.stage([{ ...op("old"), column_id }]);
+  release(); await pending;
+  expect(writes[1]).toEqual([{ ...op("old"), column_id }]);
+});
+
+for (const matrix of [true, false]) test(`repair rejected formula and preserve other edits, matrix=${matrix}`, async () => {
+  const writes: unknown[][] = [];
+  const draft = createDraft(fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      if (JSON.stringify(params.edit.ops).includes("=bad()")) throw { code: -32602 };
+      return { key, request_id: params.edit.request_id, revision: "2" };
+    }
+    const page = presentation(writes.length && !JSON.stringify(writes.at(-1)).includes("=bad()") ? "2" : "1");
+    page.document.body.columns.push("d", "e");
+    return page;
+  }), key);
+  await draft.recover();
+  const bad = { formula: "=bad()" };
+  draft.stage([{ op: "paste", row_id: "r", column_id: "c", values: [matrix ? ["keep", bad] : [bad]] }]);
+  await draft.flush(); expect(draft.status()).toBe("rejected");
+  draft.stage([{ ...op("other"), column_id: "e" }]); await draft.flush();
+  draft.stage([{ op: "paste", row_id: "r", column_id: matrix ? "d" : "c", values: [[{ formula: "=2+2" }]] }]);
+  await draft.flush();
+  expect(draft.status()).toBe("saved");
+  expect(JSON.stringify(writes.at(-1))).toContain("other");
+  if (matrix) expect(JSON.stringify(writes.at(-1))).toContain("keep");
+  expect(JSON.stringify(writes.at(-1))).toContain("=2+2");
+});
+
+test("sheet structural edits for Core replay", async () => {
+  for (const axis of ["row", "column", "dense"]) {
+    const dense = axis === "dense", row = axis === "row";
+    const rows = Array.from({ length: dense ? 64 : 2 }, (_, i) => `r${i}`);
+    const columns = Array.from({ length: dense ? 256 : 2 }, (_, i) => `c${i}`);
+    const writes: Op[][] = [];
+    const draft = createDraft(fake(async (method, params) => {
+      if (method === "workbench.apply") {
+        writes.push(params.edit.ops);
+        return { key, request_id: params.edit.request_id, revision: String(writes.length + 1) };
+      }
+      const changed = writes.length % 2 === 1;
+      const page = presentation(String(writes.length + 1));
+      const body: Grid = { kind: "sheet", rows: [...rows], columns: [...columns], cells: {}, sources: {}, styles: {} };
+      if (changed) {
+        if (dense) body.rows.splice(1, 1);
+        else (row ? body.rows : body.columns).splice(1, 0, "x");
+      }
+      if (dense) {
+        for (const r of body.rows) {
+          body.cells[r] = Object.fromEntries(columns.map(c => [c, "1"]));
+          body.sources![r] = Object.fromEntries(columns.map(c => [c, { formula: "=1" }]));
+        }
+        if (!changed) body.styles = { r1: { c0: { bold: true, italic: true } } };
+      } else {
+        const end = row ? changed ? "A3" : "A2" : changed ? "C1" : "B1";
+        body.sources = { r0: { c0: { number: "2" } }, r1: { c1: { formula: `=SUM(A1:${end})*2` } } };
+        body.sources[row ? "r1" : "r0"][row ? "c0" : "c1"] = { number: "3" };
+        body.cells = { r0: { c0: "2" }, r1: { c1: "10" } };
+        body.cells[row ? "r1" : "r0"][row ? "c0" : "c1"] = "3";
+      }
+      return { ...page, document: { ...page.document, body } };
+    }), key);
+    await draft.recover();
+    draft.stage([dense ? { op: "delete_row", id: "r1" } : { op: row ? "insert_row" : "insert_column", index: 1, id: "x" }]);
+    await draft.flush(); await draft.undo(); await draft.redo(); await draft.undo();
+    expect(writes.length).toBe(4);
+    expect(writes[1].length < 10).toBe(true);
+    expect(JSON.stringify(writes[1])).toContain(dense ? "set_style" : "=SUM(A1:");
+    console.log("SHEET_REPLAY", JSON.stringify({ axis, writes }));
+  }
+});
+
+for (const endpoint of ["desktop-ipc", "https://aleph.test"]) test(`preflight undo bytes on ${endpoint}`, async () => {
+  let calls = 0;
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      calls++;
+      return { key, request_id: params.edit.request_id, revision: String(calls + 1) };
+    }
+    const page = presentation(String(calls + 1));
+    page.document.body.cells = { r: { c: "字".repeat(360000) } };
+    return page;
+  });
+  const state = sdk.connection();
+  sdk.connection = () => ({ ...state, endpoint });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([{ op: "delete_row", id: "r" }]); await draft.flush();
+  expect(calls).toBe(endpoint === "desktop-ipc" ? 1 : 0);
+  expect(draft.blocked()).toBe(endpoint === "desktop-ipc" ? undefined : "size");
+  sdk.connection = () => ({ ...state, endpoint, max_message_bytes: 600000 });
+  draft.stage([{ op: "paste", row_id: "r", column_id: "c", values: [["界".repeat(210000)]] }]); await draft.flush();
+  expect(calls).toBe(endpoint === "desktop-ipc" ? 1 : 0);
+  expect(draft.blocked()).toBe("size");
+  expect(draft.status()).toBe("saved");
+});
+
+test("unknown paste is never repaired or replayed before a receipt check", async () => {
+  const sent: unknown[] = [];
+  const draft = createDraft(fake(async (method, params) => {
+    if (method === "workbench.apply") { sent.push(params.edit); throw new Error("lost"); }
+    if (method === "workbench.receipt") return null;
+    return presentation("1");
+  }), key);
+  await draft.recover();
+  const paste: Op = { op: "paste", row_id: "r", column_id: "c", values: [[{ number: "2" }]] };
+  draft.stage([paste]); await draft.flush();
+  draft.stage([op("new")]); await draft.flush(); await draft.recover(false);
+  expect(draft.local()).toEqual([paste]); expect(sent.length).toBe(1);
+  expect(draft.status()).toBe("unknown");
+  await draft.recover(); expect(sent[1]).toEqual(sent[0]);
+});
+
+test("legacy axes allow literal text but no irreversible structure edits", async () => {
+  const row = "字".repeat(43);
+  const writes: Op[][] = [];
+  const draft = createDraft(fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      return { key, request_id: params.edit.request_id, revision: "2" };
+    }
+    const page = presentation(writes.length ? "2" : "1");
+    page.document.body.rows = [row];
+    page.document.body.cells = { [row]: { c: writes.length ? "=2+2" : "old" } };
+    return page;
+  }), key);
+  await draft.recover();
+  draft.stage([{ op: "delete_row", id: row }]); await draft.flush();
+  expect(draft.blocked()).toBe("legacy"); expect(writes.length).toBe(0);
+  draft.stage([{ ...op("=2+2"), row_id: row }]); await draft.flush();
+  expect(writes).toEqual([[{ ...op("=2+2"), row_id: row }]]);
+  expect(draft.text(row, "c")).toBe("=2+2");
 });
