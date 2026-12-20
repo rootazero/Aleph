@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager, ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from html import escape
 import os
 from pathlib import Path
 import platform
@@ -17,7 +18,7 @@ import time
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from metrics import Content, schedule, summarize
+from metrics import Content, lifecycle_passes, platform_status, restart_status, schedule, summarize, verdict
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -159,12 +160,22 @@ def server(folder, pixels):
                 print(time.monotonic_ns(), fmt % args, file=log)
 
         def do_GET(self):
-            if self.path not in ('/sheet', '/viewer') or self.headers.get('Host') != authority:
+            if self.headers.get('Host') != authority:
+                return self.send_error(404)
+            saved = getattr(pixels, 'saved', None)
+            if self.path == '/saved' and saved is not None:
+                self.send_response(200)
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(saved.encode())
+                return
+            if self.path not in ('/sheet', '/viewer'):
                 return self.send_error(404)
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.end_headers()
-            self.wfile.write(HTML.encode())
+            body = HTML if saved is None else HTML.replace('value="ALE"', f'value="{escape(saved)}"')
+            self.wfile.write(body.encode())
 
         def do_POST(self):
             if (self.path != '/frame' or self.headers.get('Origin') != origin or
@@ -213,8 +224,10 @@ def engine_command(variant, folder, endpoint):
 
 
 def launch_view(stack, folder, title, variant, origin, connected=False):
-    save(folder / 'nsh.json', dict(name=title, id='com.aleph.' + title, version='0.1.0',
-                                   capabilities={'webview': {'hosts': [HOST], 'runtimeOrigin': True}}))
+    capabilities = {'webview': {'hosts': [HOST], 'runtimeOrigin': True}}
+    if connected:
+        capabilities['network'] = {'hosts': [HOST]}
+    save(folder / 'nsh.json', dict(name=title, id='com.aleph.' + title, version='0.1.0', capabilities=capabilities))
     save(folder / 'tsconfig.json', {'extends': './.nsh/tsconfig.json'})
     (folder / 'App.tsx').write_text((HERE / 'fixture.tsx').read_text())
     # Use the production composition state machine without importing the Panel shell.
@@ -310,6 +323,10 @@ def cells(node):
         yield from cells(child)
 
 
+def gate_exit(checks):
+    return {True: 0, False: 1, None: 2}[verdict(checks)]
+
+
 def report(out):
     env = json.loads((out / 'environment.json').read_text())
     metadata = out / 'timing.json'
@@ -339,7 +356,7 @@ def report(out):
             ime={e['ime']: list(cells(e['tree'])) for e in samples if e.get('stage') == 'after'},
             keyboard=[list(cells(e['tree'])) for e in samples if 'keyboard' in e],
             screenshot=(folder / 'screen.png').is_file(), ax=any('tree' in e for e in samples),
-            shown='shown' in stages, old_rejected=json.loads(restart.read_text())['old_rejected'] if restart.exists() else None,
+            shown='shown' in stages, old_rejected=json.loads(restart.read_text()).get('old_rejected') if restart.exists() else None,
             disabled_kib=disabled.get('rss_kib'), open_kib=stages.get('open', {}).get('rss_kib')))
     save(out / 'evidence.json', evidence)
     save(out / 'measured.json', rows)
@@ -351,15 +368,17 @@ def report(out):
         proof = out / 'connected' / (variant + '.json')
         host = json.loads(proof.read_text()) if proof.exists() else {}
         trials_evidence = [e for e in evidence if e['run'].endswith('-' + variant)]
-        recovery = all(e['disabled_kib'] == 0 and e['old_rejected'] is not False for e in trials_evidence)
+        recovery = restart_status(variant, trials_evidence, env['rounds'])
+        platform = platform_status(host.get('local_connection'), host.get('platform_evidence', {}))
+        screen = out / 'connected' / variant / 'reopened.png'
+        observed_screen = True if screen.is_file() and screen.stat().st_size else None
         by_variant[variant] = dict(
             E1=host.get('E1'),
             E2=complete and all(r['pass'] and not r['error'] for r in trials),
-            E3=host.get('E3'),
-            E4=host.get('E4') and recovery)
+            **platform,
+            E4=verdict([host.get('E4'), lifecycle_passes(host.get('life', {}), variant), observed_screen, recovery]))
     save(out / 'gates.json', by_variant)
-    gates = [value for variant in by_variant.values() for value in variant.values()]
-    return 1 if False in gates else 2 if None in gates else 0
+    return gate_exit(row[key] for row in by_variant.values() for key in ('E1', 'E2', 'E3', 'E4'))
 
 
 def connected(out, variants, binary):

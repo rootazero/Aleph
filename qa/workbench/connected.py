@@ -9,7 +9,7 @@ import tempfile
 import time
 from uuid import uuid4
 
-from metrics import ime_passes, lifecycle_passes
+from metrics import ime_passes, lifecycle_passes, platform_status, verdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import workbench_dual as dual  # noqa: E402
@@ -79,7 +79,9 @@ class View:
         self.folder, self.pid = folder, pid
         self.command = [program, str(pid), title]
         self.log = (folder / 'nsh.log').open()
-        self.child = sp.Popen(self.command + ['-3'], stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+        mode = 'pixels' if folder.name in ('obscura', 'chromium') else 'controls'
+        self.child = sp.Popen(self.command + ['-3', folder / 'reopened.png', mode],
+                              stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         try:
             self.read()
         except Exception:
@@ -96,9 +98,9 @@ class View:
         self.child.stdout.close()
         self.log.close()
 
-    def read(self):
+    def read(self, timeout=12):
         import select
-        if not select.select([self.child.stdout], [], [], 12)[0]:
+        if not select.select([self.child.stdout], [], [], timeout)[0]:
             raise TimeoutError('input probe')
         line = self.child.stdout.readline()
         with (self.folder / 'actions.jsonl').open('a') as log:
@@ -109,9 +111,11 @@ class View:
 
     def act(self, name):
         print(name, file=self.child.stdin, flush=True)
-        reply = self.read()
+        reply = self.read(45 if name == 'inspect' else 12)
         if reply['command'] != name:
             raise RuntimeError('action out of order')
+        self.tree = reply['tree']
+        self.cell = reply.get('cell')
         events = [json.loads(line.split('WB_EVENT ', 1)[1]) for line in self.log if 'WB_EVENT ' in line]
         with (self.folder / 'events.jsonl').open('a') as log:
             print(json.dumps(dict(command=name, ns=reply['ns'], events=events), ensure_ascii=False), file=log)
@@ -196,6 +200,7 @@ def connected_trial(out, variant, result, local, ipc, web, session, transport, l
                         children=tree, topics=sorted(listeners), requests=pixels.requests, ns=time.monotonic_ns())
 
         def activate():
+            _, pixels.saved = read_cell(ipc, key)
             if variant in ('obscura', 'chromium'):
                 endpoint = runner.port()
                 engine = engines.enter_context(runner.process(folder, 'content-' + str(endpoint),
@@ -232,7 +237,8 @@ def connected_trial(out, variant, result, local, ipc, web, session, transport, l
         life['disabled'] = sample()
         def change(suffix):
             revision, text = read_cell(ipc, key)
-            written = apply_cell(web, ipc, key, instance, revision, text + suffix)
+            value = str(10000000 + secrets.randbelow(90000000)) if suffix == '8' else text + suffix
+            written = apply_cell(web, ipc, key, instance, revision, value)
             read_cell(ipc, key)
             return written['revision']
         inactive = change('8')
@@ -242,6 +248,14 @@ def connected_trial(out, variant, result, local, ipc, web, session, transport, l
         time.sleep(.5)
         life['settled'] = sample()
         life['reopened'] = activate()
+        saved_revision, saved_value = read_cell(web, key)
+        view.act('inspect')
+        life['expected_cell'] = saved_value
+        life['screen_values'] = view.cell
+        life['observed_cells'] = list(runner.cells(view.tree))
+        life['displayed_document'] = displayed_cell(folder, pixels, life)
+        life['recovered_document'] = (saved_revision == inactive and saved_value != 'ALE' and
+                                      read_cell(ipc, key) == (saved_revision, saved_value))
         if old is not None:
             life['old_frame_rejected'] = (frame is not None and pixels.frame is not None
                                           and not pixels.accept(old, frame))
@@ -252,23 +266,24 @@ def connected_trial(out, variant, result, local, ipc, web, session, transport, l
         life['subscription_recovered'] = (active in delivered and inactive not in delivered and
                                           any(item['params']['data']['revision'] == inactive for item in changes))
         del listeners[TOPIC]
-        life['recovered_document'] = ipc('workbench.get', dict(key=key)) == web('workbench.get', dict(key=key))
         transport.close()
         try:
             ipc('workbench.get', dict(key=key))
         except (OSError, ValueError) as exc:
             life['old_transport_error'] = str(exc)
-            life['old_rejected'] = life.get('old_frame_rejected', True)
+            life['transport_closed'] = True
         else:
-            life['old_rejected'] = False
+            life['transport_closed'] = False
         reconnect(local, ipc.hello, web, key, result['operations'])
         life['after_reconnect'] = pid in runner.processes([pid])
+        with local() as fresh:
+            life['stale_instance_rejected'] = stale_authority(fresh, web, life)
 
 
 def run_connected(out, variants, binary):
     import traceback
     out.mkdir(parents=True)
-    passed = True
+    checks = []
     for variant in variants:
         result = dict(variant=variant, operations={}, life={})
         directory = out / ('core-' + variant)
@@ -281,12 +296,66 @@ def run_connected(out, variants, binary):
         edit = operations.get('edit', {})
         life = result['life']
         result['E1'] = ime_passes(operations) if 'reconnect' in operations else False
-        result['E3'] = bool(edit.get('writes') and all(w['verified'] for w in edit['writes'])
-                            and edit['previous'] != edit['value'] and result.get('cross_read')
-                            and result.get('reverse_edit', {}).get('verified') and life.get('after_reconnect'))
-        result['E4'] = bool(lifecycle_passes(life) and life.get('shown') and life.get('recovered_document')
-                            and life.get('subscription_recovered'))
-        passed &= all(result[gate] for gate in ('E1', 'E3', 'E4')) and 'error' not in result
+        local = (bool(edit.get('writes') and all(w['verified'] for w in edit['writes'])
+                      and edit['previous'] != edit['value'] and result.get('cross_read')
+                      and result.get('reverse_edit', {}).get('verified') and life['after_reconnect'])
+                 if 'after_reconnect' in life else None)
+        result.update(platform_status(local, {}))
+        result['E4'] = lifecycle_passes(life, variant)
+        checks.extend([result['E1'], result['E3'], result['E4']])
         runner.save(out / (variant + '.json'), result)
         print(variant, {k: result[k] for k in ('E1', 'E3', 'E4')}, result.get('error', '').splitlines()[-1:], flush=True)
-    return 0 if passed else 1
+    # Standalone host checks lack the independent restart observations.
+    return runner.gate_exit([*checks, None])
+
+
+def displayed_cell(folder, pixels, life):
+    shot = folder / 'reopened.png'
+    if not shot.exists():
+        return None
+    expected = life['expected_cell']
+    if pixels.instance is None:
+        return expected in life['observed_cells'] if life['observed_cells'] else None
+    import base64
+    frame = folder / 'reopened-engine.png'
+    frame.write_bytes(base64.b64decode(pixels.frame))
+    result = pixels.call('Runtime.evaluate', expression="document.querySelector('input').value", returnByValue=True)
+    life['engine_value'] = result['result'].get('value')
+    values = life.get('screen_values')
+    return verdict([life['engine_value'] == expected if life['engine_value'] is not None else None,
+                    expected in values if values else None])
+
+
+def stale_authority(writer, reader, life):
+    # Recreate a disposable session with the same key and revision on a live transport.
+    marker = str(uuid4())
+    session = writer('chat.send', dict(message=marker, mode='chat'))['session_key']
+    dual.history(reader, session, [marker])
+    key = dict(session=session, kind='sheet', id='generation')
+    def create():
+        instance = writer('workbench.list', dict(session=session, presentation='editor'))['session_instance']
+        writer('workbench.create', dict(document=document(key, 'guard'), session_instance=instance, request_id=str(uuid4())))
+        return instance
+    old = create()
+    edit = dual.sheet_edit(key, 1, 'stale')
+    if not writer('sessions.delete', dict(session_key=session))['deleted']:
+        raise RuntimeError('fixture session not deleted')
+    marker = str(uuid4())
+    if writer('chat.send', dict(session_key=session, message=marker, mode='chat'))['session_key'] != session:
+        raise RuntimeError('fixture key changed')
+    dual.history(reader, session, [marker])
+    current = create()
+    life['authorization'] = dict(old=old, current=current, request_id=edit['request_id'])
+    if not old or not current or old == current:
+        return False
+    try:
+        writer('workbench.apply', dict(edit=edit, session_instance=old))
+    except RuntimeError as exc:
+        life['authorization']['error'] = str(exc)
+        if '-32602' not in str(exc):
+            raise
+    else:
+        return False
+    return (reader('workbench.receipt', dict(key=key, request_id=edit['request_id'])) is None
+            and read_cell(reader, key) == ('1', 'guard')
+            and apply_cell(writer, reader, key, current, '1', 'current')['verified'])

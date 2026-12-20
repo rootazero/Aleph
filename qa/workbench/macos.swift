@@ -1,4 +1,5 @@
 import Cocoa
+import Vision
 import ScreenCaptureKit
 
 let args = CommandLine.arguments
@@ -124,6 +125,25 @@ final class Recorder: NSObject, SCStreamOutput {
                     await pauseMs(150)
                 }
                 switch command {
+                case "inspect":
+                    try await stream.startCapture()
+                    for _ in 0..<100 where !rec.saved { await pauseMs(20) }
+                    try await stream.stopCapture()
+                    if args.last == "pixels", let image = NSImage(contentsOfFile: args[4])?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                       let cell = image.cropping(to: CGRect(x: 3, y: 75, width: 152, height: 34)) {
+                        guard let bitmap = CGContext(data: nil, width: cell.width * 4, height: cell.height * 4,
+                            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                            bitmapInfo: CGImageAlphaInfo.none.rawValue) else { exit(6) }
+                        bitmap.interpolationQuality = .high
+                        bitmap.draw(cell, in: CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+                        let request = VNRecognizeTextRequest()
+                        request.recognitionLevel = .fast
+                        request.usesLanguageCorrection = false
+                        try VNImageRequestHandler(cgImage: bitmap.makeImage()!).perform([request])
+                        let values = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                        write(["command":command, "tree":tree(app), "ns":now(), "cell":values])
+                        continue
+                    }
                 case "toggle": await click(90, 372)
                 case "other": await click(270, 372)
                 case "visibility": await click(450, 372)

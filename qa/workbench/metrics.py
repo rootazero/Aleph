@@ -89,17 +89,74 @@ def ime_passes(operations):
                 and reconnect['same_receipt'] and reconnect['writes'] == 0)
 
 
-def lifecycle_passes(data):
-    if not all(data.get(k) for k in ('idle', 'opened', 'disabled', 'settled', 'reopened', 'other', 'hidden', 'old_rejected')):
+PIXEL_VARIANTS = ('obscura', 'chromium')
+
+
+def verdict(checks):
+    checks = list(checks)
+    if any(value is False for value in checks):
         return False
-    idle = data['idle']
-    host = idle[0]['host']
-    baseline = idle[0]['topics']
-    rss = [sample['rss'] for sample in idle]
-    stopped = data['settled']
-    return bool(host and min(rss) > 0 and min(rss) <= stopped['rss'] <= max(rss)
-                and all(row['host'] == host and row['topics'] == baseline for row in [*idle, data['disabled'], stopped])
-                and 'workbench.changed' not in baseline
-                and all(row['host'] == host and 'workbench.changed' in row['topics']
-                        for row in [data['opened'], data['reopened']])
-                and data['disabled']['requests'] == stopped['requests'])
+    return True if checks and all(value is True for value in checks) else None
+
+
+def platform_status(local, evidence):
+    platforms = {}
+    for system in ('macOS', 'Debian', 'Windows'):
+        modes = ('Remote', 'Web') if system == 'Windows' else ('Local', 'Remote', 'Web')
+        for mode in modes:
+            key = f'{system}.{mode}'
+            platforms[key] = verdict(evidence.get(key, {}).get(field) for field in
+                                     ('release', 'screenshot', 'keyboard', 'focus', 'accessibility', 'edit'))
+    platforms['iOS'] = verdict(evidence.get('iOS', {}).get(field) for field in
+                               ('release', 'device', 'screenshot', 'open', 'scroll', 'zoom', 'view'))
+    return dict(local_connection=local, platforms=platforms, E3=verdict([local, *platforms.values()]))
+
+
+def restart_status(variant, rows, rounds):
+    runs = {row['run'] for row in rows}
+    complete = runs == {f'{n}-{variant}' for n in range(1, rounds + 1)} and len(rows) == rounds > 0
+    checks = [True if complete else None]
+    for row in rows:
+        rss = row.get('disabled_kib')
+        checks.append(None if rss is None else rss == 0)
+        if variant in PIXEL_VARIANTS:
+            checks.append(row.get('old_rejected'))
+    return verdict(checks)
+
+
+def lifecycle_passes(data, variant='native'):
+    checks = [data.get(k) for k in ('other', 'hidden', 'shown', 'subscription_recovered', 'after_reconnect',
+                                     'transport_closed', 'stale_instance_rejected', 'recovered_document',
+                                     'displayed_document')]
+    if variant in PIXEL_VARIANTS:
+        checks.append(data.get('old_frame_rejected'))
+    idle = data.get('idle') or []
+    first = idle[0] if idle else {}
+    host = first.get('host')
+    baseline = first.get('topics')
+    rss = [sample.get('rss') for sample in idle]
+    stopped = data.get('settled') or {}
+    checks.append(True if len(idle) >= 2 and host else None)
+    if rss and None not in rss and stopped.get('rss') is not None:
+        checks.append(min(rss) > 0 and min(rss) <= stopped['rss'] <= max(rss))
+    else:
+        checks.append(None)
+    stages = ('opened', 'hidden_sample', 'disabled', 'settled', 'reopened')
+    samples = [('idle', item) for item in idle] + [(stage, data.get(stage) or {}) for stage in stages]
+    for stage, row in samples:
+        children, topics = row.get('children'), row.get('topics')
+        checks.append(row.get('host') == host if host and 'host' in row else None)
+        checks.append(str(host) in map(str, children) if children is not None and host else None)
+        if stage in ('idle', 'disabled', 'settled'):
+            checks.append(topics == baseline if topics is not None and baseline is not None else None)
+            checks.append('workbench.changed' not in topics if topics is not None else None)
+            checks.append(set(map(str, children)) == set(map(str, first['children']))
+                          if children is not None and first.get('children') else None)
+        else:
+            checks.append('workbench.changed' in topics if topics is not None else None)
+        if any(row.get(k) is None for k in ('rss', 'requests')):
+            checks.append(None)
+    disabled = data.get('disabled') or {}
+    if disabled.get('requests') is not None and stopped.get('requests') is not None:
+        checks.append(disabled['requests'] == stopped['requests'])
+    return verdict(checks)

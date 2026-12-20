@@ -73,10 +73,35 @@ class Metrics(unittest.TestCase):
 
     def test_lifecycle_requires_live_host_and_unchanged_subscription_set(self):
         from metrics import lifecycle_passes
-        idle = dict(host=42, rss=130, topics=['chat'], requests=0)
-        active = dict(host=42, rss=180, topics=['chat', 'workbench.changed'], requests=1)
+        idle = dict(host=42, rss=130, topics=['chat'], requests=0, children={42:[130,'host']})
+        active = dict(idle, rss=180, topics=['chat', 'workbench.changed'], requests=1)
         data = dict(idle=[idle, dict(idle, rss=150)], opened=active, disabled=dict(idle, requests=1),
-                    settled=dict(idle, requests=1), reopened=active, other=True, hidden=True, old_rejected=True)
+                    settled=dict(idle, requests=1), reopened=active, other=True, hidden=True, hidden_sample=active, shown=True,
+                    subscription_recovered=True, after_reconnect=True, transport_closed=True,
+                    stale_instance_rejected=True, recovered_document=True, displayed_document=True)
         self.assertTrue(lifecycle_passes(data))
         for bad in [dict(idle, host=None), dict(idle, topics=['workbench.changed']), dict(idle, rss=151)]:
             self.assertFalse(lifecycle_passes(dict(data, settled=bad)))
+
+        self.assertIsNone(lifecycle_passes(data, 'chromium'))
+        self.assertTrue(lifecycle_passes(dict(data, old_frame_rejected=True), 'chromium'))
+        for key in ('stale_instance_rejected', 'transport_closed', 'displayed_document', 'reopened'):
+            missing = {k: v for k, v in data.items() if k != key}
+            self.assertIsNone(lifecycle_passes(missing))
+            self.assertFalse(lifecycle_passes(dict(missing, other=False)))
+        for stage in ('disabled', 'settled'):
+            self.assertFalse(lifecycle_passes(dict(data, **{stage: dict(data[stage], children={42:[], 77:[]})})))
+            self.assertIsNone(lifecycle_passes(dict(data, **{stage: dict(data[stage], children=None)})))
+
+    def test_e3_requires_every_target_and_real_interface(self):
+        from metrics import platform_status
+        desktop = dict(release=True, screenshot=True, keyboard=True, focus=True, accessibility=True, edit=True)
+        evidence = {name: dict(desktop) for name in ('macOS.Local', 'macOS.Remote', 'macOS.Web',
+                    'Debian.Local', 'Debian.Remote', 'Debian.Web', 'Windows.Remote', 'Windows.Web')}
+        self.assertIsNone(platform_status(True, evidence)['E3'])
+        evidence['iOS'] = dict(release=True, device=True, screenshot=True, open=True, scroll=True, zoom=True, view=True)
+        self.assertTrue(platform_status(True, evidence)['E3'])
+        del evidence['macOS.Remote']['focus']
+        self.assertIsNone(platform_status(True, evidence)['E3'])
+        evidence['Windows.Web']['edit'] = False
+        self.assertFalse(platform_status(True, evidence)['E3'])

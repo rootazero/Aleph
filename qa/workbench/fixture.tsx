@@ -26,19 +26,20 @@ function editor(initial: string) {
   };
 }
 
-function Sheet() {
-  const input = editor('ALE');
+function Sheet(props: { saved?: string }) {
+  const value = props.saved ?? 'ALE';
+  const input = editor(value);
   const receive = ({ data }: { data: string }) => {
     const event = JSON.parse(data);
     if (typeof event.value === 'string' && event.value.length < 256) input(event.kind, event.value);
   };
   const y = signal(60);
-  if (variant === 'html') return <WebView onMessage={receive} incognito html={html} allowNavigation={[]} style={{ width: 640, height: 320 }} />;
+  if (variant === 'html') return <WebView onMessage={receive} incognito html={html.replace('value="ALE"', () => `value="${value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"`)} allowNavigation={[]} style={{ width: 640, height: 320 }} />;
   if (variant !== 'native') return <WebView onMessage={receive} incognito src={origin + (variant === 'origin' ? '/sheet' : '/viewer')} allowOrigin={origin} style={{ width: 640, height: 320 }} />;
   return <View style={{ width: 640, height: 320 }}>
     <Text style={{ height: 40 }}>Symbol                Price</Text>
     <View style={{ flexDirection: 'row', height: 40 }}>
-      <Cell label="Symbol" initial="ALE" /><Cell label="Price" initial="120" />
+      <Cell label="Symbol" initial={value} /><Cell label="Price" initial="120" />
     </View>
     <Canvas accessibilityLabel="Target price" style={{ width: 640, height: 240 }}
       onStartShouldSetResponder={() => true} onResponderGrant={() => true}
@@ -53,15 +54,23 @@ function Sheet() {
 }
 function App() {
   if (!connected) return <Sheet />;
+  const saved = signal('ALE');
   const active = signal(false);
+  async function toggle() {
+    if (!active()) {
+      const response = await fetch(origin + '/saved');
+      if (!response.ok) throw Error('Missing saved cell');
+      saved.set(await response.text());
+    }
+    active.set(!active());
+    trace(active() ? 'opened' : 'disabled');
+  }
   const hidden = signal(false);
   const other = signal(0);
   return <View>
-    <View style={{ height: 320, width: 640, opacity: hidden() ? 0 : 1 }}><If when={active()}><Sheet /></If></View>
+    <View style={{ height: 320, width: 640, opacity: hidden() ? 0 : 1 }}><If when={active()}><Sheet saved={saved()} /></If></View>
     <View style={{ height: 40, flexDirection: 'row' }}>
-      <Button style={{ width: 180, height: 40 }} onPress={() => {
-        active.set(!active()); trace(active() ? 'opened' : 'disabled');
-      }}><Text>Toggle sheet</Text></Button>
+      <Button style={{ width: 180, height: 40 }} onPress={() => { void toggle().catch(error => trace('error', String(error))); }}><Text>Toggle sheet</Text></Button>
       <Button style={{ width: 180, height: 40 }} onPress={() => {
         other.set(other() + 1); trace('other', String(other()));
       }}><Text>Other view {other()}</Text></Button>

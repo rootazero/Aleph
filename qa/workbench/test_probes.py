@@ -110,3 +110,77 @@ class Probes(unittest.TestCase):
             assert.equal(insertedText('ALE', 'ALE'), '');
             assert.equal(insertedText('ALE', 'ALEzhongguo'), 'zhongguo');
         '''], check=True)
+
+    def test_missing_restart_or_host_evidence_cannot_pass(self):
+        from connected import runner
+        from metrics import restart_status
+        self.assertIsNone(restart_status('native', [], 1))
+        row = dict(run='1-chromium', disabled_kib=0, old_rejected=True)
+        self.assertTrue(restart_status('chromium', [row], 1))
+        self.assertIsNone(restart_status('chromium', [row], 2))
+        self.assertIsNone(restart_status('chromium', [dict(row, old_rejected=None)], 1))
+        self.assertFalse(restart_status('chromium', [dict(row, old_rejected=False)], 2))
+        self.assertTrue(restart_status('native', [dict(run='1-native', disabled_kib=0)], 1))
+        self.assertEqual(runner.gate_exit([True, None]), 2)
+        self.assertEqual(runner.gate_exit([True, False, None]), 1)
+        self.assertEqual(runner.gate_exit([True, True]), 0)
+        self.assertEqual(runner.gate_exit([]), 2)
+
+    def test_gate_replay_ignores_legacy_e3_and_requires_restart_file(self):
+        from connected import runner
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=runner.ROOT / 'target') as tmp:
+            out = Path(tmp)
+            runner.save(out / 'environment.json', dict(timing='post-after-ownership-checks', rounds=1, drags=1))
+            runner.save(out / 'results.json', [dict(variant='chromium', round=1, phase='cold', error=None)])
+            folder = out / '1-chromium'
+            folder.mkdir()
+            (folder / 'resources.jsonl').write_text('{"stage":"disabled","rss_kib":0}\n')
+            (out / 'connected').mkdir()
+            idle = dict(host=100, children={'100': [10, 'host']}, rss=10, topics=[], requests=0)
+            active = dict(idle, topics=['workbench.changed'])
+            life = dict(idle=[idle, idle], opened=active, hidden_sample=active, reopened=active,
+                        disabled=idle, settled=idle, old_frame_rejected=True, transport_closed=True,
+                        stale_instance_rejected=True, displayed_document=True, other=True, hidden=True,
+                        shown=True, subscription_recovered=True, after_reconnect=True, recovered_document=True)
+            def gates():
+                runner.save(out / 'connected/chromium.json', dict(local_connection=True, E3=True, E4=True, life=life))
+                runner.report(out)
+                return json.loads((out / 'gates.json').read_text())['chromium']
+            self.assertIsNone(gates()['E3'])
+            self.assertIsNone(gates()['E4'])
+            runner.save(folder / 'restart.json', {})
+            self.assertIsNone(gates()['E4'])
+            runner.save(folder / 'restart.json', dict(old_rejected=True))
+            self.assertIsNone(gates()['E4'])
+            screen = out / 'connected/chromium/reopened.png'
+            screen.parent.mkdir()
+            screen.write_bytes(b'evidence')
+            self.assertTrue(gates()['E4'])
+            del life['stale_instance_rejected']
+            self.assertIsNone(gates()['E4'])
+            life['displayed_document'] = False
+            self.assertFalse(gates()['E4'])
+
+    def test_displayed_cell_must_match_storage_and_engine(self):
+        import tempfile
+        from connected import displayed_cell, runner
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(dir=runner.ROOT / 'target') as tmp:
+            folder = Path(tmp)
+            pixels = SimpleNamespace(instance=None)
+            life = dict(expected_cell='12345678', observed_cells=['ALE'])
+            self.assertIsNone(displayed_cell(folder, pixels, life))
+            (folder / 'reopened.png').touch()
+            self.assertFalse(displayed_cell(folder, pixels, life))
+            life['observed_cells'] = ['12345678']
+            self.assertTrue(displayed_cell(folder, pixels, life))
+            pixels.instance = object()
+            pixels.frame = 'YQ=='
+            pixels.call = lambda *args, **kwargs: {'result': {'value': '12345678'}}
+            self.assertIsNone(displayed_cell(folder, pixels, life))
+            life['screen_values'] = ['87654321']
+            self.assertFalse(displayed_cell(folder, pixels, life))
+            life['screen_values'] = ['12345678']
+            self.assertTrue(displayed_cell(folder, pixels, life))
