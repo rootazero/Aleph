@@ -90,7 +90,7 @@ An Agent step may set `execution_mode` to `chat`, `work`, `code` or `design`. [C
 
 **运行控制**　[状态与控制入口](../../src/gateway/handlers/coordination.rs)核对发起人和会话，单次查询同时加载授权所需的上级运行。`can_pause` 和 `can_resume` 表示整次运行可用的操作。只有澄清问题时应回答问题。并行步骤仍在排队时可以暂停运行。重新启用能力后，原发起人须显式恢复，已保存的依赖和单独暂停保持有效。没有明确归属的旧暂停记录和效果未知的派发须单独核实。
 
-**组合**　[步骤类型](../../src/workflow/def.rs)可声明带轮数和派发上限的 `Swarm`。反向调用保存的工作流须等待原用户批准。[子运行](../../src/tasks/coordination/child_run.rs)记录父运行和父步骤。
+**组合**　[步骤类型](../../src/workflow/def.rs)可声明带轮数和派发上限的 `Swarm`。反向调用保存的工作流须等待原用户批准。[子运行](../../src/tasks/coordination/child_run.rs)记录父运行和父步骤。批准后、子运行创建前，管理员停用 Tasks、Swarm 或 Workflow，或停用团队运行所需的 Teams，都会暂停该调用。重新启用或重启不会自动创建子运行。发起人显式恢复后，仍有效的原提案继续执行。嵌套调用还须等待上级任务恢复。
 
 **模板往返**　[导出器](../../src/workflow/interop/export.rs)在脚本头部嵌入完整清单。[导入器](../../src/workflow/interop/import/mod.rs)优先读取清单。仅修改脚本正文不会覆盖嵌入的清单。无清单时仅识别受支持的语法，应检查 `dropped` 和重建后的依赖。某个步骤只依赖上一层的部分任务时，只靠正文可能引入额外依赖。
 

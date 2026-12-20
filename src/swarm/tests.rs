@@ -8,6 +8,10 @@ async fn setup(limit: u32) -> (SqliteCoordTaskStore, String) {
 async fn setup_db(limit: u32, db: rusqlite::Connection) -> (SqliteCoordTaskStore, String) {
     let store = SqliteCoordTaskStore::new(db);
     store.migrate().await.unwrap();
+    let id = start_team_swarm(&store, limit).await;
+    (store, id)
+}
+async fn start_team_swarm(store: &SqliteCoordTaskStore, limit: u32) -> String {
     let spec = RunSpec {
         kind: RunKind::Swarm,
         target: RunTarget::Team {
@@ -31,7 +35,7 @@ async fn setup_db(limit: u32, db: rusqlite::Connection) -> (SqliteCoordTaskStore
         .await
         .unwrap();
     let receipt = store.commit_run(&spec, vec![]).await.unwrap();
-    (store, receipt.run_id)
+    receipt.run_id
 }
 fn add(id: &str) -> Change {
     Change::Add {
@@ -1023,13 +1027,11 @@ async fn nested_runs_stay_in_scope_saved_workflow() {
     );
 }
 
-#[tokio::test]
-async fn nested_runs_stay_in_scope_charge_ancestors_and_reject_recursion() {
+async fn nested_swarm(files: &std::path::Path) -> (SqliteCoordTaskStore, String, Change) {
     use crate::workflow::{store::save_at, WorkflowDef, WorkflowManifest};
-    let files = tempfile::tempdir().unwrap();
-    let path = files.path().join("coord.db");
+    let path = files.join("coord.db");
     let def:WorkflowDef=serde_json::from_value(json!({"name":"review","steps":[{"id":"investigate","kind":{"swarm":{"rounds":20,"dispatches":20}},"prompt":"verify"}]})).unwrap();
-    save_at(files.path(), &WorkflowManifest::from_def(&def)).unwrap();
+    save_at(files, &WorkflowManifest::from_def(&def)).unwrap();
     let (db, id) = setup_db(8, rusqlite::Connection::open(&path).unwrap()).await;
     let root = db.next_decision().await.unwrap().unwrap();
     let request = Change::Workflow {
@@ -1037,13 +1039,9 @@ async fn nested_runs_stay_in_scope_charge_ancestors_and_reject_recursion() {
         name: "review".into(),
         input: "scope".into(),
     };
-    db.apply_proposal_at(
-        &id,
-        proposal(root.version, vec![request.clone()]),
-        files.path(),
-    )
-    .await
-    .unwrap();
+    db.apply_proposal_at(&id, proposal(root.version, vec![request.clone()]), files)
+        .await
+        .unwrap();
     let pending = db.swarm_snapshot(&id).await.unwrap();
     let preview: serde_json::Value =
         serde_json::from_str(pending.feedback.as_deref().unwrap()).unwrap();
@@ -1060,6 +1058,34 @@ async fn nested_runs_stay_in_scope_charge_ancestors_and_reject_recursion() {
     for _ in 0..2 {
         db.advance_children(true).await.unwrap();
     }
+    (db, id, request)
+}
+
+#[tokio::test]
+async fn admin_stop_approved_workflow_nested_parent_wait() {
+    let files = tempfile::tempdir().unwrap();
+    let (db, root, _) = nested_swarm(files.path()).await;
+    let inner = db.pending_decision(true).await.unwrap().unwrap();
+    approve_pair(&db, &inner.run_id).await;
+    let selected = db.ready_children().await.unwrap().remove(0);
+    db.pause_source("workflow").await.unwrap();
+    assert!(db.ready_children().await.unwrap().is_empty());
+    try_selected_workflow(&db, &selected).await;
+    db.control_run("u", &root, "resume", RunControl::Resume)
+        .await
+        .unwrap();
+    assert_eq!(db.ready_children().await.unwrap(), vec![selected]);
+    db.advance_children(true).await.unwrap();
+    assert_eq!(
+        db.swarm_snapshot(&inner.run_id).await.unwrap().tasks.len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn nested_runs_stay_in_scope_charge_ancestors_and_reject_recursion() {
+    let files = tempfile::tempdir().unwrap();
+    let (db, id, request) = nested_swarm(files.path()).await;
     let inner = db.next_decision().await.unwrap().unwrap();
     assert_eq!((inner.budget.rounds, inner.budget.dispatches), (7, 8));
     assert_ne!(inner.run_id, id);
@@ -1112,7 +1138,17 @@ async fn nested_runs_stay_in_scope_charge_ancestors_and_reject_recursion() {
 
 async fn approve_pair(db: &SqliteCoordTaskStore, id: &str) {
     let files = tempfile::tempdir().unwrap();
-    let def:crate::workflow::WorkflowDef=serde_json::from_value(json!({"name":"pair","steps":[{"id":"a","agent":"research","prompt":"first"},{"id":"b","agent":"research","prompt":"second"}]})).unwrap();
+    let personal = matches!(
+        db.swarm_snapshot(id).await.unwrap().spec.target,
+        RunTarget::Personal { .. }
+    );
+    let agent = if personal { "researcher" } else { "research" };
+    let def: crate::workflow::WorkflowDef = serde_json::from_value(json!({
+        "name":"pair", "binding":"roles", "steps":[
+            {"id":"a","agent":agent,"prompt":"first"},
+            {"id":"b","agent":agent,"prompt":"second"}]
+    }))
+    .unwrap();
     crate::workflow::store::save_at(
         files.path(),
         &crate::workflow::WorkflowManifest::from_def(&def),
@@ -1159,6 +1195,148 @@ async fn pair(limit: u32) -> (SqliteCoordTaskStore, Snapshot, CoordTask, CoordTa
     };
     (db, s, task("first"), task("second"))
 }
+async fn try_selected_workflow(db: &SqliteCoordTaskStore, spec: &RunSpec) {
+    let snapshot = &spec.snapshot;
+    let child = child_run::ChildSpec::Workflow {
+        approval_version: snapshot["approval_version"].as_u64(),
+        manifest: serde_json::from_value(snapshot["manifest"].clone()).unwrap(),
+        input: snapshot["input"].as_str().unwrap().into(),
+        budget: serde_json::from_value(snapshot["budget"].clone()).unwrap(),
+    };
+    assert!(db
+        .start_child(
+            spec.parent_run.as_ref().unwrap(),
+            spec.parent_step.as_ref().unwrap(),
+            child
+        )
+        .await
+        .is_err());
+    db.fail_child_start(spec, "delayed failure").await.unwrap();
+}
+
+#[tokio::test]
+async fn admin_stop_approved_workflow_requires_owner_after_reopen() {
+    use crate::tasks::coordination::runtime::runtime_stop_tests::{cycle, mounted};
+    for personal in [false, true] {
+        for source in ["tasks", "swarm", "workflow", "teams"] {
+            let files = tempfile::tempdir().unwrap();
+            let runtime = mounted(files.path());
+            let (id, selected) = {
+                let slot = runtime.swarm_store().await.unwrap();
+                let db = slot.as_ref().unwrap();
+                let id = if personal {
+                    let launch = crate::workflow::launch::tests::human_turn(
+                        "/swarm compare",
+                        true,
+                        crate::builtin_tools::swarm::launch(db, None, json!({"goal":"compare"})),
+                    )
+                    .await
+                    .unwrap();
+                    launch["run_id"].as_str().unwrap().to_owned()
+                } else {
+                    start_team_swarm(db, 8).await
+                };
+                approve_pair(db, &id).await;
+                let selected = db.ready_children().await.unwrap().remove(0);
+                db.record_launch(&selected, LaunchAction::Prepare)
+                    .await
+                    .unwrap();
+                (id, selected)
+            };
+            cycle(&runtime, source).await;
+            {
+                let slot = runtime.swarm_store().await.unwrap();
+                let db = slot.as_ref().unwrap();
+                if personal && source == "teams" {
+                    db.advance_children(false).await.unwrap();
+                    assert_eq!(db.swarm_snapshot(&id).await.unwrap().tasks.len(), 1);
+                    continue;
+                }
+                try_selected_workflow(db, &selected).await;
+                db.advance_children(true).await.unwrap();
+                assert!(db.swarm_snapshot(&id).await.unwrap().tasks.is_empty());
+            }
+            drop(runtime);
+            let reopened = mounted(files.path());
+            let slot = reopened.swarm_store().await.unwrap();
+            let db = slot.as_ref().unwrap();
+            let owner = &selected.origin.user;
+            db.advance_children(true).await.unwrap();
+            assert!(db.ready_children().await.unwrap().is_empty());
+            assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, "paused");
+            assert!(
+                db.run_records(owner, RunQuery::Run(id.clone()))
+                    .await
+                    .unwrap()[0]
+                    .can_resume
+            );
+            assert!(db
+                .control_run("stranger", &id, "resume", RunControl::Resume)
+                .await
+                .is_err());
+            assert!(db.list_tasks(Default::default()).await.unwrap().is_empty());
+            db.connection_handle().lock().await.execute(
+                "UPDATE coord_launch_requests SET expires_at=0 WHERE request_id=?1 AND state='pending'",
+                [&selected.request_id],
+            ).unwrap();
+            db.control_run(owner, &id, "resume", RunControl::Resume)
+                .await
+                .unwrap();
+            assert_eq!(db.ready_children().await.unwrap(), vec![selected.clone()]);
+            for _ in 0..2 {
+                db.advance_children(!personal).await.unwrap();
+                db.control_run(owner, &id, "resume", RunControl::Resume)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(db.list_tasks(Default::default()).await.unwrap().len(), 3);
+        }
+    }
+}
+
+#[tokio::test]
+async fn admin_stop_approved_workflow_last_round() {
+    let (db, id) = setup(8).await;
+    db.connection_handle()
+        .lock()
+        .await
+        .execute("UPDATE coord_swarm SET rounds=1", [])
+        .unwrap();
+    approve_pair(&db, &id).await;
+    db.pause_source("workflow").await.unwrap();
+    db.control_run("u", &id, "resume", RunControl::Resume)
+        .await
+        .unwrap();
+    assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, "approved");
+    db.advance_children(true).await.unwrap();
+    assert_eq!(db.swarm_snapshot(&id).await.unwrap().tasks.len(), 1);
+}
+
+#[tokio::test]
+async fn admin_stop_approved_workflow_invalidated_while_paused() {
+    let (db, id) = setup(8).await;
+    approve_pair(&db, &id).await;
+    db.pause_source("swarm").await.unwrap();
+    db.connection_handle()
+        .lock()
+        .await
+        .execute("UPDATE coord_children SET state='failed'", [])
+        .unwrap();
+    assert!(
+        !db.run_records("u", RunQuery::Run(id.clone()))
+            .await
+            .unwrap()[0]
+            .can_resume
+    );
+    assert!(db
+        .control_run("u", &id, "resume", RunControl::Resume)
+        .await
+        .is_err());
+    assert_eq!(db.swarm_snapshot(&id).await.unwrap().state, "paused");
+    assert!(db.next_decision().await.unwrap().is_none());
+    assert!(db.ready_children().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn admin_stop_nested_workflow_only_restores_unclaimed_children() {
     let (db, parent, a, b) = pair(3).await;

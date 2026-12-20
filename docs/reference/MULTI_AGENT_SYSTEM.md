@@ -1190,7 +1190,7 @@ because a paused row is invisible to every janitor.
 
 自动调度也覆盖由工作流、动态协作建立的步骤。团队任务使用 `managed_by: dispatcher`，个人运行步骤在数据库中使用 `personal_dispatcher`。[读取任务](../../src/tasks/coordination/store/row_decode.rs)时须确认个人运行关联，单靠元数据不能赋予调度资格。`team_delegate` 同步调用单个成员，其任务不由调度器认领。
 
-管理员停用时，[运行存储](../../src/tasks/coordination/store/runs_graph.rs)在同一事务内保存可恢复步骤和 Swarm 的原状态，记录停用来源。没有步骤的 Swarm 也会暂停。已消耗的轮次不退回，恢复时若轮次已耗尽则进入预算等待。普通重启仍沿用决策代次核实。已有用户暂停、澄清问题和效果未知的尝试不能由停用路径重新认领。[后台记录](../../src/agents/background_persistence.rs)只为有代次的受监督成功派发额外保存可恢复的原文，仍受脱敏和长度限制。
+管理员停用时，[运行存储](../../src/tasks/coordination/store/runs_graph.rs)在同一事务内保存可恢复步骤和 Swarm 的原状态，记录停用来源。没有步骤的 Swarm 也会暂停。已消耗的轮次不退回。恢复时，已获批且尚未创建的工作流先按原授权继续，下一次决策仍受剩余轮次限制。需要新决策且轮次耗尽时进入预算等待。普通重启仍沿用决策代次核实。已有用户暂停、澄清问题和效果未知的尝试不能由停用路径重新认领。[后台记录](../../src/agents/background_persistence.rs)只为有代次的受监督成功派发额外保存可恢复的原文，仍受脱敏和长度限制。
 
 Task outcomes are broadcast as `TeamTaskCompleted` / `TeamTaskFailed` events;
 the **`TeamNotifier`** routes them to the team leader's inbox (R5).

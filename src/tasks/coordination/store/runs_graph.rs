@@ -455,14 +455,15 @@ impl SqliteCoordTaskStore {
         tx.execute(
             "INSERT OR IGNORE INTO coord_run_pauses(run_id,task_id,prior,source)
              SELECT run_id,'',state,?1 FROM coord_swarm JOIN coord_runs USING(run_id)
-             WHERE state IN ('ready','deciding','waiting','budget')
+             WHERE state IN ('ready','deciding','waiting','budget','approved')
                AND json_extract(spec,'$.parent_run') IS NULL
                AND (?1 IN ('tasks','swarm') OR (?1='teams' AND json_type(spec,'$.target.team')='object')
                  OR (?1='workflow' AND EXISTS (SELECT 1 FROM coord_children c
-                     WHERE c.parent=coord_runs.run_id AND c.state='running')))", [source]).map_err(db_err)?;
+                     WHERE c.parent=coord_runs.run_id AND (c.state='running'
+                       OR (c.state='approved' AND c.child IS NULL)))))", [source]).map_err(db_err)?;
         tx.execute(
             "UPDATE coord_swarm SET state='paused',version=version+1
-             WHERE state IN ('ready','deciding','waiting','budget') AND run_id IN
+             WHERE state IN ('ready','deciding','waiting','budget','approved') AND run_id IN
              (SELECT run_id FROM coord_run_pauses WHERE task_id='' AND source=?1)",
             [source],
         )
@@ -597,12 +598,10 @@ pub(super) async fn records(
         }
         let controls=values("SELECT json_object('request_id',request_id,'action',json(action)) FROM coord_control_receipts WHERE run_id=?1")?;
         let root = run_id.is_some() && spec.parent_run.is_none();
-        let can_resume = root && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM coord_run_pauses p WHERE p.run_id=?1 AND (
-                (p.task_id='' AND EXISTS(SELECT 1 FROM coord_swarm WHERE run_id=?1 AND state='paused'))
-                OR (p.prior='pending' AND EXISTS(SELECT 1 FROM coord_tasks t WHERE t.id=p.task_id
-                    AND t.status='paused' AND t.claim_id IS NULL))))", [&run_id], |row| row.get::<_,bool>(0)
-        ).map_err(db_err)?;
+        let can_resume = match run_id.as_deref() {
+            Some(id) if root => can_resume_run(&db, id)?,
+            _ => false,
+        };
         let can_pause = root
             && !can_resume
             && (steps.iter().any(|step| step["status"] == "pending")
@@ -621,6 +620,23 @@ pub(super) async fn records(
         });
     }
     Ok(records)
+}
+
+// A pause records the parent state, not a second grant. Never restore a
+// withdrawn approval, even if other steps in the same run could resume.
+fn can_resume_run(db: &Connection, id: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM coord_run_pauses p WHERE p.run_id=?1 AND (
+            (p.task_id='' AND EXISTS(SELECT 1 FROM coord_swarm WHERE run_id=?1 AND state='paused'))
+            OR (p.prior='pending' AND EXISTS(SELECT 1 FROM coord_tasks t WHERE t.id=p.task_id
+                AND t.status='paused' AND t.claim_id IS NULL))))
+         AND NOT EXISTS(SELECT 1 FROM coord_run_pauses p WHERE p.run_id=?1 AND p.task_id=''
+            AND p.prior='approved' AND NOT EXISTS(SELECT 1 FROM coord_children c
+                WHERE c.parent=?1 AND c.state='approved' AND c.child IS NULL))",
+        [id],
+        |row| row.get(0),
+    )
+    .map_err(db_err)
 }
 
 pub(super) async fn control(
@@ -672,12 +688,16 @@ pub(super) async fn control(
             exec("UPDATE coord_swarm SET state='paused',version=version+1 WHERE run_id=?1 AND state IN ('ready','waiting','deciding','budget')")? + exec("UPDATE coord_tasks SET status='paused' WHERE status='pending' AND id IN (SELECT task_id FROM coord_run_pauses WHERE run_id=?1)")?
         }
         RunControl::Resume => {
+            if !can_resume_run(&tx, id)? {
+                return Err(invalid());
+            }
             let tasks = exec(
                 "UPDATE coord_tasks SET status='pending' WHERE status='paused'
                 AND claim_id IS NULL AND id IN (SELECT task_id FROM coord_run_pauses
                 WHERE run_id=?1 AND prior='pending')",
             )?;
             let decisions = exec("UPDATE coord_swarm SET state=CASE
+                WHEN p.prior='approved' THEN 'approved'
                 WHEN rounds_used>=rounds OR p.prior='budget' THEN 'budget'
                 WHEN p.prior='waiting' AND EXISTS (SELECT 1 FROM coord_run_steps s
                      JOIN coord_tasks t ON t.id=s.task_id WHERE s.run_id=?1

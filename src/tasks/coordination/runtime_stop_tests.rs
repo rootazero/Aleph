@@ -6,7 +6,7 @@ use crate::capability::{
 };
 use serde_json::json;
 
-fn mounted(dir: &std::path::Path) -> Arc<CoordRuntime> {
+pub(crate) fn mounted(dir: &std::path::Path) -> Arc<CoordRuntime> {
     let runtime = CoordRuntime::new(Some(dir.to_owned()), Arc::new(GatewayEventBus::new()));
     for name in ["tasks", "teams", "workflow", "swarm"] {
         runtime
@@ -23,7 +23,7 @@ fn mounted(dir: &std::path::Path) -> Arc<CoordRuntime> {
     }
     runtime
 }
-async fn cycle(runtime: &CoordRuntime, name: &str) {
+pub(crate) async fn cycle(runtime: &CoordRuntime, name: &str) {
     let source = match name {
         "teams" => runtime.teams.db.source(),
         "workflow" => runtime.workflow.source(),

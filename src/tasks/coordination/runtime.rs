@@ -1015,4 +1015,4 @@ async fn collaboration_round2_pause_failure_cancel_settles() {
 
 #[cfg(test)]
 #[path = "runtime_stop_tests.rs"]
-mod runtime_stop_tests;
+pub(crate) mod runtime_stop_tests;

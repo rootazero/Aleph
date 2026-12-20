@@ -690,6 +690,19 @@ fn reserve_child(db: &Connection, spec: &RunSpec, state: &str) -> Result<()> {
     }
     Ok(())
 }
+// A nested Swarm keeps its approval while a pause is held by an ancestor
+// wait task. Check the same tree at selection, commit and failure handling.
+fn workflow_parent_ready(db: &Connection, parent: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM coord_swarm WHERE run_id=?1 AND state='approved')
+         AND NOT EXISTS(SELECT 1 FROM coord_child_tree tree JOIN coord_tasks t ON t.id=tree.task_id
+             WHERE tree.run_id=?1 AND t.status!='pending')",
+        [parent],
+        |row| row.get(0),
+    )
+    .map_err(db_err)
+}
+
 // Called in the graph transaction, before a single child task can become visible.
 pub(super) fn bind_child(db: &Connection, id: &str, spec: &RunSpec) -> Result<()> {
     match (&spec.parent_run, &spec.parent_step) {
@@ -701,10 +714,12 @@ pub(super) fn bind_child(db: &Connection, id: &str, spec: &RunSpec) -> Result<()
             }
             let task_id = workflow_task_id(parent, step);
             if spec.kind == RunKind::Workflow {
-                let current = snapshot(db, parent)?;
-                if current.state != "approved" {
-                    return Err(invalid("Parent no longer waiting for child"));
+                if !workflow_parent_ready(db, parent)? {
+                    return Err(AlephError::other(
+                        "Child launch deferred until parent is ready",
+                    ));
                 }
+                let current = snapshot(db, parent)?;
                 let team_id = match &spec.target {
                     RunTarget::Team { team_id, .. } => Some(team_id.clone()),
                     _ => None,
@@ -842,6 +857,9 @@ impl SqliteCoordTaskStore {
         let task_id = workflow_task_id(parent, step);
         // Selection and graph insertion use separate transactions. Do not retire
         // the grant if the parent stopped being runnable between them.
+        if spec.kind == RunKind::Workflow && !workflow_parent_ready(&tx, parent)? {
+            return Ok(());
+        }
         if spec.kind == RunKind::Swarm
             && !load_task(&tx, &task_id)
                 .map_err(db_err)?
@@ -896,7 +914,7 @@ impl SqliteCoordTaskStore {
                 .ok_or_else(|| invalid("Missing step"))?;
             let task = workflow_task_id(parent, step);
             if child.is_none() && spec.kind == RunKind::Workflow {
-                if snapshot(&tx, parent)?.state == "approved" {
+                if workflow_parent_ready(&tx, parent)? {
                     ready.push(spec)
                 }
                 continue;
