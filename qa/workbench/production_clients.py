@@ -55,17 +55,21 @@ def build_client(output, revision, modern):
     return dict(source=str(source), revision=revision, modern=modern, desktop=bins['aleph_nsh_shell'], model=bins['aleph_panel_ui'])
 
 
+def expected_views(run):
+    if not run['new_client']:
+        return []
+    views = ['files', 'canvas', 'research', 'browser', 'design', 'tray', 'activity', 'approvals']
+    if run['new_core']:
+        for flag, view in [('sheet_client', 'sheet'), ('design_client', 'design_draft'),
+                           ('report_client', 'document'), ('trade_client', 'trade'), ('catalog_client', 'catalog')]:
+            if run.get(flag):
+                views.append(view)
+    return views
+
+
 def verify_clients(client, run, endpoint, origin, certificate, cookie):
     result = run['production'] = {'revision': client['revision']}
-    expected = {'files', 'canvas', 'research', 'browser', 'design', 'tray', 'activity', 'approvals'}
-    if run['sheet_client'] and run['new_core']:
-        expected.add('sheet')
-    if run.get('design_client') and run['new_core']:
-        expected.add('design_draft')
-    if run.get('report_client') and run['new_core']:
-        expected.add('document')
-    if run.get('trade_client') and run['new_core']:
-        expected.add('trade')
+    expected = expected_views(run)
     for channel in run['order']:
         desktop = channel == 'desktop_ipc'
         transport = dict(endpoint=str(endpoint)) if desktop else dict(origin=origin, certificate=str(certificate), cookie=cookie)
@@ -78,9 +82,8 @@ def verify_clients(client, run, endpoint, origin, certificate, cookie):
         assert modern == run['new_client']
         negotiated = modern and run['new_core']
         assert row.get('negotiated') is (negotiated if modern else None), row
-        assert len(set(row['wire'])) == len(row['wire']), row
-        assert set(row['wire']) == (expected if negotiated else set()), row
-        assert set(row['workspace']) == (expected if modern else set()), row
+        assert row['wire'] == (expected if negotiated else []), row
+        assert list(row['workspace']) == expected, row
         if 'sheet' in expected:
             assert set(row['sheetPermissions']) == {'workbench.create', 'workbench.apply', 'workbench.import', 'workbench.export'}, row
         if modern:

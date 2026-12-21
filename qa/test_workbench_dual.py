@@ -86,3 +86,33 @@ class WorkbenchEditingTest(unittest.TestCase):
         self.assertTrue(title_region(anchor, dict(x=.68, y=.089)))
         for point in (dict(x=.516, y=.109), dict(x=.445, y=.105), dict(x=.826, y=.135)):
             self.assertFalse(title_region(anchor, point))
+
+
+class WorkspaceNegotiationTest(unittest.TestCase):
+    def test_versions_and_catalog_order(self):
+        from workbench.production_clients import expected_views
+        old = 'files canvas research browser design tray activity approvals'.split()
+        current = dict(new_client=True, new_core=True, sheet_client=True, design_client=True,
+                       report_client=True, trade_client=True, catalog_client=True)
+        self.assertEqual(expected_views(current), old + ['sheet', 'design_draft', 'document', 'trade', 'catalog'])
+        self.assertEqual(expected_views(dict(current, new_core=False)), old)
+        self.assertEqual(expected_views(dict(current, new_client=False)), [])
+        self.assertEqual(expected_views(dict(current, catalog_client=False)),
+                         old + ['sheet', 'design_draft', 'document', 'trade'])
+
+    def test_production_rejects_duplicate_or_reordered_catalog(self):
+        from unittest.mock import patch
+        import json
+        from workbench.production_clients import verify_clients
+        client = dict(revision='candidate', modern=True)
+        run = dict(new_client=True, new_core=True, sheet_client=False, catalog_client=True, order=['desktop_ipc'])
+        views = 'files canvas research browser design tray activity approvals catalog'.split()
+        reply = dict(state='connected', negotiated=True, native=True, tray=True, error=None,
+                     workspace=dict.fromkeys(views, 'enabled'))
+        with patch('workbench.production_clients.subprocess.run') as probe:
+            probe.return_value.stdout = json.dumps(dict(reply, wire=views))
+            verify_clients(client, run, 'ipc', None, None, None)
+            for invalid in (views[:-1], views + ['catalog'], views[-1:] + views[:-1]):
+                probe.return_value.stdout = json.dumps(dict(reply, wire=invalid))
+                with self.assertRaises(AssertionError):
+                    verify_clients(client, run, 'ipc', None, None, None)

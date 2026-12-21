@@ -15,7 +15,7 @@ from auto_mode_gateway import desktop_profile, desktop_rpc, native_endpoint, sta
 from gateway_network_access import SET, assert_state, edit, fixture_env, status, tcp_listeners
 from gateway_network_live import wait_state
 from model_usage_gateway import Refused, paired_web_rpc, paired_web_session
-from workbench.production_clients import BASELINE, PRE_SHEET, build_client, verify_clients
+from workbench.production_clients import BASELINE, PRE_SHEET, build_client, expected_views, verify_clients
 from websockets.exceptions import ConnectionClosed
 
 
@@ -127,22 +127,14 @@ def exercise_conflict(calls, run, gate, editing=False):
 
 
 def verify_negotiation(calls, run):
-    views = {'files', 'canvas', 'research', 'browser', 'design', 'tray', 'activity', 'approvals'}
     negotiated = run['new_client'] and run['new_core']
-    sheet = run['sheet_client'] and negotiated
-    if sheet:
-        views.add('sheet')
-    if run.get('report_client') and negotiated:
-        views.add('document')
-    if run.get('trade_client') and negotiated:
-        views.add('trade')
-    if run.get('design_client') and negotiated:
-        views.add('design_draft')
+    views = expected_views(run) if negotiated else []
     for peer in run['peers']:
         hello = calls[peer['channel']].hello
         assert ('workspace_v1' in hello['features']) == negotiated, hello
         assert 'workspace_tray' in hello['features'], hello
-        assert ('workspace_sheet_v1' in hello['features']) == sheet, hello
+        assert ('workspace_sheet_v1' in hello['features']) == ('sheet' in views), hello
+        assert ('workspace_catalog_v1' in hello['features']) == ('catalog' in views), hello
         assert ('workspace_document_v1' in hello['features']) == bool(run.get('report_client') and negotiated)
         assert ('workspace_trade_v1' in hello['features']) == bool(run.get('trade_client') and negotiated)
         peer['features'] = hello['features']
@@ -153,7 +145,11 @@ def verify_negotiation(calls, run):
         rows = [item for item in result['declarations'] if item['descriptor'].get('slot') == 'workspace']
         assert all(item['source_revision'] == result['revision'] for item in rows)
         states = {item['descriptor']['view_id']: item['descriptor']['status'] for item in rows}
-        assert len(rows) == len(states) and set(states) == (views if negotiated else set()), states
+        assert [item['descriptor']['view_id'] for item in rows] == views, rows
+        if 'catalog' in views:
+            catalog = rows[views.index('catalog')]['descriptor']
+            assert catalog['status'] == 'enabled'
+            assert set(catalog['permissions']) == {'workbench.apply', 'workbench.review'}, catalog
         if negotiated:
             assert states['tray'] == 'enabled', states
             if run.get('trade_client'):
@@ -984,7 +980,8 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 if client['modern']:
                     features.append('workspace_v1')
                 if client['modern'] and client['revision'] != PRE_SHEET:
-                    features.extend(['workspace_sheet_v1', 'workspace_design_v1', 'workspace_document_v1', 'workspace_trade_v1'])
+                    features.extend(['workspace_sheet_v1', 'workspace_design_v1', 'workspace_document_v1',
+                                     'workspace_trade_v1', 'workspace_catalog_v1'])
             sessions = {}
             for order in [('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]:
                 run = {'order': order, 'peers': [], 'assertions': []}
@@ -1013,7 +1010,12 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                         run.update(new_client=True, new_core=True, trade_client='workspace_trade_v1' in features, sheet_client='workspace_sheet_v1' in features, design_client=bool(design), export_client=receipt['case'] == 'export', report_client=receipt['case'] in ('report', 'export'))
                         verify_negotiation(calls, run)
                     elif features is not None:
-                        run.update(new_client=client['modern'], new_core=new_core, trade_client='workspace_trade_v1' in features, report_client='workspace_document_v1' in features, sheet_client='workspace_sheet_v1' in features, design_client='workspace_design_v1' in features)
+                        run.update(new_client=client['modern'], new_core=new_core,
+                                   trade_client='workspace_trade_v1' in features,
+                                   report_client='workspace_document_v1' in features,
+                                   sheet_client='workspace_sheet_v1' in features,
+                                   design_client='workspace_design_v1' in features,
+                                   catalog_client='workspace_catalog_v1' in features)
                         verify_negotiation(calls, run)
                         session = paired_web_session(binary, home.parent, fixture_env(home), home, port, 'u-owner')
                         verify_clients(client, run, endpoint, *session)
