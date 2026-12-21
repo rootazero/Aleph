@@ -66,8 +66,8 @@ function Cell(props: Editor & { row: string; column: string; label: string; high
   }
   const input = cellInput(draft.text(row, column), text => {
     if (props.readOnly || !draft.writable()) return;
+    if (!("flush" in draft)) { submit(text, compositionBase); return; }
     base ??= compositionBase ?? draft.document()?.revision;
-    if (!("flush" in draft)) { submit(text, base); return; }
     editing.set(text);
   });
   const navigating = signal(false);
@@ -124,7 +124,7 @@ export function SheetEditor(props: Editor) {
     nodes.get(key(next, column))?.focus();
   }
   const legacy = () => legacyGrid(props.grid);
-  const locked = () => legacy() || props.readOnly || draft.status() !== "saved";
+  const locked = () => legacy() || props.readOnly || ("canChangeAxes" in draft ? !draft.canChangeAxes() : draft.status() !== "saved");
   function commit(ops: Op[]) {
     if (locked()) return;
     anchor.set(undefined); draft.stage(ops); if ("flush" in draft) void draft.flush();
@@ -164,7 +164,7 @@ export function SheetEditor(props: Editor) {
         <View class="flex-row gap-1"><Text class="w-10" /><Each of={props.grid.columns} key={id => id}>{col => <Text class="w-32">{columnLabel(props.grid.columns.indexOf(col()))}</Text>}</Each></View>
         <Each of={props.grid.rows} key={id => id}>{row => <View class="flex-row items-center gap-1">
           <Text class="w-10">{String(props.grid.rows.indexOf(row()) + 1)}</Text>
-          <Each of={props.grid.columns} key={id => id}>{col => <Cell grid={props.grid} draft={draft} row={row()} column={col()} readOnly={props.readOnly}
+          <Each of={props.grid.columns} key={id => id}>{col => <Cell grid={props.grid} draft={draft} row={row()} column={col()} readOnly={props.readOnly || !draft.writable()}
             label={`${columnLabel(props.grid.columns.indexOf(col()))} ${props.grid.rows.indexOf(row()) + 1}`} highlighted={highlighted(row(), col())}
             bind={node => node ? nodes.set(key(row(), col()), node) : nodes.delete(key(row(), col()))} move={arrow => move(row(), col(), arrow)} />}</Each>
         </View>}</Each>
@@ -241,6 +241,11 @@ export function SheetPane(props: Props) {
   const draft = props.draft;
   const preview = signal<{html: string; revision: string} | null>(null);
   const note = signal("");
+  function removeLabel(op: Mutation) {
+    if (op.op === "copy_grid") return t("Cancel copy", "取消此次复制");
+    if (op.op === "put_block" && op.block.kind === "grid") return t("Remove table", "移除新表格");
+    return t("Remove edit", "移除此项修改");
+  }
   function describe(op: Mutation) {
     if (op.op === "set_cell") {
       const body = draft.document()?.body;
@@ -289,14 +294,18 @@ export function SheetPane(props: Props) {
     <View class="flex-row flex-wrap items-center gap-1">
       <PanelAction label={report ? t("All documents", "全部文档") : t("All sheets", "全部表格")} onPress={props.directory} />
       <Text>{`${draft.discardOnly() ? t("Discard the rejected edit to continue.", "请放弃被拒绝的操作后继续。") : labels[draft.status()]} v${draft.document()?.revision ?? "–"}`}</Text>
-      <PanelAction label={t("Refresh", "刷新")} onPress={() => { preview.set(null); void draft.recover(); }} />
+      <PanelAction label={report && draft.status() === "unknown" ? t("Check and retry", "核对并重试") : t("Refresh", "刷新")} onPress={() => { preview.set(null); void draft.recover(true); }} />
       <If when={preview()} else={<PanelAction label={t("HTML preview", "HTML 预览")} disabled={!ready()} onPress={() => void check("preview")} />}>
         <PanelAction label={report ? t("Back to editor", "返回编辑器") : t("Back to sheet", "返回表格")} onPress={() => preview.set(null)} />
       </If>
     </View>
     <If when={message()}>{msg => <Text>{msg()}</Text>}</If>
     <If when={["conflict", "unknown", "rejected", "replaced"].includes(draft.status())}>
-      <Scroll class="max-h-32" scrollbar><Each of={draft.local()}>{op => <Text>{describe(op())}</Text>}</Each></Scroll>
+      <Scroll class="max-h-32" scrollbar><Each of={draft.local()}>{(op, index) => <View class="gap-1">
+        <Text>{describe(op()).slice(0, 240)}</Text>
+        <If when={draft.canRemoveRejected()}><PanelAction label={removeLabel(op())}
+          onPress={() => draft.removeRejected(index())} /></If>
+      </View>}</Each></Scroll>
       <View class="flex-row flex-wrap gap-1">
         <PanelAction label={t("Copy draft", "复制草稿")} onPress={() => void Clipboard.writeText(JSON.stringify(draft.local()))} />
         <PanelAction label={t("Discard", "放弃")} onPress={() => draft.resolve(false)} />

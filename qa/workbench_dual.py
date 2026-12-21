@@ -176,17 +176,18 @@ def require_reconnect(before, after):
     assert before['connection_id'] and after['connection_id'] and before['connection_id'] != after['connection_id']
 
 
-def panel_sheet_edits(output):
+def panel_edits(output, case):
     # Capture the exact edits emitted by the shared Panel queue, including
     # inverse and redo. Never synthesize the inverse in this verifier.
-    log = output / 'panel-sheet.log'
+    log = output / f'panel-{case}.log'
     with log.open('w') as stream:
         subprocess.run(['nsh', 'test', 'interfaces/panel/modules/chat/WorkbenchEditing.test.tsx',
-                        '--filter', 'sheet structural edits for Core replay'],
+                        '--filter', f'{case} structural edits for Core replay'],
                        check=True, stdout=stream, stderr=subprocess.STDOUT)
-    traces = [json.loads(line.split('SHEET_REPLAY ', 1)[1]) for line in log.read_text().splitlines()
-              if 'SHEET_REPLAY ' in line]
-    assert [t['axis'] for t in traces] == ['row', 'column', 'dense', 'queued', 'append_row', 'append_column']
+    marker = case.upper() + '_REPLAY '
+    traces = [json.loads(line.split(marker, 1)[1]) for line in log.read_text().splitlines() if marker in line]
+    expected = ['column', 'row'] if case == 'report' else ['row', 'column', 'dense', 'queued', 'append_row', 'append_column']
+    assert [t['axis'] for t in traces] == expected
     return traces
 
 
@@ -309,6 +310,37 @@ def verify_sheet(calls, run, connect, key, instance):
     run['assertions'].append('sheet_atomic_paste_recalculate_undo_preview_reopen')
 
 
+def replay_report_structure(calls, run, connect, source, instance, traces):
+    first, second = run['order']
+    evidence = run['panel_report_structure'] = []
+    for trace in traces:
+        key = dict(source, kind='document', id='structure-' + trace['axis'])
+        body = dict(kind='document', blocks=trace['initial'])
+        calls[first]('workbench.create', dict(document=dict(key=key, revision='0', body=body),
+                                               request_id=str(uuid4()), session_instance=instance))
+        states = [calls[second]('workbench.get', dict(key=key))['body']]
+        assert states[0] == body and len(trace['writes']) == 6
+        for base, ops in enumerate(trace['writes'], 1):
+            edit = dict(key=key, request_id=str(uuid4()), base_revision=str(base), ops=ops)
+            writer, reader = (first, second) if base <= 3 else (second, first)
+            receipt = calls[writer]('workbench.apply', dict(edit=edit, session_instance=instance))
+            doc = calls[reader]('workbench.get', dict(key=key))
+            assert doc['revision'] == receipt['revision'] == str(base + 1)
+            states.append(doc['body'])
+        pasted = states[3]['blocks']
+        grid = pasted[1]['grid']
+        assert grid[trace['axis'] + 's'] == ['a', 'c']
+        assert grid['cells'] == ({'a': {'a': 'x', 'c': 'y'}} if trace['axis'] == 'column'
+                                 else {'a': {'a': 'x'}, 'c': {'a': 'y'}})
+        assert pasted[0]['text'] == 'after' and pasted[2]['grid']['cells']['r']['c'] == 'keep'
+        assert states[4:] == states[2::-1]
+        with connect('desktop_ipc') as reopened:
+            restored = reopened('workbench.get', dict(key=key))
+            assert restored == dict(key=key, revision='7', body=body)
+        evidence.append(dict(trace=trace, pasted=states[3], restored=restored))
+    run['assertions'].append('panel_report_axes_paste_undo_reopened')
+
+
 def verify_report(calls, run, connect, source, instance):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
@@ -426,7 +458,8 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
                 prior = reader('workbench.get', dict(key=dict(unchanged['key'], session=previous)))
                 assert prior['revision'] == '4' and prior['body'] != unchanged['body']
                 run['assertions'].append('separate_report_unchanged')
-    if traces:
+        replay_report_structure(calls, run, connect, key, instance, traces)
+    elif traces:
         verify_sheet(calls, run, connect, key, instance)
         replay_sheet_structure(calls, run, connect, key, instance, traces)
 
@@ -628,7 +661,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 return None
         return 'Fixture answer'
 
-    traces = panel_sheet_edits(output) if receipt['case'] == 'sheet' else None
+    traces = panel_edits(output, receipt['case']) if receipt['case'] in ('sheet', 'report') else None
     design = DesignTurn() if receipt['case'] == 'design' else None
     with desktop_profile(output, reply, web=True, tool_turn=design) as (home, port):
         config = home / 'config.toml'

@@ -178,9 +178,10 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     changed(); status();
     return [...(memory.pending?.edit.ops ?? []), ...memory.staged];
   }
-  const discardOnly = () => status() === "rejected" && (memory.pending?.edit.ops ?? memory.staged)
-    .some(op => op.op === "edit_grid" ? op.edits.some(edit => edit.op !== "paste" && edit.op !== "set_cell") :
-      op.op !== "paste" && op.op !== "set_cell" && !(op.op === "put_block" && op.block.kind !== "grid"));
+  const canRemoveRejected = () => key.kind === "document" && status() === "rejected" && memory.rejected &&
+    (!memory.pending || memory.pending.direction === "edit");
+  const discardOnly = () => status() === "rejected" && !canRemoveRejected() && (memory.pending?.edit.ops ?? memory.staged)
+    .some(op => op.op !== "paste" && op.op !== "set_cell");
   const writable = () => current() && sheetPermission(sdk, key.session, "workbench.apply", key.kind) && editable() &&
     (status() === "saved" || status() === "saving" || (status() === "rejected" && !discardOnly()));
   const blocked = signal<"legacy" | "size" | undefined>(memory.rejected && !memory.pending ? "size" : undefined);
@@ -224,11 +225,30 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     const value = latest(grid, row, column, block);
     return value === undefined ? grid.cells[row]?.[column] ?? "" : typeof value === "string" ? value : "formula" in value ? value.formula : value.number;
   }
+  function removeRejected(index: number) {
+    if (!canRemoveRejected() || !writable()) return;
+    const remaining = local();
+    if (!remaining[index]) return;
+    remaining.splice(index, 1);
+    memory.staged = remaining;
+    memory.pending = undefined;
+    memory.rejected = false;
+    if (!remaining.length) memory.base = undefined;
+    blocked.set(undefined);
+    changed.set(changed() + 1);
+    status.set(remaining.length ? "saving" : "saved");
+  }
+  // Position-dependent edits and an axis mutation must never use different axes.
+  function gridBusy(id: string, structural: boolean) {
+    return local().some(op => op.op === "edit_grid" && op.block_id === id &&
+      (structural || op.edits.some(edit => "id" in edit)));
+  }
   function stage(ops: Mutation[], base = document()?.revision) {
     if (!writable()) return;
     const body = document()!.body;
     if (body.kind === "sheet" && ops.some(op => op.op !== "set_cell") && legacyGrid(body)) { blocked.set("legacy"); return; }
     for (const op of ops) {
+      if (op.op === "edit_grid" && gridBusy(op.block_id, op.edits.some(edit => "id" in edit))) continue;
       const grid = findGrid(body, op.op === "edit_grid" ? op.block_id : undefined);
       const input = op.op === "edit_grid" ? op.edits[0] : op;
       if (memory.rejected) {
@@ -393,7 +413,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     running = send(direction, history).finally(() => { running = null; });
     return running;
   }
-  async function recover(retry = true): Promise<void> {
+  async function recover(retry = key.kind === "sheet"): Promise<void> {
     while (running) await running;
     if (!current()) return;
     if (!sheetPermission(sdk, key.session, "workbench.apply", key.kind)) clearLocal();
@@ -427,14 +447,17 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     blocked.set(undefined); status.set("saved");
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
   }
-  return { key, document, selected, blocked, discardOnly, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
+  return { key, document, selected, blocked, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     select(row: string, column: string) {
       memory.selected = [row, column]; memory.selectionRevision = document()?.revision; selected.set(memory.selected);
     },
     local,
     grid(block_id: string) {
-      return { document, status, blocked, writable, selected: () => selectedBlock() === block_id ? selected() : undefined,
+      return { document, status, blocked,
+        writable: () => writable() && !gridBusy(block_id, false),
+        canChangeAxes: () => writable() && !memory.rejected && !gridBusy(block_id, true),
+        selected: () => selectedBlock() === block_id ? selected() : undefined,
         select(row: string, column: string) {
           memory.selectedBlock = block_id; selectedBlock.set(block_id);
           memory.selected = [row, column]; selected.set(memory.selected);

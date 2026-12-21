@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { cellInput } from "./SheetEditor";
 import { offlineTable } from "./WorkbenchPreview";
-import { createDraft, type Grid, type Op, type SheetMemory } from "./workbenchDraft";
+import { createDraft, type Block, type Grid, type Mutation, type Op, type SheetMemory } from "./workbenchDraft";
 import type { PanelSdk } from "../../shell/sdk";
 
 const key = { session: "s", kind: "sheet" as const, id: "a" };
@@ -808,15 +808,15 @@ test("discarding a blocked structure edit preserves confirmed undo history", asy
 });
 
 const reportKey = { ...key, kind: "document" as const };
-function reportSdk(apply: (ops: any[]) => Promise<void>) {
+function reportSdk(apply: (ops: any[]) => Promise<void>, initial?: Block[]) {
   let version = 1;
-  const blocks = [ { kind: "paragraph", id: "p", text: "before" }, ...["g", "h"].map(id => ({ kind: "grid", id, grid: { rows: ["r"], columns: ["c"], cells: {} } })) ];
+  const blocks = initial ?? [ { kind: "paragraph", id: "p", text: "before" }, ...["g", "h"].map(id => ({ kind: "grid", id, grid: { rows: ["r"], columns: ["c"], cells: {} } })) ];
   const sdk = fake(async (method, params) => {
     if (method === "workbench.apply") {
       await apply(params.edit.ops);
       return { key: reportKey, request_id: params.edit.request_id, revision: String(++version) };
     }
-    return { session_instance: "one", can_edit: true, document: { key: reportKey, revision: String(version), body: { kind: "document", blocks } } };
+    return { session_instance: "one", can_edit: true, document: { key: reportKey, revision: String(version), body: { kind: "document", blocks: JSON.parse(JSON.stringify(blocks)) } } };
   });
   const view = sdk.workspaceViews()[0];
   sdk.workspaceViews = () => [{ ...view, id: "document" }];
@@ -842,7 +842,7 @@ test("report saves prose and two grids in one revision and undoes together", asy
 });
 
 
-test("native report from chat edits paragraph and embedded table in one save", async () => {
+async function openReport(delay?: Promise<void>, rejectTable = false) {
   const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
   const reportDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "document"));
   const writes: any[] = [];
@@ -851,7 +851,7 @@ test("native report from chat edits paragraph and embedded table in one save", a
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
       "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true }),
-      "aleph.rpc": ({ method, params }: { method: string; params: any }) => {
+      "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
           case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [reportDeclaration], project_context: { project_id: null, generation: 0 } });
@@ -862,10 +862,13 @@ test("native report from chat edits paragraph and embedded table in one save", a
           case "workbench.list": return ok({ session_instance: "one", keys: [] });
           case "workbench.create":
             doc = { ...params.document, revision: "1" };
+            if (delay) doc.body.blocks.push({ kind: "grid", id: "existing", grid: { rows: ["1"], columns: ["A"], cells: {} } });
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.get": return ok({ session_instance: "one", document: doc, can_edit: true });
           case "workbench.apply": {
             writes.push(params.edit);
+            if (writes.length === 1 && rejectTable) return { error: { code: -32602, message: "Rejected" } };
+            if (writes.length === 1) await delay;
             for (const op of params.edit.ops) {
               if (op.op === "put_block") {
                 const i = doc.body.blocks.findIndex((b: any) => b.id === op.block.id);
@@ -888,6 +891,28 @@ test("native report from chat edits paragraph and embedded table in one save", a
   await app.press("label:Open workspace");
   await app.press("New report");
   await app.waitFor("label:Paragraph");
+  return { app, writes };
+}
+
+test("focused report cell continues typing after delayed v1 to v2 to v3 receipts", async () => {
+  let release!: () => void;
+  const { app, writes } = await openReport(new Promise<void>(resolve => { release = resolve; }));
+  await app.type("label:Paragraph", "Progress");
+  const saving = app.press("Save report");
+  try {
+    await app.waitUntil(() => writes.length === 1);
+    await app.type("label:A 1", "a");
+  } finally { release(); await saving; }
+  await app.waitFor("Saved v3");
+  await app.type("label:A 1", "ab");
+  await app.press("Save report");
+  await app.waitUntil(() => writes.length === 3 || app.shows("Copy draft"));
+  expect(writes.map(w => w.base_revision)).toEqual(["1", "2", "3"]);
+  await app.waitFor("Saved v4");
+});
+
+test("native report from chat edits paragraph and embedded table in one save", async () => {
+  const { app, writes } = await openReport();
   await app.press("New table");
   await app.waitFor("label:A 1");
   await app.type("label:Paragraph", "Progress");
@@ -927,15 +952,33 @@ test("report keeps delayed prose and grid edits across size rejection and remoun
 });
 
 test("redo restores the confirmed copy without another source read", async () => {
-  const writes: any[][] = [];
-  const sdk = reportSdk(async ops => { writes.push(ops); });
+  const writes: Mutation[][] = [];
+  const blocks: Block[] = [];
+  let sourceValue = "3";
+  const sdk = reportSdk(async ops => {
+    writes.push(ops);
+    for (const action of ops as Mutation[]) {
+      if (action.op === "copy_grid") {
+        expect(blocks.length).toBe(0);
+        blocks.push({ kind: "grid", id: action.block_id, grid: { rows: ["new-r"], columns: ["new-a", "new-b"],
+          cells: { "new-r": { "new-a": sourceValue, "new-b": String(Number(sourceValue) * 2) } },
+          sources: { "new-r": { "new-a": { number: sourceValue }, "new-b": { formula: "=A1*2" } } },
+          styles: { "new-r": { "new-b": { bold: true, italic: false } } } } });
+      } else if (action.op === "remove_block") {
+        expect(blocks[0].id).toBe(action.block_id); blocks.pop();
+      } else if (action.op === "put_block") blocks.push(action.block);
+    }
+  }, blocks);
   const draft = createDraft(sdk, reportKey);
   await draft.recover();
-  const copy = { op: "copy_grid" as const, source: key, revision: "7", block_id: "g" };
-  draft.stage([copy]); await draft.flush(); await draft.undo(); await draft.redo();
-  expect(writes[0]).toEqual([copy]);
-  expect(writes[1]).toEqual([{ op: "remove_block", block_id: "g" }]);
-  expect(writes[2]).toEqual([{ op: "put_block", block: { kind: "grid", id: "g", grid: { rows: ["r"], columns: ["c"], cells: {} } } }]);
+  const copy = { op: "copy_grid" as const, source: key, revision: "7", block_id: "new-copy" };
+  draft.stage([copy]); await draft.flush();
+  const confirmed = JSON.parse(JSON.stringify(blocks[0]));
+  sourceValue = "9";
+  await draft.undo(); expect(blocks).toEqual([]);
+  await draft.redo();
+  expect(blocks).toEqual([confirmed]);
+  expect(writes).toEqual([[copy], [{ op: "remove_block", block_id: "new-copy" }], [{ op: "put_block", block: confirmed }]]);
 });
 
 test("embedded grid sends only the final typed formula in a mixed batch", async () => {
@@ -947,4 +990,138 @@ test("embedded grid sends only the final typed formula in a mixed batch", async 
   for (const value of ["=", "=2", "=2+", "=2+2"]) draft.grid("g").stage([formula(value)]);
   await draft.flush();
   expect(batches[0]).toEqual([paragraph("keep"), { op: "edit_grid", block_id: "g", edits: [formula("=2+2")] }]);
+});
+
+for (const axis of ["column", "row"] as const) test(`report structural edits for Core replay ${axis}`, async () => {
+  const rows = axis === "row";
+  const ids = ["a", "b", "c"];
+  const grid: Omit<Grid, "kind"> = { rows: rows ? ids : ["a"], columns: rows ? ["a"] : ids,
+    cells: rows ? { a: {a:"a"}, b: {a:"b"}, c: {a:"c"} } : { a: {a:"a",b:"b",c:"c"} } };
+  const initial: Block[] = [{kind:"paragraph", id:"p", text:"before"}, {kind:"grid", id:"g", grid},
+    {kind:"grid", id:"h", grid:{rows:["r"], columns:["c"], cells:{}}}];
+  const blocks = JSON.parse(JSON.stringify(initial));
+  const writes: Mutation[][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const draft = createDraft(reportSdk(async ops => {
+    writes.push(ops);
+    if (writes.length === 1) {
+      await gate;
+      const after = blocks[1].grid;
+      after[rows ? "rows" : "columns"].splice(1, 1);
+      if (rows) delete after.cells.b; else delete after.cells.a.b;
+    }
+  }, blocks), reportKey);
+  await draft.recover();
+  const table = draft.grid("g");
+  const deletion: Op = {op: rows ? "delete_row" : "delete_column", id:"b"};
+  const paste: Op = {op:"paste", row_id:"a", column_id:"a", values:rows ? [["x"],["y"]] : [["x","y"]]};
+  table.stage([deletion]); table.stage([paste]);
+  expect(table.text("a","a")).toBe("a");
+  expect(table.writable()).toBe(false);
+  draft.stage([paragraph("after")]);
+  const saving = draft.flush();
+  table.stage([paste]); draft.grid("h").stage([op("keep")]);
+  release(); await saving;
+  expect(writes[1]).toEqual([{op:"edit_grid",block_id:"h",edits:[op("keep")]}]);
+  expect(table.writable()).toBe(true);
+  table.stage([paste]); table.stage([{...deletion,id:"c"}]);
+  expect(table.text(rows ? "c" : "a", rows ? "a" : "c")).toBe("y");
+  await draft.flush();
+  expect(writes[2]).toEqual([{op:"edit_grid",block_id:"g",edits:[paste]}]);
+  await draft.undo(); await draft.undo(); await draft.undo();
+  expect(writes.length).toBe(6);
+  console.log("REPORT_REPLAY", JSON.stringify({axis, initial, writes}));
+});
+
+const copyAttempt = {op:"copy_grid" as const,source:key,revision:"1",block_id:"copy"};
+test("stale report copy can be removed without losing queued edits or original base", async () => {
+  const memory: SheetMemory = {staged:[]};
+  const writes: Mutation[][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const sdk = reportSdk(async ops => { writes.push(ops); if (writes.length === 1) { await gate; throw {code:-32602}; } });
+  sdk.sheetMemory = () => memory;
+  let draft = createDraft(sdk, reportKey); await draft.recover();
+  draft.stage([paragraph("keep")]); draft.grid("g").stage([op("first")]); draft.stage([copyAttempt]);
+  const saving = draft.flush(); draft.grid("h").stage([op("later")]); release(); await saving;
+  draft = createDraft(sdk, reportKey); await draft.recover();
+  expect(draft.status()).toBe("rejected");
+  draft.removeRejected(2);
+  expect(memory.base).toBe("1"); expect(writes.length).toBe(1);
+  expect(draft.grid("g").text("r","c")).toBe("first"); expect(draft.grid("h").text("r","c")).toBe("later");
+  draft.stage([{...copyAttempt,revision:"2"}]); await draft.flush();
+  expect(writes[1]).toEqual([paragraph("keep"),writes[0][1],{op:"edit_grid",block_id:"h",edits:[op("later")]},{...copyAttempt,revision:"2"}]);
+});
+
+test("oversized report with structural edits keeps other blocks editable", async () => {
+  const writes: Mutation[][] = [];
+  const draft = createDraft(reportSdk(async ops => { writes.push(ops); }), reportKey); await draft.recover();
+  draft.stage([paragraph("大".repeat(360000))]);
+  draft.grid("g").stage([{op:"delete_column", id:"c"}]); draft.grid("h").stage([op("keep")]);
+  await draft.flush(); expect(draft.blocked()).toBe("size"); expect(draft.writable()).toBe(true);
+  draft.stage([paragraph("fixed")]); await draft.flush();
+  expect(writes[0].length).toBe(3); expect(writes[0][2]).toEqual(paragraph("fixed"));
+});
+
+test("unknown report copy stays intact on remount until explicit retry", async () => {
+  const memory: SheetMemory = {staged:[]}; let attempts = 0;
+  const sdk = reportSdk(async () => { ++attempts; throw {code:-32000}; });
+  const invoke = sdk.invokeOnConnection;
+  sdk.invokeOnConnection = (method, params) => method === "workbench.receipt" ? Promise.resolve(null) : invoke(method, params);
+  sdk.sheetMemory = () => memory;
+  let draft = createDraft(sdk, reportKey); await draft.recover();
+  draft.stage([paragraph("keep"),copyAttempt]); await draft.flush();
+  draft = createDraft(sdk, reportKey); await draft.recover();
+  expect(attempts).toBe(1); draft.removeRejected(1);
+  expect(draft.local()).toEqual([paragraph("keep"),copyAttempt]);
+});
+
+test("report keeps a pending cell on its original base across a remote update", async () => {
+  const memory: SheetMemory = { staged: [] };
+  let remote = false;
+  let writes = 0;
+  const sdk = reportSdk(async () => { writes++; });
+  const invoke = sdk.invokeOnConnection;
+  sdk.invokeOnConnection = async (method, params) => {
+    const result = await invoke(method, params);
+    if (remote && method === "workbench.get") (result as { document: { revision: string } }).document.revision = "2";
+    return result;
+  };
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, reportKey);
+  await draft.recover();
+  draft.grid("g").stage([op("local")]);
+  remote = true;
+  await draft.recover(false); await draft.flush();
+  expect(draft.status()).toBe("conflict"); expect(memory.base).toBe("1"); expect(writes).toBe(0);
+  expect(draft.grid("g").text("r", "c")).toBe("local");
+});
+
+test("report clears rejected copy and all input when access is revoked", async () => {
+  const memory: SheetMemory = { staged: [] };
+  const sdk = reportSdk(async () => { throw {code: -32602}; });
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, reportKey);
+  await draft.recover();
+  draft.stage([paragraph("private"), copyAttempt]); await draft.flush();
+  expect(draft.canRemoveRejected()).toBe(true);
+  sdk.invokeOnConnection = async () => { throw {code: -32009}; };
+  await draft.recover(false); draft.removeRejected(1);
+  expect(draft.status()).toBe("denied"); expect(draft.document()).toBe(null);
+  expect(draft.local()).toEqual([]); expect(memory.base).toBe(undefined);
+});
+
+
+test("native report removes a rejected table and saves the remaining paragraph", async () => {
+  const { app, writes } = await openReport(undefined, true);
+  await app.type("label:Paragraph", "Progress");
+  await app.press("New table");
+  await app.waitFor("Remove table");
+  await app.press("Remove table");
+  expect(app.value("label:Paragraph")).toBe("Progress");
+  await app.press("Save report");
+  await app.waitFor("Saved v2");
+  expect(writes[1].ops).toEqual([writes[0].ops[0]]);
+  expect(writes[1].base_revision).toBe("1");
 });

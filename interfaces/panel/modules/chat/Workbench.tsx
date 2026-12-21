@@ -66,7 +66,7 @@ async function read(sdk: PanelSdk, key: ResourceKey, run?: string): Promise<Read
     case "document":
     case "sheet": {
       const sheet = createDraft(sdk, { ...key, kind: key.kind });
-      await sheet.recover(!run);
+      await sheet.recover(key.kind === "sheet" && !run);
       const doc = sheet.document();
       if (!doc && sheet.status() === "unknown") throw new Error("Cannot read sheet");
       return doc ? { revision: doc.revision, sheet } : null;
