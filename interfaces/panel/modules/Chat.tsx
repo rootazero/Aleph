@@ -1332,13 +1332,13 @@ export function Chat(props: {
     if (await selectSessionOption("session_mode", resolved.value) && isCurrent()) draft.set("");
   };
 
-  const canSubmit = (attempt?: string) => sdk.active() && !composing && !sending() && !directory.busy() && !savingSessionOption() && !attachments.picking() &&
+  const canSubmit = () => sdk.active() && !composing && !sending() && !directory.busy() && !savingSessionOption() && !attachments.picking() &&
     !waitingForAdmission() && !recovering() && !clarification.pending() &&
-    (!sdk.chatSendUnknown(sessionKey()) || !!attempt && sdk.chatSendUnknown(sessionKey(), attempt)) &&
+    !sdk.chatSendUnknown(sessionKey()) &&
     (clearing() === null || clearing() !== sessionKey());
   const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
   const canQueue = () => queueControls() && canSubmit() && hasQueuedWork();
-  const canSend = (attempt?: string) => canSubmit(attempt) && !hasQueuedWork();
+  const canSend = () => canSubmit() && !hasQueuedWork();
   const hasFollowUpDraft = () => !!draft().trim() || attachments.files().length > 0;
   const canForceInsert = () => canQueue() && (hasFollowUpDraft() || queuedFollowUps().some((entry) => entry.owned));
 
@@ -1478,13 +1478,30 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string; catalogRequest?: CatalogSend; recovery?: boolean }): Promise<CanvasSendResult> => {
+  const recoverCatalogSend = async (request: CatalogSend): Promise<CanvasSendResult> => {
+    const { session_key: key, idempotency_key: attempt } = request;
+    if (!sdk.chatSendUnknown(key, attempt)) return "refused";
+    const epoch = conversationEpoch;
+    const lease = sdk.acquireChatSend(key, { attempt, text: "", files: [] });
+    if (!lease) return "refused";
+    try {
+      // Older Gateways require a string message and cannot dispatch this lookup as a new turn.
+      await sdk.sendChat({ ...request, message: { catalog_recovery: request.message } }, lease);
+    } catch {
+      return "unknown";
+    }
+    // The receipt may name a finished run. Only history can tell us which run is active.
+    if (sdk.active() && epoch === conversationEpoch && key === sessionKey()) await load();
+    return "sent";
+  };
+
+  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string; catalogRequest?: CatalogSend }): Promise<CanvasSendResult> => {
     const preserveDraft = retry !== undefined;
     const sendingCanvas = canvasAttachments && !sessionKey() ? workbench.resource() : null;
     const key = sessionKey();
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
-    if (queueMode ? !key || !canQueue() : !canSend(retry?.catalogRequest?.idempotency_key)) return "refused";
+    if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
     const message = canvasAttachments || retry?.catalogRequest ? text : withDesignFeedback(text, submittedFiles);
     if (!message && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
@@ -1502,8 +1519,6 @@ export function Chat(props: {
     const params: Record<string, unknown> = retry?.catalogRequest ? { ...retry.catalogRequest } : {
       ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
-    // Older Gateways require a string message and cannot dispatch a recovery as a new turn.
-    if (retry?.catalogRequest && retry.recovery) params.message = { catalog_recovery: retry.catalogRequest.message };
     if (key) params.session_key = key;
     else if (newChatAgent()) params.agent_id = newChatAgent();
     if (queueMode) params.queue_mode = queueMode;
@@ -2932,9 +2947,12 @@ export function Chat(props: {
         catalog: () => <CatalogPanel sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride}
-          send={(request, recovery) => request.session_key === sessionKey() && visibleWorkspace() === "catalog" && !team() &&
-            (!roomProjectId() || request.project_id === roomProjectId()) && canSend(request.idempotency_key)
-            ? sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request, recovery }) : Promise.resolve("refused")} />,
+          send={(request, recovery) => {
+            if (request.session_key !== sessionKey() || visibleWorkspace() !== "catalog" || team() ||
+              (roomProjectId() && request.project_id !== roomProjectId())) return Promise.resolve("refused");
+            return recovery ? recoverCatalogSend(request)
+              : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
+          }} />,
         trade: () => <TradePanel sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,

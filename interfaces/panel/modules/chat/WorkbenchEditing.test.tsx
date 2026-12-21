@@ -1298,3 +1298,136 @@ test("native report keeps the selected sheet when an earlier copy is rejected", 
   expect(writes.length).toBe(2);
   expect(writes[1].ops.map((op: Mutation) => op.op === "copy_grid" ? op.revision : op.op)).toEqual(["put_block", "edit_grid", "3"]);
 });
+for (const scenario of ["completed", "lookup failed", "refresh failed", "switched", "active"] as const) {
+  test(`catalog receipt lookup preserves chat state when ${scenario}`, async () => {
+    const endpoint = "https://aleph.test";
+    const subject = "0123456789abcdef0123456789abcdef";
+    const catalog = { ...declaration, descriptor: { ...declaration.descriptor,
+      key: { plugin_id: "aleph", tab_id: "catalog" }, icon: "catalog", label: "catalog", entry: "./workspace/catalog",
+      permissions: ["workbench.apply", "workbench.review"], view_id: "catalog", document_kind: "surface",
+      accepts: ["surface"], capability: "catalog", context: ["session", "project", "subject"],
+    } };
+    const form = { session: "s", kind: "surface", id: "survey" };
+    const fields = { name: "Ada" };
+    const message = '表单数据\n{"name":"Ada"}';
+    const body = { kind: "surface", surface_kind: "form", catalog_version: 1, complete: true, references: [],
+      layout: [{ id: "name" }, { id: "go" }], inputs: fields,
+      components: [{ type: "input", id: "name", label: "Name" },
+        { type: "button", id: "go", label: "Go", action: { type: "send_to_chat", fields: ["name"] } }],
+    };
+    const sends: Record<string, unknown>[] = [];
+    let refreshes = 0;
+    let aborted: string | undefined;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const app = await open("../../App.tsx", { platform: "macos", width: 1320, height: 900,
+      storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
+      host: { handlers: {
+        "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true }),
+        "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
+          const ok = (result: unknown) => ({ result });
+          switch (method) {
+            case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [catalog], project_context: { project_id: null, generation: 0 } });
+            case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
+            case "sessions.directory": return ok({ state: "default", revision: 0 });
+            case "sessions.list": return ok({ sessions: [{ key: "s", label: "Survey room", message_count: 1 }, { key: "other", label: "Other room", message_count: 1 }], count: 2 });
+            case "chat.history": {
+              const other = params.session_key === "other";
+              if (!other && sends.length === 2) {
+                refreshes++;
+                if (scenario === "refresh failed") return { error: { code: -32603, message: "History unavailable" } };
+              }
+              const messages = other || !sends.length ? [{ role: "assistant", content: other ? "Other ready" : "Survey ready", timestamp: "t0" }]
+                : [{ role: "user", content: message, run_id: "done", timestamp: "t1" },
+                  { role: "assistant", content: "Survey completed", run_id: "done", timestamp: "t2" }];
+              return ok({ session_key: params.session_key, messages, total: messages.length,
+                active_run: !other && scenario === "active" && sends.length > 0 ? "newer" : null });
+            }
+            case "workbench.list": return ok({ session_instance: "one", keys: [form] });
+            case "workbench.get": {
+              const document = { key: form, revision: "1", body };
+              return ok(params.presentation ? { session_instance: "one", can_edit: true, sources: [], document } : document);
+            }
+            case "workbench.review": return ok({ key: form, message, generation: "1", session_instance: "one",
+              preview: { button_id: "go", revision: "1", recipient: "s", subject, action: "send_to_chat", fields } });
+            case "chat.abort":
+              aborted = params.run_id;
+              return ok({ aborted: true, run_id: aborted });
+            case "chat.send":
+              sends.push(params);
+              if (sends.length === 1) return { error: { code: -32090, message: "Lost acknowledgement" } };
+              if (scenario === "lookup failed") return { error: { code: -32602, message: "Receipt unavailable" } };
+              if (scenario === "switched" && sends.length === 2) await held;
+              return ok({ session_key: params.session_key, run_id: sends.length === 2 ? "done" : "next", streaming: true });
+            default: return { error: { code: -32601, message: "Unavailable" } };
+          }
+        },
+      } },
+    });
+    await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open chat Survey room") || app.shows("label:Open sessions"));
+    if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
+    if (!app.shows("label:Open chat Survey room")) await app.press("label:Open sessions");
+    await app.press("label:Open chat Survey room");
+    await app.waitFor("Survey ready");
+    await app.type("label:Message", "next ordinary message");
+    app.onPick(() => [{ name: "draft.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("draft.txt");
+    await app.press("label:Open workspace");
+    await app.waitFor("survey");
+    await app.press("survey");
+    await app.waitFor("核对 · Go");
+    await app.press("核对 · Go");
+    await app.waitFor("确认发送");
+    await app.press("确认发送");
+    await app.waitFor("Survey completed");
+    await app.waitFor("查询原请求结果");
+    expect(app.count(message)).toBe(1);
+    expect(app.shows("label:Stop")).toBe(scenario === "active");
+    const lookup = app.press("查询原请求结果");
+    try {
+      await app.waitUntil(() => sends.length === 2);
+      expect(sends[1]).toEqual({ ...sends[0], message: { catalog_recovery: message } });
+      if (scenario === "switched") {
+        await app.press("label:Open chat Other room");
+        await app.waitFor("Other ready");
+        await app.type("label:Message", "other draft");
+      }
+    } finally { release(); }
+    await lookup;
+    if (scenario === "lookup failed") {
+      await app.waitFor("未查到原请求结果，请核对会话记录后再决定是否新提交");
+      expect(app.shows("查询原请求结果")).toBe(true);
+    } else if (scenario === "switched") {
+      expect(app.value("label:Message")).toBe("other draft");
+      expect(app.count(message)).toBe(0);
+      expect(app.shows("label:Stop")).toBe(false);
+      await app.press("label:Open chat Survey room");
+      await app.waitFor("Survey completed");
+    } else {
+      await app.waitFor("已发送到当前对话");
+    }
+    expect(app.count(message)).toBe(1);
+    expect(app.shows("label:Stop")).toBe(scenario === "active");
+    expect(app.value("label:Message")).toBe("next ordinary message");
+    expect(app.shows("draft.txt")).toBe(true);
+    expect(sends.length).toBe(2);
+    expect(refreshes > 0).toBe(scenario !== "lookup failed");
+    if (scenario === "active") {
+      await app.press("label:Stop");
+      await app.waitUntil(() => aborted !== undefined);
+      expect(aborted).toBe("newer");
+    }
+    if (scenario === "refresh failed") {
+      expect(app.shows("查询原请求结果")).toBe(false);
+      expect(app.shows("History unavailable")).toBe(true);
+    }
+    if (scenario === "completed") {
+      await app.press("label:Send");
+      await app.waitUntil(() => sends.length === 3);
+      expect(sends[2].message).toBe("next ordinary message");
+      expect(sends[2].catalog_submission).toBe(undefined);
+      expect((sends[2].attachments as { name: string }[])[0].name).toBe("draft.txt");
+    }
+  });
+}
