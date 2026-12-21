@@ -1,8 +1,25 @@
 """Fault fixtures for the live Research RPC assertions and paired measurements."""
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import research_dual as dual
+
+
+class ResearchFixture(unittest.TestCase):
+    def test_research_tool_turn_reaches_provider(self):
+        class ProviderReached(Exception):
+            pass
+
+        with (TemporaryDirectory() as folder,
+              patch.object(dual.gateway, 'install', side_effect=ProviderReached) as install,
+              self.assertRaises(ProviderReached)):
+            dual.run(Path(__file__), Path(folder))
+        callback = install.call_args.kwargs['tool_turn']
+        self.assertIsNotNone(callback)
+        self.assertIs(callback.__func__, dual.ResearchModel.tool_turn)
 
 
 class TwoWriters(unittest.TestCase):
@@ -60,6 +77,15 @@ class MatchedMeasurements(unittest.TestCase):
 
 
 class ScriptedResearch(unittest.TestCase):
+    def test_cancelled_research_turn_does_not_send_a_late_response(self):
+        model = dual.ResearchModel({})
+        model.release.set()
+        reply = model.reply({'system': 'Usage mode: research', 'stream': True,
+                             'messages': [{'role': 'user', 'content': dual.HOLD}]})
+        self.assertTrue(model.held.is_set())
+        self.assertIsNone(reply)
+        self.assertIsNone(model.tool_turn([], {}))
+
     def test_findings_use_the_issued_question_id_and_cannot_claim_complete(self):
         model = dual.ResearchModel({})
         body = {'system': 'Usage mode: research', 'stream': True,

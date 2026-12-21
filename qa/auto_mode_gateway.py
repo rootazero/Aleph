@@ -219,8 +219,8 @@ def start_desktop(server, home, output, observe=None, *, name='desktop', tmpdir=
 
 
 @contextmanager
-def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False):
-    with desktop_profile(output, reply, web=web, cron=cron) as (home, port):
+def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False, tool_turn=None):
+    with desktop_profile(output, reply, web=web, cron=cron, tool_turn=tool_turn) as (home, port):
         if web:
             from model_usage_gateway import paired_web_rpc
             root = home.parent

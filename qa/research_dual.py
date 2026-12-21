@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 from threading import Event, local
-from unittest.mock import patch
 
 import auto_mode_dual as dual
 import auto_mode_gateway as gateway
@@ -63,7 +62,8 @@ class ResearchModel:
         if HOLD in str(messages):
             self.held.set()
             assert self.release.wait(20), 'pause never arrived'
-            return 'pending fixture released'
+            # Pausing cancels the held stream. Tell the fixture provider to close without writing.
+            return None
         now = time.monotonic()
         if self.steps:
             result = tool_result(messages, self.steps[-1]['call_id'])
@@ -290,11 +290,9 @@ def run(binary, output):
     output.mkdir(parents=True, exist_ok=True)
     receipt = {'server_sha256': sha256(binary), 'model': 'scripted', 'races': [], 'passed': False}
     model, ipc = ResearchModel(receipt), Changes()
-    # desktop_core supplies the isolated profile, but only exposes the text reply callback.
-    install = partial(gateway.install, tool_turn=model.tool_turn)
     try:
-        with patch.object(gateway, 'install', install), dual.desktop_core(
-                binary, output, model.reply, ipc.observe) as (rpc, home, process, port):
+        with dual.desktop_core(
+                binary, output, model.reply, ipc.observe, tool_turn=model.tool_turn) as (rpc, home, process, port):
             try:
                 asyncio.run(exercise(binary, home, process, rpc, port, model, ipc, receipt))
             finally:
