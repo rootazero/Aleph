@@ -821,7 +821,9 @@ const BUDGETED: [&str; 15] = [
 /// The same 15 files now measure 5664 lines (−12).
 /// 2026-12-18 — Merge workflow receipts with layered context delivery.
 /// Shared success persistence and schema accounting keep the same 15 files at 5647 lines.
-const CEILING: usize = 5647;
+/// 2026-12-22 — Request assembly owns handoff timing and session projection
+/// pairs scratchpad reminders. The same 15 files now measure 5646 lines (−1).
+const CEILING: usize = 5646;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -134,6 +134,12 @@ pub const INTERRUPTION_NOTE: &str = "<system-reminder>\n\
     in light of the interruption before continuing.\n\
     </system-reminder>";
 
+pub(crate) const RECONCILE_REMINDER: &str = "<system-reminder>\n\
+    The user sent new input while you are executing a task list. Reconcile your \
+    scratchpad first — call the scratchpad tool to append, insert, or reprioritize \
+    steps as you judge appropriate — then continue.\n\
+    </system-reminder>";
+
 /// Replaces the text of a replayed user message the input guardrail blocks
 /// (`GuardrailRegistry::screen_session_input`). Only the message the current
 /// turn is answering may end a turn on `Block`; an older one cannot, because

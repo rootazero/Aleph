@@ -9,7 +9,7 @@ use crate::context::budget::{
     pressure::{estimate_tokens_aware, tool_schema_tokens},
     LoopDirective,
 };
-use crate::context::compact::request::{FittedRequest, Preflight, RequestHistory};
+use crate::context::compact::request::{FittedRequest, Preflight, RequestAssembly, RequestHistory};
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
 use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::{HarnessError, TurnStep};
@@ -626,10 +626,8 @@ impl AgentHarness {
                 "context request failed: {error}"
             )))
         };
-        #[cfg(feature = "handoff-bench")]
-        let (run, timer) = crate::gateway::handoff::AdmittedTurn::take_timer(session_id).unzip();
         let mut originals_only = false;
-        let assemble = async {
+        let assemble = RequestAssembly::run(service, session_id, async |assembly| {
             let mut admitted = false;
             let mut compacted = false;
             loop {
@@ -658,11 +656,7 @@ impl AgentHarness {
                         return Ok(None);
                     }
                 }
-                #[cfg(feature = "handoff-bench")]
-                let projection = crate::gateway::handoff::bench::projection();
-                let (mut messages, mut transient_tail) = history.render();
-                #[cfg(feature = "handoff-bench")]
-                drop(projection);
+                let (mut messages, mut transient_tail) = history.render_for_request();
                 let mut omitted = Vec::new();
                 let notices = transient_tail;
                 if let Some(recall) = self.deps.recall_context.as_deref() {
@@ -805,21 +799,12 @@ impl AgentHarness {
                     admitted = true;
                 }
                 // The summary and phase gate can both race input or policy changes.
-                #[cfg(feature = "handoff-bench")]
-                crate::gateway::handoff::bench::start_prefix();
-                if !history.current(service, session_id).await.map_err(failed)? {
-                    #[cfg(feature = "handoff-bench")]
-                    crate::gateway::handoff::bench::discard_prefix();
+                if !assembly
+                    .confirm(&history, &messages, transient_tail)
+                    .await
+                    .map_err(failed)?
+                {
                     continue;
-                }
-                #[cfg(feature = "handoff-bench")]
-                if let Some(run) = run.as_deref() {
-                    crate::gateway::handoff::bench::ready(
-                        run,
-                        session_id,
-                        &messages[..messages.len() - transient_tail],
-                    )
-                    .map_err(|_| failed(anyhow::anyhow!("handoff measurement failed")))?;
                 }
                 *self
                     .fold_nudge_tracker
@@ -834,9 +819,7 @@ impl AgentHarness {
                     history,
                 )));
             }
-        };
-        #[cfg(feature = "handoff-bench")]
-        let assemble = crate::gateway::handoff::bench::scope(timer, assemble);
+        });
         let prepared = tokio::select! {
             biased;
             _ = parent_cancel.cancelled() => return Err(HarnessError::Cancelled),

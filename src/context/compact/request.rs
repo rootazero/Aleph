@@ -155,6 +155,58 @@ impl FittedRequest {
     }
 }
 
+pub(crate) struct RequestAssembly<'a> {
+    service: &'a dyn SessionService,
+    id: &'a SessionId,
+    #[cfg(feature = "handoff-bench")]
+    run: Option<String>,
+}
+
+impl<'a> RequestAssembly<'a> {
+    pub(crate) fn run<T, F: AsyncFnOnce(RequestAssembly<'_>) -> T>(
+        service: &'a dyn SessionService,
+        id: &'a SessionId,
+        build: F,
+    ) -> impl std::future::Future<Output = T> + use<'a, T, F> {
+        #[cfg(feature = "handoff-bench")]
+        let (run, timer) = crate::gateway::handoff::AdmittedTurn::take_timer(id).unzip();
+        let assemble = build(Self {
+            service,
+            id,
+            #[cfg(feature = "handoff-bench")]
+            run,
+        });
+        #[cfg(feature = "handoff-bench")]
+        let assemble = bench::scope(timer, assemble);
+        assemble
+    }
+
+    pub(crate) async fn confirm(
+        &self,
+        history: &RequestHistory<'_>,
+        _messages: &[UnifiedMessage],
+        _transient_tail: usize,
+    ) -> anyhow::Result<bool> {
+        #[cfg(feature = "handoff-bench")]
+        bench::start_prefix();
+        if !history.current(self.service, self.id).await? {
+            #[cfg(feature = "handoff-bench")]
+            bench::discard_prefix();
+            return Ok(false);
+        }
+        #[cfg(feature = "handoff-bench")]
+        if let Some(run) = self.run.as_deref() {
+            bench::ready(
+                run,
+                self.id,
+                &_messages[.._messages.len() - _transient_tail],
+            )
+            .map_err(|_| anyhow::anyhow!("handoff measurement failed"))?;
+        }
+        Ok(true)
+    }
+}
+
 pub(crate) struct RequestHistory<'a> {
     pub(crate) events: Vec<SessionEventRecord>,
     rows: Vec<SessionEventRecord>,
@@ -863,6 +915,12 @@ impl<'a> RequestHistory<'a> {
             latest_turn_id(&self.events),
         );
         exchange.len() - notices
+    }
+
+    pub(crate) fn render_for_request(&self) -> (Vec<UnifiedMessage>, usize) {
+        #[cfg(feature = "handoff-bench")]
+        let _projection = bench::projection();
+        self.render()
     }
 
     pub(crate) fn render(&self) -> (Vec<UnifiedMessage>, usize) {

@@ -10,6 +10,7 @@ use crate::providers::reasoning_replay::{ReasoningReplay, ThinkingOrigin};
 use crate::session::events::{ErrorKind, MessageContent, SessionEvent, SessionEventRecord, TurnId};
 use crate::session::tool_execution::{call_key, ToolExecutionEvidence, ToolExecutionState};
 use serde_json::Value;
+use std::collections::HashSet;
 
 pub(crate) const PRIVATE_RESEARCH_PLACEHOLDER: &str =
     "Private research omitted. Open the original session to view it.";
@@ -30,6 +31,35 @@ pub struct ProjectedRow {
     /// `messages` table is what the USER sees, `session_events` is what the
     /// MODEL sees) and neither is derived from the other.
     pub author_user_id: Option<String>,
+}
+
+pub(crate) struct PendingReconciliations(HashSet<TurnId>);
+
+impl PendingReconciliations {
+    pub(crate) fn from_live(live: &[SessionEventRecord]) -> Self {
+        let turns = live
+            .iter()
+            .rev()
+            .take_while(|row| {
+                !matches!(
+                    row.event,
+                    SessionEvent::TurnStarted { .. }
+                        | SessionEvent::RunStarted { .. }
+                        | SessionEvent::RunFinished { .. }
+                )
+            })
+            .filter_map(|row| match row.event {
+                SessionEvent::ScratchpadReconcile { turn_id, .. } => Some(turn_id),
+                _ => None,
+            })
+            .collect();
+        Self(turns)
+    }
+
+    pub(crate) fn take_for(&mut self, turn: &TurnId, synthetic: bool) -> Option<UnifiedMessage> {
+        (!synthetic && self.0.remove(turn))
+            .then(|| UnifiedMessage::user(crate::thinker::nudges::RECONCILE_REMINDER))
+    }
 }
 
 /// Project a durable reply for the model, including any later execution receipt.

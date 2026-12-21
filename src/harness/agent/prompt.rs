@@ -14,32 +14,8 @@ use std::collections::HashSet;
 use crate::providers::message::{ContentBlock, UnifiedMessage};
 use crate::providers::reasoning_replay::ThinkingOrigin;
 use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord, TurnId};
-use crate::session::projection::{model_tool_reply, resolve_tool_name};
+use crate::session::projection::{model_tool_reply, resolve_tool_name, PendingReconciliations};
 use crate::thinker::nudges::{orphan_tool_result_note, user_turn_text, INTERRUPTION_NOTE};
-
-const RECONCILE_REMINDER: &str = "<system-reminder>\n\
-    The user sent new input while you are executing a task list. Reconcile your \
-    scratchpad first — call the scratchpad tool to append, insert, or reprioritize \
-    steps as you judge appropriate — then continue.\n\
-    </system-reminder>";
-
-fn pending_reconciliations(live: &[SessionEventRecord]) -> HashSet<TurnId> {
-    live.iter()
-        .rev()
-        .take_while(|row| {
-            !matches!(
-                row.event,
-                SessionEvent::TurnStarted { .. }
-                    | SessionEvent::RunStarted { .. }
-                    | SessionEvent::RunFinished { .. }
-            )
-        })
-        .filter_map(|row| match row.event {
-            SessionEvent::ScratchpadReconcile { turn_id, .. } => Some(turn_id),
-            _ => None,
-        })
-        .collect()
-}
 
 /// Pair provider tool blocks with replies, dropping orphans rejected by strict
 /// backends. Wrap real mid-loop interjections as reminders. Synthetic messages
@@ -79,7 +55,7 @@ pub(crate) fn build_projected_prompt(
     // after their assistant message in the assistant's original call order.
     let mut consumed_replies = HashSet::new();
     let child_calls = child_calls(events);
-    let mut reconciliations = pending_reconciliations(live);
+    let mut reconciliations = PendingReconciliations::from_live(live);
 
     // A tool-only continuation may have no new user message. Walk all selected
     // rows, including the pinned goal. The tail boundary scopes reminders only.
@@ -121,9 +97,7 @@ pub(crate) fn build_projected_prompt(
                     author_user_id.as_deref(),
                 );
                 messages.push(UnifiedMessage::user_with_attachments(text, &content.blocks));
-                if !*synthetic && reconciliations.remove(turn_id) {
-                    messages.push(UnifiedMessage::user(RECONCILE_REMINDER));
-                }
+                messages.extend(reconciliations.take_for(turn_id, *synthetic));
             }
             SessionEvent::SystemMessage { content, .. } => {
                 messages.push(UnifiedMessage::user(content.clone()));
