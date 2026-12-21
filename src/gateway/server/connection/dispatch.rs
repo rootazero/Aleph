@@ -396,7 +396,10 @@ pub(super) fn active_local_owner(
 }
 
 #[cfg(all(test, any(unix, windows)))]
-pub(crate) async fn remote_trade_test_origin(id: &str) -> (PanelShellOrigin, Arc<ConnectionTable>) {
+pub(crate) async fn device_trade_test_origin(
+    id: &str,
+    web: bool,
+) -> (PanelShellOrigin, Arc<ConnectionTable>) {
     use crate::gateway::security::{store::OWNER_USER_ID, DeviceTokenManager, SecurityStore};
     use aleph_protocol::system_hello::Feature;
     let store = Arc::new(SecurityStore::in_memory().unwrap());
@@ -412,16 +415,43 @@ pub(crate) async fn remote_trade_test_origin(id: &str) -> (PanelShellOrigin, Arc
         .unwrap()
         .unwrap();
     let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
-    state.first_message = false;
-    state.caller_user = Some(OWNER_USER_ID.into());
-    state.verified_user = state.caller_user.clone();
-    state.caller_role = active_local_owner(&store).unwrap().into();
-    state.device_id = Some(verified.device_id);
-    state.verified_device_token_id = Some(verified.token_id);
-    state.replace_remote_workspace(vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1]);
-    let start = CallerSnapshot::from_state(&state);
-    let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
-    let peer = DispatchPeer::panel(table.clone(), id.into(), false, Some(store));
+    let (peer, start, table) = if web {
+        let binding = super::web_v1::WebAuthority::Device(
+            crate::gateway::security::authorization::BrowserBinding {
+                store,
+                origin: "http://localhost".into(),
+                token_id: verified.token_id,
+                device_id: verified.device_id,
+                user: OWNER_USER_ID.into(),
+                expires: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        );
+        let granted = vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1];
+        let start = binding.bind(&mut state, binding.current_role().unwrap(), &granted);
+        let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
+        let peer = DispatchPeer::web(
+            table.clone(),
+            id.into(),
+            start.clone(),
+            binding,
+            CancellationToken::new(),
+            true,
+        )
+        .with_features(granted);
+        (peer, start, table)
+    } else {
+        state.first_message = false;
+        state.caller_user = Some(OWNER_USER_ID.into());
+        state.verified_user = state.caller_user.clone();
+        state.caller_role = active_local_owner(&store).unwrap().into();
+        state.device_id = Some(verified.device_id);
+        state.verified_device_token_id = Some(verified.token_id);
+        state.replace_remote_workspace(vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1]);
+        let start = CallerSnapshot::from_state(&state);
+        let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
+        let peer = DispatchPeer::panel(table.clone(), id.into(), false, Some(store));
+        (peer, start, table)
+    };
     let origin = peer
         .workbench_origin(&start, "workbench.trade")
         .await
@@ -694,7 +724,7 @@ impl DispatchPeer {
         method: &str,
     ) -> Option<PanelShellOrigin> {
         let mut origin = self.panel_shell_origin(start).await?;
-        if method == "workbench.trade" && self.bound.is_none() {
+        if method == "workbench.trade" && matches!(origin.proof, PanelProof::Device { .. }) {
             origin.remote_trade = Some(start.remote_workspace.trade.clone()?);
         }
         Some(origin)

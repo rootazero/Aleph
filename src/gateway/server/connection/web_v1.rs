@@ -102,6 +102,25 @@ impl WebAuthority {
         }
     }
 
+    pub(super) fn bind(
+        &self,
+        row: &mut ConnectionState,
+        role: &'static str,
+        features: &[Feature],
+    ) -> CallerSnapshot {
+        let mut expected = self.snapshot(role);
+        // Revoke the viewer grant under the same connection lock as the device identity.
+        row.replace_remote_workspace(features.to_vec());
+        expected.remote_workspace = row.remote_workspace.clone();
+        row.first_message = false;
+        row.caller_user = expected.user.clone();
+        row.verified_user = expected.verified_user.clone();
+        row.device_id = expected.device_id.clone();
+        row.caller_role = role.to_owned();
+        row.permissions = crate::gateway::event_scope::scope_for_role(role);
+        expected
+    }
+
     fn snapshot(&self, role: &'static str) -> CallerSnapshot {
         match self {
             Self::Device(binding) => CallerSnapshot {
@@ -1051,14 +1070,7 @@ async fn serve(
         else {
             return;
         };
-        let expected = binding.snapshot(role);
-        row.first_message = false;
-        row.caller_user = expected.user.clone();
-        row.verified_user = expected.verified_user.clone();
-        row.device_id = expected.device_id.clone();
-        row.caller_role = role.to_owned();
-        row.permissions = crate::gateway::event_scope::scope_for_role(role);
-        expected
+        binding.bind(row, role, &granted)
     };
     let ctx = ConnectionContext::from_shared(gateway, ChannelClass::Bot, ip, false);
     // Subscribed before the hello reply is written, so no frame published

@@ -1165,11 +1165,27 @@ mod tests {
         }
     }
     #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn workbench_trade_wait_web_revoke_before_disconnect() {
+        if crate::utils::test_process::in_fresh_test_process().await {
+            trade_wait(TradeWait::WebRevoke).await;
+        }
+    }
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn workbench_trade_wait_web_revoke_with_ipc_survivor() {
+        if crate::utils::test_process::in_fresh_test_process().await {
+            trade_wait(TradeWait::WebSurvivor).await;
+        }
+    }
+    #[cfg(any(unix, windows))]
     enum TradeWait {
         Survivor,
         Disconnect,
         Renegotiate,
         Revoke,
+        WebRevoke,
+        WebSurvivor,
     }
     #[cfg(any(unix, windows))]
     async fn trade_wait(scenario: TradeWait) {
@@ -1251,13 +1267,20 @@ mod tests {
             db.trade(&access, req, || true, || Ok(())).unwrap();
         }
         let before = db.get(&access, &key).unwrap();
-        let (a, remote) =
-            crate::gateway::server::connection::dispatch::remote_trade_test_origin("a").await;
+        let (a, remote) = crate::gateway::server::connection::dispatch::device_trade_test_origin(
+            "a",
+            matches!(scenario, TradeWait::WebRevoke | TradeWait::WebSurvivor),
+        )
+        .await;
         let survivor = matches!(scenario, TradeWait::Survivor);
         let b = workbench_test_origin("b").await;
         let (playback, selected) = {
             let mut views = host.trade_views.lock().unwrap();
-            for origin in if survivor { vec![&a, &b] } else { vec![&a] } {
+            for origin in if survivor || matches!(scenario, TradeWait::WebSurvivor) {
+                vec![&a, &b]
+            } else {
+                vec![&a]
+            } {
                 views
                     .update(
                         record.clone(),
@@ -1320,7 +1343,7 @@ mod tests {
                     state.replace_remote_workspace(granted);
                     assert!(!state.disconnected.is_cancelled());
                 }
-                TradeWait::Revoke => {
+                TradeWait::Revoke | TradeWait::WebRevoke | TradeWait::WebSurvivor => {
                     let mut table = remote.write().await;
                     assert_eq!(
                         crate::gateway::server::invalidate_device_sessions_locked(&mut table, "a"),
@@ -1376,6 +1399,19 @@ mod tests {
         } else {
             let fresh = request(3, "fresh", json!({"type":"play"}));
             let (result, ()) = tokio::join!(submit(fresh), disconnect);
+            if matches!(scenario, TradeWait::WebSurvivor) {
+                assert_eq!(result.unwrap()["revision"], "4");
+                assert!(playback.clock(&key).is_some());
+                playback.pause(&key);
+                assert_eq!(
+                    submit(request(3, "fresh", json!({"type":"play"})))
+                        .await
+                        .unwrap()["revision"],
+                    "4"
+                );
+                assert!(playback.clock(&key).is_none());
+                return;
+            }
             assert!(
                 result.is_err(),
                 "play succeeded after last viewer left: {result:?}"
