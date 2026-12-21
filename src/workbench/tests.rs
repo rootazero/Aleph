@@ -1038,3 +1038,32 @@ fn workbench_surviving_sources_keep_the_first_instance_across_recreation() {
     store.check_source("s", "second", "fresh").unwrap();
     store.check_source("other", "second", "legacy").unwrap();
 }
+
+#[test]
+fn workbench_office_transport_budget_is_atomic() {
+    for (text, fits) in [
+        ("x".repeat(65535), true),
+        ("x".repeat(65536), true),
+        ("x".repeat(65537), false),
+        (format!("{}a", "界".repeat(21845)), true),
+        ("界".repeat(21846), false),
+        (vec!["x".repeat(65536); 16].join(","), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(dir.path().join("office.db")).unwrap();
+        let body = formats::import_office(OfficeFormat::Csv, text.as_bytes()).unwrap();
+        let result = db.create(&access(), Document { body, ..document() }, "csv");
+        assert_eq!(result.is_ok(), fits, "{} bytes", text.len());
+        assert_eq!(
+            db.receipt(&access(), &key(), "csv").unwrap().is_some(),
+            fits
+        );
+        assert_eq!(db.get(&access(), &key()).is_ok(), fits);
+    }
+    let (_dir, mut db) = setup();
+    assert!(db
+        .apply(&access(), edit("long", 1, &"x".repeat(65537)))
+        .is_err());
+    assert_eq!(db.get(&access(), &key()).unwrap().revision, Revision(1));
+    assert!(db.receipt(&access(), &key(), "long").unwrap().is_none());
+}

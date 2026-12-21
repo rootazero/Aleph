@@ -585,6 +585,9 @@ pub struct PresentedDocument {
     pub can_edit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_html: Option<String>,
+    /// UTF-8 chunks for previews that exceed the per-string limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview_html_parts: Vec<String>,
     /// Only for a simulation editor. The visible bars alone cannot indicate exhaustion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for_data: Option<bool>,

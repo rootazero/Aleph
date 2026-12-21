@@ -518,6 +518,60 @@ def verify_report(calls, run, connect, source, instance):
     return batch(key, 4, paragraph('revoked'), dict(copy, revision='2', block_id='forbidden')), dict(snapshot, revision='4')
 
 
+def verify_office_transport(calls, run):
+    writer, reader = (calls[side] for side in run['order'])
+    samples = ['x' * 65535, 'x' * 65536, 'x' * 65537, '界' * 21845 + 'a', '界' * 21846]
+    files = [dict(name=f'limit{i}.csv', mime_type='text/csv', data=base64.b64encode(text.encode()).decode())
+             for i, text in enumerate(samples)]
+    marker = str(uuid4())
+    session = writer('chat.send', dict(message=marker, mode='work', attachments=files))['session_key']
+    history(reader, session, [marker])
+    artifacts = {row['filename']: row['id'] for row in reader('artifacts.summary', dict(session_key=session))['items']}
+    generation = reader('workbench.list', dict(session=session, presentation='editor'))['session_instance']
+    results = run['transport_limits'] = []
+    for i, text in enumerate(samples):
+        key = dict(session=session, kind='sheet', id=f'limit{i}')
+        req = dict(session_instance=generation, request_id=str(uuid4()), format='csv', key=key,
+                   artifact_id=artifacts[files[i]['name']])
+        size = len(text.encode())
+        if size > 65536:
+            assert '-32602' in denied(writer, 'workbench.import', req)
+            assert reader('workbench.receipt', dict(key=key, request_id=req['request_id'])) is None
+            assert key not in reader('workbench.list', dict(session=session))
+            results.append(dict(bytes=size, rejected=True))
+            continue
+        assert writer('workbench.import', req)['revision'] == '1'
+        for peer in (writer, reader):
+            page = peer('workbench.get', dict(key=key, presentation='editor'))
+            assert page['document']['body']['cells']['r0']['c0'] == text
+            preview = peer('workbench.get', dict(key=key, presentation='preview'))
+            assert text in ''.join(preview['preview_html_parts'])
+        for rev, peer, value in [(1, reader, 'short'), (2, writer, text)]:
+            op = dict(op='set_cell', row_id='r0', column_id='c0', text=value)
+            edit = dict(key=key, request_id=str(uuid4()), base_revision=str(rev), ops=[op])
+            assert peer('workbench.apply', dict(edit=edit, session_instance=generation))['revision'] == str(rev + 1)
+        assert reader('workbench.get', dict(key=key))['body']['cells']['r0']['c0'] == text
+        results.append(dict(bytes=size, restored=True))
+    key = dict(session=session, kind='sheet', id='dense')
+    columns = [str(n) for n in range(16)]
+    body = dict(kind='sheet', rows=['r'], columns=columns, cells={})
+    writer('workbench.create', dict(document=dict(key=key, revision='0', body=body),
+                                    request_id=str(uuid4()), session_instance=generation))
+    for rev, count in [(1, 15), (2, 1)]:
+        op = dict(op='paste', row_id='r', column_id='0' if rev == 1 else '15', values=[['x' * 65536] * count])
+        edit = dict(key=key, request_id=str(uuid4()), base_revision=str(rev), ops=[op])
+        req = dict(edit=edit, session_instance=generation)
+        if rev == 1:
+            assert writer('workbench.apply', req)['revision'] == '2'
+        else:
+            assert '-32602' in denied(writer, 'workbench.apply', req)
+            assert reader('workbench.receipt', dict(key=key, request_id=edit['request_id'])) is None
+        page = reader('workbench.get', dict(key=key, presentation='editor'))['document']
+        assert page['revision'] == '2' and len(page['body']['cells']['r']) == 15
+    results.append(dict(accepted_text_bytes=15 * 65536, rejected_text_bytes=16 * 65536, revision='2'))
+    assert writer('sessions.delete', dict(session_key=session))['deleted']
+
+
 def verify_editing(calls, run, sessions, connect, home, traces=None):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
@@ -695,6 +749,8 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
                 assert writer('workbench.get', dict(key=attempt['key'])) == unchanged
                 run['assertions'].append('revoked_copy_rolls_back_text')
         assert writer('workbench.get', dict(key=key)) == default
+    if run.get('export_client'):
+        verify_office_transport(calls, run)
     run['assertions'].extend(['revoked_write_denied', 'sheet_reconnect', 'editor_permission', 'preview_escaped_same_revision', 'preview_zero_revision_change'])
     run['channel_test'] = 'Panel protocol clients, no GUI'
 
@@ -1768,7 +1824,8 @@ def resources(binary, output, receipt):
                                                                   request_id=payload['request_id'])) is None
                         assert client('workbench.get', dict(key=reuse_key))['revision'] == '1'
                     assert not any(e.get('params', {}).get('topic') == 'workbench.changed' and
-                                   e['params']['data'].get('request_id') in (late['request_id'], missing['request_id'])
+                                   e['params']['data'].get('session_key') == reused and
+                                   (e['params']['data'].get('id') == 'late' or e['params']['data'].get('revision') == '2')
                                    for e in events)
                     run['legacy_late_rejected'] = len(clients) * 2
                     assert web('sessions.delete', {'session_key': reused})['deleted']

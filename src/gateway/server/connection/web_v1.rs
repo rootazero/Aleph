@@ -68,7 +68,7 @@ use crate::{
 const COOKIE: &str = "__Host-aleph-v1";
 const SUBPROTOCOL: &str = "aleph.protocol.v1";
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const MAX_MESSAGE: u32 = 1024 * 1024;
+pub(super) const MAX_MESSAGE: u32 = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES;
 const MAX_SOCKETS: usize = 8;
 const MAX_ARTIFACT_DOWNLOADS: usize = 2;
 const MAX_PENDING_VOICE_CONTROLS: usize = 2;

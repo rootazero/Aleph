@@ -3,6 +3,8 @@
 pub const HEADER_BYTES: usize = 4;
 /// Recommended v1 payload cap, excluding the header. Endpoints enforce their own cap.
 pub const DEFAULT_MAX_PAYLOAD_BYTES: u32 = 8_388_608;
+/// Web v1 frame limit, also the ceiling for resources shared across both transports.
+pub const WEB_MAX_PAYLOAD_BYTES: u32 = 1_048_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {

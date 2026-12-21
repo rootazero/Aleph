@@ -69,11 +69,19 @@ function axisInverse(grid: Grid, op: AxisOp, updated?: Grid): Op[] {
 }
 
 function fits(ops: Mutation[], key: ResourceKey, session_instance: string, limit: number) {
-  if (ops.length > 16384) return false;
+  const encoder = new TextEncoder();
+  function withinLimits(value: unknown, depth = 0): boolean {
+    if (typeof value === "string") return encoder.encode(value).length <= 65536;
+    if (!value || typeof value !== "object") return true;
+    if (depth >= 64) return false;
+    if (Array.isArray(value)) return value.length <= 4096 && value.every(item => withinLimits(item, depth + 1));
+    const entries = Object.entries(value);
+    return entries.length <= 4096 && entries.every(([name, item]) => withinLimits(name) && withinLimits(item, depth + 1));
+  }
   // Bound RPC framing using full-width IDs, including a future undo revision.
   const edit = { key, request_id: "0".repeat(36), base_revision: "0".repeat(20), ops };
   const frame = { jsonrpc: "2.0", id: "0".repeat(36), method: "workbench.apply", params: { edit, session_instance } };
-  return new TextEncoder().encode(JSON.stringify(frame)).length <= limit;
+  return withinLimits(frame) && encoder.encode(JSON.stringify(frame)).length <= limit;
 }
 
 type Input = Extract<Op, { op: "set_cell" | "paste" }>;
@@ -129,7 +137,7 @@ function inverse(grid: Grid, op: Op): Op[] {
   }
 }
 export type Receipt = { key: ResourceKey; request_id: string; revision: string };
-type Presentation = { session_instance?: string; document: Document; can_edit: boolean; preview_html?: string };
+type Presentation = { session_instance?: string; document: Document; can_edit: boolean; preview_html?: string; preview_html_parts?: string[] };
 type Change = { forward: Mutation[]; inverse: Mutation[] };
 type Pending = { edit: { key: ResourceKey; request_id: string; base_revision: string; ops: Mutation[] };
   change: Change; direction: "edit" | "undo" | "redo" };
@@ -184,6 +192,9 @@ export function sheetPermission(sdk: PanelSdk, session: string, method: "workben
 export async function readSheet(sdk: PanelSdk, key: ResourceKey, presentation: "editor" | "preview") {
   if (!sheetAvailable(sdk, key.session, key.kind)) throw new Error("Sheet unavailable");
   const result = await sdk.invokeOnConnection("workbench.get", { key, presentation }) as Presentation;
+  if (Array.isArray(result?.preview_html_parts) && result.preview_html_parts.every(part => typeof part === "string")) {
+    result.preview_html = result.preview_html_parts.join("");
+  }
   const doc = result?.document;
   if (!sameKey(doc?.key, key) || doc.body?.kind !== key.kind || typeof doc.revision !== "string" || !/^[1-9]\d*$/.test(doc.revision)) throw new Error("Invalid sheet");
   return result;
@@ -217,7 +228,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   const blocked = signal<"legacy" | "size" | undefined>(memory.rejected && !memory.pending ? "size" : undefined);
   const limit = () => {
     const state = sdk.connection();
-    return Math.min(state.max_message_bytes ?? Infinity, state.endpoint === "desktop-ipc" ? 8388608 : 1048576);
+    return Math.min(state.max_message_bytes ?? Infinity, 1048576);
   };
   function findGrid(body: Document["body"], id?: string): Grid | undefined {
     if (body.kind === "sheet") return body;

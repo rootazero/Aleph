@@ -392,6 +392,14 @@ impl Store {
         if encoded.len() > MAX_BYTES {
             return Err(WorkbenchError::TooLarge);
         }
+        if matches!(doc.body, Body::Sheet(_) | Body::Document(_)) {
+            // Reserve space for the RPC envelope, Panel request UUID and session UUID.
+            if encoded.len() + 256 > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
+                || aleph_client::local_ipc::parse_payload(&encoded).is_err()
+            {
+                return Err(WorkbenchError::TooLarge);
+            }
+        }
         let receipt = Receipt {
             key: doc.key,
             request_id: request.into(),

@@ -245,6 +245,7 @@ impl TradeCall<'_> {
                         session_instance: instance,
                         can_edit: origin.is_some() && access.actions.contains(&Action::Edit),
                         preview_html: None,
+                        preview_html_parts: Vec::new(),
                         waiting_for_data: Some(waiting_for_data),
                     })?)
                 };
@@ -422,8 +423,7 @@ fn parse_panel(
             fields.remove("presentation");
             Some(PanelRequest::Directory)
         }
-        "workbench.create" | "workbench.apply" | "workbench.import" | "workbench.export" =>
-        {
+        "workbench.create" | "workbench.apply" | "workbench.import" | "workbench.export" => {
             let Some(Value::String(instance)) = fields.remove("session_instance") else {
                 return Err(Error::Invalid);
             };
@@ -499,7 +499,25 @@ fn catalog_sources(
 }
 
 fn preview(document: &Document) -> Result<String, Error> {
-    crate::workbench::formats::render_body(document, 1024 * 1024)
+    crate::workbench::formats::render_body(
+        document,
+        aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize,
+    )
+}
+
+fn preview_parts(html: String) -> (Option<String>, Vec<String>) {
+    use aleph_client::local_ipc::MAX_STRING_BYTES;
+    if html.len() <= MAX_STRING_BYTES {
+        return (Some(html), Vec::new());
+    }
+    let mut rest = html.as_str();
+    let mut parts = Vec::new();
+    while !rest.is_empty() {
+        let (part, tail) = rest.split_at(rest.floor_char_boundary(MAX_STRING_BYTES));
+        parts.push(part.to_owned());
+        rest = tail;
+    }
+    (None, parts)
 }
 
 pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> JsonRpcResponse {
@@ -982,17 +1000,22 @@ async fn execute(
                     let crate::workbench::Reply::Document(document) = reply else {
                         return Err(Error::Invalid);
                     };
-                    let preview_html = match mode {
-                        Presentation::Editor => None,
-                        Presentation::Preview => Some(preview(&document)?),
+                    let (preview_html, preview_html_parts) = match mode {
+                        Presentation::Editor => (None, Vec::new()),
+                        Presentation::Preview => preview_parts(preview(&document)?),
                     };
-                    return Ok(serde_json::to_value(PresentedDocument {
+                    let response = PresentedDocument {
                         document,
                         session_instance: instance.ok_or(Error::Invalid)?,
                         can_edit,
                         preview_html,
+                        preview_html_parts,
                         waiting_for_data: None,
-                    })?);
+                    };
+                    if matches!(mode, Presentation::Preview) && serde_json::to_vec(&response)?.len() + 128 > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize {
+                        return Err(Error::TooLarge);
+                    }
+                    return Ok(serde_json::to_value(response)?);
                 }
                 Ok(serde_json::to_value(reply)?)
             })
@@ -1830,6 +1853,13 @@ fn workbench_presentation_is_panel_only_and_inert() {
         preview(&doc).unwrap(),
         "<table><tr><td>&lt;script&gt;&amp;</td></tr></table>"
     );
+    let html = "界".repeat(65536);
+    let (short, parts) = preview_parts(html.clone());
+    assert!(short.is_none());
+    assert!(parts
+        .iter()
+        .all(|part| part.len() <= aleph_client::local_ipc::MAX_STRING_BYTES));
+    assert_eq!(parts.concat(), html);
     let mut oversized = doc.clone();
     let aleph_protocol::workbench::Body::Sheet(grid) = &mut oversized.body else {
         panic!()

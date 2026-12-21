@@ -669,12 +669,12 @@ for (const endpoint of ["desktop-ipc", "https://aleph.test"]) test(`preflight un
   const draft = createDraft(sdk, key);
   await draft.recover();
   draft.stage([{ op: "delete_row", id: "r" }]); await draft.flush();
-  expect(calls).toBe(endpoint === "desktop-ipc" ? 1 : 0);
-  expect(draft.blocked()).toBe(endpoint === "desktop-ipc" ? undefined : "size");
-  if (endpoint !== "desktop-ipc") draft.resolve(false);
+  expect(calls).toBe(0);
+  expect(draft.blocked()).toBe("size");
+  draft.resolve(false);
   sdk.connection = () => ({ ...state, endpoint, max_message_bytes: 600000 });
   draft.stage([{ op: "paste", row_id: "r", column_id: "c", values: [["界".repeat(210000)]] }]); await draft.flush();
-  expect(calls).toBe(endpoint === "desktop-ipc" ? 1 : 0);
+  expect(calls).toBe(0);
   expect(draft.blocked()).toBe("size");
   expect(draft.status()).toBe("rejected");
 });
@@ -1431,3 +1431,29 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
     }
   });
 }
+
+for (const [text, allowed] of [["x".repeat(65536), true], ["字".repeat(21846), false]] as const) test(`preflight UTF-8 bytes for ${text.length} characters`, async () => {
+  let calls = 0;
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") return { key, request_id: params.edit.request_id, revision: String(++calls + 1) };
+    return presentation(String(calls + 1));
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([op(text)]);
+  await draft.flush();
+  expect(calls).toBe(allowed ? 1 : 0);
+});
+
+test("transport preflight refuses a container of 4097 operations without writing", async () => {
+  const sdk = fake(async method => {
+    expect(method).toBe("workbench.get");
+    return presentation("1");
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage(Array.from({ length: 4097 }, (): Op => ({ op: "set_style", row_id: "r", column_id: "c", style: { italic: true, bold: false } })));
+  await draft.flush();
+  expect(draft.blocked()).toBe("size");
+  expect(draft.local()).toHaveLength(4097);
+});
