@@ -2,6 +2,42 @@
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn first_ai_lists_both_local_formats_and_bounds_responses() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        for (route, body, expected) in [
+            (
+                "/api/tags",
+                r#"{"models":[{"name":"local:7b"}]}"#.to_owned(),
+                Ok(vec!["local:7b".to_owned()]),
+            ),
+            (
+                "/v1/models",
+                r#"{"data":[{"id":"model"}]}"#.to_owned(),
+                Ok(vec!["model".to_owned()]),
+            ),
+            ("/empty", r#"{"data":[]}"#.to_owned(), Ok(vec![])),
+            ("/invalid", "{}".to_owned(), Err("Invalid")),
+            ("/large", "x".repeat(MAX_BYTES + 1), Err("TooLarge")),
+        ] {
+            Mock::given(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert_eq!(
+                list(&client, &format!("{}{route}", server.uri())).await,
+                expected
+            );
+        }
+    }
+
     #[test]
     fn first_ai_local_discovery() {
         assert_eq!(local_url("ollama"), Some("http://127.0.0.1:11434/api/tags"));
