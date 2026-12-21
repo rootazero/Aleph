@@ -339,9 +339,9 @@ python3 qa/workbench/run.py --suite E1,E2,E3,E4 --variants native,html,origin,ob
 
 E6 单独重跑 `resources`、`ledger`，`target/workbench/E6/result.json` 记录发行二进制哈希，退出 0。两个写者基于版本 1，IPC 先到时用户胜，网络先到时工具胜，每次恰有一个版本 2。模拟账本在撤权、重启与再次提交旧请求后没有增加成交或播放时钟。
 
-### 第一轮审阅后的逐类验收
+### 逐类验收与第二轮复核
 
-`5e4114d374eb818777250db68132f995be547dac` 补测只改 QA 与 Panel 测试，复用上表 `15187ea225` 的发行服务。原始结果保留在 `target/workbench/all/`。补测目录为 `target/task21/r1/5e4114d374eb818777250db68132f995be547dac/`，其中 `commands` 记录命令和退出码，`before.log` 和 `after.log` 核对两版服务与宿主哈希。复测时请指定新的输出目录。
+第一轮 `5e4114d374eb818777250db68132f995be547dac` 补测只改 QA 与 Panel 测试，复用上表 `15187ea225` 的发行服务。原始结果保留在 `target/workbench/all/`。补测目录为 `target/task21/r1/5e4114d374eb818777250db68132f995be547dac/`，其中 `commands` 记录命令和退出码，`before.log` 和 `after.log` 核对两版服务与宿主哈希。复测时请指定新的输出目录。
 
 ```sh
 server=target/workbench/after/source/target/release/aleph-server
@@ -353,14 +353,20 @@ python3 qa/workbench_dual.py "$server" "$out/all" --case all
 
 [汇总规则](../../../qa/workbench/acceptance.py)按 13 个视图分别核对七种操作，其中目录组件的表单和仪表盘各占一行。`all/result.json` 中 `scenarios_passed` 只描述子场景退出情况。`matrix` 各格按 `source` 定位到子回执和 JSON 指针，`assertion` 指向实际检查，`actual` 保存结果。`live_rpc` 表示对发行服务发出请求，模型和业务数据由测试提供。`panel_fixture` 表示在整页 Panel 上使用脚本化宿主，附具体测试名和日志。缺项、证据不足或任何适用操作未通过时，`complete` 和 `passed` 为假，`all` 退出非零。
 
-`legacy`、`design` 单独执行均退出 0。`all` 的 13 个子场景共 36 轮，全部执行成功。**逐类验收未通过，`all` 退出 1。** 98 格中 90 格通过、1 格失败、4 格未验证、3 格不适用。下表“协议”和“夹具”分别表示通过的证据类型。
+`legacy`、`design` 单独执行均退出 0。`all` 的 13 个子场景共 36 轮，全部执行成功。**逐类验收未通过，`all` 退出 1。** 原回执记录 90 格通过。复审发现设计稿只增加了并行读取连接，原写入连接仍然在线，撤销该格的通过判定。第一轮更正后为 89 格通过、1 格失败、5 格未验证、3 格不适用。
+
+第二轮 QA 提交 `0e0fa7ed54b7707bf1e2d8a16067bae809973eff` 复用相同发行产物。**本轮 `legacy`、`design` 和 `all` 均退出 0。** 13 个场景共 36 轮，98 格中 84 格有真实协议证据、11 格有整页夹具证据、3 格不适用，无失败或未验证项。这个结论仅覆盖下表操作。性能、生成质量、输入法、资源回收和跨平台的发布限制仍然有效。
+
+- 证据位于 `target/task21/r2/0e0fa7ed54b7707bf1e2d8a16067bae809973eff/`，含 `commands`、`all/result.json`、各场景回执、日志及 `audit.log`。两轮设计稿分别用 Desktop IPC 和 Gateway 独立读取，退出后旧连接重读分别得到 `write to closed file` 和 `ConnectionClosed`。再以同一主体重新连接，逐项比较关联键和完整画布，版本均为 3。`all/design/result.json` 中 `runs/*/observations/design_draft/disconnect/actual` 记录连接顺序、两个标识、主体、资源键、版本和旧连接拒绝结果。
+- 运行 `legacy` 和 `all` 时使用[桌面浏览器夹具](../../../qa/nsh_desktop_browser.py)的 `stage_development_server`，通过[安装脚本](../../../scripts/install.sh)在 `/private/tmp` 中私有的 0700 临时目录安装服务和相邻的 `aleph-browser-provider`，退出时自动清理。服务 SHA-256 与上表一致，提供程序 SHA-256 为 `36dc39021d16698ce9bf794f8184424d260e0ce48e46dfaf7730bb7480656a68`。把上述命令的服务参数替换为夹具返回的路径，并设置 `ALEPH_QA_OBSCURA` 指向 `target/workbench/obscura` 的绝对路径。测试配置只在隔离环境中允许访问本机页面，保留安装路径信任检查。此次引擎为 Obscura 0.2.7。
+- 两轮均由 Desktop IPC 打开本机 HTTP 页，两个 IPC 连接同时读取同一标签。独立连接关闭后新连接回读原标签画面，再显式关闭标签并确认列表中已无旧标识，重开同一地址获取新标识。`all/legacy/browser-*.jpg` 保存首次打开、重连和关闭后重开的六张截图，页面标题均为 `Other tab`。下表“协议”和“夹具”分别表示通过的证据类型。
 
 | 视图或资源 | 首次 | 取消 | 重开 | 并发 | 断线 | 撤权 | 异会话 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `files` | 协议 | 夹具 | 协议 | 协议 | 协议 | 协议 | 协议 |
 | `canvas` | 协议 | 夹具 | 协议 | 协议 | 协议 | 协议 | 不适用 |
 | `research` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
-| `browser` | 失败 | 未验证 | 未验证 | 未验证 | 未验证 | 不适用 | 不适用 |
+| `browser` | 协议 | 协议 | 协议 | 协议 | 协议 | 不适用 | 不适用 |
 | `design` | 夹具 | 夹具 | 夹具 | 夹具 | 夹具 | 夹具 | 夹具 |
 | `tray` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
 | `activity` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
@@ -375,7 +381,7 @@ python3 qa/workbench_dual.py "$server" "$out/all" --case all
 - `legacy` 中断未完成的托盘上传，核对条目未发布且无法读取。`export` 用另一会话固定同一产物时被拒。活动测试先用 `scratchpad` 写入唯一计划，再停止该轮，确认两端步骤未变。审批测试按会话和命令匹配待处理记录，拒绝后核对另一端已移除。三类均按实际记录核对两端同时读取、重连与撤权。
 - [研究驱动](../../../qa/research_dual.py)对真实研究任务停止、竞争与跨会话拒绝进行检查。画布和文件并发项核对双端读到同一对象或字节。表格与周报取消项核对取消对话后原稿不变。表单和仪表盘取消项在审核后关闭连接，核对未提交消息且保存内容未变。并发包含同时读取、同一基础版本的竞争修改和过期写入拒绝，具体以每格断言为准。
 - [画布整页测试](../../../interfaces/panel/modules/chat/CanvasEditor.test.tsx)验证同一会话中设计稿输入提示、切到普通网页、查看审批再返回时保留草稿且不提交决定。结合 [App 测试](../../../interfaces/panel/App.test.tsx)核对原型预览的迟到响应、断线清屏、会话拒绝及跨会话隔离。原型的七项均为夹具。文件预览、画布和设计稿的取消，以及审批的异会话过滤也只在夹具中验证。
-- 真实普通网页测试通过 Desktop IPC 请求打开本机 HTTP 页。两轮均因 `/Volumes/TBU4` 上的浏览器提供程序安装路径不满足信任检查而失败。没有更改卷权限。标签未创建，后续关闭、重开、并发和断线均未验证。整页夹具的标签切换、恢复和隐藏后停止取帧另见 `legacy/panel-*.log`，不计入真实浏览器结果。浏览器标签按本机标签标识及代次访问，配对设备撤权和异会话不适用。普通画布按主体和画布标识读取，异会话关联另由设计稿检查。
+- 第一轮复测直接使用外置卷中的服务。两种连接顺序均因 `/Volumes/TBU4` 上的浏览器提供程序安装路径不满足信任检查而失败。没有更改卷权限。标签未创建，后续关闭、重开、并发和断线均未验证。整页夹具的标签切换、恢复和隐藏后停止取帧另见 `legacy/panel-*.log`，不计入真实浏览器结果。浏览器标签按本机标签标识及代次访问，配对设备撤权和异会话不适用。普通画布按主体和画布标识读取，异会话关联另由设计稿检查。
 
 ### E5 原文重放
 
