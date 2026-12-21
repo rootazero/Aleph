@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelInput } from "../../ui";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -54,13 +54,76 @@ export function confirm(card: Card, live: Base, submit: (request: Request) => vo
   submit({ ...card.base, request_id: newIdempotencyKey(), command: { type: "place", symbol, quantity, kind } });
   return true;
 }
-export async function sendTrade(invoke: Invoke, request: Request) {
-  try { return await invoke("workbench.trade", request); }
-  catch (error) {
-    const receipt = await invoke("workbench.receipt", { key: request.key, request_id: request.request_id });
-    if (!receipt) throw error;
-    return receipt;
+type Pending = Pick<Request, "key" | "request_id">;
+type Recovery = { pending?: Pending };
+type Draft = { order: TradeProposal; viewport: Viewport; lines: Line[] };
+type RecordMemory = Recovery & { symbol?: string; drafts: Map<string, Draft> };
+export type TradeMemory = Recovery & {
+  instance: string; initial?: string; source?: string; records: Map<string, RecordMemory>;
+};
+
+async function receipt(invoke: Invoke, pending: Pending) {
+  const result = await invoke("workbench.receipt", pending) as (Pending & { revision: string }) | null;
+  if (!result || result.request_id !== pending.request_id || result.key?.session !== pending.key.session ||
+      result.key.kind !== pending.key.kind || result.key.id !== pending.key.id || !/^[1-9]\d*$/.test(result.revision)) {
+    throw Error("尚未查到匹配的操作回执");
   }
+  return result;
+}
+
+export async function sendTrade(invoke: Invoke, request: Request, memory: Recovery = {}) {
+  if (memory.pending) throw Error("请先核对原操作");
+  const pending = { key: request.key, request_id: request.request_id };
+  memory.pending = pending;
+  let result: unknown;
+  try { result = await invoke("workbench.trade", request); }
+  catch (error) {
+    // Rejection is final. A transport failure can arrive after Core committed.
+    if ([-32031, -32008, -32009, -32601, -32602].includes((error as { code?: number })?.code ?? 0)) {
+      if (memory.pending === pending) memory.pending = undefined;
+      throw error;
+    }
+    result = await receipt(invoke, pending);
+  }
+  if (memory.pending === pending) memory.pending = undefined;
+  return result;
+}
+
+// Recovery is read-only. Never turn an ambiguous result into a second command.
+function recovery(invoke: Invoke, active: () => boolean, reload: () => Promise<void>) {
+  const pending = signal<Pending | null>(null), checking = signal(false), found = signal(false);
+  const message = signal("");
+  let memory: Recovery | undefined;
+  function sync(next: Recovery) {
+    memory = next;
+    pending.set(next.pending ?? null);
+    found.set(false); message.set("");
+  }
+  async function check() {
+    const owner = memory, original = pending();
+    if (!owner || !original || !active() || checking()) return;
+    checking.set(true);
+    try {
+      await receipt(invoke, original);
+      if (!active() || owner !== memory || original !== pending()) return;
+      if (owner.pending === original) owner.pending = undefined;
+      pending.set(null); found.set(true);
+      await reload();
+    } catch (error) {
+      if (active() && owner === memory) message.set(String(error));
+    } finally { checking.set(false); }
+  }
+  function Notice() {
+    return <If when={pending() || found()}>
+      <If when={pending()}>{item => <View class="gap-1">
+        <Text class="text-foreground">结果待核实 · {item().request_id}</Text>
+        <If when={message()}>{text => <Text class="text-xs text-foreground">{text()}</Text>}</If>
+        <PanelAction label="核对原回执" disabled={checking()} onPress={() => void check()} />
+      </View>}</If>
+      <If when={found()}><Text class="text-foreground">已查到原操作回执</Text></If>
+    </If>;
+  }
+  return { pending, sync, check, Notice };
 }
 
 export function TradePanel(props: { sdk: PanelSdk; key: string; readOnly: boolean }) {
@@ -70,19 +133,29 @@ export function TradePanel(props: { sdk: PanelSdk; key: string; readOnly: boolea
   const initial = signal("10000"), source = signal(""), busy = signal(false);
   const instance = signal("");
   let disposed = false, generation = 0;
-  const disabled = () => props.readOnly || busy() || !instance() || disposed;
+  let memory: TradeMemory | undefined;
+  const createRecovery = recovery(invoke, () => !disposed && !props.readOnly, directory);
+  const disabled = () => props.readOnly || busy() || !instance() || disposed || !!createRecovery.pending();
   async function directory() {
     const token = ++generation;
     try {
       const result = await invoke("workbench.list", { session, presentation: "editor" }) as { session_instance: string; keys: Key[] };
       if (disposed || token !== generation) return;
       if (instance() && instance() !== result.session_instance) selected.set(null);
+      if (instance() !== result.session_instance) {
+        memory = sdk.tradeMemory?.(session, result.session_instance) ?? { instance: result.session_instance, records: new Map() };
+        if (!props.readOnly) {
+          initial.set(memory.initial ?? "10000"); source.set(memory.source ?? "");
+          createRecovery.sync(memory);
+          void createRecovery.check();
+        }
+      }
       instance.set(result.session_instance);
       keys.set(result.keys.filter(k => k.kind === "simulation" && k.session === session));
     } catch (e) { if (!disposed) error.set(String(e)); }
   }
   async function create(example: boolean) {
-    if (disabled()) return;
+    if (disabled() || !memory) return;
     const key: Key = { session, kind: "simulation", id: newIdempotencyKey() };
     const dataset_id = example ? "Aleph 示例" : source().trim(), initial_cash = initial(), session_instance = instance();
     busy.set(true); error.set("");
@@ -91,13 +164,16 @@ export function TradePanel(props: { sdk: PanelSdk; key: string; readOnly: boolea
       if (disposed || session_instance !== instance() || props.readOnly) return;
       if (!dataset_id || !csv || !decimal(initial_cash, 16)) throw Error("请填写来源、正数余额并复制 CSV 行情");
       await sendTrade(invoke, { key, session_instance, dataset_id, cursor: 0, base_revision: "0", request_id: newIdempotencyKey(),
-        command: { type: "create", csv, initial_cash } });
-      if (!disposed) { await directory(); if (!disposed && instance() === session_instance) selected.set(key); }
-    } catch (e) { if (!disposed) error.set(`未确认创建结果，请刷新记录 · ${e}`); }
+        command: { type: "create", csv, initial_cash } }, memory);
+      if (!disposed) { createRecovery.sync(memory); await directory(); if (!disposed && instance() === session_instance) selected.set(key); }
+    } catch (e) { if (!disposed) { createRecovery.sync(memory); if (!memory.pending) error.set(String(e)); } }
     finally { if (!disposed) busy.set(false); }
   }
   void directory();
-  cleanup(() => { disposed = true; });
+  cleanup(() => {
+    disposed = true;
+    if (memory && !props.readOnly) { memory.initial = initial(); memory.source = source(); }
+  });
   cleanup(sdk.on("workbench.changed", ({ data }) => {
     const event = data as { session_key: string; kind: string };
     if (event?.session_key === session && event.kind === "simulation" && !selected()) void directory();
@@ -109,6 +185,7 @@ export function TradePanel(props: { sdk: PanelSdk; key: string; readOnly: boolea
     <If when={!selected()}><Scroll scrollbar class="flex-1 min-h-0"><View class="gap-2">
       <Each of={keys()} key={k => k.id}>{k => <PanelAction label={k().id} onPress={() => selected.set(k())} />}</Each>
       <If when={!props.readOnly}>
+        <createRecovery.Notice />
         <Text class="text-foreground">新记录 · 虚拟初始余额</Text>
         <PanelInput accessibilityLabel="虚拟初始余额" value={initial()} onChange={({value}) => initial.set(value)} />
         <PanelAction label="创建示例" disabled={disabled()} onPress={() => void create(true)} />
@@ -132,16 +209,18 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
   const body = () => editor()!.document.body;
   const bars = () => body().bars.filter(b => b.symbol === symbol());
   const marketBudget = () => budget() ?? budgetFor(bars().at(-1)?.close ?? "", quantity());
-  const readOnly = () => props.readOnly || !editor()?.can_edit;
-  const disabled = () => disposed || busy() || readOnly();
+  const readOnly = computed(() => props.readOnly || !editor()?.can_edit);
+  let memory: RecordMemory | undefined;
+  const operation = recovery(invoke, () => !disposed && !readOnly(), refresh);
+  const disabled = () => disposed || busy() || readOnly() || !!operation.pending();
   const base = (): Base => ({ key, session_instance, base_revision: editor()!.document.revision, cursor: body().cursor, dataset_id: body().source });
   let disposed = false, sequence = 0;
   const close = sdk.tradeViewerCloser(key.session);
   effect(() => {
-    if (props.readOnly) return;
+    if (readOnly()) return;
     const view_id = newIdempotencyKey();
     let active = true;
-    const detach = () => close(key.id, session_instance, view_id).catch(() => {});
+    const detach = () => close(key.id, session_instance, view_id);
     const opening = invoke("workbench.trade", { key, session_instance, command: { type: "attach", view_id } });
     void opening.then(() => {
       if (active) attached.set(true);
@@ -154,25 +233,65 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
     try {
       const next = await invoke("workbench.get", { key, presentation: "editor" }) as Editor;
       if (disposed || seq !== sequence) return;
-      if (next.session_instance !== session_instance) throw Error("会话已变化，请重新打开记录");
-      if (!symbol()) choose(next.document.body.bars[0].symbol);
+      if (next.session_instance !== session_instance || next.document.key.session !== key.session ||
+          next.document.key.id !== key.id || next.document.key.kind !== key.kind) {
+        card.set(null);
+        throw Error("会话或记录已变化，请重新打开记录");
+      }
+      const sim = next.document.body;
+      const allowed = next.can_edit && !props.readOnly;
+      if (!allowed && memory) {
+        save(); memory = undefined;
+        restore(sim.bars[0].symbol);
+      } else if (!memory && allowed) {
+        const session = sdk.tradeMemory?.(key.session, session_instance);
+        memory = session?.records.get(key.id) ?? { drafts: new Map() };
+        session?.records.set(key.id, memory);
+        operation.sync(memory);
+        const saved = memory.symbol;
+        restore(saved && Object.hasOwn(sim.positions, saved) ? saved : sim.bars[0].symbol);
+      } else if (!symbol()) restore(sim.bars[0].symbol);
       editor.set(next);
+      if (allowed && operation.pending() && !busy()) void operation.check();
     } catch (e) { if (!disposed && seq === sequence) { editor.set(null); error.set(String(e)); } }
   }
   async function send(request: Request) {
-    if (disabled() || !current(request, base())) return;
+    if (disabled() || !memory || !current(request, base())) return;
+    const owner = memory;
     busy.set(true); error.set(""); card.set(null);
-    try { await sendTrade(invoke, request); }
-    catch (e) { if (!disposed) error.set(`未确认操作，请核对最新进度与委托后重新确认 · ${e}`); }
-    finally { if (!disposed) { await refresh(); if (!disposed) busy.set(false); } }
+    try { await sendTrade(invoke, request, owner); }
+    catch (e) { if (!disposed && !owner.pending) error.set(String(e)); }
+    finally {
+      if (!disposed) {
+        if (owner === memory) operation.sync(owner);
+        await refresh();
+        if (!disposed) busy.set(false);
+      }
+    }
   }
   function command(type: string, id?: number) {
     if (!disabled()) void send({ ...base(), request_id: newIdempotencyKey(), command: id === undefined ? { type } : { type, id } });
   }
-  function choose(next: string) {
-    symbol.set(next); limit.set(""); budget.set(null); lines.set([]); viewport.set({ count: 32, end: null }); card.set(null);
+  function save() {
+    if (!memory || !symbol()) return;
+    memory.symbol = symbol();
+    memory.drafts.set(symbol(), {
+      order: { symbol: symbol(), quantity: quantity(), type: type(), side: side(), limit: limit(), budget: budget() ?? undefined },
+      lines: lines(), viewport: viewport(),
+    });
   }
+  function restore(next: string) {
+    const draft = memory?.drafts.get(next), order = draft?.order;
+    symbol.set(next); limit.set(order?.limit ?? ""); budget.set(order?.budget ?? null);
+    quantity.set(order?.quantity ?? "1"); type.set(order?.type ?? "limit"); side.set(order?.side ?? "buy");
+    lines.set(draft?.lines ?? []); viewport.set(draft?.viewport ?? { count: 32, end: null }); card.set(null);
+  }
+  function choose(next: string) { save(); restore(next); }
   function preview(price: string) { type.set("limit"); limit.set(price); card.set(null); }
+  async function copyDraft() {
+    try { await Clipboard.writeText(JSON.stringify(proposal())); }
+    catch (e) { if (!disposed) error.set(String(e)); }
+  }
   function proposal(): TradeProposal {
     return { symbol: symbol(), quantity: quantity(), type: type(), side: side(), limit: limit(), budget: marketBudget() };
   }
@@ -190,10 +309,11 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
     const event = data as { session_key: string; kind: string; id: string };
     if (event?.session_key === key.session && event.kind === key.kind && event.id === key.id) void refresh();
   }));
-  cleanup(() => { disposed = true; });
+  cleanup(() => { save(); disposed = true; });
   void refresh();
   return <Scroll scrollbar class="flex-1 min-h-0"><View class="gap-2">
     <If when={error()}>{msg => <Text class="text-xs text-foreground">{msg()}</Text>}</If>
+    <If when={!readOnly()}><operation.Notice /></If>
     <PanelAction label="刷新" onPress={() => { error.set(""); void refresh(); }} />
     <If when={editor()}>{row => <View class="gap-2">
       <Text class="text-foreground">来源 {body().source} · 进度 {body().cursor} · 时间 {body().bars.at(-1)?.timestamp}</Text>
@@ -212,6 +332,10 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
           <PanelAction label="预填剪贴板建议" onPress={() => void prefill()} />
           <PanelAction label={side() === "buy" ? "买入 ⇄" : "卖出 ⇄"} onPress={() => { side.set(side() === "buy" ? "sell" : "buy"); card.set(null); }} />
           <PanelAction label={type() === "limit" ? "限价 ⇄" : "市价 ⇄"} onPress={() => { type.set(type() === "limit" ? "market" : "limit"); card.set(null); }} />
+        </View>
+        <View class="flex-row flex-wrap gap-1">
+          <PanelAction label="复制草稿" onPress={() => void copyDraft()} />
+          <PanelAction label="放弃草稿" onPress={() => { memory?.drafts.delete(symbol()); restore(symbol()); }} />
         </View>
         <Text class="text-foreground">数量</Text>
         <PanelInput accessibilityLabel="数量" value={quantity()} onChange={({value}) => { quantity.set(value); budget.set(null); card.set(null); }} />

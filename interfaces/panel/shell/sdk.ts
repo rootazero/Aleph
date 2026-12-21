@@ -1,3 +1,4 @@
+import type { TradeMemory } from "../modules/chat/TradePanel";
 import type { SheetMemory } from "../modules/chat/workbenchDraft";
 import type { WorkspaceViewSpec } from "./view";
 import type { DraftFile } from "../modules/chat/draftAttachments";
@@ -204,6 +205,7 @@ export type ShellAccess = {
   /** The composer kept for `sessionKey` on this live connection, if any. */
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   dropSheets?(sessionKey: string): void;
+  tradeMemory?(sessionKey: string, instance: string): TradeMemory | null;
   sheetMemory?(sessionKey: string, id: string): SheetMemory | null;
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
@@ -314,7 +316,7 @@ export type PanelSdk = {
   connectionScope(): object;
   /** A started request may finish after this module unmounts, while its shell generation remains current. */
   invokeOnConnection(method: string, params?: Record<string, unknown>): Promise<unknown>;
-  /** Close a Design viewer on its original connection, including after Chat unmounts. */
+  /** Release a viewer on its original connection, including after Chat unmounts. */
   tradeViewerCloser(sessionKey: string): (id: string, instance: string, viewerId: string) => Promise<void>;
   designPreviewCloser(sessionKey: string): (viewerId: string) => Promise<void>;
   voiceActive(): boolean;
@@ -333,6 +335,7 @@ export type PanelSdk = {
   rememberChat(sessionKey: string | null): boolean;
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   dropSheets?(sessionKey: string): void;
+  tradeMemory?(sessionKey: string, instance: string): TradeMemory | null;
   sheetMemory?(sessionKey: string, id: string): SheetMemory | null;
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
@@ -447,11 +450,21 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     tradeViewerCloser(sessionKey) {
       const ownedSession = ownsChatSession(sessionKey);
       return async (id, instance, viewerId) => {
-        if (!ownedSession || shell.generation() !== generation) return;
-        await shell.rpc("workbench.trade", {
+        const params = {
           key: { session: sessionKey, kind: "simulation", id }, session_instance: instance,
           command: { type: "detach", view_id: viewerId },
-        });
+        };
+        // Detach is idempotent. A lost reply must not leave the last viewer playing.
+        let delay = 150;
+        while (ownedSession && shell.generation() === generation && shell.connection().state === "connected") {
+          try { await shell.rpc("workbench.trade", params); return; }
+          catch (error) {
+            if (shell.generation() !== generation || (error instanceof RpcError &&
+                [-32601, -32602, -32008, -32009].includes(error.code))) return;
+            await new Promise(resolve => setTimeout(resolve, delay));
+            delay = Math.min(5000, delay * 2);
+          }
+        }
       };
     },
     designPreviewCloser(sessionKey) {
@@ -677,6 +690,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       : shell.intent(key),
     rememberChat: (sessionKey) => ownsChat() && (room ? sessionKey === room.session_key : shell.rememberChat(sessionKey)),
     dropSheets: sessionKey => { if (ownsChatSession(sessionKey)) shell.dropSheets?.(sessionKey); },
+    tradeMemory: (sessionKey, instance) => ownsChatSession(sessionKey) ? shell.tradeMemory?.(sessionKey, instance) ?? null : null,
     sheetMemory: (sessionKey, id) => ownsChatSession(sessionKey) ? shell.sheetMemory?.(sessionKey, id) ?? null : null,
     researchDrafts: (sessionKey) => ownsChatSession(sessionKey) ? shell.researchDrafts(sessionKey) : null,
     chatComposer: (sessionKey) => ownsChatSession(sessionKey) ? shell.chatComposer(sessionKey) : null,

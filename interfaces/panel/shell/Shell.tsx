@@ -1,3 +1,4 @@
+import type { TradeMemory } from "../modules/chat/TradePanel";
 import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // The Panel shell: a fixed two-column frame (menu on the left, the mounted
 // module or Settings on the right), connection, the capability snapshot, the
@@ -192,6 +193,7 @@ export function Shell() {
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
+  const trades = new Map<string, TradeMemory>();
   const sheets = new Map<string, Map<string, SheetMemory>>();
   function clearSheets() {
     for (const documents of sheets.values()) {
@@ -213,6 +215,7 @@ export function Shell() {
     intents.clear();
     observationPositions.clear();
     researchDrafts.clear();
+    trades.clear();
     clearSheets();
     chatComposers.clear();
     composerSettlements.clear();
@@ -560,6 +563,17 @@ export function Shell() {
     dropSheets(sessionKey) {
       for (const memory of sheets.get(sessionKey)?.values() ?? []) memory.owner = undefined;
       sheets.delete(sessionKey);
+      trades.delete(sessionKey);
+    },
+    tradeMemory(sessionKey, instance) {
+      const state = connection();
+      if (state.state !== "connected" || !state.subject || !state.workspace_v1 || !instance) return null;
+      let memory = trades.get(sessionKey);
+      if (!memory || memory.instance !== instance) {
+        memory = { instance, records: new Map() };
+        trades.set(sessionKey, memory);
+      }
+      return memory;
     },
     sheetMemory(sessionKey, id) {
       const state = connection();

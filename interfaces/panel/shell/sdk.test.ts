@@ -730,3 +730,22 @@ test("workspace room binding follows the authorized claim without changing globa
   fake.reconnect();
   expect(reopened.workspaceViews()).toEqual([]);
 });
+
+
+test("trade release cannot retry against the next Gateway generation", async () => {
+  const fake = standIn();
+  const chat = createSdk("aleph:chat", 1, fake.shell);
+  const close = chat.tradeViewerCloser("session");
+  chat.dispose();
+  const closing = close("sample", "one", "viewer");
+  fake.fail();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  fake.reconnect();
+  await closing;
+  await close("sample", "one", "viewer");
+  expect(fake.calls).toHaveLength(1);
+  expect(fake.calls[0].envelope).toEqual({ method: "workbench.trade", params: {
+    key: { session: "session", kind: "simulation", id: "sample" }, session_instance: "one",
+    command: { type: "detach", view_id: "viewer" },
+  } });
+});

@@ -65,20 +65,25 @@ const declaration = {
     renderer: "native", document_kind: "simulation", accepts: ["simulation"], capability: "trade", availability: "session", context: ["session", "project"] },
   origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
 };
-for (const { width, readOnly } of [{ width: 1300, readOnly: false }, { width: 540, readOnly: false }, { width: 540, readOnly: true }])
-test(`native trade from chat at ${width}, readOnly=${readOnly}`, async () => {
+async function tradeApp(width: number, readOnly = false, failure?: "place" | "detach" | "create" | "delayed") {
   const view = readOnly ? { ...declaration, descriptor: { ...declaration.descriptor, permissions: [] } } : declaration;
   const endpoint = "https://aleph.test";
   const subject = "0123456789abcdef0123456789abcdef";
+  let finish!: () => void, start!: () => void;
+  const dispatched = new Promise<void>(resolve => { start = resolve; });
+  const response = new Promise(resolve => { finish = () => resolve({ error: { code: -32090, message: "connection lost" } }); });
   const calls: string[] = [];
-  let revision = "1";
-  const body = { source: "sample", cursor: 1, playing: false, initial_cash: "100", cash: { total: "100", frozen: "0" },
-    positions: { AAA: { total: "0", frozen: "0" } }, orders: [], fills: [],
-    bars: [{ symbol: "AAA", timestamp: 1, open: "8", close: "9", high: "11", low: "6", volume: "1" }] };
+  const state = { revision: "1", instance: "one", editable: !readOnly, receipt: false, subject, endpoint };
+  const requests: { request_id: string; key: typeof key }[] = [], queries: unknown[] = [];
+  const connection = () => ({ state: "connected", endpoint: state.endpoint, subject: state.subject, pairing: false, workspace_v1: true });
+  const body = { source: "sample", cursor: 3, playing: false, initial_cash: "100", cash: { total: "100", frozen: "0" },
+    positions: { AAA: { total: "0", frozen: "0" }, BBB: { total: "0", frozen: "0" } }, orders: [], fills: [],
+    bars: [{ symbol: "AAA", timestamp: 0, open: "8", close: "8", high: "9", low: "7", volume: "1" }, { symbol: "AAA", timestamp: 1, open: "8", close: "9", high: "11", low: "6", volume: "1" },
+      { symbol: "BBB", timestamp: 1, open: "7", close: "8", high: "10", low: "6", volume: "1" }] };
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
-      "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true }),
+      "aleph.connection": connection,
       "aleph.rpc": ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
@@ -87,20 +92,46 @@ test(`native trade from chat at ${width}, readOnly=${readOnly}`, async () => {
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Trade room", message_count: 1 }], count: 1 });
           case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Trade ready", timestamp: "t0" }], total: 1, active_run: null });
-          case "workbench.list": return ok({ session_instance: "one", keys: [key] });
-          case "workbench.get": return ok({ session_instance: "one", document: { key, body, revision }, can_edit: true });
-          case "workbench.trade": calls.push(params.command.type); return ok(null);
+          case "workbench.list": return ok({ session_instance: state.instance, keys: [key] });
+          case "workbench.get": return ok({ session_instance: state.instance, document: { key, body, revision: state.revision }, can_edit: state.editable });
+          case "workbench.receipt":
+            queries.push(params);
+            return state.receipt ? ok({ ...params, revision: "2" }) : { error: { code: -32090, message: "offline" } };
+          case "workbench.trade": {
+            const type = params.command.type;
+            calls.push(type);
+            if (params.request_id) requests.push({ request_id: params.request_id, key: params.key });
+            if (type === "place" && failure === "delayed") { start(); return response; }
+            if (failure === type && calls.filter(c => c === type).length === 1) return { error: { code: -32090, message: "lost" } };
+            return ok(null);
+          }
           default: return { error: { code: -32601, message: "Unavailable" } };
         }
       },
     } } });
-  await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions"));
-  if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
-  await app.press("label:Open sessions");
-  await app.press("label:Open chat Trade room");
-  await app.waitFor("Trade ready");
-  await app.press("label:Open workspace");
-  await app.waitFor("a");
+  async function directory() {
+    await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("label:Open chat Trade room") || app.shows("Trade ready"));
+    if (!app.shows("Trade ready")) {
+      if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
+      if (!app.shows("label:Open chat Trade room")) await app.press("label:Open sessions");
+      await app.press("label:Open chat Trade room");
+      await app.waitFor("Trade ready");
+    }
+    if (!app.shows("a")) await app.press("label:Open workspace");
+    await app.waitFor("a");
+  }
+  async function reconnect() {
+    await app.host.send("aleph.connection", { ...connection(), state: "disconnected", subject: null });
+    await app.host.send("aleph.connection", connection());
+    await directory();
+  }
+  await directory();
+  return { app, state, calls, requests, queries, reconnect, dispatched, finish, connection, directory };
+}
+
+for (const { width, readOnly } of [{ width: 1300, readOnly: false }, { width: 540, readOnly: false }, { width: 540, readOnly: true }])
+test(`native trade from chat at ${width}, readOnly=${readOnly}`, async () => {
+  const { app, state, calls } = await tradeApp(width, readOnly);
   expect(app.shows("创建示例")).toBe(!readOnly);
   await app.press("a");
   await app.waitFor("label:模拟行情图");
@@ -125,8 +156,8 @@ test(`native trade from chat at ${width}, readOnly=${readOnly}`, async () => {
   await app.press("取消确认");
   expect(calls).toEqual(["attach"]);
   await app.press("核对委托");
-  revision = "2";
-  await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s", kind: "simulation", id: key.id, revision } });
+  state.revision = "2";
+  await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s", kind: "simulation", id: key.id, revision: state.revision } });
   await app.waitFor("已过期，请重新核对委托");
   expect(calls).toEqual(["attach"]);
   await app.press("核对委托");
@@ -135,4 +166,122 @@ test(`native trade from chat at ${width}, readOnly=${readOnly}`, async () => {
   await app.press("记录");
   await app.waitUntil(() => calls.includes("detach"));
   expect(calls).toEqual(["attach", "place", "detach"]);
+});
+
+for (const operation of ["place", "create"] as const) test(`trade recovers ${operation} by original receipt after connection replacement`, async () => {
+  const { app, state, queries, requests, reconnect } = await tradeApp(1300, false, operation);
+  if (operation === "place") {
+    await app.press("a");
+    await app.press("限价 ⇄");
+    await app.press("核对委托");
+    await app.press("确认模拟委托");
+  } else await app.press("创建示例");
+  await app.waitUntil(() => queries.length === 1);
+  await reconnect();
+  if (operation === "place") await app.press("a");
+  await app.waitFor("核对原回执");
+  expect(queries).toEqual([requests[0], requests[0]]);
+  expect(app.enabled(operation === "place" ? "核对委托" : "创建示例")).toBe(false);
+  expect(app.shows("确认模拟委托")).toBe(false);
+  expect(requests).toHaveLength(1);
+  state.receipt = true;
+  await app.press("核对原回执");
+  await app.waitFor("已查到原操作回执");
+  expect(queries).toEqual([requests[0], requests[0], requests[0]]);
+  expect(requests).toHaveLength(1);
+});
+
+test("trade restores drafts and history after leaving and reconnecting, never the confirmation", async () => {
+  const { app, state, reconnect, requests } = await tradeApp(1300);
+  await app.press("a");
+  await app.type("label:限价", "8.25");
+  await app.type("label:数量", "2");
+  const quantity = app.value("label:数量");
+  await app.press("历史");
+  await app.press("画线");
+  await app.drag("label:模拟行情图", { x: 40, y: 20 });
+  await app.press("核对委托");
+  await app.press("label:Close simulation");
+  await app.press("label:Open workspace");
+  await app.press("a");
+  await app.waitFor("label:限价");
+  expect(app.value("label:限价")).toBe("8.25");
+  expect(app.value("label:数量")).toBe(quantity);
+  await app.press("BBB");
+  expect(app.value("label:限价")).toBe("");
+  await app.type("label:限价", "7.5");
+  await app.press("AAA");
+  expect(app.value("label:限价")).toBe("8.25");
+  expect(app.shows("确认模拟委托")).toBe(false);
+  await app.press("限价 ⇄");
+  await app.type("label:市买预算", "0");
+  const budget = app.value("label:市买预算");
+  await app.press("核对委托");
+  state.revision = "2";
+  await reconnect();
+  await app.press("a");
+  await app.waitFor("label:市买预算");
+  expect(app.value("label:市买预算")).toBe(budget);
+  expect(app.shows("历史视口 · 十字光标")).toBe(true);
+  await app.press("BBB");
+  expect(app.value("label:限价")).toBe("7.5");
+  await app.press("放弃草稿");
+  expect(app.value("label:限价")).toBe("");
+  expect(app.shows("确认模拟委托")).toBe(false);
+  expect(requests).toHaveLength(0);
+});
+
+for (const change of ["subject", "instance", "endpoint", "editable"] as const) test(`trade reauthorizes recovery after ${change} changes`, async () => {
+  const { app, state, queries, calls, reconnect } = await tradeApp(1300, false, "place");
+  await app.press("a");
+  await app.type("label:限价", "8.25");
+  await app.press("核对委托");
+  await app.press("确认模拟委托");
+  await app.waitUntil(() => queries.length === 1);
+  if (change === "editable") state.editable = false;
+  else state[change] = change === "endpoint" ? "https://other.test" : "other";
+  await reconnect();
+  await app.press("a");
+  await app.waitFor("label:模拟行情图");
+  expect(queries).toHaveLength(1);
+  expect(app.shows("核对原回执")).toBe(false);
+  if (state.editable) expect(app.value("label:限价")).toBe("");
+  else {
+    expect(app.shows("核对委托")).toBe(false);
+    expect(calls.filter(type => type === "attach")).toHaveLength(1);
+  }
+});
+
+test("trade retries failed viewer release after the record closes", async () => {
+  const { app, calls } = await tradeApp(1300, false, "detach");
+  await app.press("a");
+  await app.waitFor("label:模拟行情图");
+  await app.press("记录");
+  await app.wait(600);
+  expect(calls).toEqual(["attach", "detach", "detach"]);
+});
+
+
+test("trade remembers a committed request even if the connection changes before its reply", async () => {
+  const { app, state, connection, requests, queries, dispatched, finish, directory } = await tradeApp(1300, false, "delayed");
+  await app.press("a");
+  await app.press("限价 ⇄");
+  await app.press("核对委托");
+  const submit = app.press("确认模拟委托");
+  try {
+    await dispatched;
+    await app.host.send("aleph.connection", { ...connection(), state: "disconnected", subject: null });
+    state.revision = "2";
+    state.receipt = true;
+    await app.host.send("aleph.connection", connection());
+  } finally {
+    finish();
+    await submit;
+  }
+  await directory();
+  await app.press("a");
+  await app.waitFor("已查到原操作回执");
+  expect(queries).toEqual([requests[0]]);
+  expect(requests).toHaveLength(1);
+  expect(app.shows("确认模拟委托")).toBe(false);
 });
