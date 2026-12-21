@@ -23,7 +23,7 @@
 
 ### 首次接入 AI、启动向导和本机模型发现
 
-[NSH 桌面启动](DESKTOP_SHELL.md#首次接入-ai)由 `src/config/load.rs` 读取配置，`src/gateway/server/connection/local_ipc.rs` 在握手中传递首次状态。界面分流见 `interfaces/panel/App.tsx` 和 `interfaces/panel/shell/FirstAIWizard.tsx`。Ollama、LM Studio 发现见 `src/providers/local_discovery.rs`，模型验证见 `src/providers/probe.rs`，保存与回滚见 `src/gateway/handlers/wizard/first_ai.rs` 和 `src/config/save.rs`。首次聊天与日常修复见 `interfaces/panel/modules/Chat.tsx`。验证入口见[实施计划](../superpowers/plans/2026-12-21-first-ai-wizard.md)。
+[NSH 桌面启动](DESKTOP_SHELL.md#首次接入-ai)由 `src/config/load.rs` 读取配置，`src/gateway/server/connection/local_ipc.rs` 在握手中传递首次状态并挂载桌面专用向导方法。真实 Core 与本机 IPC 的回归入口见 `qa/first_ai_desktop.py`。界面分流见 `interfaces/panel/App.tsx` 和 `interfaces/panel/shell/FirstAIWizard.tsx`。Ollama、LM Studio 发现见 `src/providers/local_discovery.rs`，模型验证见 `src/providers/probe.rs`，保存与回滚见 `src/gateway/handlers/wizard/first_ai.rs` 和 `src/config/save.rs`。首次聊天与日常修复见 `interfaces/panel/modules/Chat.tsx`。验证入口见[实施计划](../superpowers/plans/2026-12-21-first-ai-wizard.md)。
 
 ### Core 回归检查 / Core regression checks
 

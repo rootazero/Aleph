@@ -301,6 +301,19 @@ test("firstAI starts before Panel and only hands off after a verified save", asy
   expect(rpcParams(app, "chat.send")[0].message).toBe("I'm new to Aleph. Ask what I want to do, then help me set it up.");
 });
 
+test("firstAI retries activity reads refused before dispatch without replaying chat", async () => {
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [] }),
+    "workflow.list_runs": () => ++reads === 1 ? new FixtureRefusal("the ordinary RPC queue is full", -32090) : { runs: [] },
+    "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openChat(handlers);
+  await waitForView("retry rejected activity read", () => reads >= 2);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("firstAI Windows retries a failed probe and requires chat-only consent", async () => {
   let attempts = 0;
   const app = await openPanel({ platform: "windows", width: 620, host: { handlers: {
