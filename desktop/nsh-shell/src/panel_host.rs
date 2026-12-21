@@ -1066,9 +1066,20 @@ impl Shared {
             };
             client
         };
+        let timeout = match method {
+            "wizard.connectFirstAI" | "providers.oauthLogin" => Duration::from_secs(85),
+            _ => CALL_TIMEOUT,
+        };
         let result = client
-            .call_with_timeout::<_, Value>(method, params, CALL_TIMEOUT)
+            .call_with_timeout::<_, Value>(method, params, timeout)
             .await;
+        if method == "wizard.connectFirstAI"
+            && result
+                .as_ref()
+                .is_ok_and(|reply| reply["status"] == "Connected")
+        {
+            client.finish_first_ai();
+        }
         if !client.is_connected() {
             self.lost(&client);
         }

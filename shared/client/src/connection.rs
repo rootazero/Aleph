@@ -489,7 +489,7 @@ pub struct AlephClient {
     hello_subject: std::sync::OnceLock<String>,
     hello_live_events: std::sync::OnceLock<bool>,
     hello_workspace_tray: std::sync::OnceLock<bool>,
-    hello_first_ai_required: std::sync::OnceLock<bool>,
+    hello_first_ai_required: std::sync::atomic::AtomicBool,
     /// Keep concurrent reconnect attempts from each installing a candidate.
     reconnect_lock: Mutex<()>,
 }
@@ -683,7 +683,10 @@ impl AlephClient {
         let _ = client
             .hello_workspace_tray
             .set(result.features.contains(&Feature::WorkspaceTray));
-        let _ = client.hello_first_ai_required.set(result.first_ai_required);
+        client.hello_first_ai_required.store(
+            result.first_ai_required,
+            std::sync::atomic::Ordering::Release,
+        );
         if let Some(subject) = result.subject {
             let _ = client.hello_subject.set(subject);
         }
@@ -851,7 +854,7 @@ impl AlephClient {
             hello_subject: std::sync::OnceLock::new(),
             hello_live_events: std::sync::OnceLock::new(),
             hello_workspace_tray: std::sync::OnceLock::new(),
-            hello_first_ai_required: std::sync::OnceLock::new(),
+            hello_first_ai_required: std::sync::atomic::AtomicBool::new(false),
             reconnect_lock: Mutex::new(()),
         };
         client.spawn_reader(read, socket);
@@ -1301,7 +1304,13 @@ impl AlephClient {
     }
 
     pub fn hello_first_ai_required(&self) -> bool {
-        self.hello_first_ai_required.get().copied().unwrap_or(false)
+        self.hello_first_ai_required
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn finish_first_ai(&self) {
+        self.hello_first_ai_required
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     pub fn hello_workspace_tray(&self) -> bool {

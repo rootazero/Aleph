@@ -22,8 +22,11 @@ pub(super) fn build_multi_provider_registry(
         _ => None,
     };
     // Keep the live publication target available for the first verified provider.
-    let (default, providers) = assemble_providers(app_config, vault_lookup, env_lookup)
-        .unwrap_or_default();
+    let (default, providers) = match assemble_providers(app_config, vault_lookup, env_lookup) {
+        Some(assembled) => assembled,
+        None if alephcore::Config::first_ai_required() => Default::default(),
+        None => return Ok(None),
+    };
     let registry = MultiProviderRegistry::with_zahir(facade, default, providers)?;
     if !daemon {
         println!(

@@ -100,11 +100,11 @@ pub(super) fn resolve_api_key(name: &str, vault: &SharedTokenManager) -> Option<
 
 pub(super) use crate::gateway::handlers::normalize_optional_string;
 
-pub(in crate::gateway::handlers) async fn save_config(cfg: &Config, sections: &[&str]) -> Result<(), String> {
+pub(super) async fn save_config(cfg: &Config, sections: &[&str]) -> Result<(), String> {
     save_config_with_removal(cfg, sections, None).await
 }
 
-pub(in crate::gateway::handlers) async fn save_config_with_removal(
+pub(super) async fn save_config_with_removal(
     cfg: &Config,
     sections: &[&str],
     removed_provider: Option<&str>,

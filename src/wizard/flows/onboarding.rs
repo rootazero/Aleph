@@ -281,7 +281,9 @@ impl OnboardingFlow {
         while !confirmed {
             let review_text = Self::render_review(data);
             prompter.note(&review_text, Some("Review")).await?;
-            confirmed = prompter.confirm("Finish this preview without saving?", true).await?;
+            confirmed = prompter
+                .confirm("Finish this preview without saving?", true)
+                .await?;
         }
         Ok(())
     }

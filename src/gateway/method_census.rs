@@ -574,7 +574,7 @@ pub(crate) mod tests {
         ("wizard.cancel", Class::Admin),
         ("wizard.connectFirstAI", Class::Admin),
         ("wizard.discoverLocal", Class::Admin),
-        ("wizard.firstAIStatus", Class::Open),
+        ("wizard.firstAIStatus", Class::Admin),
         ("wizard.next", Class::Admin),
         ("wizard.start", Class::Admin),
         ("wizard.status", Class::Admin),
