@@ -422,8 +422,7 @@ fn parse_panel(
             fields.remove("presentation");
             Some(PanelRequest::Directory)
         }
-        "workbench.create" | "workbench.apply" | "workbench.import" | "workbench.export"
-            if sheets =>
+        "workbench.create" | "workbench.apply" | "workbench.import" | "workbench.export" =>
         {
             let Some(Value::String(instance)) = fields.remove("session_instance") else {
                 return Err(Error::Invalid);
@@ -1626,7 +1625,8 @@ mod tests {
         assert_eq!(call(store.clone(), create).await.unwrap()["revision"], "1");
         let params = json!({"edit":{"key":resource,"request_id":"late","base_revision":"1","ops":[{"op":"set_cell","row_id":"r","column_id":"c","text":"old"}]}});
         assert!(parse_panel("workbench.apply", params.clone(), true).is_err());
-        let (edit, _) = parse_panel("workbench.apply", params, false).unwrap();
+        assert!(parse_panel("workbench.apply", params.clone(), false).is_err());
+        let edit = parse("workbench.apply", params).unwrap();
         assert!(matches!(write(edit).await, Err(Error::Invalid)));
         let get = parse("workbench.get", json!({"key":resource})).unwrap();
         assert_eq!(call(store.clone(), get).await.unwrap()["revision"], "1");

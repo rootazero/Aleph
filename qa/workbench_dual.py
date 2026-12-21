@@ -1472,7 +1472,11 @@ def race_evidence(priority, winner):
 
 
 def resources(binary, output, receipt):
-    features = ['live_events', 'chat_transcript', 'workspace_v1']
+    legacy = ['live_events', 'chat_transcript', 'workspace_v1']
+    features = legacy + ['workspace_sheet_v1']
+
+    def instance(call, session):
+        return call('workbench.list', dict(session=session, presentation='editor'))['session_instance']
     race = None
     gates = [HeldTurn(), HeldTurn()]
 
@@ -1504,7 +1508,7 @@ def resources(binary, output, receipt):
             with closing(sqlite3.connect(security)) as conn:
                 return {row[0] for row in conn.execute("SELECT device_id FROM devices WHERE user_id='u-owner'")}
 
-        def connect(side, observe=None):
+        def connect(side, observe=None, features=features):
             if side == 'desktop_ipc':
                 return desktop_rpc(endpoint, features=features, observe_event=observe)
             return paired_web_rpc(binary, home.parent, env, home, port, 'u-owner', features=features, observe_event=observe)
@@ -1552,7 +1556,8 @@ def resources(binary, output, receipt):
                 denied(outsider, 'workspace.list', {})
                 denied(outsider, 'workbench.get', query)
                 document = {'key': key, 'revision': '0', 'body': {'kind': 'sheet', 'rows': ['r'], 'columns': ['c'], 'cells': {}}}
-                create = {'document': document, 'request_id': str(uuid4())}
+                generation = instance(panel, session)
+                create = dict(document=document, request_id=str(uuid4()), session_instance=generation)
                 panel('workbench.create', create)  # Drop the result at the caller boundary.
                 original = agent('workbench.create', create)
                 assert original['revision'] == '1' and agent('workbench.list', {'session': session}) == [key]
@@ -1564,7 +1569,7 @@ def resources(binary, output, receipt):
 
                     def submit_panel():
                         run['initiated'].append('desktop_ipc')
-                        return pool.submit(panel, 'workbench.apply', {'edit': ui_edit})
+                        return pool.submit(panel, 'workbench.apply', dict(edit=ui_edit, session_instance=generation))
 
                     if order[0] == 'desktop_ipc':
                         pending = submit_panel()
@@ -1614,8 +1619,8 @@ def resources(binary, output, receipt):
                 run.update(race_evidence(order[0], winner['ops'][0]['text']), receipt=expected, run_id=sent['run_id'])
                 assert run['winner_channel'] == run['expected_first'], run
                 race = None
-                panel('workbench.apply', {'edit': sheet_edit(key, 2, 'later')})
-                assert agent('workbench.apply', {'edit': winner}) == expected
+                panel('workbench.apply', dict(edit=sheet_edit(key, 2, 'later'), session_instance=generation))
+                assert agent('workbench.apply', dict(edit=winner, session_instance=generation)) == expected
                 denied(outsider, 'workbench.receipt', dict(query, request_id=winner['request_id']))
                 assert not any(e.get('params', {}).get('topic') == 'workbench.changed' for e in outsider_events)
                 for side, call in calls.items():
@@ -1637,7 +1642,7 @@ def resources(binary, output, receipt):
                 with closing(sqlite3.connect(db)) as lock, ThreadPoolExecutor(max_workers=1) as pool:
                     lock.execute('BEGIN IMMEDIATE')
                     try:
-                        waiting = pool.submit(web, 'workbench.apply', {'edit': stale})
+                        waiting = pool.submit(web, 'workbench.apply', dict(edit=stale, session_instance=generation))
                         time.sleep(.25)
                         assert not waiting.done()
                         assert ipc('gateway.devices.revoke', {'device_id': device})['revoked']
@@ -1651,7 +1656,7 @@ def resources(binary, output, receipt):
                         raise AssertionError('Revoked queued write returned success')
                 assert ipc('workbench.receipt', dict(query, request_id=stale['request_id'])) is None
                 try:
-                    web('workbench.apply', {'edit': winner})
+                    web('workbench.apply', dict(edit=winner, session_instance=generation))
                 except (ConnectionClosed, Refused):
                     run['revoked_retry_denied'] = True
                 else:
@@ -1673,13 +1678,13 @@ def resources(binary, output, receipt):
                     assert docs[order[0]] == docs[order[1]] and docs[order[0]]['revision'] == '3'
                     run['restart_revisions'] = {side: doc['revision'] for side, doc in docs.items()}
                     for rpc in fresh.values():
-                        assert rpc('workbench.apply', {'edit': winner}) == expected
+                        assert rpc('workbench.apply', dict(edit=winner, session_instance=generation)) == expected
                     # The delete must not remove metadata ahead of a blocked edit or replay.
                     with connect('desktop_ipc') as witness, closing(sqlite3.connect(db)) as lock, ThreadPoolExecutor(max_workers=2) as pool:
                         competing = winner if i else sheet_edit(key, 3, 'before deletion')
                         lock.execute('BEGIN IMMEDIATE')
                         try:
-                            pending = pool.submit(fresh[order[0]], 'workbench.apply', {'edit': competing})
+                            pending = pool.submit(fresh[order[0]], 'workbench.apply', dict(edit=competing, session_instance=generation))
                             time.sleep(.25)
                             assert not pending.done()
                             deleting = pool.submit(fresh[order[1]], 'sessions.delete', {'session_key': session})
@@ -1695,7 +1700,7 @@ def resources(binary, output, receipt):
                     denied(fresh[order[1]], 'workbench.get', query)
                     # Fail the purge after metadata deletion, then retry from the other transport.
                     cleanup = {'session_key': other_key['session']}
-                    fresh[order[0]]('workbench.create', dict(create, document=dict(document, key=other_key)))
+                    fresh[order[0]]('workbench.create', dict(create, document=dict(document, key=other_key), session_instance=instance(fresh[order[0]], other_key['session'])))
                     with closing(sqlite3.connect(db)) as conn:
                         conn.execute("CREATE TRIGGER block_delete BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT,'busy'); END")
                         error = denied(fresh[order[0]], 'sessions.delete', cleanup)
@@ -1713,7 +1718,7 @@ def resources(binary, output, receipt):
                     reused = fresh['desktop_ipc']('chat.send', {'message': marker, 'mode': 'work'})['session_key']
                     history(fresh['gateway:network'], reused, [marker])
                     reuse_key = dict(key, session=reused)
-                    old = dict(create, document=dict(document, key=reuse_key))
+                    old = dict(create, document=dict(document, key=reuse_key), session_instance=instance(fresh['desktop_ipc'], reused))
                     fresh['desktop_ipc']('workbench.create', old)
                     with closing(sqlite3.connect(db)) as conn:
                         conn.execute("CREATE TRIGGER block_confirmation BEFORE UPDATE ON pending_deletions BEGIN SELECT RAISE(ABORT,'busy'); END")
@@ -1733,14 +1738,40 @@ def resources(binary, output, receipt):
                     assert fresh['gateway:network']('workbench.list', {'session': reused}) == []
                     assert fresh['desktop_ipc']('workbench.receipt', {'key': reuse_key, 'request_id': old['request_id']}) is None
                     assert 'session not found' in denied(fresh['gateway:network'], 'workbench.get', {'key': reuse_key})
-                    new = dict(old, request_id=str(uuid4()))
+                    new = dict(old, request_id=str(uuid4()), session_instance=instance(fresh['desktop_ipc'], reused))
                     assert fresh['desktop_ipc']('workbench.create', new)['revision'] == '1'
                     assert fresh['gateway:network']('workbench.get', {'key': reuse_key})['revision'] == '1'
                     with closing(sqlite3.connect(db)) as conn:
                         assert not conn.execute('SELECT 1 FROM pending_deletions WHERE session=?', (reused,)).fetchone()
                     run['confirmation_recovery'] = dict(session=reused, old=old['request_id'], new=new['request_id'],
                                                         restart_pid=recovery_pid, old_receipt_absent=True, revision='1')
+                    events = []
+                    previous = [stack.enter_context(connect(side, events.append, legacy)) for side in order]
                     assert fresh['gateway:network']('sessions.delete', {'session_key': reused})['deleted']
+                    # Both old and reconnected clients must fail closed even at the same revision.
+                    late = sheet_edit(reuse_key, 1, 'previous session')
+                    missing = dict(document=dict(document, key=dict(reuse_key, id='late')), request_id=str(uuid4()))
+                    marker = str(uuid4())
+                    ipc, web = fresh['desktop_ipc'], fresh['gateway:network']
+                    assert ipc('chat.send', dict(session_key=reused, message=marker, mode='work'))['session_key'] == reused
+                    history(web, reused, [marker])
+                    current = dict(new, request_id=str(uuid4()), session_instance=instance(ipc, reused))
+                    assert current['session_instance'] != new['session_instance']
+                    assert ipc('workbench.create', current)['revision'] == '1'
+                    clients = previous + [stack.enter_context(connect(side, events.append, legacy)) for side in order]
+                    for client in clients:
+                        denied(client, 'workbench.create', missing)
+                        denied(client, 'workbench.apply', dict(edit=late))
+                        assert client('workbench.list', dict(session=reused)) == [reuse_key]
+                        for payload in (late, missing):
+                            assert client('workbench.receipt', dict(key=payload.get('key', missing['document']['key']),
+                                                                  request_id=payload['request_id'])) is None
+                        assert client('workbench.get', dict(key=reuse_key))['revision'] == '1'
+                    assert not any(e.get('params', {}).get('topic') == 'workbench.changed' and
+                                   e['params']['data'].get('request_id') in (late['request_id'], missing['request_id'])
+                                   for e in events)
+                    run['legacy_late_rejected'] = len(clients) * 2
+                    assert web('sessions.delete', {'session_key': reused})['deleted']
                 run['cleanup_retried'] = True
                 toggle(binary, home, process.pid, port, control, False)
                 run['deleted'] = True
