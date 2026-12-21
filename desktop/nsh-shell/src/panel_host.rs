@@ -734,6 +734,13 @@ impl Shared {
             if link
                 .client
                 .as_ref()
+                .is_some_and(|client| client.hello_first_ai_required())
+            {
+                state["first_ai_required"] = json!(true);
+            }
+            if link
+                .client
+                .as_ref()
                 .is_some_and(|client| client.hello_workspace_tray())
             {
                 state["workspace_tray"] = json!(true);

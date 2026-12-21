@@ -31,6 +31,7 @@ pub async fn handle(request: JsonRpcRequest) -> JsonRpcResponse {
         // Legacy `/ws` pushes events without negotiation; it implements no
         // optional feature.
         &[],
+        false,
     )
     .0
 }
@@ -69,6 +70,7 @@ pub(crate) fn negotiate(
     limits: HelloLimits,
     subject: Option<String>,
     implemented: &[Feature],
+    first_ai_required: bool,
 ) -> (JsonRpcResponse, Vec<Feature>) {
     let params: HelloParams = match request.params.clone() {
         Some(p) => match serde_json::from_value(p) {
@@ -109,6 +111,7 @@ pub(crate) fn negotiate(
         features: negotiate_features(&params.features, implemented),
         limits,
         subject,
+        first_ai_required,
     };
 
     let result_value = match serde_json::to_value(&result) {
@@ -195,11 +198,19 @@ mod tests {
             limits(),
             None,
             &[Feature::LiveEvents],
+            true,
         );
         assert_eq!(granted, vec![Feature::LiveEvents]);
+        assert_eq!(response.result.as_ref().unwrap()["first_ai_required"], true);
         assert_eq!(response.result.unwrap()["features"], json!(["live_events"]));
 
         let legacy = handle(req(params.clone())).await;
+        assert!(legacy
+            .result
+            .as_ref()
+            .unwrap()
+            .get("first_ai_required")
+            .is_none());
         assert_eq!(legacy.result.unwrap()["features"], json!([]));
 
         let mut wrong_major = params;
@@ -210,6 +221,7 @@ mod tests {
             limits(),
             None,
             &[Feature::LiveEvents],
+            true,
         );
         assert!(response.error.is_some());
         assert!(granted.is_empty());
