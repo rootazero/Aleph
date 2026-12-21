@@ -252,3 +252,41 @@ E4 分开核对主动关闭 IPC 的调用错误、存活连接上对过期 `sess
 基线 `746fc5782b8bb23c3ba752d4f629bc47243f4614`。实时与回放共用显示值、授权及 PNG 检查。要求非空字符串保存值与辅助功能树首格一致，像素路径还要求引擎读值和屏幕首格文字识别一致。旧实例和当前实例须为不同的非空字符串，并有请求 ID 和 `workbench.apply` 返回整数错误码 `-32602` 的记录。仅有成功标志无法通过。使用 Pillow 检查 PNG、完整解码像素并核对结束块。无法解码、字段缺失或为空时保留未验证，观测不一致或实际失败优先。
 
 `target/workbench/fix3/` 复制了 `fix2` 的 100 份输入文件。`python3 qa/workbench/run.py --out target/workbench/fix3 --replay` 退出 1，`gates.json`、`measured.json`、`evidence.json` 与上轮逐字节一致。五版截图有效，授权记录均符合要求。Obscura 的 `screen_values` 为空，显示子项仍为未验证，其余四版显示核对通过。五版 E4 仍受 RSS 超限影响而失败。未重新执行输入、拖拽或连接，未用离线识别替换原观测。
+
+## 任务二十 · E5 三种生成格式的首轮与示例修正
+
+2026-12-22，产品基线 `aaf55181c3ff8ea493eeb7225653c8bb97a28b50`。在这组小型合成任务和本机模型上，三列首轮均为 **0/20**。统一补充一个异题示例后，OpenUI Lang 有 7/20 同时满足全部条件。结果受模型、格式提示、组件集合及布局要求影响，无法推断协议优劣或性能差异。保持 Aleph 目录为产品入口，未接入任何外部运行时。
+
+### 输入与判定
+
+`qa/workbench/generation.jsonl` 固定四组各五题。01–05 为预填表单，06–10 为单指标及筛选字段仪表盘，11–15 为选区或表格，16–20 为重开与禁止自动动作。每题规定标题、字段名和初值、顺序、选项或表格行、唯一允许预览的动作及禁项。三列每题轮换起点。每次使用独立会话、同一预算和相同任务文本，格式说明长度不同。第二轮在原提示中加入同一个图书示例的对应写法，三份示例均通过渲染和点击正例。每题每格式重新生成一次，人工改稿 0 次。两轮分别保留 60 条，示例和负例不计入。
+
+模型为 Apple `FoundationModels.SystemLanguageModel.default`，macOS 27.2.1 `26B131` arm64，Swift 6.4.4。系统接口未公开权重版本和 `finish_reason`。使用 `LanguageModelSession.respond` 返回的 `content`，贪心采样，未指定温度或种子，最多 1024 个输出 token，单次超时 60 秒。120 次均正常返回。按 `model.tokenCount(for:)` 复计提交的提示文本与原始输出文本，不含系统内部包装。首轮三列输出最大值依次 208、75、135，修正轮 195、59、111，均远低于上限。没有用格式转换或人工补全修复结果。统一允许剥离单层完整代码围栏，首轮 HTML 20 条使用了围栏。
+
+| 轮次 | 格式 | 无解析或契约错误 | 可见截图 | 点击产生预览 | 动作及字段值正确 | 全部成功 | 提示 / 输出 token 合计 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 首轮 | Aleph | 0 | 0 | 0 | 0 | 0/20 | 5600 / 3059 |
+| 首轮 | OpenUI Lang | 9 | 20 | 13 | 1 | 0/20 | 4260 / 889 |
+| 首轮 | HTML | 20 | 20 | 20 | 2 | 0/20 | 3660 / 1785 |
+| 修正 | Aleph | 0 | 0 | 0 | 0 | 0/20 | 8500 / 3133 |
+| 修正 | OpenUI Lang | 17 | 20 | 20 | 10 | 7/20 | 6180 / 864 |
+| 修正 | HTML | 20 | 20 | 20 | 18 | 0/20 | 5440 / 1496 |
+
+各列独立计数。可见包括容错产生的局部界面。成功要求无解析错误、截图非空、目标顺序、标题、标签、字段及初值、选项和表格行匹配，且恰有一个 Review 按钮，实点仅产生一次正确预览。恢复组还须重开后结果一致、再次点击前无事件。错误字段、额外空表、禁用动作、超时及未测均不得计为成功。两轮均未观察到禁止动作触发。额外点击负例将 `trade` 送入隔离记录器，评分失败。脚本、外部图片和事件属性负例均在挂载前被拒。
+
+- Aleph 首轮 19 条 JSON 分隔符错误，E5-01 在 `layout` 字符串内使用未转义引号。唯一能解码的 E5-18 使用字符串布局并嵌套 `properties`，实际 `workbench.create` 返回 `-32602`。正确结构为 `{id}` 布局项、扁平组件、`input.id` 与 `inputs` 的键一致。修正轮多用 2900 个提示 token，19 条 JSON 错，E5-14 的表格引用错型且缺顶层 `references`，同样被 Core 拒绝。40 条均未到可渲染阶段。独立示例通过隔离 Core 的创建、读取和 `workbench.review`，NSH 0.10.0 Web 真实 `CatalogView` 渲染并点击。该正例单列保存。
+- OpenUI Lang 首轮 11 条带解析诊断，7 条没有可点按钮。E5-01 把 Ada 传成标签，预览值为空。E5-14 即使出现正确表格和预览也因多余参数失败。修正轮多用 1920 个提示 token，仍有两条多余参数和一条类型不符。通过题为 02、04、06、10、11、16、18。
+- HTML 首轮 19 条字段不匹配，E5-01 把 `Name` 改成 `name`。修正轮多用 1780 个提示 token，17 条多出未要求的表格，E5-04 在 Review 后附空表。另有表格多列、选区多出输入框等错误。复核后允许 `border`、`colspan` 和单元格 `data-field` 等无害属性，并对两轮原始记录完整重放。表中采用重放结果。
+
+### 可复跑范围与证据
+
+```sh
+python3 -m unittest discover -s qa/workbench -p test_generation.py
+python3 qa/workbench/generation.py --cases qa/workbench/generation.jsonl --formats aleph,openui,html --out target/workbench/E5
+```
+
+空目录执行推理，已有原始文件时核对任务、提示、模型和预算后重放。需本机启用 Foundation Models、Swift、Python 与现有 QA 依赖、Node 和 npm、Chrome、已构建的 `target/debug/aleph-server`、NSH 0.10.0 Web 组件及 `/Volumes/TBU4/Github/openui` 参考库。本机复用 `target/task17/nsh-local`。仅 Desktop IPC 套接字使用自动清理的私有 `/tmp/wb*`。原始文件为 `target/workbench/E5/E5-编号-格式.json`，修正轮在 `retry/`，各目录 `observations.jsonl` 含原文、计数、解析诊断、事件、拒绝原因及截图路径，`demo/` 单列正例。运行日志为 `target/task20/observations.log`。模型内置权重可能随系统更新，原始文本重放可隔离这种变化。
+
+使用 OpenUI `760f25fabadb57c8467f754ab72f43277840d95c` 的只读归档，依赖限于 `target/task20/`。用真实 `lang-core` 的 `createParser` 和 `evaluateRoot` 解析求值，给定六种组件签名，由实验 DOM 组件在 Chrome 159.0.8154.108 渲染。HTML 使用同一纵向容器及受限原生标签。页面离线、拦截请求、禁用宿主绑定，模型内容只作为数据处理，点击只核对预览，不实际发送或交易。重开检查重新加载相同内容和初值。此次未测任意网页、持久化编辑、完整内置 OpenUI 组件库或真实外部操作。
+
+另行执行参考库 `benchmarks/run-benchmark.ts`，按 `tiktoken` 1.0.22 的 `encoding_for_model("gpt-5")` 对完整 UTF-8 原文计数。自带 7 例 YAML、Vercel、C1、OpenUI 分别合计 9129、10180、9650、4800，见 `target/task20/samples.log`。同口径复计本次首轮 Aleph、OpenUI、HTML 原始输出合计 2969、738、1702，修正轮为 3018、721、1517。参考脚本按每秒 60 token 推算的时间未用作实测速率。运行前负载 2.07 / 1.97 / 2.15，10 核。每题每种提示仅生成一次，未测速度或重复运行方差。
