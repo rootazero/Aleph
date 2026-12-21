@@ -166,13 +166,14 @@ test("compact Chat opens Canvas from the workspace tabs", async () => {
   await app.waitFor("label:Open workspace");
 });
 
-async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text") {
+async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false) {
   const feedback = mode === "feedback";
   let instance = "one";
   let settle!: (saved: boolean) => void;
   const pending = new Promise<boolean>(resolve => { settle = resolve; });
   let linked = mode !== "create" && mode !== "link";
   const links: Params[] = [];
+  const previews: Params[] = [];
   const { capture, encoded } = designSelectionFixture();
   const view = feedback ? "design" : "design_draft";
   const kind = feedback ? "prototype" : view;
@@ -188,20 +189,33 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
   const ordinary = { ...declaration, descriptor: { ...declaration.descriptor, key: { plugin_id: "aleph", tab_id: "canvas" },
     icon: "canvas", label: "canvas", order: 1, entry: "./workspace/canvas", permissions: [], view_id: "canvas",
     document_kind: "canvas", accepts: ["canvas"], capability: "canvas", context: ["session"] } };
+  const page = { ...ordinary, descriptor: { ...ordinary.descriptor, key: { plugin_id: "aleph", tab_id: "browser" },
+    icon: "browser", label: "browser", order: 3, entry: "./workspace/browser", view_id: "browser", renderer: "pixel_stream",
+    document_kind: "webpage", accepts: ["webpage"], capability: "browser", availability: "desktop_ipc" } };
+  const approval = { ...ordinary, descriptor: { ...ordinary.descriptor, key: { plugin_id: "aleph", tab_id: "approvals" },
+    icon: "approvals", label: "approvals", order: 7, entry: "./workspace/approvals", view_id: "approvals",
+    document_kind: "approval", accepts: ["approval"], capability: "approvals", context: ["session", "subject"] } };
+  const tab = { id: "web", generation: 1, engine: "native", url: "https://fixture.test" };
   const app = await open("../../App.tsx", { platform: "macos", width: 1320, height: 960,
     storage: { [`aleph.panel.layout.v1:${CONNECTION.endpoint}:${CONNECTION.subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
-      "aleph.connection": () => ({ ...CONNECTION, workspace_v1: true, native_browser_workspace: feedback }),
+      "aleph.connection": () => ({ ...CONNECTION, workspace_v1: true, native_browser_workspace: feedback || switchViews }),
       "aleph.saveCanvasExport": (data: Params) => { exports.push(data); return { ok: true }; },
       "aleph.rpc": ({ method, params }: { method: string; params: Params }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
-          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: mode === "pending" ? [ordinary, declaration] : [declaration], project_context: { project_id: null, generation: 0 } });
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: switchViews ? [ordinary, page, approval, declaration] : mode === "pending" ? [ordinary, declaration] : [declaration], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Studio", message_count: 1 }], count: 1 });
           case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Studio ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "browser.workspace": return ok(params.action === "list" ? { type: "tabs", tabs: [tab] } : { type: "tab", tab });
+          case "exec.approvals.pending": return ok({ pending: [{ record: { id: "pending", session_key: "s", command: "Fixture action",
+            reason: "Fixture reason", allowed_decisions: ["deny"] }, remaining_ms: 60000 },
+            { record: { id: "other", session_key: "elsewhere", command: "Foreign request", allowed_decisions: ["deny"] }, remaining_ms: 60000 }] });
+          case "exec.approval.resolve": writes.push(params); break;
           case "browser.design_preview": {
+            previews.push(params);
             const operation = params.operation as { action: string };
             if (operation.action === "list") return ok({ resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] });
             if (operation.action === "open") return ok({ viewer_id: "preview" });
@@ -254,7 +268,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
     await app.press(add);
     await app.waitUntil(() => writes.length === 1);
   }
-  return { app, writes, reads, canvas, exports, links, settle, recreate: () => { instance = "two"; } };
+  return { app, writes, reads, canvas, exports, links, previews, settle, recreate: () => { instance = "two"; } };
 }
 
 for (const change of ["updated", "unchanged", "recreated", "pending"] as const) {
@@ -435,13 +449,64 @@ test("design keyboard, drag, size and export use the selected object", async () 
 });
 
 test("feedback cannot write", async () => {
-  const { app, writes: pageWrites, links } = await designFixture("feedback");
+  const { app, writes: pageWrites, links, previews } = await designFixture("feedback");
   await app.waitFor("Website feedback");
   await app.press("Open preview 1");
   await app.waitFor("id:design-preview-frame");
   await app.press("id:design-preview-frame");
   await app.waitFor(designSelectionFixture().capture.locator);
   expect(app.shows("Add text")).toBe(false);
+  await app.press("label:Close preview");
+  await app.waitUntil(() => previews.some(row => (row.operation as Params).action === "close"));
+  expect(app.shows("id:design-preview-frame")).toBe(false);
+  await app.press("label:Open workspace");
+  await app.waitFor("Open preview 1");
+  await app.press("Open preview 1");
+  await app.waitFor("id:design-preview-frame");
+  expect(previews.filter(row => (row.operation as Params).action === "open").length).toBe(2);
+  expect(previews.every(row => row.session_key === "s")).toBe(true);
+  await app.host.send("aleph.connection", { ...CONNECTION, state: "disconnected", subject: null });
+  await app.waitUntil(() => !app.shows("id:design-preview-frame"));
+  expect(app.shows(designSelectionFixture().capture.locator)).toBe(false);
   expect(pageWrites).toEqual([]);
   expect(links).toEqual([]);
+});
+
+test("Design draft survives a browser and approvals round trip without resolving the request", async () => {
+  const { app, writes } = await designFixture("pending", "Add image frame", true);
+  await app.type("label:Image prompt", "Still editing");
+  await app.press("label:Workspace views >> Browser");
+  await app.waitFor("label:Browser address");
+  expect(app.value("label:Browser address")).toBe("https://fixture.test");
+  await app.press("label:Workspace views >> Approvals");
+  await app.waitFor("Fixture reason");
+  expect(app.texts()).not.toContain("Foreign request");
+  await app.waitFor("Deny");
+  await app.press("label:Workspace views >> Design drafts");
+  await app.waitFor("label:Canvas drawing");
+  expect(app.value("label:Image prompt")).toBe("Still editing");
+  expect(writes.length).toBe(1);
+});
+
+test("CanvasEditor cancels a text draft without a second write", async () => {
+  const host = fixture();
+  const app = await openCanvas(host);
+  await app.press("Add text");
+  await app.waitUntil(() => host.batches.length === 1);
+  await app.press("Edit shape text");
+  await app.type("label:Shape text", "temporary");
+  await app.press("Cancel");
+  expect(app.shows("label:Shape text")).toBe(false);
+  expect(host.batches.length).toBe(1);
+});
+
+test("Design draft cancels a text edit without changing the saved shape", async () => {
+  const { app, writes, canvas } = await designFixture();
+  const before = canvas.shapes[0].text;
+  await app.press("Edit shape text");
+  await app.type("label:Shape text", "temporary");
+  await app.press("Cancel");
+  expect(app.shows("label:Shape text")).toBe(false);
+  expect(canvas.shapes[0].text).toBe(before);
+  expect(writes.length).toBe(1);
 });

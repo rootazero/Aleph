@@ -127,3 +127,63 @@ class WorkbenchCalibrationTest(unittest.TestCase):
         with patch('workbench.baseline.tree', side_effect=[[], [files], [files, design]]) as read:
             wait_for_workspace(None, 1, design=True)
             self.assertEqual(read.call_count, 3)
+
+
+class WorkbenchMatrixTest(unittest.TestCase):
+    def test_missing_operation_evidence_or_unverified_blocks_completion(self):
+        from copy import deepcopy
+        from workbench.acceptance import NOT_APPLICABLE, OPERATIONS, RESOURCE_CASES, complete_matrix, reference, sources
+        matrix = {}
+        for view in RESOURCE_CASES:
+            row = matrix[view] = {}
+            for op in OPERATIONS:
+                if reason := NOT_APPLICABLE.get((view, op)):
+                    row[op] = dict(status='not_applicable', reason=reason)
+                else:
+                    row[op] = dict(status='passed', evidence=[dict(source=reference(view, op, path),
+                                   assertion='probe', actual={'id': 'a'}) for path in sources(view, op)])
+        self.assertTrue(complete_matrix(matrix))
+        for change in (lambda m: m.pop('activity'), lambda m: m['tray'].pop('cancel'),
+                       lambda m: m['approvals']['first'].update(evidence=[]),
+                       lambda m: m['canvas']['reopen']['evidence'][0].update(actual={}),
+                       lambda m: m['sheet']['concurrent']['evidence'][0].pop('assertion'),
+                       lambda m: m['browser']['revoke'].pop('reason'),
+                       lambda m: m['dashboard']['disconnect'].update(status='unverified', reason='missing host'),
+                       lambda m: m['document']['first'].update(status='failed'),
+                       lambda m: m['tray'].update(first=m['activity']['first']),
+                       lambda m: m['catalog']['disconnect'].update(status='not_applicable', reason='unsupported')):
+            invalid = deepcopy(matrix)
+            change(invalid)
+            self.assertFalse(complete_matrix(invalid))
+
+    def test_successful_scenarios_cannot_replace_missing_resource_assertions(self):
+        from workbench.acceptance import complete_matrix, resource_matrix
+        from workbench_dual import ALL_CASES
+        run = dict(assertions=['gateway_disconnected'], observations={'tray': {'first': {
+            'assertion': 'verify_legacy', 'actual': {'chunk': 'YWJj'}}}})
+        cases = {case: dict(passed=True, runs=[run, {}]) for case in ALL_CASES}
+        matrix = resource_matrix(cases)
+        self.assertFalse(complete_matrix(matrix))
+        self.assertEqual(matrix['tray']['first']['status'], 'unverified')
+        self.assertEqual(matrix['tray']['disconnect']['status'], 'unverified')
+        self.assertEqual(matrix['approvals']['first']['evidence'], [])
+        cases['legacy']['runs'][1] = run
+        self.assertEqual(resource_matrix(cases)['tray']['first']['status'], 'passed')
+
+    def test_all_receipt_stays_incomplete_even_if_every_case_returns_success(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from workbench_dual import ALL_CASES, run_case
+        with tempfile.TemporaryDirectory(dir='target') as folder, patch('tempfile.tempdir', tempfile.tempdir):
+            output = Path(folder).resolve()
+            with patch('workbench_dual.run_case', return_value={'passed': True, 'runs': []}):
+                with self.assertRaisesRegex(AssertionError, 'Resource acceptance incomplete'):
+                    run_case('all', Path(__file__), output, 'fixture')
+            result = json.loads((output / 'result.json').read_text())
+            self.assertEqual(len(result['runs']), len(ALL_CASES))
+            self.assertTrue(result['scenarios_passed'])
+            self.assertFalse(result['complete'])
+            self.assertFalse(result['passed'])
+            self.assertEqual(result['matrix']['activity']['first']['status'], 'unverified')

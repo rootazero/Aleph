@@ -238,6 +238,7 @@ async def exercise(binary, home, process, rpc, port, model, ipc, receipt):
     report = await start_study(local, BRIEF, settled=True)
     receipt.update(report_ms=(time.monotonic() - start) * 1000, budget=report['budget'])
     check_report(report, model)
+    receipt['report'] = dict(target(report), revision=report['revision'], state=report['state'])
     # Linux high-water mark covers Core startup and the first study, before pairing.
     status = Path(f'/proc/{process.pid}/status')
     if status.is_file():
@@ -247,6 +248,7 @@ async def exercise(binary, home, process, rpc, port, model, ipc, receipt):
     receipt['study_store_bytes'] = sum(p.stat().st_size for p in home.rglob('research.sqlite*'))
     study = await start_study(local, HOLD, settled=False)
     params = target(study)
+    receipt['study'] = params
     assert params['session_key'] != report['session_key']
     assert await asyncio.to_thread(model.held.wait, 10), 'second research request never reached fixture'
     study = await local('research.get', params)
@@ -260,16 +262,19 @@ async def exercise(binary, home, process, rpc, port, model, ipc, receipt):
     channels = ipc, remote
     async with paired(local, port, remote) as (web, _):
         assert await web.result('research.get', params) == study
+        receipt['reopened'] = dict(params, revision=study['revision'])
         wrong = dict(params, session_key=report['session_key'])
         for method, payload in [('research.get', wrong), ('research.update', dict(
                 command(study, 'wrong', kind='add_question', text='unrelated'), **wrong))]:
             reply = await web.call(method, payload)
             assert 'error' in reply and HOLD not in str(reply), reply
+        receipt['wrong_session'] = wrong
         assert await local('research.get', params) == study
         study = await race(local, web, study, channels, ('ipc', 'web'), receipt)
     study = await local('research.update', command(study, 'gap', kind='add_question', text='offline edit'))
     async with paired(local, port, remote) as (web, ws):
         assert await web.result('research.get', params) == study
+        receipt['reconnected'] = dict(params, revision=study['revision'])
         study = await race(local, web, study, channels, ('web', 'ipc'), receipt)
         assert ws.close_code is None
         toggle(ready, False)

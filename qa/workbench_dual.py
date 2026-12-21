@@ -1,5 +1,7 @@
 """Verify concurrent Desktop IPC and paired Gateway v1 on one isolated Core."""
 import argparse
+import base64
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -15,6 +17,7 @@ from auto_mode_gateway import desktop_profile, desktop_rpc, native_endpoint, sta
 from gateway_network_access import SET, assert_state, edit, fixture_env, status, tcp_listeners
 from gateway_network_live import wait_state
 from model_usage_gateway import Refused, paired_web_rpc, paired_web_session
+from workbench.acceptance import complete_matrix, resource_matrix
 from workbench.production_clients import BASELINE, PRE_SHEET, build_client, expected_views, verify_clients
 from websockets.exceptions import ConnectionClosed
 
@@ -124,6 +127,7 @@ def exercise_conflict(calls, run, gate, editing=False):
     run['assertions'].append('both_peers_idle_without_queued_execution')
     if editing:
         run['assertions'].append('chat_abort_preserved_report' if report else 'chat_abort_preserved_sheet')
+        observe_resource(run, sheet_key['kind'], 'cancel', 'exercise_conflict: both peers retained the exact document after abort', document=sheet, abort=result)
 
 
 def verify_negotiation(calls, run):
@@ -349,7 +353,6 @@ def replay_report_structure(calls, run, connect, source, instance, traces):
 
 
 def verify_exports(calls, run, connect, instance, report, sheet):
-    import base64
     import csv
     import io
     from html.parser import HTMLParser
@@ -470,6 +473,7 @@ def verify_report(calls, run, connect, source, instance):
     row, (col, result) = grid['rows'][0], grid['columns']
     assert row != 'r' and not {'a', 'b'}.intersection(grid['columns'])
     assert grid['cells'][row][result] == '6' and grid['styles'][row][result]['bold']
+    observe_resource(run, 'document', 'first', 'verify_report: embedded grid from source', key=key, revision=snapshot['revision'], value=grid['cells'][row][result])
     reader('workbench.apply', batch(source, 1, number('r', 'a', 4)))
     changed = writer('workbench.get', dict(key=source))
     assert changed['body']['cells']['r']['b'] == '12'
@@ -482,13 +486,20 @@ def verify_report(calls, run, connect, source, instance):
     mixed = batch(key, 2, paragraph('After <text>'), dict(op='edit_grid', block_id='table', edits=[number(row, col, 5)]))
     assert reader('workbench.apply', mixed)['revision'] == '3'
     assert '-32031' in denied(writer, 'workbench.apply', batch(key, 2, paragraph('obsolete')))
+    observe_resource(run, 'document', 'concurrent', 'verify_report: stale paragraph rejected', key=key, winner=mixed['edit']['request_id'])
     preview = writer('workbench.get', dict(key=key, presentation='preview'))
     report = preview['document']
     assert report['revision'] == '3' and report['body']['blocks'][2]['grid']['cells'][row][result] == '15'
     assert '<p>After &lt;text&gt;</p>' in preview['preview_html'] and '<strong>15</strong>' in preview['preview_html']
     assert writer('workbench.get', dict(key=source)) == changed
+    with connect('desktop_ipc') as previous:
+        assert previous('workbench.get', dict(key=key)) == report
     with connect('desktop_ipc') as reopened:
+        require_reconnect(previous.hello, reopened.hello)
         assert reopened('workbench.get', dict(key=key)) == report
+        observe_resource(run, 'document', 'disconnect', 'verify_report: same report after reconnect', key=key,
+                         connections=[previous.hello['connection_id'], reopened.hello['connection_id']])
+        observe_resource(run, 'document', 'reopen', 'verify_report: exact report', key=key, revision=report['revision'])
     if run.get("export_client"):
         verify_exports(calls, run, connect, instance, report, changed)
     undo = batch(key, 3, paragraph('Before'), dict(op='edit_grid', block_id='table', edits=[number(row, col, 2)]))
@@ -520,6 +531,9 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
     assert '-32602' in denied(writer, 'workbench.create', dict(document=document, request_id=str(uuid4())))
     writer('workbench.create', create)
     assert reader('workbench.list', {'session': key['session']}) == [key]
+    initial = reader('workbench.get', dict(key=key))
+    assert initial == dict(document, revision='1')
+    observe_resource(run, 'sheet', 'first', 'verify_editing: first peer read', document=initial)
     text = '中国 <script>alert(1)</script><img src="https://example.org" onerror="x"> & ' + first
     edit = sheet_edit(key, 1, text)
     stale = sheet_edit(key, 1, 'conflict')
@@ -528,6 +542,7 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
     assert '-32031' in denied(writer, 'workbench.apply', dict(edit=stale, session_instance=instance))
     assert reader('workbench.receipt', dict(key=key, request_id=stale['request_id'])) is None
     run['assertions'].append('conflict_no_receipt')
+    observe_resource(run, 'sheet', 'concurrent', 'verify_editing: stale edit has no receipt', winner=written, loser=stale['request_id'])
     assert writer('workbench.receipt', {'key': key, 'request_id': edit['request_id']}) == written
     for side in run['order']:
         rpc = calls[side]
@@ -553,6 +568,8 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
         assert reopened('workbench.receipt', dict(key=key, request_id=edit['request_id'])) == written
         assert reopened('workbench.get', dict(key=key)) == default
         run['reconnect'] = [original.hello['connection_id'], reopened.hello['connection_id']]
+        observe_resource(run, 'sheet', 'disconnect', 'verify_editing: same edit receipt after reconnect', connections=run['reconnect'], receipt=written)
+        observe_resource(run, 'sheet', 'reopen', 'verify_editing: same document', document=default)
 
     if run.get('report_client'):
         rejected, unchanged = verify_report(calls, run, connect, key, instance)
@@ -571,6 +588,11 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
     session = reader('chat.send', dict(message=marker, mode='chat'))['session_key']
     history(writer, session, [marker])
     reused = dict(key, session=session)
+    for resource in [key] + ([unchanged['key']] if run.get('report_client') else []):
+        foreign = dict(resource, session=session)
+        assert session != resource['session']
+        observe_resource(run, resource['kind'], 'other_session', 'verify_editing: same id absent in second session',
+                         key=foreign, error=denied(reader, 'workbench.get', dict(key=foreign)))
     with connect(first) as offline:
         old = offline('workbench.list', dict(session=session, presentation='editor'))['session_instance']
         old_create = dict(create, document=dict(document, key=reused), session_instance=old)
@@ -581,6 +603,36 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
         denied(reader, 'workbench.import', dict(key=reused, format='csv', request_id=str(uuid4()),
                session_instance=old, artifact_id=run['exports']['csv']['receipt']['artifact_id']))
         run['assertions'].append('other_session_artifact_denied')
+        artifact = run['exports']['html']
+        query = dict(session_key=key['session'], id=artifact['receipt']['artifact_id'], offset=0)
+        method = 'artifacts.read_chunk'
+        def content(rpc):
+            return base64.b64decode(rpc(method, query)['data'], validate=True).decode()
+        assert content(reader) == artifact['content']
+        observe_resource(run, 'files', 'first', 'verify_editing: decoded HTML export', query=query, size=len(artifact['content']))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            copies = list(pool.map(content, calls.values()))
+        assert copies == [artifact['content']] * 2
+        observe_resource(run, 'files', 'concurrent', 'verify_editing: both readers match HTML', query=query, sizes=list(map(len, copies)))
+        with connect(first) as original:
+            assert content(original) == artifact['content']
+        with connect(first) as reopened:
+            require_reconnect(original.hello, reopened.hello)
+            assert content(reopened) == artifact['content']
+            observe_resource(run, 'files', 'disconnect', 'verify_editing: HTML after reconnect', query=query,
+                             connections=[original.hello['connection_id'], reopened.hello['connection_id']])
+            observe_resource(run, 'files', 'reopen', 'verify_editing: same HTML bytes', query=query, filename=artifact['filename'])
+        wrong = dict(query, session_key=session)
+        pin = dict(op='pin_artifact', session_key=query['session_key'], id=query['id'])
+        pinned = writer('artifacts.tray', pin)['item']
+        assert pinned['source']['id'] == query['id'] and pinned['source']['session_key'] == key['session']
+        rejected = denied(reader, 'artifacts.tray', dict(pin, session_key=session))
+        assert [item for item in reader('artifacts.tray', dict(op='list'))['items'] if item['source'].get('id') == query['id']] == [pinned]
+        observe_resource(run, 'tray', 'other_session', 'verify_editing: foreign artifact cannot be pinned',
+                         item=pinned, other_session=session, error=rejected)
+        observe_resource(run, 'files', 'other_session', 'verify_editing: foreign read denied', query=wrong,
+                         error=denied(reader, method, wrong))
+        verify_withdrawal(calls['desktop_ipc'], connect, home, run, 'files', method, query, content, artifact['content'])
     pending = sheet_edit(reused, 1, 'never replay')
     assert reader('sessions.delete', dict(session_key=session))['deleted']
     marker = str(uuid4())
@@ -598,13 +650,10 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
         assert fresh('workbench.get', dict(key=reused)) == base['document']
     run['assertions'].append('replacement_rejected_old_create_and_apply')
 
-    def devices():
-        with closing(sqlite3.connect(home / 'data' / 'security.db')) as db:
-            return {row[0] for row in db.execute("SELECT device_id FROM devices WHERE user_id='u-owner'")}
 
-    before = devices()
+    before = owner_devices(home)
     with connect('gateway:network') as revoked:
-        device, = devices() - before
+        device, = owner_devices(home) - before
         assert revoked('workbench.get', dict(key=key)) == default
         if run.get('export_client'):
             def published():
@@ -640,6 +689,7 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
             run['assertions'].extend(['revoked_export_directory_unchanged', 'revoked_export_artifacts_unchanged'])
         else:
             assert reader('workbench.receipt', dict(key=attempt['key'], request_id=attempt['request_id'])) is None
+            observe_resource(run, attempt['key']['kind'], 'revoke', 'verify_editing: no receipt after revoked write', key=attempt['key'], request=attempt['request_id'], device=device)
             if run.get('report_client'):
                 assert writer('workbench.get', dict(key=attempt['key'])) == unchanged
                 run['assertions'].append('revoked_copy_rolls_back_text')
@@ -709,6 +759,7 @@ def verify_design(calls, run, sessions, connect, home, turn):
     human = writer('canvas.apply', edit(doc['revision'], shape))['revision']
     before = get(reader)
     assert before['revision'] == human and before['shapes'][0]['text'] == 'Human'
+    observe_resource(run, 'design_draft', 'first', 'verify_design: linked draft read by peer', key=keys[0], revision=human)
     after = dict(before['shapes'][0], text='Agent', x=24, w=192, style=dict(color='green'))
     turn.marker, turn.result = str(uuid4()), None
     turn.request = dict(action='apply', design_draft=True, **ref, base_revision=human,
@@ -731,6 +782,7 @@ def verify_design(calls, run, sessions, connect, home, turn):
     undo = dict(**ref, base_revision=human, ops=[dict(op='delete_shape', id=shape['id'])], idempotency_key=str(uuid4()))
     assert '-32031' in denied(writer, 'canvas.apply', undo)
     run['assertions'].append('stale_undo_rejected')
+    observe_resource(run, 'design_draft', 'concurrent', 'verify_design: stale human edit and undo rejected', key=keys[0], human=human, agent=latest['revision'])
     reads = {side: get(rpc) for side, rpc in calls.items()}
     assert all(read == latest for read in reads.values())
     run.update(before=before, after=latest, peer_reads=reads)
@@ -738,6 +790,8 @@ def verify_design(calls, run, sessions, connect, home, turn):
         require_reconnect(writer.hello, reopened.hello)
         assert reopened('workbench.list', directory)['keys'] == keys
         assert get(reopened) == latest
+        observe_resource(run, 'design_draft', 'reopen', 'verify_design: linked canvas unchanged', key=keys[0], revision=latest['revision'])
+        observe_resource(run, 'design_draft', 'disconnect', 'verify_design: new reader sees same shape', key=keys[0], connection=reopened.hello['connection_id'], shape=obj)
     run['assertions'].extend(['same_shape_human_agent', 'stale_apply_rejected', 'reopen_same_document'])
     marker = str(uuid4())
     other = reader('chat.send', dict(message=marker, mode='chat'))['session_key']
@@ -754,14 +808,12 @@ def verify_design(calls, run, sessions, connect, home, turn):
     assert '-32602' in denied(writer, 'workbench.create', old_link)
     assert reader('workbench.list', separate)['keys'] == []
     run['assertions'].extend(['separate_design_session', 'old_session_link_rejected'])
+    observe_resource(run, 'design_draft', 'other_session', 'verify_design: stale session link rejected', link=old_link)
 
-    def devices():
-        with closing(sqlite3.connect(home / 'data' / 'security.db')) as db:
-            return {row[0] for row in db.execute("SELECT device_id FROM devices WHERE user_id='u-owner'")}
 
-    existing = devices()
+    existing = owner_devices(home)
     with connect('gateway:network') as revoked:
-        device, = devices() - existing
+        device, = owner_devices(home) - existing
         assert get(revoked) == latest
         assert calls['desktop_ipc']('gateway.devices.revoke', dict(device_id=device))['revoked']
         try:
@@ -772,6 +824,7 @@ def verify_design(calls, run, sessions, connect, home, turn):
             raise AssertionError('Revoked device could still edit')
     assert get(writer) == latest
     run['assertions'].append('revoked_write_denied')
+    observe_resource(run, 'design_draft', 'revoke', 'verify_design: revoked apply left prior revision', device=device, key=keys[0], revision=latest['revision'])
     run['channel_test'] = 'Panel protocol clients and registered Canvas tool. GUI exports checked separately.'
 
 
@@ -837,6 +890,7 @@ def verify_trade(calls, run, connect, session, old, numeric):
     doc = check('cancelled')
     assert doc['body']['cash'] == dict(total='100', frozen='0')
     assert doc['body']['orders'][0]['status'] == 'cancelled'
+    observe_resource(run, 'trade', 'cancel', 'verify_trade: cancelled order released frozen balance', key=key, order=doc['body']['orders'][0], cash=doc['body']['cash'])
     web(method, request(doc, 'place', symbol='AAA', quantity='1', kind=dict(kind='market_buy', budget='12')))
     doc = check('market')
     assert doc['body']['cash']['frozen'] == '12'
@@ -928,6 +982,223 @@ def verify_trade_mode(calls, run, connect, session):
     run['assertions'].extend(['trade_catalog', 'trade_reopen_reset', 'no_implicit_resource', 'no_order_or_playback'])
 
 
+def verify_research(binary, output, receipt):
+    import asyncio
+    import research_dual as research
+    folder = output / 'research'
+    folder.mkdir(exist_ok=True)
+    result = receipt['research'] = dict(races=[])
+    model, ipc = research.ResearchModel(result), research.Changes()
+    with (desktop_profile(folder, model.reply, tool_turn=model.tool_turn) as (home, port),
+          tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
+          start_desktop(binary, home, folder, ipc.observe, tmpdir=runtime) as (rpc, process)):
+        try:
+            asyncio.run(research.exercise(binary, home, process, rpc, port, model, ipc, result))
+            assert [race['order'] for race in result['races']] == [('ipc', 'web'), ('web', 'ipc')]
+            assert result['offline_state'] == 'stopped' and result['cross_session_rejections'] == 2
+            assert result['close_code'] == 1001 and result['reconnect']
+            for op, data in [('first', result['report']), ('reopen', result['reopened']),
+                             ('cancel', result['offline_state']), ('concurrent', result['races']),
+                             ('disconnect', result['reconnected']), ('other_session', result['wrong_session'])]:
+                observe_resource(result, 'research', op, 'research_dual.exercise', result=data)
+
+            async def withdraw():
+                async def local(method, params):
+                    return await asyncio.to_thread(rpc, method, params)
+                params = result['study']
+                async with research.paired(local, port, research.Changes()) as (web, ws):
+                    assert (await web.result('research.get', params))['state'] == 'stopped'
+                    assert (await local('gateway.devices.revoke', dict(device_id='research-qa')))['revoked']
+                    await asyncio.wait_for(ws.wait_closed(), timeout=5)
+                    assert ws.close_code
+                    observe_resource(result, 'research', 'revoke', 'verify_research: reader disconnected',
+                                     study=params, close_code=ws.close_code)
+
+            toggle(binary, home, process.pid, port, rpc, True)
+            asyncio.run(withdraw())
+            toggle(binary, home, process.pid, port, rpc, False)
+        finally:
+            model.release.set()
+
+
+class LegacyTurn:
+    def __init__(self):
+        self.pending = {}
+        self.plan = HeldTurn()
+
+    def __call__(self, messages, tools):
+        if self.plan.marker in str(messages) and 'tool_result' in str(messages):
+            self.plan.started.set()
+            assert self.plan.release.wait(20), 'Plan cancellation timed out'
+        for marker in list(self.pending):
+            if tools and marker in str(messages):
+                name, args = self.pending.pop(marker)
+                return 'legacy_' + marker, name, args
+
+    def send(self, rpc, name, args):
+        marker = self.plan.marker if name == 'scratchpad' else uuid4().hex
+        self.pending[marker] = name, args
+        return rpc('chat.send', dict(message=marker, mode='code', exec_tier='ask' if name == 'bash' else 'auto'))
+
+
+def observe_resource(run, view, operation, assertion, **actual):
+    assert actual and assertion
+    row = run.setdefault('observations', {}).setdefault(view, {})
+    assert operation not in row, (view, operation)
+    row[operation] = dict(assertion=assertion, actual=actual)
+
+
+def owner_devices(home):
+    with closing(sqlite3.connect(home / 'data' / 'security.db')) as db:
+        return {row[0] for row in db.execute("SELECT device_id FROM devices WHERE user_id='u-owner'")}
+
+
+def verify_withdrawal(ipc, connect, home, run, view, method, params, read, expected):
+    before = owner_devices(home)
+    with connect('gateway:network') as peer:
+        device, = owner_devices(home) - before
+        assert read(peer) == expected
+        assert ipc('gateway.devices.revoke', dict(device_id=device))['revoked']
+        try:
+            peer(method, params)
+        except (ConnectionClosed, Refused) as error:
+            observe_resource(run, view, 'revoke', 'verify_withdrawal: same resource after device revocation',
+                             method=method, params=params, error=type(error).__name__, device=device)
+        else:
+            raise AssertionError(f'Revoked device could still call {method}')
+
+
+def verify_browser(calls, run, connect):
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from nsh_desktop_browser import Fixture
+    ipc = calls['desktop_ipc']
+    method = 'browser.workspace'
+    with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f'http://127.0.0.1:{server.server_port}/other'
+            try:
+                tab = ipc(method, dict(action='open', url=url))['tab']
+            except RuntimeError as error:
+                if 'browser provider installation' not in str(error):
+                    raise
+                observe_resource(run, 'browser', 'first', 'verify_browser: loopback tab open failed', url=url, error=str(error))
+                run['observations']['browser']['first']['error'] = str(error)
+                return
+            assert tab['url'] == url
+            observe_resource(run, 'browser', 'first', 'verify_browser: loopback tab opened', tab=tab)
+            request = dict(action='tab', tab=tab['id'], generation=tab['generation'])
+            with connect('desktop_ipc') as device:
+                assert tab in device(method, dict(action='list'))['tabs']
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    rows = list(pool.map(lambda rpc: rpc(method, dict(action='list'))['tabs'], (device, ipc)))
+                assert all(tab in tabs for tabs in rows)
+                observe_resource(run, 'browser', 'concurrent', 'verify_browser: two IPC readers', tabs=rows)
+            with connect('desktop_ipc') as again:
+                require_reconnect(device.hello, again.hello)
+                assert tab in again(method, dict(action='list'))['tabs']
+                observe_resource(run, 'browser', 'disconnect', 'verify_browser: tab survived IPC reconnect',
+                                 tab=tab, connection=again.hello['connection_id'])
+                frame = again(method, dict(request, command=dict(action='frame')))
+                assert frame['tab']['id'] == tab['id'] and frame['frame']['jpeg_base64_chunks']
+                observe_resource(run, 'browser', 'reopen', 'verify_browser: frame for same tab', tab=frame['tab'])
+            closed = ipc(method, dict(request, command=dict(action='close')))
+            assert closed['type'] == 'closed' and tab not in ipc(method, dict(action='list'))['tabs']
+            observe_resource(run, 'browser', 'cancel', 'verify_browser: tab closed', tab=tab, result=closed)
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def verify_legacy(calls, run, connect, home, turn, canvas):
+    first, second = run['order']
+    writer, reader = calls[first], calls[second]
+    item = str(uuid4())
+    upload = dict(op='upload', id=item, filename='sample.txt', mime_type='text/plain', size=3, offset=0, data=['YWJj'])
+    row = writer('artifacts.tray', upload)['item']
+    assert row['id'] == item and row['size'] == 3
+    assert reader('canvas.get', dict(canvas_id=canvas['id']))['canvas'] == canvas
+    observe_resource(run, 'canvas', 'first', 'verify_legacy: peer read after creation', canvas=canvas)
+    read = dict(op='read', id=item, offset=0)
+    chunk = reader('artifacts.tray', read)
+    assert chunk['data'] == upload['data'] and chunk['filename'] == upload['filename']
+    observe_resource(run, 'tray', 'first', 'verify_legacy: upload and peer read', item=row, chunk=chunk)
+    size = 700 * 1024
+    encoded = base64.b64encode(bytes(size)).decode()
+    partial = dict(upload, id=str(uuid4()), size=size + 1,
+                   data=[encoded[i:i + 65536] for i in range(0, len(encoded), 65536)])
+    with connect(first) as uploader:
+        assert uploader('artifacts.tray', partial)['item'] is None
+    assert all(entry['id'] != partial['id'] for entry in reader('artifacts.tray', dict(op='list'))['items'])
+    observe_resource(run, 'tray', 'cancel', 'verify_legacy: interrupted upload is unreadable', id=partial['id'],
+                     error=denied(reader, 'artifacts.tray', dict(read, id=partial['id'])))
+    step = 'Inspect ' + item
+    sent = turn.send(writer, 'scratchpad', dict(action='set_plan', items=[step], value='Inspect tray', project_id='legacy'))
+    session = sent['session_key']
+    plan_query = dict(session_key=session, limit=1)
+    deadline = time.monotonic() + 5
+    while not (plan := reader('chat.history', plan_query).get('plan')):
+        assert time.monotonic() < deadline, reader('chat.history', plan_query)
+        time.sleep(.1)
+    assert [item['text'] for item in plan['items']] == [step], plan
+    observe_resource(run, 'activity', 'first', 'verify_legacy: scratchpad plan in history', plan=plan, session=session)
+    try:
+        assert turn.plan.started.wait(8), 'Expected tool result for the active plan'
+        abort = reader('chat.abort', dict(session_key=session, run_id=sent['run_id']))
+        assert abort['aborted'] and abort['run_id'] == sent['run_id']
+    finally:
+        turn.plan.release.set()
+    for rpc in calls.values():
+        assert rpc('chat.history', plan_query)['plan'] == plan
+    observe_resource(run, 'activity', 'cancel', 'verify_legacy: stopping the planned run preserves its exact steps',
+                     session=session, plan=plan, abort=abort)
+    other = reader('chat.history', dict(session_key=run['session_key'], limit=1))
+    assert step not in str(other.get('plan')) and session != run['session_key']
+    observe_resource(run, 'activity', 'other_session', 'verify_legacy: plan isolated', session=run['session_key'], plan=other.get('plan'))
+    command = 'echo ' + item
+    pending = turn.send(writer, 'bash', dict(cmd=command))
+    def approvals(rpc):
+        return [p['record'] for p in rpc('exec.approvals.pending', {})['pending']
+                if p['record'].get('session_key') == pending['session_key']]
+    deadline = time.monotonic() + 12
+    while not (requests := approvals(reader)):
+        assert time.monotonic() < deadline, pending
+        time.sleep(.1)
+    request, = requests
+    assert command in request['command'] and 'deny' in request['allowed_decisions']
+    observe_resource(run, 'approvals', 'first', 'verify_legacy: pending command and allowed decision', record=request)
+    def check(rpc):
+        return {'tray': rpc('artifacts.tray', read), 'activity': rpc('chat.history', plan_query)['plan'],
+                'approvals': approvals(rpc), 'canvas': rpc('canvas.get', dict(canvas_id=canvas['id']))['canvas']}
+    expected = dict(tray=chunk, activity=plan, approvals=[request], canvas=canvas)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        snapshots = list(pool.map(check, calls.values()))
+    with connect(first) as original:
+        assert check(original) == expected
+    with connect(first) as fresh:
+        require_reconnect(original.hello, fresh.hello)
+        reopened = check(fresh)
+    for view, value in expected.items():
+        assert snapshots[0][view] == snapshots[1][view] == reopened[view] == value, view
+        observe_resource(run, view, 'concurrent', 'verify_legacy: simultaneous IPC and network reads', peers=[s[view] for s in snapshots])
+        observe_resource(run, view, 'reopen', 'verify_legacy: exact resource read again', value=reopened[view])
+        observe_resource(run, view, 'disconnect', 'verify_legacy: same resource after reconnect', value=reopened[view],
+                         connections=[original.hello['connection_id'], fresh.hello['connection_id']])
+    for view, method, params in [('tray', 'artifacts.tray', read), ('activity', 'chat.history', plan_query),
+                                 ('approvals', 'exec.approvals.pending', {}), ('canvas', 'canvas.get', dict(canvas_id=canvas['id']))]:
+        verify_withdrawal(calls['desktop_ipc'], connect, home, run, view, method, params,
+                          lambda rpc: check(rpc)[view], expected[view])
+    decision = dict(id=request['id'], decision='deny')
+    result = reader('exec.approval.resolve', decision)
+    assert result['ok'] and not approvals(writer)
+    observe_resource(run, 'approvals', 'cancel', 'verify_legacy: deny removed pending request', decision=decision, result=result)
+    writer('artifacts.tray', dict(op='remove', id=item))
+    denied(reader, 'artifacts.tray', read)
+    verify_browser(calls, run, connect)
+
+
 def exercise(binary, output, receipt, *, new_core=None, client=None):
     gates = {side: HeldTurn() for side in ('desktop_ipc', 'gateway:network')}
 
@@ -945,13 +1216,17 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
     scenario = 'report' if receipt['case'] == 'export' else receipt['case']
     traces = panel_edits(output, scenario) if scenario in ('sheet', 'report') else None
     design = DesignTurn() if receipt['case'] == 'design' else None
-    with desktop_profile(output, reply, web=True, tool_turn=design) as (home, port):
+    legacy_turn = LegacyTurn() if receipt['case'] == 'legacy' else None
+    with desktop_profile(output, reply, web=True, tool_turn=design or legacy_turn) as (home, port):
         config = home / 'config.toml'
         config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
+        if legacy_turn:
+            with config.open('a') as fixture:
+                fixture.write('\n[tools]\ncore = ["scratchpad", "bash"]\n')
         if design:
             with config.open('a') as fixture:
                 fixture.write('\n[tools]\ncore = ["canvas"]\n')
-        if receipt['case'] in ('editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
+        if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
             # Both connection orders and the reconnect probes share a single rate window.
             with config.open('a') as fixture:
                 fixture.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 500\n'
@@ -1038,13 +1313,16 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
-                    if receipt['case'] in ('editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
+                    if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
                         def connect(side):
                             if side == 'desktop_ipc':
                                 return desktop_rpc(endpoint, features=features)
                             return paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features)
 
-                        if receipt['case'] == 'trade-mode':
+                        if legacy_turn:
+                            canvas = calls[order[0]]('canvas.create', dict(title=markers[0], idempotency_key=str(uuid4())))['canvas']
+                            verify_legacy(calls, run, connect, home, legacy_turn, canvas)
+                        elif receipt['case'] == 'trade-mode':
                             verify_trade_mode(calls, run, connect, key)
                         elif receipt['case'] == 'trade':
                             numeric_features = [f for f in features if f != 'workspace_trade_time_v1']
@@ -1071,7 +1349,6 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                         else:
                             verify_editing(calls, run, sessions, connect, home, traces)
                     if receipt['case'] == 'legacy':
-                        canvas = calls[order[0]]('canvas.create', {'title': markers[0], 'idempotency_key': str(uuid4())})['canvas']
 
                         def reopen(side):
                             rpc = calls[side]
@@ -1423,6 +1700,8 @@ def catalog(binary, output, receipt):
               tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime):
             config = home / 'config.toml'
             config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
+            with config.open('a') as fixture:
+                fixture.write('\n[gateway.rate_limit.auth]\nmax_requests = 50\n')
             env = fixture_env(home)
             security = home / 'data' / 'security.db'
 
@@ -1509,6 +1788,7 @@ def catalog(binary, output, receipt):
                     done = temporary('workbench.apply', finish)
                 assert reader('workbench.apply', finish) == done
                 assert reader('workbench.receipt', dict(key=form, request_id=done['request_id'])) == done
+                observe_resource(run, 'catalog', 'first', 'catalog: completed form has a single receipt', key=form, receipt=done)
                 edit = change(form, 2, dict(op='set_input', id='name', value='/approve'),
                               dict(op='move_component', id='go', index=0))
                 assert reader('workbench.apply', edit)['revision'] == '3'
@@ -1518,6 +1798,7 @@ def catalog(binary, output, receipt):
                     assert saved['document']['body']['layout'][0]['id'] == 'go'
                     assert saved['document']['body']['inputs'] == {'name': '/approve'}
                     run['form'] = saved
+                    observe_resource(run, 'catalog', 'concurrent', 'catalog: stale write rejected, first input retained', key=form, document=saved['document'])
                 denied(writer, 'workbench.review', review)
                 review.update(revision='3')
                 denied(outsider, 'workbench.review', review)
@@ -1588,6 +1869,7 @@ def catalog(binary, output, receipt):
                                       references=[dict(id='ref', key=sheet, revision='1')]))
                 run['dashboard'] = read(reader, dashboard)
                 assert run['dashboard']['sources'][0]['rows'] == [[v] for v in values.values()]
+                observe_resource(run, 'dashboard', 'first', 'catalog: dashboard resolves referenced rows', key=dashboard, rows=run['dashboard']['sources'][0]['rows'])
                 dashboard_review = dict(review, key=dashboard, revision='1')
                 confirmation = reader('workbench.review', dashboard_review)
                 assert reader('workbench.review', dashboard_review) == confirmation
@@ -1599,9 +1881,13 @@ def catalog(binary, output, receipt):
                 assert stale['sources'] == [] and not stale['document']['body']['references'][0]['available']
                 denied(reader, 'workbench.review', dict(review, key=dashboard, revision='1'))
                 reader('workbench.apply', change(dashboard, 1, dict(op='set_input', id='name', value='kept')))
+                stale_change = change(dashboard, 1, dict(op='set_input', id='name', value='late'))
+                conflict = denied(writer, 'workbench.apply', stale_change)
+                assert '-32031' in conflict, conflict
                 writer('workbench.apply', change(dashboard, 2, dict(op='refresh_reference', id='ref', revision='2')))
                 fresh = read(reader, dashboard)
                 assert fresh['sources'][0]['rows'][0] == ['7'] and fresh['document']['body']['inputs']['name'] == 'kept'
+                observe_resource(run, 'dashboard', 'concurrent', 'catalog: stale dashboard input rejected', key=dashboard, error=conflict, inputs=fresh['document']['body']['inputs'])
                 assert all(any(e['kind'] == 'surface' for e in entries) for entries in events.values())
                 old('workbench.list', dict(session=session))
                 assert not any(f.get('params', {}).get('data', {}).get('kind') == 'surface' for f in old_events)
@@ -1636,6 +1922,32 @@ def catalog(binary, output, receipt):
                 assert writer('chat.send', lookup) == fresh_result
                 expected = [marker, message, fresh_send['message']]
                 history(writer, session, expected)
+                other_marker = str(uuid4())
+                other = writer('chat.send', dict(message=other_marker, mode='work'))['session_key']
+                history(reader, other, [other_marker])
+                assert other != session
+                for view, surface in [('catalog', form), ('dashboard', dashboard)]:
+                    foreign = dict(surface, session=other)
+                    observe_resource(run, view, 'other_session', 'catalog: same surface id in another session denied',
+                                     key=foreign, error=denied(reader, 'workbench.get', dict(key=foreign)))
+                    saved_surface = read(reader, surface)
+                    revision = saved_surface['document']['revision']
+                    with connect(order[0]) as reviewing:
+                        draft = reviewing('workbench.review', dict(review, key=surface, revision=revision))
+                        assert draft['preview']['recipient'] == session
+                    # Abandon the review without submitting it, then compare the exact resource and transcript.
+                    with connect(order[0]) as reopened:
+                        require_reconnect(reviewing.hello, reopened.hello)
+                        assert read(reopened, surface) == saved_surface
+                        history(reopened, session, expected)
+                    observe_resource(run, view, 'cancel', 'catalog: dropped review changed neither surface nor history',
+                                     key=surface, revision=revision, preview=draft['preview'], messages=len(expected))
+                    observe_resource(run, view, 'disconnect', 'catalog: same surface on new connection', key=surface,
+                                     connections=[reviewing.hello['connection_id'], reopened.hello['connection_id']])
+                    observe_resource(run, view, 'reopen', 'catalog: exact surface including inputs and references',
+                                     key=surface, revision=revision, inputs=saved_surface['document']['body']['inputs'])
+                    verify_withdrawal(ipc, connect, home, run, view, 'workbench.get', dict(key=surface, presentation='editor'),
+                                      lambda rpc: read(rpc, surface), saved_surface)
                 run['new_submission'] = dict(run_id=fresh_result['run_id'], model_override=selected_model)
                 toggle(binary, home, process.pid, port, ipc, False)
 
@@ -1725,6 +2037,7 @@ def ledger(binary, output, receipt):
                 assert not any(f.get('params', {}).get('topic') == 'workbench.changed' for f in old_events)
                 initial = snapshot(web)
                 assert initial['body']['cursor'] == 2 and initial['revision'] == '1'
+                observe_resource(run, 'trade', 'first', 'ledger: peer read after create', key=key, receipt=first, cursor=initial['body']['cursor'])
                 denied(ipc, 'workbench.create', dict(document=dict(initial, revision='0'), request_id=str(uuid4()), session_instance=instance))
                 denied(web, 'workbench.apply', dict(edit=sheet_edit(key, 1, 'invalid'), session_instance=instance))
                 denied(ipc, method, action(initial, 'tick'))
@@ -1736,6 +2049,7 @@ def ledger(binary, output, receipt):
                 history(ipc, other, [marker])
                 assert other != session
                 assert ipc('workbench.receipt', dict(key=dict(key, session=other), request_id=first['request_id'])) is None
+                observe_resource(run, 'trade', 'other_session', 'ledger: receipt absent in other session', key=key, session=other, request=first['request_id'])
                 run['assertions'].append('strict_legacy_creation_write_scope_and_stale_commands')
                 place = action(initial, 'place', symbol='AAA', quantity='1', kind=dict(kind='market_buy', budget='10'))
                 web(method, place)
@@ -1777,6 +2091,7 @@ def ledger(binary, output, receipt):
                 assert status == ('cancelled' if not index else 'filled')
                 assert len(settled['body']['fills']) == index
                 run.update(winner=winner, winner_channel=order[0], race_status=status, both_pending=True)
+                observe_resource(run, 'trade', 'concurrent', 'ledger: single winner and outcome', winner=winner, status=status, fills=settled['body']['fills'])
                 run['assertions'].append('one_receipt_one_outcome_no_outsider_replay')
                 view(ipc, 'attach', 'a')
                 view(ipc, 'attach', 'a')  # Retry the same view, without adding another lease.
@@ -1853,6 +2168,9 @@ def ledger(binary, output, receipt):
                 view(web, 'attach', 'reopen')
                 assert web(method, last_play) == last_receipt and snapshot(ipc) == stopped
                 run.update(paused_cursor=paused['body']['cursor'], disconnected_cursor=stopped['body']['cursor'])
+                observe_resource(run, 'trade', 'disconnect', 'ledger: last viewer disconnected', key=key,
+                                 cleanup=run['cleanup_events'], cursor=stopped['body']['cursor'])
+                observe_resource(run, 'trade', 'reopen', 'ledger: reattach preserves receipt and state', key=key, receipt=last_receipt)
                 run['assertions'].append('multi_view_single_clock_pause_last_disconnect_reopen')
                 web(method, action(stopped, 'play'))
                 assert ipc('gateway.devices.revoke', {'device_id': device})['revoked']
@@ -1865,6 +2183,7 @@ def ledger(binary, output, receipt):
                 time.sleep(1.3)
                 before = snapshot(ipc)
                 assert not before['body']['playing'] and before['body']['cursor'] == stopped['body']['cursor']
+                observe_resource(run, 'trade', 'revoke', 'ledger: revoked receipt denied and playback stopped', query=query, device=device, cursor=before['body']['cursor'])
                 toggle(binary, home, process.pid, port, ipc, False)
                 view(ipc, 'attach', 'restart')
                 restart_play = action(before, 'play')
@@ -1898,23 +2217,70 @@ ALL_CASES = ('baseline', 'negotiation', 'legacy', 'resources', 'editing', 'desig
              'report', 'export', 'ledger', 'trade-mode', 'trade', 'catalog')
 
 
+def verify_panel_operations(case, output, receipt):
+    panel = receipt['panel'] = dict(tests=[])
+    editor = 'modules/chat/CanvasEditor.test.tsx'
+    app = 'App.test.tsx'
+
+    def check(file, test, *operations):
+        path = 'interfaces/panel/' + file
+        log = output / f"panel-{len(panel['tests'])}.log"
+        with log.open('w') as stream:
+            subprocess.run(['nsh', 'test', path, '--filter', test], check=True, stdout=stream, stderr=subprocess.STDOUT)
+        matches = [line for line in log.read_text().splitlines() if line.startswith('✓') and f'› {test} (' in line]
+        assert len(matches) == 1, (test, log)
+        result = dict(test=test, path=path, log=log.name, result=matches[0])
+        panel['tests'].append(result)
+        for view, operation in operations:
+            observe_resource(panel, view, operation, f'{path}: {test}', **result)
+
+    if case == 'legacy':
+        check(editor, 'CanvasEditor cancels a text draft without a second write', ('canvas', 'cancel'))
+        check(app, 'workspace resumes the last browser tab with its fresh generation')
+        check(app, 'workspace releases hidden viewers after a tab switch')
+        check(app, 'Chat resolves only a current approval using Core’s offered decisions', ('approvals', 'other_session'))
+    elif case == 'export':
+        check(app, 'conversation image preview uses scoped bytes and clears when closed', ('files', 'cancel'))
+    elif case == 'design':
+        check(editor, 'Design draft survives a browser and approvals round trip without resolving the request')
+        check(editor, 'Design draft cancels a text edit without changing the saved shape', ('design_draft', 'cancel'))
+        check(editor, 'feedback cannot write', ('design', 'first'), ('design', 'cancel'), ('design', 'reopen'),
+              ('design', 'disconnect'))
+        check(app, 'Chat Design captures stay in the originating draft and send through image attachments',
+              ('design', 'other_session'), ('design', 'revoke'))
+        check(app, 'Chat Design releases a reopened viewer received after leaving Chat', ('design', 'concurrent'))
+
+
 def run_case(case, binary, output, commit):
     output.mkdir(parents=True, exist_ok=True)
     receipt = dict(case=case, commit=commit, runs=[], passed=False)
     try:
         tempfile.tempdir = str(output if case not in ('baseline', 'legacy') else Path('target').resolve())
+        if case in ('all', 'legacy', 'design'):
+            with binary.open('rb') as stream:
+                receipt['server_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
         if case == 'all':
             failures = []
+            cases = {}
             for name in ALL_CASES:
                 passed = False
                 try:
-                    run_case(name, binary, output / name, commit)
+                    cases[name] = run_case(name, binary, output / name, commit)
                     passed = True
                 except Exception as error:
                     failures.append(error)
+                    path = output / name / 'result.json'
+                    cases[name] = json.loads(path.read_text()) if path.is_file() else dict(error=str(error))
                 receipt['runs'].append(dict(case=name, result=f'{name}/result.json', passed=passed))
+            receipt['scenarios_passed'] = not failures
+            matrix = receipt['matrix'] = resource_matrix(cases)
+            receipt['counts'] = {status: sum(cell['status'] == status for row in matrix.values() for cell in row.values())
+                                 for status in ('passed', 'failed', 'unverified', 'not_applicable')}
+            receipt['complete'] = complete_matrix(matrix) and not failures
             if failures:
                 raise ExceptionGroup('Workbench cases failed', failures)
+            if not receipt['complete']:
+                raise AssertionError('Resource acceptance incomplete; see matrix in result.json')
         elif case == 'catalog':
             catalog(binary, output, receipt)
         elif case == 'ledger':
@@ -1932,6 +2298,10 @@ def run_case(case, binary, output, commit):
                     exercise(server, folder, receipt, new_core=new_core, client=client)
         else:
             exercise(binary, output, receipt)
+            if case == 'legacy':
+                verify_research(binary, output, receipt)
+            if case in ('legacy', 'design', 'export'):
+                verify_panel_operations(case, output, receipt)
         receipt['passed'] = True
         return receipt
     except Exception as error:
