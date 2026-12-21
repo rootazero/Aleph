@@ -238,6 +238,10 @@ async fn update_config_api_key(
     }
 
     discovery_authority::mutation_fence().provider_changed(provider_name);
+    // Only the verified first-AI transaction can create the desktop configuration.
+    if Config::first_ai_required() {
+        return Ok(());
+    }
     cfg.save_incremental(&["providers"])
         .map_err(|_| "Failed to persist OAuth provider")?;
     Ok(())

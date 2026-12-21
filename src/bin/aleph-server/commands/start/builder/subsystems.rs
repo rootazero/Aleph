@@ -256,8 +256,14 @@ pub(in crate::commands::start) fn initialize_vault(
 
 /// Load and return the application config.
 pub(in crate::commands::start) fn load_app_config(
+    desktop_start: bool,
 ) -> Result<alephcore::Config, Box<dyn std::error::Error>> {
-    match alephcore::Config::load() {
+    let config = if desktop_start {
+        alephcore::Config::load_for_desktop()
+    } else {
+        alephcore::Config::load()
+    };
+    match config {
         Ok(cfg) => {
             // Startup-only advisory hints (kept out of validate() so they
             // don't spam on every programmatic reload / skill snapshot rebuild).

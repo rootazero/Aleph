@@ -302,7 +302,9 @@ impl MultiProviderRegistry {
             }
             next.provider_order.push(name);
         }
-        if !next.providers.contains_key(&next.default_name) {
+        if !(next.providers.is_empty() && next.default_name.is_empty())
+            && !next.providers.contains_key(&next.default_name)
+        {
             return Err(AlephError::provider("Missing initial default provider"));
         }
         let source = ResourceSet::new(facade, "aleph/llm/providers", "aleph.llm.provider.v1");

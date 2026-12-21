@@ -172,6 +172,7 @@ async fn serve_peer(
             },
             system_hello::subject_for(&store, OWNER_USER_ID),
             &[super::V1_FEATURES, &[Feature::DesktopLongHistory]].concat(),
+            crate::Config::first_ai_required(),
         )
     } else {
         (

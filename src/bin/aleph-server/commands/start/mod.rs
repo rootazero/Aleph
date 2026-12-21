@@ -396,7 +396,7 @@ async fn start_server_body(
     let gateway_network = GatewayNetworkAccess::new(launch, listeners, server.ready.clone());
 
     // Load app config early so we can pick the session store backend
-    let mut loaded_app_config = load_app_config()?;
+    let mut loaded_app_config = load_app_config(args.desktop_local || args.desktop_ipc_only)?;
 
     // Seed the process-wide redaction set before anything can produce output.
     // Same shape as `PiiEngine::init` above; it lives here rather than beside
@@ -2381,6 +2381,11 @@ async fn start_server_body(
         }
         Arc::new(tokio::sync::RwLock::new(restored))
     };
+    server.handlers_mut().install_first_ai_handlers(
+        app_config_for_oauth.clone(),
+        oauth_vault.clone(),
+        agent_result.multi_registry.clone(),
+    );
     register_oauth_handlers(
         &mut server,
         &oauth_state,

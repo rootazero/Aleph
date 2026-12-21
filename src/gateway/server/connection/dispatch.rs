@@ -964,6 +964,38 @@ pub async fn dispatch_for_connection(
     .await
 }
 
+tokio::task_local! {
+    static FIRST_AI_PEER: (DispatchPeer, CallerSnapshot);
+}
+
+pub(crate) fn first_ai_is_local() -> bool {
+    FIRST_AI_PEER
+        .try_with(
+            |(peer, _)| match peer.bound.as_ref().map(|bound| &bound.authority) {
+                #[cfg(any(unix, windows))]
+                Some(BoundAuthority::Desktop(_)) => true,
+                _ => false,
+            },
+        )
+        .unwrap_or(false)
+}
+
+pub(crate) async fn first_ai_can_commit() -> bool {
+    let Ok((peer, start)) = FIRST_AI_PEER.try_with(Clone::clone) else {
+        return false;
+    };
+    if peer
+        .bound
+        .as_ref()
+        .is_some_and(|bound| bound.cancellation.is_cancelled())
+    {
+        return false;
+    }
+    revalidate_peer(&peer, "wizard.connectFirstAI", &start)
+        .await
+        .is_some_and(|live| live.role.as_deref() == Some("operator"))
+}
+
 pub(super) async fn dispatch_for_peer(
     text: &str,
     mc: &MiddlewareChain,
@@ -974,6 +1006,14 @@ pub(super) async fn dispatch_for_peer(
 ) -> String {
     let view = peer.view();
     let dispatch = dispatch_ordinary(text, mc, &view, &req.method, req.id.clone(), start, permit);
+    if matches!(
+        req.method.as_str(),
+        "wizard.firstAIStatus" | "wizard.discoverLocal" | "wizard.connectFirstAI"
+    ) {
+        return FIRST_AI_PEER
+            .scope((peer.clone(), start.clone()), dispatch)
+            .await;
+    }
     if req.method == "teams.chat.send" {
         return crate::gateway::caller_identity::ROOM_REQUEST_SCOPE
             .scope(peer.room_request_scope, dispatch)

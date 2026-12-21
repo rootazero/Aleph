@@ -21,9 +21,11 @@ pub(super) fn build_multi_provider_registry(
         "openai" => create_openai_provider_from_env().ok(),
         _ => None,
     };
-    let Some((default, providers)) = assemble_providers(app_config, vault_lookup, env_lookup)
-    else {
-        return Ok(None);
+    // Keep the live publication target available for the first verified provider.
+    let (default, providers) = match assemble_providers(app_config, vault_lookup, env_lookup) {
+        Some(assembled) => assembled,
+        None if alephcore::Config::first_ai_required() => Default::default(),
+        None => return Ok(None),
     };
     let registry = MultiProviderRegistry::with_zahir(facade, default, providers)?;
     if !daemon {

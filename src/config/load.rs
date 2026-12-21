@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::error::{AlephError, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, error, info, warn};
 
 fn without_snapshot_installation(path: &Path, contents: String) -> Result<String> {
@@ -71,6 +72,8 @@ struct SecuritySsrfOverrides {
     blocked_hosts: Option<Vec<String>>,
     strip_auth_on_cross_origin: Option<bool>,
 }
+
+static FIRST_AI_REQUIRED: AtomicBool = AtomicBool::new(false);
 
 impl Config {
     /// Get the default config path using unified directory
@@ -159,7 +162,11 @@ impl Config {
     /// ```
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
-        let (config, dead_keys) = Self::load_from_file_reporting_dead_keys(path)?;
+        Self::parse_config(path, Self::read_required(path)?)
+    }
+
+    fn parse_config(path: &Path, contents: String) -> Result<Self> {
+        let (config, dead_keys) = Self::parse_file(path, contents, false)?;
         for key in &dead_keys {
             warn!(
                 path = %path.display(),
@@ -193,35 +200,36 @@ impl Config {
     pub fn load_from_file_reporting_dead_keys<P: AsRef<Path>>(
         path: P,
     ) -> Result<(Self, Vec<String>)> {
-        Self::load_file(path.as_ref(), false)
+        let path = path.as_ref();
+        Self::parse_file(path, Self::read_required(path)?, false)
     }
 
     pub(super) fn load_rollback_snapshot(path: &Path) -> Result<Self> {
-        Self::load_file(path, true).map(|(config, _)| config)
+        Self::parse_file(path, Self::read_required(path)?, true).map(|(config, _)| config)
     }
 
-    fn load_file(path: &Path, rollback_snapshot: bool) -> Result<(Self, Vec<String>)> {
-        debug!(path = %path.display(), "Attempting to load config from file");
+    fn read_required(path: &Path) -> Result<String> {
+        Self::read_optional(path)?.ok_or_else(|| {
+            AlephError::invalid_config(format!("Config file not found: {}", path.display()))
+        })
+    }
 
-        // Check if file exists
-        if !path.exists() {
-            error!(path = %path.display(), "Config file not found");
-            return Err(AlephError::invalid_config(format!(
-                "Config file not found: {}",
+    fn read_optional(path: &Path) -> Result<Option<String>> {
+        match fs::read_to_string(path) {
+            Ok(contents) => Ok(Some(contents)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(AlephError::invalid_config(format!(
+                "Failed to read config file {}: {e}",
                 path.display()
-            )));
+            ))),
         }
+    }
 
-        // Read file contents
-        let contents = fs::read_to_string(path).map_err(|e| {
-            error!(path = %path.display(), error = %e, "Failed to read config file");
-            AlephError::invalid_config(format!(
-                "Failed to read config file {}: {}",
-                path.display(),
-                e
-            ))
-        })?;
-
+    fn parse_file(
+        path: &Path,
+        contents: String,
+        rollback_snapshot: bool,
+    ) -> Result<(Self, Vec<String>)> {
         debug!(
             path = %path.display(),
             size_bytes = contents.len(),
@@ -361,45 +369,57 @@ impl Config {
     /// let config = Config::load().unwrap();
     /// ```
     pub fn load() -> Result<Self> {
-        let path = Self::effective_path();
+        Self::load_effective(&Self::effective_path(), false, &FIRST_AI_REQUIRED)
+    }
 
-        debug!(path = %path.display(), "Loading config from effective path");
+    /// Desktop startup defers creating config.toml until the first AI is saved.
+    pub fn load_for_desktop() -> Result<Self> {
+        Self::load_effective(&Self::effective_path(), true, &FIRST_AI_REQUIRED)
+    }
 
-        if path.exists() {
-            info!(path = %path.display(), "Found config file, loading");
-            Self::load_from_file(&path)
-        } else {
-            info!(
-                path = %path.display(),
-                "Config file not found, generating default configuration"
-            );
-            // Load defaults override BEFORE Self::default() so serde default
-            // functions can read from the defaults-override slot during construction.
-            // ⚠️ DELIBERATELY UNSTAMPED — see the twin of this block in
-            // `load_from_file_reporting_dead_keys` above for why these two
-            // conditional installs get no `else { decline(..) }`.
-            if let Ok(config_dir) = crate::utils::paths::get_config_dir() {
-                let defaults_path = config_dir.join("defaults.toml");
-                let defaults =
-                    crate::config::defaults_override::load_defaults_override(&defaults_path);
-                crate::config::defaults_override::init_defaults_override(defaults);
-            }
-            let mut config = Self::default();
-            // Load presets override even when no config.toml exists
-            if let Ok(config_dir) = crate::utils::paths::get_config_dir() {
-                let presets_path = config_dir.join("presets.toml");
-                config.presets_override =
-                    crate::config::presets_override::load_presets_override(&presets_path);
-            }
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Err(e) = config.save() {
+    #[must_use]
+    pub fn first_ai_required() -> bool {
+        FIRST_AI_REQUIRED.load(Ordering::Acquire)
+    }
+
+    /// Called after the first verified AI configuration has been persisted.
+    pub fn finish_first_ai() {
+        FIRST_AI_REQUIRED.store(false, Ordering::Release);
+    }
+
+    fn load_effective(path: &Path, desktop_start: bool, pending: &AtomicBool) -> Result<Self> {
+        if let Some(contents) = Self::read_optional(path)? {
+            return Self::parse_config(path, contents);
+        }
+        if desktop_start {
+            pending.store(true, Ordering::Release);
+        }
+        let defer_save = pending.load(Ordering::Acquire);
+        info!(path = %path.display(), defer_save, "Using default configuration");
+        // Load defaults override BEFORE Self::default() so serde default
+        // functions can read from the defaults-override slot during construction.
+        // ⚠️ DELIBERATELY UNSTAMPED — see the twin of this block in
+        // `load_from_file_reporting_dead_keys` above for why these two
+        // conditional installs get no `else { decline(..) }`.
+        if let Ok(config_dir) = crate::utils::paths::get_config_dir() {
+            let defaults_path = config_dir.join("defaults.toml");
+            let defaults = crate::config::defaults_override::load_defaults_override(&defaults_path);
+            crate::config::defaults_override::init_defaults_override(defaults);
+        }
+        let mut config = Self::default();
+        // Load presets override even when no config.toml exists
+        if let Ok(config_dir) = crate::utils::paths::get_config_dir() {
+            let presets_path = config_dir.join("presets.toml");
+            config.presets_override =
+                crate::config::presets_override::load_presets_override(&presets_path);
+        }
+        if !defer_save {
+            if let Err(e) = config.save_to_file(path) {
                 warn!("Failed to save default config: {}", e);
             }
-            crate::metrics::init_metrics_runtime(&config.policies.metrics);
-            Ok(config)
         }
+        crate::metrics::init_metrics_runtime(&config.policies.metrics);
+        Ok(config)
     }
 
     /// Process user-defined routing rules (AI-first architecture).
@@ -504,6 +524,45 @@ impl Config {
             config.ssrf.strip_auth_on_cross_origin = v;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod first_ai_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_defers_default_write_across_reloads_until_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let pending = AtomicBool::new(false);
+        let config = Config::load_effective(&path, true, &pending).unwrap();
+        assert!(pending.load(Ordering::Acquire));
+        Config::load_effective(&path, false, &pending).unwrap();
+        assert!(!path.exists());
+        config.save_to_file(&path).unwrap();
+        let restart = AtomicBool::new(false);
+        Config::load_effective(&path, true, &restart).unwrap();
+        assert!(!restart.load(Ordering::Acquire));
+        fs::remove_file(&path).unwrap();
+        Config::load_effective(&path, true, &restart).unwrap();
+        assert!(restart.load(Ordering::Acquire));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_not_found_starts_setup_and_cli_still_creates_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let pending = AtomicBool::new(false);
+        assert!(Config::load_effective(dir.path(), true, &pending).is_err());
+        fs::write(&path, "[invalid").unwrap();
+        assert!(Config::load_effective(&path, true, &pending).is_err());
+        assert!(!pending.load(Ordering::Acquire));
+        fs::remove_file(&path).unwrap();
+        Config::load_effective(&path, false, &pending).unwrap();
+        assert!(path.is_file());
+        assert!(!pending.load(Ordering::Acquire));
     }
 }
 
