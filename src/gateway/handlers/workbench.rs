@@ -935,7 +935,8 @@ async fn execute(
                         documents.retry_deletion(&access.session, instance.as_deref())?;
                         let _authority = current()?;
                         let preview = documents.review_action(key, request.revision, &request.button_id, &access)?;
-                        return Ok(json!({"preview":preview,"session_instance":instance,"generation":lease.lease.owner_generation.0.to_string()}));
+                        let message = format!("表单数据\n{}", serde_json::to_string(&preview.fields)?);
+                        return Ok(json!({"key":key,"preview":preview,"message":message,"session_instance":instance,"generation":lease.lease.owner_generation.0.to_string()}));
                     }
                     if key.kind == ResourceKind::Surface && matches!(presentation, Some(PanelRequest::Document(Presentation::Editor))) {
                         documents.retry_deletion(&access.session, instance.as_deref())?;

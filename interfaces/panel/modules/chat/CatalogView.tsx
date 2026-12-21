@@ -3,9 +3,8 @@ import { PanelAction, PanelInput } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { TradeChart, type Viewport } from "./TradeChart";
-import type { CatalogOp, SheetMemory } from "./workbenchDraft";
+import type { CatalogAttempt, CatalogKey as Key, CatalogOp, CatalogReview, CatalogSend, SheetMemory } from "./workbenchDraft";
 
-type Key = { session: string; kind: "surface"; id: string };
 type SourceKey = { session: string; kind: "sheet" | "simulation"; id: string };
 type Reference = { id: string; key: SourceKey; revision: string; available: boolean };
 type Source = { key: SourceKey; revision: string; rows: string[][] };
@@ -17,8 +16,7 @@ export type Surface = { kind: "surface"; catalog_version: 1; surface_kind: "dash
   layout: Placement[]; inputs: Record<string, string>; references: Reference[]; components: Component[] };
 type Unsupported = { kind: "unsupported_surface"; catalog_version: number; original_document: string };
 type Read = { document: { key: Key; revision: string; body: Surface | Unsupported }; session_instance: string; can_edit: boolean; sources: (Source & { id: string })[] };
-type Preview = { button_id: string; revision: string; recipient: string; subject: string; project?: string | null;
-  fields: Record<string, string>; action: "send_to_chat" | "save_inputs"; generation?: string };
+type Preview = CatalogReview["preview"] & { review?: CatalogReview };
 export function visibleRows(ref: Reference, source?: Source) {
   return ref.available && source?.revision === ref.revision && source.key.session === ref.key.session &&
     source.key.kind === ref.key.kind && source.key.id === ref.key.id ? source.rows : [];
@@ -139,7 +137,7 @@ export function CatalogView(props: { surface: Surface; draft: Draft; readOnly: b
 }
 
 type PanelProps = { sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
-  send(recipient: string, text: string, request: string): Promise<string> };
+  send(request: CatalogSend): Promise<string> };
 export function CatalogPanel(props: PanelProps) {
   const { sdk, session } = props;
   const keys = signal<Key[]>([]);
@@ -174,7 +172,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const message = signal("读取中…");
   const conflict = signal(false);
   const pending = signal(false);
-  const unknown = signal(false);
+  const attempt = signal<CatalogAttempt | undefined>(undefined);
+  const unknown = () => !!attempt() && sdk.chatSendUnknown(session, attempt()?.request.idempotency_key);
   const sending = signal(false);
   const owner = {};
   let memory: SheetMemory | undefined;
@@ -187,7 +186,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     v.permissions?.includes("workbench.apply") && v.permissions.includes("workbench.review"));
   function clear() {
     ++sequence; draft()?.invalidate(); draft.set(null); state.set(null);
-    conflict.set(false); pending.set(false); unknown.set(false);
+    conflict.set(false); pending.set(false); attempt.set(undefined);
   }
   cleanup(() => { closed = true; clear(); });
   async function load() {
@@ -212,7 +211,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       }
       const local = slot.catalog ??= { revision, ops: [] };
       if (!local.ops.length) local.revision = revision;
-      pending.set(!!local.pending); unknown.set(!!local.unknownSend);
+      pending.set(!!local.pending); attempt.set(local.unknownSend);
       conflict.set(local.revision !== revision);
       state.set(read);
       if (body.kind !== "surface" || body.catalog_version !== 1) {
@@ -270,12 +269,13 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     const read = state();
     if (!read || !writable() || pending() || conflict() || unknown()) throw new Error();
     const result = await sdk.invokeOnConnection("workbench.review", { key, button_id, revision: read.document.revision,
-      session_instance: read.session_instance }) as { generation: string; session_instance: string; preview: Preview };
+      session_instance: read.session_instance }) as CatalogReview;
     const p = result.preview;
     if (state() !== read || !writable() || result.session_instance !== read.session_instance || !result.generation ||
+      result.key?.session !== session || result.key.kind !== "surface" || result.key.id !== key.id || !result.message ||
       p.revision !== read.document.revision || p.button_id !== button_id ||
       !(p.action === "save_inputs" && p.recipient === key.id || p.action === "send_to_chat" && p.recipient === session)) throw new Error();
-    return { ...p, generation: result.generation };
+    return { ...p, review: result };
   }
   async function review(editor: Draft, id: string) {
     if (editor.busy() || editor.dirty()) return;
@@ -284,25 +284,46 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     catch { await load(); message.set("核对失败，请检查权限和来源版本"); }
     finally { editor.busy.set(false); }
   }
+  async function dispatch(send: CatalogAttempt) {
+    const { request } = send;
+    const local = memory?.catalog;
+    if (!local || !writable() || sending() || sdk.chatSendPending(session) ||
+      request.catalog_submission.review.session_instance !== state()?.session_instance) return;
+    // Gateway keeps completed chat receipts for five minutes. Do not treat an expired key as a retry.
+    const elapsed = Date.now() - send.started;
+    if (elapsed < 0 || elapsed >= 300_000) { message.set("原请求已超出重试期限，请核对会话记录"); return; }
+    local.unknownSend = send;
+    attempt.set(send); sending.set(true);
+    try {
+      const result = await props.panel.send(request);
+      if (!current() || local.unknownSend !== send || sdk.chatSendUnknown(session, request.idempotency_key)) return;
+      local.unknownSend = undefined; attempt.set(undefined);
+      message.set(result === "sent" ? "已发送到当前对话" : "未发送，请重新核对");
+    } finally { sending.set(false); }
+  }
+  function allowNew() {
+    const send = attempt();
+    if (!send || !unknown() || sdk.chatSendPending(session)) return;
+    sdk.dismissChatSendUnknown(session, send.request.idempotency_key);
+    if (memory?.catalog?.unknownSend === send) memory.catalog.unknownSend = undefined;
+    attempt.set(undefined);
+  }
   async function confirm(editor: Draft, p: Preview) {
     try {
       await editor.confirm(() => check(p.button_id), async checked => {
         if (!writable() || editor !== draft() || !memory?.catalog) throw new Error();
         if (checked.action === "save_inputs") {
+          if (!Object.keys(checked.fields).length) { message.set("没有已选择的字段，无需保存"); return; }
           for (const [id, value] of Object.entries(checked.fields)) editor.input(id, value);
           editor.busy.set(false); await save(); return;
         }
-        const local = memory.catalog;
-        const request = local.unknownSend = newIdempotencyKey();
-        sending.set(true); unknown.set(true);
-        const result = await props.panel.send(checked.recipient, "表单数据\n" + JSON.stringify(checked.fields), request);
-        if (result === "sent" || result === "refused") {
-          local.unknownSend = undefined; unknown.set(false);
-          message.set(result === "sent" ? "已发送到当前对话" : "未发送，请检查会话状态");
-        }
+        if (!checked.review) throw new Error();
+        const request: CatalogSend = { session_key: session, idempotency_key: newIdempotencyKey(), channel: "gui:chat", stream: true,
+          ...(checked.project ? { project_id: checked.project } : {}), message: checked.review.message,
+          catalog_submission: { key, review: checked.review } };
+        await dispatch({ request, started: Date.now() });
       });
     } catch { await load(); message.set("确认已失效，请重新核对"); }
-    finally { sending.set(false); }
   }
   return <View class="gap-2">
     <PanelAction label="返回目录" onPress={() => props.panel.directory()} />
@@ -318,11 +339,13 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     </If>
     <If when={sending()}><Text class="text-foreground">正在发送…</Text></If>
     <If when={unknown() && !sending()}><Text class="text-foreground">发送结果未知，请核对会话记录，不会自动重发。</Text>
-      <PanelAction label="已核对记录，允许新提交" onPress={() => { if (memory?.catalog) memory.catalog.unknownSend = undefined; unknown.set(false); }} /></If>
+      <Text class="text-foreground">{attempt()?.request.session_key} · {attempt()?.request.message}</Text>
+      <PanelAction label="按原请求重试发送" disabled={!writable() || sdk.chatSendPending(session)} onPress={() => { const send = attempt(); if (send && unknown()) void dispatch(send); }} />
+      <PanelAction label="已核对记录，允许新提交" disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">只读</Text></If>
       <CatalogView surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
-        readOnly={!writable() || pending() || conflict() || unknown()} onReview={id => void review(d(), id)}
+        readOnly={!writable() || pending() || conflict() || unknown() || sending()} onReview={id => void review(d(), id)}
         refresh={(id, revision) => { d().stage({ op: "refresh_reference", id, revision }); void save(); }} />
       <If when={d().dirty()}><PanelAction label={pending() ? "按原请求重试保存" : "保存输入和布局"} disabled={!writable() || d().busy()} onPress={() => void save()} /></If>
       <If when={d().preview()}>{p => <View class="gap-2">

@@ -1,4 +1,5 @@
 import { TradePanel } from "./chat/TradePanel";
+import type { CatalogSend } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
@@ -1331,12 +1332,13 @@ export function Chat(props: {
     if (await selectSessionOption("session_mode", resolved.value) && isCurrent()) draft.set("");
   };
 
-  const canSubmit = () => sdk.active() && !composing && !sending() && !directory.busy() && !savingSessionOption() && !attachments.picking() &&
-    !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown(sessionKey()) &&
+  const canSubmit = (attempt?: string) => sdk.active() && !composing && !sending() && !directory.busy() && !savingSessionOption() && !attachments.picking() &&
+    !waitingForAdmission() && !recovering() && !clarification.pending() &&
+    (!sdk.chatSendUnknown(sessionKey()) || !!attempt && sdk.chatSendUnknown(sessionKey(), attempt)) &&
     (clearing() === null || clearing() !== sessionKey());
   const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
   const canQueue = () => queueControls() && canSubmit() && hasQueuedWork();
-  const canSend = () => canSubmit() && !hasQueuedWork();
+  const canSend = (attempt?: string) => canSubmit(attempt) && !hasQueuedWork();
   const hasFollowUpDraft = () => !!draft().trim() || attachments.files().length > 0;
   const canForceInsert = () => canQueue() && (hasFollowUpDraft() || queuedFollowUps().some((entry) => entry.owned));
 
@@ -1472,13 +1474,13 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string; catalogRequest?: string }): Promise<CanvasSendResult> => {
+  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string; catalogRequest?: CatalogSend }): Promise<CanvasSendResult> => {
     const preserveDraft = retry !== undefined;
     const sendingCanvas = canvasAttachments && !sessionKey() ? workbench.resource() : null;
     const key = sessionKey();
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
-    if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
+    if (queueMode ? !key || !canQueue() : !canSend(retry?.catalogRequest?.idempotency_key)) return "refused";
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
     const message = canvasAttachments || retry?.catalogRequest ? text : withDesignFeedback(text, submittedFiles);
     if (!message && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
@@ -1489,19 +1491,19 @@ export function Chat(props: {
     const submittedText = draft();
     const submittedRevision = draftRevision;
     const submittedEpoch = conversationEpoch;
-    const lease = sdk.acquireChatSend(key, { text: canvasAttachments || retry?.catalogRequest ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
+    const lease = sdk.acquireChatSend(key, { attempt: retry?.catalogRequest?.idempotency_key, text: canvasAttachments || retry?.catalogRequest ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
     if (!lease) return "refused";
     closeVoice();
     const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
-    const params: Record<string, unknown> = {
-      ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: retry?.catalogRequest ?? newIdempotencyKey(),
+    const params: Record<string, unknown> = retry?.catalogRequest ? { ...retry.catalogRequest } : {
+      ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
     else if (newChatAgent()) params.agent_id = newChatAgent();
     if (queueMode) params.queue_mode = queueMode;
     if (interruptRun) params.interrupt_run_id = interruptRun;
     const room = roomProjectId();
-    if (room) params.project_id = room;
+    if (room && !retry?.catalogRequest) params.project_id = room;
     ++childNavigation;
     haltLabel.set(null);
     notice.set(null);
@@ -1546,7 +1548,7 @@ export function Chat(props: {
         if (sdk.active() && sessionKey() === result.session_key) void load();
         return "sent";
       }
-      if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message, receipt: result.message_id,
+      if (!queueMode) retryProvenance.set(retry?.catalogRequest ? null : { session: result.session_key, run: result.run_id, text: message, receipt: result.message_id,
         attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (result.queue_controls === true) queueControls.set(true);
@@ -2923,8 +2925,9 @@ export function Chat(props: {
       </View>} render={{
         catalog: () => <CatalogPanel sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
-          send={(recipient, text, request) => recipient === sessionKey() && visibleWorkspace() === "catalog" && !team() && canSend()
-            ? sendMessageInternal(text, undefined, undefined, { catalogRequest: request }) : Promise.resolve("refused")} />,
+          send={request => request.session_key === sessionKey() && visibleWorkspace() === "catalog" && !team() &&
+            (!roomProjectId() || request.project_id === roomProjectId()) && canSend(request.idempotency_key)
+            ? sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request }) : Promise.resolve("refused")} />,
         trade: () => <TradePanel sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,

@@ -635,7 +635,7 @@ export function Shell() {
     },
     acquireChatSend(sessionKey, submitted) {
       const id = sends.composerId(sessionKey);
-      const finishSend = this.beginChatSend(id);
+      const finishSend = this.beginChatSend(id, submitted.attempt);
       if (!finishSend) return null;
       const sendGeneration = id.generation;
       const key = composerKey(id);
@@ -711,7 +711,7 @@ export function Shell() {
     },
     beginChatSend: sends.beginChatSend,
     chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
-    chatSendUnknown(id) { sendsRevision(); return sends.chatSendUnknown(id); },
+    chatSendUnknown(id, attempt) { sendsRevision(); return sends.chatSendUnknown(id, attempt); },
     dismissChatSendUnknown: sends.dismissChatSendUnknown,
     onConnection(listener) {
       listeners.add(listener);

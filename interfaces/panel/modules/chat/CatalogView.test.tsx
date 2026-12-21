@@ -54,6 +54,8 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     topic: "workbench.changed", data: { session_key: "s", kind, id, revision: state.revision },
   });
   const sent: string[] = [];
+  const attempts: Record<string, unknown>[] = [];
+  const edits: { id: string; value: string }[][] = [];
   const endpoint = "https://aleph.test";
   const subject = "0123456789abcdef0123456789abcdef";
   const connection = () => ({ state: "connected", endpoint: endpoint, subject: subject, pairing: false, workspace_v1: true });
@@ -67,8 +69,8 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
           case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [view], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
-          case "sessions.list": return ok({ sessions: [{ key: "s", label: "Catalog room", message_count: 1 }], count: 1 });
-          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Catalog ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "sessions.list": return ok({ sessions: [{ key: "s", label: "Catalog room", message_count: 1 }, { key: "other", label: "Other room", message_count: 1 }], count: 2 });
+          case "chat.history": return ok({ session_key: params.session_key, messages: [{ role: "assistant", content: params.session_key === "s" ? "Catalog ready" : "Other ready", timestamp: "t0" }], total: 1, active_run: null });
           case "workbench.list": return ok({ session_instance: state.instance, keys: [key] });
           case "workbench.get": {
             const document = { key, revision: state.revision, body: state.unsupported
@@ -81,15 +83,21 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
           case "workbench.apply":
             requests.push(params.edit.request_id);
             state.revision = String(Number(state.revision) + 1);
-            body = { ...body, inputs: { name: params.edit.ops[0].value } };
+            edits.push(params.edit.ops);
+            for (const op of params.edit.ops) body = { ...body, inputs: { ...body.inputs, [op.id]: op.value } };
             if (width === 540 && requests.length === 1) return { error: { code: -32090, message: "response lost" } };
             return ok({ key, request_id: params.edit.request_id, revision: state.revision });
-          case "workbench.review": return ok({ session_instance: state.instance, generation: "1",
-            preview: { ...preview, revision: state.revision, fields: body.inputs, ...(params.button_id === "save"
-              ? { action: "save_inputs", recipient: key.id, button_id: "save" } : {}) } });
+          case "workbench.review": {
+            const fields = params.button_id === "choice" ? (body.inputs.pick ? { pick: body.inputs.pick } : {})
+              : params.button_id === "save" ? body.inputs : { name: body.inputs.name };
+            return ok({ key, message: "表单数据\n" + JSON.stringify(fields), session_instance: state.instance, generation: "1",
+              preview: { ...preview, revision: state.revision, fields, ...(params.button_id !== "go"
+                ? { action: "save_inputs", recipient: key.id, button_id: params.button_id } : {}) } });
+          }
           case "chat.send":
+            attempts.push(params);
             sent.push(params.message);
-            if (width === 540) return { error: { code: -32090, message: "lost chat response" } };
+            if (width === 540 && sent.length <= 2) return { error: { code: -32090, message: "lost chat response" } };
             return ok({ session_key: "s", run_id: "run" });
           default: return { error: { code: -32601, message: "Unavailable" } };
         }
@@ -135,19 +143,35 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     await app.waitFor("survey · v2");
     expect(requests.length).toBe(1);
     expect(receipts).toEqual(width === 540 ? requests : []);
-    body = { ...surface, inputs: body.inputs, layout: [...surface.layout, { id: "save" }], components: [...surface.components,
-      { type: "button", label: "Save", id: "save", action: { type: "save_inputs", fields: ["name"] } }] };
+    body = { ...surface, inputs: body.inputs, layout: [...surface.layout, { id: "pick" }, { id: "choice" }, { id: "save" }], components: [...surface.components,
+      { type: "design_selection", id: "pick", options: ["A", "B"] },
+      { type: "button", label: "Choice", id: "choice", action: { type: "save_inputs", fields: ["pick"] } },
+      { type: "button", label: "Save", id: "save", action: { type: "save_inputs", fields: ["name", "pick"] } }] };
     await app.press("返回目录");
     await app.waitFor("survey");
     await app.press("survey");
     await app.waitFor("label:Name");
     expect(app.value("label:Name")).toBe("/approve");
+    await app.press("核对 · Choice");
+    await app.waitFor("确认保存");
+    await app.press("确认保存");
+    await app.waitFor("没有已选择的字段，无需保存");
+    expect(requests.length).toBe(1);
     await app.press("核对 · Save");
     await app.waitFor("确认保存");
     expect(requests.length).toBe(1);
     await app.press("确认保存");
     await app.waitFor("survey · v3");
     expect(requests.length).toBe(2);
+    expect(edits[1].map(op => op.id)).toEqual(["name"]);
+    await app.press("B");
+    await app.press("保存输入和布局");
+    await app.waitFor("survey · v4");
+    await app.press("核对 · Save");
+    await app.waitFor("确认保存");
+    await app.press("确认保存");
+    await app.waitFor("survey · v5");
+    expect(edits[3].map(op => [op.id, op.value])).toEqual([["name", "/approve"], ["pick", "B"]]);
     await app.press("核对 · Go");
     await app.waitFor("确认发送");
     expect(sent).toEqual([]);
@@ -155,11 +179,31 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     await app.waitUntil(() => sent.length > 0);
     if (width === 540) {
       await app.waitFor("已核对记录，允许新提交");
-      await app.press("重新读取");
+      await app.press("label:Close forms");
+      await app.press("label:Back to sessions");
+      await app.press("label:Open chat Other room");
+      await app.waitFor("Other ready");
+      expect(app.shows("按原请求重试发送")).toBe(false);
+      await app.press("label:Back to sessions");
+      await app.press("label:Open chat Catalog room");
+      await app.waitFor("Catalog ready");
+      await app.press("label:Open workspace");
+      if (app.shows("survey")) await app.press("survey");
+      await app.waitFor("按原请求重试发送");
+      await app.press("按原请求重试发送");
+      await app.waitUntil(() => attempts.length === 2);
+      expect(attempts[1]).toEqual(attempts[0]);
       await app.waitFor("已核对记录，允许新提交");
+      await app.press("已核对记录，允许新提交");
+      await app.press("核对 · Go");
+      await app.waitFor("确认发送");
+      await app.press("确认发送");
+      await app.waitUntil(() => attempts.length === 3);
+      expect(attempts[2].idempotency_key === attempts[0].idempotency_key).toBe(false);
     }
     if (app.shows("label:Message")) expect(app.value("label:Message")).toBe("untouched draft");
-    expect(sent).toEqual(['表单数据\n{"name":"/approve"}']);
+    expect(sent).toEqual(Array(width === 540 ? 3 : 1).fill('表单数据\n{"name":"/approve"}'));
+    expect(!!attempts[0].catalog_submission).toBe(true);
   }
   await directory();
 });

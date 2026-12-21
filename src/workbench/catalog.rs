@@ -40,11 +40,17 @@ impl super::Store {
         };
         let fields = ids
             .iter()
-            .map(|id| {
-                (
+            .filter_map(|id| {
+                // An unselected design option has no value. An empty string is not an option.
+                if !surface.inputs.contains_key(id) && surface.components.iter().any(|c| {
+                    matches!(c, Component::DesignSelection { id: choice, .. } if choice == id)
+                }) {
+                    return None;
+                }
+                Some((
                     id.clone(),
                     surface.inputs.get(id).cloned().unwrap_or_default(),
-                )
+                ))
             })
             .collect();
         Ok(ActionPreview {
@@ -333,6 +339,57 @@ mod tests {
         assert!(review(&a, 1, "name").is_err());
         a.actions.remove(&Permission::Edit);
         assert!(review(&a, 1, "send").is_err());
+    }
+
+    #[test]
+    fn review_save_preserves_unselected_design_and_mixed_fields() {
+        let (_dir, mut store) = setup();
+        let a = access();
+        let mut doc = draft();
+        let s = surface(&mut doc);
+        s.complete = true;
+        s.inputs.insert("name".into(), "Ada".into());
+        s.layout.push(Placement {
+            id: "pick".into(),
+            parent: None,
+        });
+        s.components.push(Component::DesignSelection {
+            id: "pick".into(),
+            options: vec!["A".into(), "B".into()],
+        });
+        let Component::Button { action, .. } = &mut s.components[1] else {
+            panic!()
+        };
+        *action = Action::SaveInputs {
+            fields: vec!["name".into(), "pick".into()],
+        };
+        store.create(&a, doc.clone(), "create").unwrap();
+        let preview = store
+            .review_action(&doc.key, Revision(1), "send", &a)
+            .unwrap();
+        assert!(!preview.fields.contains_key("pick"));
+        let ops = preview
+            .fields
+            .into_iter()
+            .map(|(id, value)| json!({"op":"set_input", "id":id,"value":value}))
+            .collect::<Vec<_>>();
+        store.apply(&a, patch(&doc, 1, "save", json!(ops))).unwrap();
+        store
+            .apply(
+                &a,
+                patch(
+                    &doc,
+                    2,
+                    "select",
+                    json!([{"op":"set_input","id":"pick","value":"B"}]),
+                ),
+            )
+            .unwrap();
+        let chosen = store
+            .review_action(&doc.key, Revision(3), "send", &a)
+            .unwrap();
+        assert_eq!(chosen.fields["pick"], "B");
+        assert_eq!(chosen.fields["name"], "Ada");
     }
 
     #[test]

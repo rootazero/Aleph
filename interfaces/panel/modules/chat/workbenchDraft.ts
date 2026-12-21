@@ -140,12 +140,23 @@ export function endExportRecovery(memory: SheetMemory, request: ExportRequest) {
   memory.exporting = undefined;
   return true;
 }
+export type CatalogKey = { kind: "surface"; session: string; id: string };
+export type CatalogAttempt = { request: CatalogSend; started: number };
+export type CatalogSend = {
+  session_key: string; project_id?: string; idempotency_key: string; channel: "gui:chat"; stream: true; message: string;
+  catalog_submission: { key: CatalogKey; review: CatalogReview };
+};
+export type CatalogReview = {
+  key: CatalogKey; generation: string; session_instance: string; message: string;
+  preview: { button_id: string; revision: string; recipient: string; subject: string; project?: string | null;
+    fields: Record<string, string>; action: "send_to_chat" | "save_inputs" };
+};
 export type CatalogOp = { op: "set_input"; id: string; value: string } | { op: "move_component"; id: string; parent?: string; index: number }
   | { op: "refresh_reference"; id: string; revision: string };
 
 // Pending requests survive a remount. Authority always comes from a new read.
 export type SheetMemory = {
-  catalog?: { revision: string; ops: CatalogOp[]; pending?: string; unknownSend?: string };
+  catalog?: { revision: string; ops: CatalogOp[]; pending?: string; unknownSend?: CatalogAttempt };
   importing?: { key: ResourceKey; request_id: string; session_instance: string };
   exporting?: ExportRequest;
   creation?: { session_instance: string; request_id: string; document: Document };

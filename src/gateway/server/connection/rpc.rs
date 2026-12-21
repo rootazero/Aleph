@@ -94,7 +94,13 @@ pub(super) fn prepare(
         req.method.as_str(),
         "chat.queue.withdraw" | "chat.queue.recovery.ack"
     );
-    let requires_stable_key = is_note_mutation || is_roster_creation || is_queue_mutation;
+    let catalog = req.method == "chat.send"
+        && req
+            .params
+            .as_ref()
+            .is_some_and(|p| p.get("catalog_submission").is_some());
+    let requires_stable_key =
+        is_note_mutation || is_roster_creation || is_queue_mutation || catalog;
     // Desktop settlements, research and workbench commands have Core receipts. Transport
     // replay would hide settlement or skip the fresh session and lease checks.
     let uses_core_receipt = matches!(
@@ -162,18 +168,19 @@ pub(super) fn prepare(
     } else {
         None
     };
-    let payload_fingerprint = if is_roster_creation || (key.is_some() && directory::handles(req)) {
-        let payload = serde_json::to_vec(&req.params).map_err(|_| {
-            Box::new(JsonRpcResponse::error(
-                req.id.clone(),
-                INVALID_PARAMS,
-                "Invalid mutation request",
-            ))
-        })?;
-        Some(Sha256::digest(payload).into())
-    } else {
-        None
-    };
+    let payload_fingerprint =
+        if catalog || is_roster_creation || (key.is_some() && directory::handles(req)) {
+            let payload = serde_json::to_vec(&req.params).map_err(|_| {
+                Box::new(JsonRpcResponse::error(
+                    req.id.clone(),
+                    INVALID_PARAMS,
+                    "Invalid mutation request",
+                ))
+            })?;
+            Some(Sha256::digest(payload).into())
+        } else {
+            None
+        };
     Ok(RpcPlan {
         lane,
         // Queue mutations replay inside Core after the live ownership check.

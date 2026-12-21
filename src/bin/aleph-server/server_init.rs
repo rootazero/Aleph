@@ -344,6 +344,21 @@ where
         pub message_id: Option<String>,
     }
 
+    let catalog = request
+        .params
+        .as_ref()
+        .filter(|p| p.get("catalog_submission").is_some())
+        .map(|_| request.clone());
+    if let Some(submission) = &catalog {
+        if let Err(response) = alephcore::gateway::handlers::chat::admit_catalog_submission(
+            submission,
+            Some(session_manager.clone()),
+        )
+        .await
+        {
+            return response;
+        }
+    }
     let retry = match alephcore::gateway::handlers::chat::retry_message_id(request.params.as_ref())
     {
         Ok(retry) => retry,
@@ -524,6 +539,27 @@ where
         )
         .await;
 
+    // Routing and session preparation can suspend. Check the actual target and the
+    // live document again at admission, before a receipt, queue entry or run exists.
+    if let Some(submission) = &catalog {
+        if !submission.params.as_ref().is_some_and(|p| {
+            p["session_key"] == session_key_str && p["message"] == run_request.input
+        }) {
+            return alephcore::gateway::JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "Catalog target changed",
+            );
+        }
+        if let Err(response) = alephcore::gateway::handlers::chat::admit_catalog_submission(
+            submission,
+            Some(session_manager.clone()),
+        )
+        .await
+        {
+            return response;
+        }
+    }
     let accepted = match alephcore::gateway::handlers::agent::accept_message(
         &run_request,
         &metadata,

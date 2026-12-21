@@ -1231,6 +1231,26 @@ pub(super) async fn dispatch_for_peer(
     }
     if req.method == "chat.send" {
         let origin = peer.panel_shell_origin(start).await;
+        if req
+            .params
+            .as_ref()
+            .is_some_and(|p| p.get("catalog_submission").is_some())
+        {
+            use aleph_protocol::system_hello::Feature;
+            let features = start.features(peer.bound.as_ref());
+            let Some(origin) = origin.filter(|_| {
+                features.contains(&Feature::WorkspaceV1)
+                    && features.contains(&Feature::WorkspaceCatalogV1)
+            }) else {
+                return viewer_denied_response(req.id.clone());
+            };
+            return crate::gateway::handlers::workbench::PANEL
+                .scope(
+                    (origin.clone(), false, false, false, false, false, true),
+                    PANEL_SHELL_ORIGIN.scope(Some(origin), dispatch),
+                )
+                .await;
+        }
         return PANEL_SHELL_ORIGIN.scope(origin, dispatch).await;
     }
     if req.method.starts_with("capabilities.desktop.") {

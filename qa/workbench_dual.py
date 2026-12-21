@@ -1504,14 +1504,49 @@ def catalog(binary, output, receipt):
                 denied(reader, 'workbench.review', dict(review, session_instance='old'))
                 denied(reader, 'workbench.review', dict(review, recipient='outside'))
                 denied(reader, 'workbench.review', dict(review, key=dict(form, session='outside')))
-                preview = reader('workbench.review', review)['preview']
+                verified = reader('workbench.review', review)
+                preview = verified['preview']
                 assert preview['recipient'] == session and preview['fields'] == {'name': '/approve'}
                 assert writer('workbench.review', review)['preview'] == preview
                 history(writer, session, [marker])
-                message = '表单数据\n' + json.dumps(preview['fields'], separators=(',', ':'))
-                send = dict(session_key=session, message=message, channel='gui:chat', idempotency_key=str(uuid4()))
-                assert writer('chat.send', send)['session_key'] == session
+
+                def submission(key, reviewed):
+                    text = reviewed['message']
+                    assert text == '表单数据\n' + json.dumps(reviewed['preview']['fields'], separators=(',', ':'))
+                    return dict(session_key=session, message=text, channel='gui:chat', stream=True,
+                                idempotency_key=str(uuid4()), catalog_submission=dict(key=key, review=reviewed))
+
+                assert reader('workbench.review', review) == verified
+                send = submission(form, verified)
+                writer('workbench.apply', change(form, 3, dict(op='set_input', id='name', value='new')))
+                denied(reader, 'chat.send', send)
+                history(writer, session, [marker])
+                verified = reader('workbench.review', dict(review, revision='4'))
+                send = submission(form, verified)
+                for bad in [dict(message='different'), dict(queue_mode='queue'), dict(queue_mode='force_insert'),
+                            dict(session_key='other'), dict(catalog_submission=None)]:
+                    denied(reader, 'chat.send', dict(send, **bad, idempotency_key=str(uuid4())))
+                for attribute in ['generation', 'session_instance']:
+                    denied(reader, 'chat.send', submission(form, dict(verified, **{attribute: 'old'})))
+                for attribute in ['subject', 'recipient', 'project']:
+                    changed = dict(verified['preview'], **{attribute: 'other'})
+                    denied(reader, 'chat.send', submission(form, dict(verified, preview=changed)))
+                forged = dict(verified, preview=dict(verified['preview'], fields={'name': 'forged'}),
+                              message='表单数据\n{"name":"forged"}')
+                denied(reader, 'chat.send', submission(form, forged))
+                denied(old, 'chat.send', dict(send, idempotency_key=str(uuid4())))
+                denied(outsider, 'chat.send', dict(send, idempotency_key=str(uuid4())))
+                history(writer, session, [marker])
+                message = send['message']
+                accepted = reader('chat.send', send)
+                assert accepted['session_key'] == session
+                history(writer, session, [marker, message])
+                writer('workbench.apply', change(form, 4, dict(op='set_input', id='name', value='after')))
+                assert writer('chat.send', send) == accepted
+                replacement = submission(form, reader('workbench.review', dict(review, revision='5')))
+                denied(reader, 'chat.send', dict(replacement, idempotency_key=send['idempotency_key']))
                 history(reader, session, [marker, message])
+                run['submission'] = dict(run_id=accepted['run_id'], attempts=2, messages=1)
                 values = dict(r='42', feb='56', mar='31', apr='28', may='44', jun='61')
                 create(sheet, dict(kind='sheet', rows=list(values), columns=['a'],
                                    cells={row: {'a': value} for row, value in values.items()}))
@@ -1523,8 +1558,13 @@ def catalog(binary, output, receipt):
                                       references=[dict(id='ref', key=sheet, revision='1')]))
                 run['dashboard'] = read(reader, dashboard)
                 assert run['dashboard']['sources'][0]['rows'] == [[v] for v in values.values()]
-                assert reader('workbench.review', dict(review, key=dashboard, revision='1'))['preview']['recipient'] == session
+                dashboard_review = dict(review, key=dashboard, revision='1')
+                confirmation = reader('workbench.review', dashboard_review)
+                assert reader('workbench.review', dashboard_review) == confirmation
+                held = submission(dashboard, confirmation)
                 writer('workbench.apply', change(sheet, 1, dict(op='set_cell', row_id='r', column_id='a', text='7')))
+                denied(reader, 'chat.send', held)
+                history(writer, session, [marker, message])
                 stale = read(reader, dashboard)
                 assert stale['sources'] == [] and not stale['document']['body']['references'][0]['available']
                 denied(reader, 'workbench.review', dict(review, key=dashboard, revision='1'))
@@ -1536,7 +1576,24 @@ def catalog(binary, output, receipt):
                 old('workbench.list', dict(session=session))
                 assert not any(f.get('params', {}).get('data', {}).get('kind') == 'surface' for f in old_events)
                 history(reader, session, [marker, message])
-                run['assertions'] += ['partial/reconnect/replay', 'legacy/other subject denied', 'review then explicit chat',
+                design = dict(form, id='choices')
+                choices = dict(type='design_selection', id='pick', options=['A', 'B'])
+                save = dict(button, action=dict(type='save_inputs', fields=['name', 'pick']))
+                create(design, dict(body, complete=True, inputs={'name': 'Ada'}, components=[field, choices, save],
+                                    layout=[dict(id=k) for k in ['name', 'pick', 'go']]))
+                mixed = reader('workbench.review', dict(review, key=design, revision='1'))
+                assert mixed['preview']['fields'] == {'name': 'Ada'}
+                denied(reader, 'chat.send', submission(design, mixed))
+                ops = [dict(op='set_input', id=k, value=v) for k, v in mixed['preview']['fields'].items()]
+                reader('workbench.apply', change(design, 1, *ops))
+                assert 'pick' not in read(writer, design)['document']['body']['inputs']
+                writer('workbench.apply', change(design, 2, dict(op='set_input', id='pick', value='B')))
+                selected = reader('workbench.review', dict(review, key=design, revision='3'))
+                assert selected['preview']['fields'] == {'name': 'Ada', 'pick': 'B'}
+                history(writer, session, [marker, message])
+                run['assertions'] += ['stale surface and reference refused at chat admission',
+                                      'same chat key and payload replay once, changed payload denied',
+                                      'unselected, selected and mixed fields', 'partial/reconnect/replay', 'legacy/other subject denied', 'review then explicit chat',
                                       'closed actions', 'stale reference hidden, independent save and explicit refresh']
 
 

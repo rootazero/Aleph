@@ -723,6 +723,12 @@ impl AgentRunManager {
         }
     }
 
+    pub(super) fn session_store(
+        &self,
+    ) -> Option<Arc<dyn crate::gateway::session_store::SessionStore>> {
+        self.sessions.clone()
+    }
+
     /// Inject the session store so a caller-supplied `session_key` that
     /// belongs to someone else is refused before a run starts, exactly as on
     /// the real-engine path (`server_init::handle_chat_send_with_engine`).

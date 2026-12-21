@@ -150,7 +150,8 @@ def verify(args, home, port, ipc, probe):
         assert not views
         return
     assert {'research', 'trade', 'sheet', 'document', 'design_draft', 'catalog'} <= views
-    session = ipc('chat.send', dict(message='Remote ' + str(uuid4()), mode='chat'))['session_key']
+    marker = 'Remote ' + str(uuid4())
+    session = ipc('chat.send', dict(message=marker, mode='chat'))['session_key']
     shared = ipc('gateway.token.current', {})['token']
     verify_legacy(state['endpoint'], credential, session, shared, home / 'data/tls/cert.pem', ipc)
     assert rpc('research.list', dict(session_key=session))['items'] == []
@@ -183,9 +184,17 @@ def verify(args, home, port, ipc, probe):
     edit = dict(key=form, request_id=str(uuid4()), base_revision='1', ops=[dict(op='set_input', id='name', value='Remote')])
     assert rpc('workbench.apply', dict(edit=edit, session_instance=instance))['revision'] == '2'
     review = dict(key=form, revision='2', button_id='go', session_instance=instance)
-    preview = rpc('workbench.review', review)['preview']
+    checked = rpc('workbench.review', review)
+    preview = checked['preview']
     assert preview['recipient'] == session and preview['fields'] == {'name': 'Remote'}
     assert ipc('workbench.review', review)['preview'] == preview
+    send = dict(session_key=session, message=checked['message'], channel='gui:chat', stream=True,
+                idempotency_key=str(uuid4()), catalog_submission=dict(key=form, review=checked))
+    dual.history(ipc, session, [marker])
+    accepted = rpc('chat.send', send)
+    assert ipc('chat.send', send) == accepted
+    dual.history(ipc, session, [marker, send['message']])
+    print('Remote submission replayed on IPC with one history entry', flush=True)
     print('Remote and Desktop IPC edits, events', len(changes), flush=True)
     call('disconnect')
     assert 'result' in call('connect', dict(token=shared))
@@ -203,6 +212,7 @@ def verify(args, home, port, ipc, probe):
         edit=dual.sheet_edit(key, 3, 'revoked'), session_instance=instance)))
     assert ipc('workbench.get', read)['document']['revision'] == '3'
     assert 'error' in call('rpc', dict(method='workbench.review', params=review))
+    assert 'error' in call('rpc', dict(method='chat.send', params=dict(send, idempotency_key=str(uuid4()))))
     assert 'error' in call('connect', credential)
     assert not call('connection').get('workspace_v1')
     print('original token, bound reconnect, revoke and denied reconnect passed')

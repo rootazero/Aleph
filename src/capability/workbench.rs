@@ -25,7 +25,7 @@ pub(crate) fn registration() -> OwnedResource {
             "read": ["workbench.list", "workbench.get", "workbench.review", "workbench.receipt"],
             "write": ["workbench.create", "workbench.apply", "workbench.import", "workbench.export", "workbench.trade"],
             "tool":"workspace_document", "topic":crate::gateway::event_emitter::workbench::TOPIC,
-            "revision":"decimal_string", "kinds":["sheet","document","simulation"]
+            "revision":"decimal_string", "kinds":["sheet","document","simulation","surface"]
         }),
         ResourceOrder::SessionPlan,
     );

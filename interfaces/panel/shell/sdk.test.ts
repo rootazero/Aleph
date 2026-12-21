@@ -749,3 +749,25 @@ test("trade release cannot retry against the next Gateway generation", async () 
     command: { type: "detach", view_id: "viewer" },
   } });
 });
+
+test("catalog recovery settles only its original chat attempt after reconnect", () => {
+  let generation = 1;
+  const sends = createChatSends(() => generation, () => true, () => {});
+  sends.beginChatSend(sends.composerId("A"), "first")!(true);
+  generation++;
+  sends.reconnect(true);
+  const id = sends.composerId("A");
+  sends.dismissChatSendUnknown(id, "other");
+  expect(sends.chatSendUnknown(id)).toBe(true);
+  expect(sends.chatSendUnknown(id, "first")).toBe(true);
+  expect(sends.chatSendUnknown(id, "other")).toBe(false);
+  sends.beginChatSend(id, "first")!(false, true);
+  expect(sends.chatSendUnknown(id, "first")).toBe(true);
+  sends.beginChatSend(id, "first")!(false);
+  expect(sends.chatSendUnknown(id)).toBe(false);
+  sends.beginChatSend(id, "second")!(true);
+  sends.dismissChatSendUnknown(id, "first");
+  expect(sends.chatSendUnknown(id)).toBe(true);
+  sends.dismissChatSendUnknown(id, "second");
+  expect(sends.chatSendUnknown(id)).toBe(false);
+});
