@@ -198,6 +198,14 @@ export async function readSheet(sdk: PanelSdk, key: ResourceKey, presentation: "
     result.preview_html = result.preview_html_parts.join("");
   }
   const doc = result?.document;
+  const body = doc?.body as Document["body"] | { kind: "grouped_sheet"; row_groups: string[][]; columns: string[]; cells: Cells<string> };
+  if (key.kind === "sheet" && body?.kind === "grouped_sheet") {
+    const { row_groups, ...grid } = body;
+    if (!Array.isArray(row_groups) || row_groups.length < 2 || !row_groups.every((group, i) =>
+      Array.isArray(group) && group.length > 0 && group.length <= 4096 && (i === row_groups.length - 1 || group.length === 4096) &&
+      group.every(id => typeof id === "string"))) throw new Error("Invalid sheet row groups");
+    doc.body = { ...grid, kind: "sheet", rows: row_groups.flat() };
+  }
   if (!sameKey(doc?.key, key) || doc.body?.kind !== key.kind || typeof doc.revision !== "string" || !/^[1-9]\d*$/.test(doc.revision)) throw new Error("Invalid sheet");
   return result;
 }

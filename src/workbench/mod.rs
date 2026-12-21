@@ -138,6 +138,29 @@ impl Reply {
         }
     }
 }
+// Only the editor and preview accept this representation. The distinct kind
+// prevents a reader that expects ordinary rows from displaying a partial grid.
+pub(crate) fn group_legacy_rows(document: &mut serde_json::Value) {
+    use aleph_client::local_ipc::MAX_JSON_CONTAINER_ITEMS;
+    let body = &mut document["body"];
+    if body["kind"] != "sheet"
+        || !body["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.len() > MAX_JSON_CONTAINER_ITEMS)
+    {
+        return;
+    }
+    let fields = body.as_object_mut().unwrap();
+    let rows = fields.remove("rows").unwrap();
+    let groups = rows
+        .as_array()
+        .unwrap()
+        .chunks(MAX_JSON_CONTAINER_ITEMS)
+        .collect::<Vec<_>>();
+    fields.insert("row_groups".into(), serde_json::json!(groups));
+    fields.insert("kind".into(), "grouped_sheet".into());
+}
+
 pub(crate) struct DocumentCall<'a, F> {
     pub(crate) store: &'a mut Store,
     pub(crate) instance: Option<&'a str>,

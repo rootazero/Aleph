@@ -518,7 +518,7 @@ def verify_report(calls, run, connect, source, instance):
     return batch(key, 4, paragraph('revoked'), dict(copy, revision='2', block_id='forbidden')), dict(snapshot, revision='4')
 
 
-def verify_office_transport(calls, run):
+def verify_office_transport(calls, run, connect, home):
     writer, reader = (calls[side] for side in run['order'])
     samples = ['x' * 65535, 'x' * 65536, 'x' * 65537, '界' * 21845 + 'a', '界' * 21846]
     files = [dict(name=f'limit{i}.csv', mime_type='text/csv', data=base64.b64encode(text.encode()).decode())
@@ -569,6 +569,49 @@ def verify_office_transport(calls, run):
         page = reader('workbench.get', dict(key=key, presentation='editor'))['document']
         assert page['revision'] == '2' and len(page['body']['cells']['r']) == 15
     results.append(dict(accepted_text_bytes=15 * 65536, rejected_text_bytes=16 * 65536, revision='2'))
+    # Seed an old database row directly. New writes must still reject this shape.
+    key = dict(session=session, kind='sheet', id='legacy-rows')
+    rows = [f'r{i}' for i in range(4097)]
+    legacy = dict(kind='sheet', rows=rows, columns=['c'], cells={rows[-1]: {'c': 'last'}})
+    request = dict(session_instance=generation, request_id=str(uuid4()),
+                   document=dict(key=key, revision='0', body=dict(legacy, rows=['r0'], cells={})))
+    assert writer('workbench.create', request)['revision'] == '1'
+    with closing(sqlite3.connect(home / 'data' / 'workbench.db')) as db, db:
+        old = dict(key=key, revision='1', body=legacy)
+        assert db.execute("UPDATE documents SET document=? WHERE session=? AND json_extract(document, '$.key.id')=?",
+                          (json.dumps(old), session, key['id'])).rowcount == 1
+
+    def grouped(peer, mode='editor'):
+        page = peer('workbench.get', dict(key=key, presentation=mode))
+        assert page['session_instance'] == generation and page['can_edit']
+        body = page['document']['body']
+        assert body['kind'] == 'grouped_sheet' and 'rows' not in body
+        assert body['row_groups'] == [rows[:4096], rows[4096:]]
+        if mode == 'preview':
+            assert 'last' in ''.join(page['preview_html_parts'])
+        return page['document']['revision'], body['cells'][rows[-1]]['c']
+
+    for peer in (writer, reader):
+        assert grouped(peer) == grouped(peer, 'preview') == ('1', 'last')
+    verify_withdrawal(calls['desktop_ipc'], connect, home, run, 'sheet', 'workbench.get',
+                      dict(key=key, presentation='editor'), grouped, ('1', 'last'))
+    op = dict(op='set_cell', row_id=rows[-1], column_id='c', text='changed')
+    edit = dict(key=key, request_id=str(uuid4()), base_revision='1', ops=[op])
+    assert '-32602' in denied(reader, 'workbench.apply', dict(edit=edit, session_instance=str(uuid4())))
+    assert reader('workbench.receipt', dict(key=key, request_id=edit['request_id'])) is None
+    assert writer('workbench.apply', dict(edit=edit, session_instance=generation))['revision'] == '2'
+    assert grouped(reader) == ('2', 'changed')
+    stale = dict(edit, request_id=str(uuid4()))
+    assert '-32031' in denied(reader, 'workbench.apply', dict(edit=stale, session_instance=generation))
+    assert writer('workbench.receipt', dict(key=key, request_id=stale['request_id'])) is None
+    shrink = dict(edit, base_revision='2', request_id=str(uuid4()), ops=[dict(op='delete_row', id='r0')])
+    assert reader('workbench.apply', dict(edit=shrink, session_instance=generation))['revision'] == '3'
+    for side in run['order']:
+        with connect(side) as reopened:
+            document = reopened('workbench.get', dict(key=key))
+            assert document['revision'] == '3' and document['body']['rows'] == rows[1:]
+            assert document['body']['cells'][rows[-1]]['c'] == 'changed'
+    run['legacy_rows'] = dict(group_sizes=[4096, 1], edited_revision='2', reopened_revision='3', remaining=4096)
     assert writer('sessions.delete', dict(session_key=session))['deleted']
 
 
@@ -750,7 +793,7 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
                 run['assertions'].append('revoked_copy_rolls_back_text')
         assert writer('workbench.get', dict(key=key)) == default
     if run.get('export_client'):
-        verify_office_transport(calls, run)
+        verify_office_transport(calls, run, connect, home)
     run['assertions'].extend(['revoked_write_denied', 'sheet_reconnect', 'editor_permission', 'preview_escaped_same_revision', 'preview_zero_revision_change'])
     run['channel_test'] = 'Panel protocol clients, no GUI'
 

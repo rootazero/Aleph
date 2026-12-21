@@ -1532,3 +1532,26 @@ for (const change of ["row removed", "revoked", "recreated"] as const) test(`unf
   }
   expect(memory.input).toBe(undefined);
 });
+
+test("legacy sheet reassembles all row groups before display and text edits", async () => {
+  const rows = Array.from({ length: 4097 }, (_, i) => `r${i}`);
+  const writes: Mutation[][] = [];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      writes.push(params.edit.ops);
+      return { key, request_id: params.edit.request_id, revision: "2" };
+    }
+    return { ...presentation("1"), document: { key, revision: writes.length ? "2" : "1", body: {
+      kind: "grouped_sheet", row_groups: [rows.slice(0, 4096), rows.slice(4096)], columns: ["c"],
+      cells: { r4096: { c: writes.length ? "edited" : "last" } },
+    } } };
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  expect((draft.document()?.body as Grid)?.rows).toEqual(rows);
+  expect(draft.text("r4096", "c")).toBe("last");
+  const edit = { ...op("edited"), row_id: "r4096" };
+  draft.stage([edit]); await draft.flush();
+  expect(writes).toEqual([[edit]]);
+  expect(draft.text("r4096", "c")).toBe("edited");
+});

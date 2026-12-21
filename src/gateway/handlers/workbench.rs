@@ -1012,10 +1012,14 @@ async fn execute(
                         preview_html_parts,
                         waiting_for_data: None,
                     };
-                    if matches!(mode, Presentation::Preview) && serde_json::to_vec(&response)?.len() + 128 > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize {
+                    let mut response = serde_json::to_value(response)?;
+                    crate::workbench::group_legacy_rows(&mut response["document"]);
+                    let wire = serde_json::to_string(&response)?;
+                    if wire.len() + 128 > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
+                        || aleph_client::local_ipc::parse_payload(&wire).is_err() {
                         return Err(Error::TooLarge);
                     }
-                    return Ok(serde_json::to_value(response)?);
+                    return Ok(response);
                 }
                 Ok(serde_json::to_value(reply)?)
             })

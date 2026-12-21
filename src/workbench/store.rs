@@ -394,8 +394,19 @@ impl Store {
         }
         if matches!(doc.body, Body::Sheet(_) | Body::Document(_)) {
             // Reserve space for the RPC envelope, Panel request UUID and session UUID.
-            if encoded.len() + 256 > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
-                || aleph_client::local_ipc::parse_payload(&encoded).is_err()
+            // office::apply permits excess rows only on pre-existing literal sheets.
+            let grouped;
+            let wire = if matches!(&doc.body, Body::Sheet(grid) if grid.rows.len() > aleph_client::local_ipc::MAX_JSON_CONTAINER_ITEMS)
+            {
+                let mut value = serde_json::to_value(&doc)?;
+                super::group_legacy_rows(&mut value);
+                grouped = serde_json::to_string(&value)?;
+                &grouped
+            } else {
+                &encoded
+            };
+            if wire.len() + 256 > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
+                || aleph_client::local_ipc::parse_payload(wire).is_err()
             {
                 return Err(WorkbenchError::TooLarge);
             }
