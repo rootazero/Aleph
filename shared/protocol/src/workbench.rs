@@ -1,5 +1,7 @@
 //! Built-in conversation workspace declarations shared by Core and legacy clients.
 
+pub mod trade;
+
 use crate::panel::{
     PanelTabDescriptor, PanelTabKey, PanelTabStatus, PanelUiCapabilityDeclaration,
     PanelUiCapabilityOrigin, PanelUiTrust, PANEL_BUILTIN_NAMESPACE, PANEL_UI_API_MAJOR,
@@ -37,6 +39,8 @@ pub enum ResourceKind {
     Sheet,
     DesignDraft,
     Document,
+    #[schemars(skip)]
+    Simulation,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -86,6 +90,8 @@ pub enum Body {
     #[serde(with = "blocks_wire")]
     #[schemars(with = "blocks_wire::Blocks")]
     Document(Vec<Block>),
+    #[schemars(skip)]
+    Simulation(trade::Simulation),
 }
 
 // Internally tagged bodies use an object for both sheets and documents.

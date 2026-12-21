@@ -4,12 +4,15 @@ use aleph_protocol::workbench::{Block, Body, CellValue, Document, Grid, OfficeFo
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use Error::{Invalid, TooLarge};
 
-pub(super) fn import_office(format: OfficeFormat, bytes: &[u8]) -> Result<Body, Error> {
+pub(super) fn import_text(bytes: &[u8]) -> Result<&str, Error> {
     if bytes.len() > 8 * 1024 * 1024 {
         return Err(TooLarge);
     }
-    let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
-        .map_err(|_| Invalid)?;
+    std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).map_err(|_| Invalid)
+}
+
+pub(super) fn import_office(format: OfficeFormat, bytes: &[u8]) -> Result<Body, Error> {
+    let text = import_text(bytes)?;
     match format {
         OfficeFormat::Html => Err(Invalid),
         OfficeFormat::Markdown => markdown(text),
@@ -306,6 +309,7 @@ fn export_office(doc: &Document, format: OfficeFormat) -> Result<Vec<u8>, Error>
                     })
                     .unwrap_or(&doc.key.id),
                 Body::Sheet(_) => &doc.key.id,
+                Body::Simulation(_) => return Err(Invalid),
             },
             doc.revision.0,
             &render_body(doc, MAX_EXPORTED_DOCUMENT_BYTES as usize)?,
@@ -374,6 +378,7 @@ pub(crate) fn render_body(document: &Document, max: usize) -> Result<String, Err
     }
     let mut html = String::new();
     match &document.body {
+        Body::Simulation(_) => return Err(Invalid),
         Body::Sheet(grid) => table(&mut html, grid, max)?,
         Body::Document(blocks) => {
             for block in blocks {

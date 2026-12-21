@@ -5,6 +5,7 @@ mod office;
 mod store;
 #[cfg(test)]
 mod tests;
+pub mod trade;
 
 use aleph_protocol::workbench::{ExportReceipt, OfficeFormat, Receipt, Revision};
 use std::collections::HashSet;
