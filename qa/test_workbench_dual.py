@@ -142,11 +142,16 @@ class WorkbenchMatrixTest(unittest.TestCase):
                 else:
                     row[op] = dict(status='passed', evidence=[dict(source=reference(view, op, path),
                                    assertion='probe', actual={'id': 'a'}) for path in sources(view, op)])
+        for item in matrix['design_draft']['disconnect']['evidence']:
+            item['actual'] = dict(connections=['first', 'second'], closed='ConnectionClosed',
+                                  subject='owner', key=dict(kind='design_draft', id='a'), revision=4)
         self.assertTrue(complete_matrix(matrix))
         for change in (lambda m: m.pop('activity'), lambda m: m['tray'].pop('cancel'),
                        lambda m: m['approvals']['first'].update(evidence=[]),
                        lambda m: m['canvas']['reopen']['evidence'][0].update(actual={}),
                        lambda m: m['sheet']['concurrent']['evidence'][0].pop('assertion'),
+                       lambda m: m['design_draft']['disconnect']['evidence'][0]['actual'].pop('closed'),
+                       lambda m: m['design_draft']['disconnect']['evidence'][1]['actual'].update(connections=['a', 'a']),
                        lambda m: m['browser']['revoke'].pop('reason'),
                        lambda m: m['dashboard']['disconnect'].update(status='unverified', reason='missing host'),
                        lambda m: m['document']['first'].update(status='failed'),
@@ -200,3 +205,49 @@ class LegacyTurnTest(unittest.TestCase):
         self.assertNotEqual(first['message'], second['message'])
         self.assertFalse(turn.plan.started.is_set())
         self.assertFalse(turn.plan.release.is_set())
+
+
+class DesignDisconnectTest(unittest.TestCase):
+    def test_live_previous_reader_cannot_count_as_reconnect(self):
+        from contextlib import contextmanager
+        from workbench_dual import verify_design_disconnect
+        draft = dict(id='banner', revision=4, shapes=[dict(id='title')])
+        directory = dict(session='s', presentation='design_draft')
+        keys = [dict(session='s', kind='design_draft', id='banner')]
+        for close in (False, True):
+            events = []
+
+            @contextmanager
+            def connect(side):
+                connection = str(len(events))
+                events.append(('open', connection))
+                closed = False
+
+                def rpc(method, params):
+                    if closed:
+                        raise ValueError('write to closed file')
+                    events.append((method, connection))
+                    if method == 'workbench.list':
+                        self.assertEqual(params, directory)
+                        return dict(keys=keys)
+                    self.assertEqual((method, params), ('canvas.get', dict(canvas_id='banner')))
+                    return dict(canvas=draft)
+
+                rpc.hello = dict(subject='owner', connection_id=connection)
+                yield rpc
+                if close:
+                    closed = True
+                    events.append(('close', connection))
+
+            run = dict(order=['desktop_ipc', 'gateway:network'])
+            if not close:
+                with self.assertRaises(AssertionError):
+                    verify_design_disconnect(run, connect, directory, keys, draft)
+                self.assertNotIn('observations', run)
+                continue
+            verify_design_disconnect(run, connect, directory, keys, draft)
+            actual = run['observations']['design_draft']['disconnect']['actual']
+            self.assertEqual(actual['connections'], ['0', '4'])
+            self.assertEqual(actual['revision'], 4)
+            self.assertEqual(actual['key'], keys[0])
+            self.assertEqual(events[3:5], [('close', '0'), ('open', '4')])

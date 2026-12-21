@@ -29,6 +29,18 @@ def reference(view, op, path):
     return f'{case}/result.json#/{path}/observations/{view}/{op}'
 
 
+def has_observation(view, op, item):
+    actual = item.get('actual')
+    if not item.get('assertion') or not actual:
+        return False
+    if (view, op) == ('design_draft', 'disconnect'):
+        connections = actual.get('connections', [])
+        return bool(actual.get('closed') and actual.get('subject') and actual.get('key')
+                    and actual.get('revision') and len(connections) == 2 and all(connections)
+                    and connections[0] != connections[1])
+    return True
+
+
 def complete_matrix(matrix):
     if set(matrix) != set(RESOURCE_CASES):
         return False
@@ -45,8 +57,8 @@ def complete_matrix(matrix):
             if cell.get('status') != 'passed' or len(evidence) != len(paths):
                 return False
             for item, path in zip(evidence, paths):
-                if (item.get('source') != reference(view, op, path) or not item.get('assertion')
-                        or not item.get('actual') or item.get('error')):
+                if (item.get('source') != reference(view, op, path) or item.get('error')
+                        or not has_observation(view, op, item)):
                     return False
     return True
 
@@ -67,7 +79,7 @@ def resource_matrix(cases):
             evidence = []
             for path in paths:
                 observation = containers.get(path, {}).get('observations', {}).get(view, {}).get(op, {})
-                if observation.get('assertion') and observation.get('actual'):
+                if has_observation(view, op, observation):
                     evidence.append(dict(observation, source=reference(view, op, path),
                                          kind='panel_fixture' if path == 'panel' else 'live_rpc'))
             cell = row[op] = dict(evidence=evidence)

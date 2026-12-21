@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -718,6 +719,41 @@ class DesignTurn:
                     self.result = part
 
 
+def require_closed(reader, method, params):
+    try:
+        reader(method, params)
+    except ConnectionClosed:
+        return 'ConnectionClosed'
+    except ValueError as error:
+        # The native IPC stream is a closed socket file after context exit.
+        if 'closed' not in str(error):
+            raise
+        return str(error)
+    raise AssertionError('Previous reader still accepts requests')
+
+
+def verify_design_disconnect(run, connect, directory, keys, latest):
+    side = run['order'][0]
+    ref = dict(canvas_id=latest['id'])
+
+    def read(rpc):
+        assert rpc('workbench.list', directory)['keys'] == keys
+        assert rpc('canvas.get', ref)['canvas'] == latest
+
+    with connect(side) as original:
+        read(original)
+    closed = require_closed(original, 'canvas.get', ref)
+    with connect(side) as reopened:
+        require_reconnect(original.hello, reopened.hello)
+        read(reopened)
+    observe_resource(run, 'design_draft', 'reopen', 'verify_design_disconnect: linked canvas unchanged',
+                     key=keys[0], revision=latest['revision'])
+    observe_resource(run, 'design_draft', 'disconnect', 'verify_design_disconnect: closed reader then same revision',
+                     key=keys[0], revision=latest['revision'], subject=reopened.hello['subject'], channel=side,
+                     closed=closed, order=run['order'],
+                     connections=[original.hello['connection_id'], reopened.hello['connection_id']])
+
+
 def verify_design(calls, run, sessions, connect, home, turn):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
@@ -786,12 +822,7 @@ def verify_design(calls, run, sessions, connect, home, turn):
     reads = {side: get(rpc) for side, rpc in calls.items()}
     assert all(read == latest for read in reads.values())
     run.update(before=before, after=latest, peer_reads=reads)
-    with connect(first) as reopened:
-        require_reconnect(writer.hello, reopened.hello)
-        assert reopened('workbench.list', directory)['keys'] == keys
-        assert get(reopened) == latest
-        observe_resource(run, 'design_draft', 'reopen', 'verify_design: linked canvas unchanged', key=keys[0], revision=latest['revision'])
-        observe_resource(run, 'design_draft', 'disconnect', 'verify_design: new reader sees same shape', key=keys[0], connection=reopened.hello['connection_id'], shape=obj)
+    verify_design_disconnect(run, connect, directory, keys, latest)
     run['assertions'].extend(['same_shape_human_agent', 'stale_apply_rejected', 'reopen_same_document'])
     marker = str(uuid4())
     other = reader('chat.send', dict(message=marker, mode='chat'))['session_key']
@@ -1073,7 +1104,7 @@ def verify_withdrawal(ipc, connect, home, run, view, method, params, read, expec
             raise AssertionError(f'Revoked device could still call {method}')
 
 
-def verify_browser(calls, run, connect):
+def verify_browser(calls, run, connect, output):
     from http.server import ThreadingHTTPServer
     from threading import Thread
     from nsh_desktop_browser import Fixture
@@ -1092,32 +1123,48 @@ def verify_browser(calls, run, connect):
                 observe_resource(run, 'browser', 'first', 'verify_browser: loopback tab open failed', url=url, error=str(error))
                 run['observations']['browser']['first']['error'] = str(error)
                 return
-            assert tab['url'] == url
-            observe_resource(run, 'browser', 'first', 'verify_browser: loopback tab opened', tab=tab)
-            request = dict(action='tab', tab=tab['id'], generation=tab['generation'])
+            def frame(rpc, current, phase):
+                assert current['url'] == url
+                request = dict(action='tab', tab=current['id'], generation=current['generation'])
+                result = rpc(method, dict(request, command=dict(action='frame')))
+                assert result['tab'] == current
+                image = base64.b64decode(''.join(result['frame']['jpeg_base64_chunks']), validate=True)
+                assert image.startswith(b'\xff\xd8\xff') and image.endswith(b'\xff\xd9')
+                path = output / f"browser-{run['order'][0].split(':')[0]}-{phase}.jpg"
+                path.write_bytes(image)
+                return dict(tab=current, screenshot=path.name, sha256=hashlib.sha256(image).hexdigest())
+
+            def close(tab):
+                result = ipc(method, dict(action='tab', tab=tab['id'], generation=tab['generation'],
+                                          command=dict(action='close')))
+                assert result['type'] == 'closed'
+                assert all(row['id'] != tab['id'] for row in ipc(method, dict(action='list'))['tabs'])
+                return result
+
+            observe_resource(run, 'browser', 'first', 'verify_browser: loopback page frame', **frame(ipc, tab, 'first'))
             with connect('desktop_ipc') as device:
-                assert tab in device(method, dict(action='list'))['tabs']
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     rows = list(pool.map(lambda rpc: rpc(method, dict(action='list'))['tabs'], (device, ipc)))
                 assert all(tab in tabs for tabs in rows)
                 observe_resource(run, 'browser', 'concurrent', 'verify_browser: two IPC readers', tabs=rows)
+            closed = require_closed(device, method, dict(action='list'))
             with connect('desktop_ipc') as again:
                 require_reconnect(device.hello, again.hello)
-                assert tab in again(method, dict(action='list'))['tabs']
-                observe_resource(run, 'browser', 'disconnect', 'verify_browser: tab survived IPC reconnect',
-                                 tab=tab, connection=again.hello['connection_id'])
-                frame = again(method, dict(request, command=dict(action='frame')))
-                assert frame['tab']['id'] == tab['id'] and frame['frame']['jpeg_base64_chunks']
-                observe_resource(run, 'browser', 'reopen', 'verify_browser: frame for same tab', tab=frame['tab'])
-            closed = ipc(method, dict(request, command=dict(action='close')))
-            assert closed['type'] == 'closed' and tab not in ipc(method, dict(action='list'))['tabs']
-            observe_resource(run, 'browser', 'cancel', 'verify_browser: tab closed', tab=tab, result=closed)
+                observe_resource(run, 'browser', 'disconnect', 'verify_browser: same tab frame after IPC reconnect',
+                                 connections=[device.hello['connection_id'], again.hello['connection_id']],
+                                 closed=closed, **frame(again, tab, 'disconnect'))
+            observe_resource(run, 'browser', 'cancel', 'verify_browser: tab closed', tab=tab, result=close(tab))
+            reopened = ipc(method, dict(action='open', url=url))['tab']
+            assert reopened['id'] != tab['id']
+            observe_resource(run, 'browser', 'reopen', 'verify_browser: same URL in new tab after close',
+                             previous=tab['id'], **frame(ipc, reopened, 'reopen'))
+            close(reopened)
         finally:
             server.shutdown()
             worker.join()
 
 
-def verify_legacy(calls, run, connect, home, turn, canvas):
+def verify_legacy(calls, run, connect, home, turn, canvas, output):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
     item = str(uuid4())
@@ -1201,7 +1248,7 @@ def verify_legacy(calls, run, connect, home, turn, canvas):
     observe_resource(run, 'approvals', 'cancel', 'verify_legacy: deny removed pending request', decision=decision, result=result)
     writer('artifacts.tray', dict(op='remove', id=item))
     denied(reader, 'artifacts.tray', read)
-    verify_browser(calls, run, connect)
+    verify_browser(calls, run, connect, output)
 
 
 def exercise(binary, output, receipt, *, new_core=None, client=None):
@@ -1225,6 +1272,11 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
     with desktop_profile(output, reply, web=True, tool_turn=design or legacy_turn) as (home, port):
         config = home / 'config.toml'
         config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
+        if legacy_turn and (engine := os.getenv('ALEPH_QA_OBSCURA')):
+            # Only the isolated loopback fixture needs private network access.
+            with config.open('a') as fixture:
+                fixture.write(f'\n[general.browser.obscura]\nbinary_path = {json.dumps(str(Path(engine).resolve(strict=True)))}\n'
+                              '[general.browser.policy]\nblock_private = false\n')
         if legacy_turn:
             with config.open('a') as fixture:
                 fixture.write('\n[tools]\ncore = ["scratchpad", "bash"]\n')
@@ -1326,7 +1378,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
 
                         if legacy_turn:
                             canvas = calls[order[0]]('canvas.create', dict(title=markers[0], idempotency_key=str(uuid4())))['canvas']
-                            verify_legacy(calls, run, connect, home, legacy_turn, canvas)
+                            verify_legacy(calls, run, connect, home, legacy_turn, canvas, output)
                         elif receipt['case'] == 'trade-mode':
                             verify_trade_mode(calls, run, connect, key)
                         elif receipt['case'] == 'trade':
