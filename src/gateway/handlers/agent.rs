@@ -781,14 +781,21 @@ impl AgentRunManager {
 
     /// Start a new agent run
     pub async fn start_run(&self, params: AgentRunParams) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, None, None).await
+        self.start_run_with_control(params, None, None, None).await
     }
 
     pub(super) async fn start_chat_run(
         &self,
         params: AgentRunParams,
+        run_only: bool,
+        catalog: Option<&JsonRpcRequest>,
     ) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, self.chat_run_control(), None)
+        let control = if run_only {
+            self.chat_run_control()
+        } else {
+            None
+        };
+        self.start_run_with_control(params, control, None, catalog)
             .await
     }
 
@@ -797,7 +804,7 @@ impl AgentRunManager {
         params: AgentRunParams,
         ticket: crate::research::runtime::Continuation,
     ) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, self.chat_run_control(), Some(ticket))
+        self.start_run_with_control(params, self.chat_run_control(), Some(ticket), None)
             .await
     }
 
@@ -845,6 +852,7 @@ impl AgentRunManager {
         params: AgentRunParams,
         chat_cancellation: Option<ChatRunControl>,
         continuation: Option<crate::research::runtime::Continuation>,
+        catalog: Option<&JsonRpcRequest>,
     ) -> Result<AgentRunResult, StartRunError> {
         // Generate run ID
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -941,7 +949,28 @@ impl AgentRunManager {
 
         // Store in active runs
         {
-            let mut runs = self.active_runs.write().await;
+            let mut runs = if let Some(submission) = catalog {
+                if !submission.params.as_ref().is_some_and(|p| {
+                    p["session_key"] == session_key_str && p["message"] == request.input
+                }) {
+                    return Err(StartRunError::Refused("Catalog target changed".into()));
+                }
+                // Never hold the global run lock across document I/O. After contention,
+                // recheck before registering without another suspension point.
+                loop {
+                    super::chat::admit_catalog_submission(submission, self.session_store())
+                        .await
+                        .map_err(|_| {
+                            StartRunError::Refused("Catalog confirmation invalid or expired".into())
+                        })?;
+                    if let Ok(runs) = self.active_runs.try_write() {
+                        break runs;
+                    }
+                    drop(self.active_runs.write().await);
+                }
+            } else {
+                self.active_runs.write().await
+            };
             runs.insert(run_id.clone(), run_state);
         }
 
@@ -2224,6 +2253,208 @@ mod tests {
     use crate::gateway::session_store::SessionStore;
     use async_trait::async_trait;
     use chrono::Utc;
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn workbench_catalog_rechecks_source_after_fallback_preparation() {
+        use crate::capability::{
+            ownership::OwnershipTree,
+            projection_host::{set_projection_host, ProjectionHost},
+        };
+        use crate::gateway::{
+            caller_identity::{CALLER_ROLE, CALLER_USER},
+            execution_engine::{ExecutionEngineConfig, SimpleExecutionEngine},
+            handlers::chat::handle_send,
+            handlers::workbench::{handle, PANEL},
+            security::store::OWNER_USER_ID,
+            server::connection::dispatch::workbench_test_origin,
+        };
+        use crate::providers::session_model_handle::{
+            publish_selectable_models, SelectableModelsSnapshot,
+        };
+
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let _events = crate::session::store::install_test_event_store();
+        let host = ProjectionHost::mount(
+            crate::tools::registry::ToolHandlerRegistry::new(),
+            Arc::new(OwnershipTree::new()),
+        );
+        host.mount_gateway_resources().unwrap();
+        set_projection_host(host);
+        let mut config = crate::config::Config::default();
+        config.providers.insert(
+            "fixture".into(),
+            serde_json::from_value(json!({
+                "models":["first"], "enabled":true
+            }))
+            .unwrap(),
+        );
+        let providers = std::collections::BTreeSet::from(["fixture".to_string()]);
+        publish_selectable_models(SelectableModelsSnapshot::from_config(
+            &config,
+            providers.clone(),
+            &providers,
+            |_| true,
+        ));
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let key = SessionKey::main("main");
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal(OWNER_USER_ID)),
+            sessions.get_or_create(&key),
+        )
+        .await
+        .unwrap();
+        let origin = workbench_test_origin("catalog").await;
+        let call = |method: &str, params: serde_json::Value| {
+            let request = JsonRpcRequest::with_id(method, Some(params), json!(1));
+            CALLER_USER.scope(
+                Some(OWNER_USER_ID.into()),
+                CALLER_ROLE.scope(
+                    Some("operator".into()),
+                    PANEL.scope(
+                        (origin.clone(), true, false, false, true, false, true),
+                        handle(request, sessions.clone()),
+                    ),
+                ),
+            )
+        };
+        let session = key.to_key_string();
+        let instance = call(
+            "workbench.list",
+            json!({"session":session,"presentation":"editor"}),
+        )
+        .await
+        .result
+        .unwrap()["session_instance"]
+            .clone();
+        let sheet = json!({"session":session,"kind":"sheet","id":"data"});
+        let form = json!({"session":session,"kind":"surface","id":"survey"});
+        for (resource, body) in [
+            (
+                &sheet,
+                json!({"kind":"sheet","rows":["r"],"columns":["a"],"cells":{}}),
+            ),
+            (
+                &form,
+                json!({
+                    "kind":"surface", "surface_kind":"dashboard", "catalog_version":1, "complete":true,
+                    "components":[
+                        {"type":"input", "id":"name", "label":"Name"},
+                        {"type":"table", "id":"table", "reference":"ref"},
+                        {"type":"button", "label":"Send", "id":"go",
+                         "action":{"type":"send_to_chat", "fields":["name"]}}
+                    ],
+                    "inputs":{"name":"Ada"}, "layout":[{"id":"name"},{"id":"go"},{"id":"table"}],
+                    "references":[{"id":"ref", "key":sheet, "revision":"1"}]
+                }),
+            ),
+        ] {
+            let created = call(
+                "workbench.create",
+                json!({
+                    "document":{"key":resource,"revision":"0","body":body},
+                    "request_id":uuid::Uuid::new_v4().to_string(), "session_instance":instance
+                }),
+            )
+            .await;
+            assert!(created.error.is_none(), "{:?}", created.error);
+        }
+        let review = call(
+            "workbench.review",
+            json!({"key":form,"revision":"1","button_id":"go","session_instance":instance}),
+        )
+        .await
+        .result
+        .unwrap();
+        let registry = Arc::new(AgentRegistry::new());
+        registry
+            .register(
+                AgentInstance::new(
+                    AgentInstanceConfig {
+                        agent_id: "main".into(),
+                        workspace: temp.path().join("workspace"),
+                        agent_dir: temp.path().join("agent"),
+                        ..Default::default()
+                    },
+                    sessions.clone(),
+                )
+                .unwrap(),
+            )
+            .await;
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe();
+        let manager = Arc::new(
+            AgentRunManager::new(
+                Arc::new(AgentRouter::new()),
+                bus,
+                registry,
+                Arc::new(SimpleExecutionEngine::new(ExecutionEngineConfig::default())),
+            )
+            .with_session_store(sessions.clone()),
+        );
+        let request = JsonRpcRequest::with_id(
+            "chat.send",
+            Some(json!({
+                "message":review["message"], "session_key":session, "channel":"gui:chat", "stream":true,
+                "model_override":{"kind":"qualified", "provider":"fixture", "model":"first"},
+                "idempotency_key":"attempt", "catalog_submission":{"key":form,"review":review}
+            })),
+            json!(2),
+        );
+        // A queued writer blocks new readers. Hold a read guard until the prepared
+        // run reaches registration, then change the source while the writer waits.
+        let registration = manager.active_runs.read().await;
+        let send = CALLER_USER.scope(
+            Some(OWNER_USER_ID.into()),
+            CALLER_ROLE.scope(
+                Some("operator".into()),
+                PANEL.scope(
+                    (origin.clone(), true, false, false, true, false, true),
+                    handle_send(request, manager.clone()),
+                ),
+            ),
+        );
+        tokio::pin!(send);
+        tokio::select! {
+            _ = async {
+                while manager.active_runs.try_read().is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            } => {},
+            early = &mut send => panic!("unexpected early result: {:?}", early.error),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => panic!("registration did not start"),
+        }
+        let changed = call(
+            "workbench.apply",
+            json!({
+                "session_instance":instance,
+                "edit":{
+                    "key":sheet, "request_id":uuid::Uuid::new_v4().to_string(), "base_revision":"1",
+                    "ops":[{"op":"set_cell", "row_id":"r", "column_id":"a", "text":"7"}]
+                }
+            }),
+        )
+        .await;
+        assert!(changed.error.is_none(), "{:?}", changed.error);
+        drop(registration);
+        assert!(
+            send.await.error.is_some(),
+            "stale catalog run accepted after preparation"
+        );
+        assert!(manager.active_runs.read().await.is_empty());
+        assert!(events.try_recv().is_err());
+        assert!(sessions.get_history(&key, None).await.unwrap().is_empty());
+    }
 
     /// The `agent.run` contract, reconciled across the crate boundary.
     ///

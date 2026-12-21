@@ -1524,6 +1524,7 @@ def catalog(binary, output, receipt):
                 verified = reader('workbench.review', dict(review, revision='4'))
                 send = submission(form, verified)
                 for bad in [dict(message='different'), dict(queue_mode='queue'), dict(queue_mode='force_insert'),
+                            dict(attachments=[]), dict(initial_directory='/tmp'), dict(mode='chat'),
                             dict(session_key='other'), dict(catalog_submission=None)]:
                     denied(reader, 'chat.send', dict(send, **bad, idempotency_key=str(uuid4())))
                 for attribute in ['generation', 'session_instance']:
@@ -1538,15 +1539,24 @@ def catalog(binary, output, receipt):
                 denied(outsider, 'chat.send', dict(send, idempotency_key=str(uuid4())))
                 history(writer, session, [marker])
                 message = send['message']
+                recovery = dict(send, message=dict(catalog_recovery=message))
+                assert 'receipt unavailable' in denied(reader, 'chat.send', recovery)
+                denied(reader, 'chat.send', dict(send, model_override=dict(kind='qualified', provider='missing', model='missing'), idempotency_key=str(uuid4())))
+                history(writer, session, [marker])
                 accepted = reader('chat.send', send)
                 assert accepted['session_key'] == session
                 history(writer, session, [marker, message])
                 writer('workbench.apply', change(form, 4, dict(op='set_input', id='name', value='after')))
+                assert writer('chat.send', recovery) == accepted
                 assert writer('chat.send', send) == accepted
                 replacement = submission(form, reader('workbench.review', dict(review, revision='5')))
                 denied(reader, 'chat.send', dict(replacement, idempotency_key=send['idempotency_key']))
                 history(reader, session, [marker, message])
-                run['submission'] = dict(run_id=accepted['run_id'], attempts=2, messages=1)
+                denied(reader, 'chat.send', dict(recovery, model_override=dict(kind='qualified', provider='different', model='different')))
+                with connect('desktop_ipc') as reconnect:
+                    assert reconnect('chat.send', recovery) == accepted
+                history(writer, session, [marker, message])
+                run['submission'] = dict(run_id=accepted['run_id'], attempts=2, recoveries=2, messages=1)
                 values = dict(r='42', feb='56', mar='31', apr='28', may='44', jun='61')
                 create(sheet, dict(kind='sheet', rows=list(values), columns=['a'],
                                    cells={row: {'a': value} for row, value in values.items()}))
@@ -1595,6 +1605,30 @@ def catalog(binary, output, receipt):
                                       'same chat key and payload replay once, changed payload denied',
                                       'unselected, selected and mixed fields', 'partial/reconnect/replay', 'legacy/other subject denied', 'review then explicit chat',
                                       'closed actions', 'stale reference hidden, independent save and explicit refresh']
+
+                # An explicit new submission gets its own key and the chosen model.
+                choice = reader('chat.models.list', {})['items'][0]
+                selected_model = dict(kind='qualified', provider=choice['provider'], model=choice['model'])
+                fresh_send = dict(replacement, model_override=selected_model)
+                fresh_result = reader('chat.send', fresh_send)
+                assert fresh_result['run_id'] != accepted['run_id']
+                lookup = dict(fresh_send, message=dict(catalog_recovery=fresh_send['message']))
+                assert writer('chat.send', lookup) == fresh_result
+                expected = [marker, message, fresh_send['message']]
+                history(writer, session, expected)
+                run['new_submission'] = dict(run_id=fresh_result['run_id'], model_override=selected_model)
+                toggle(binary, home, process.pid, port, ipc, False)
+
+            with start_desktop(binary, home, folder, name='restart', tmpdir=runtime) as (_, process):
+                endpoint = native_endpoint(binary, home, process)
+                with connect('desktop_ipc') as restarted:
+                    assert process.pid != pid
+                    assert restarted('workbench.review', dict(review, revision='5'))['message'] == fresh_send['message']
+                    assert 'receipt unavailable' in denied(restarted, 'chat.send', lookup)
+                    history(restarted, session, expected)
+                    run['restart_pid'] = process.pid
+                    run['assertions'] += ['recovery before first admission, across reconnect and after restart',
+                                          'changed model rejected and explicit new submission uses selected model']
 
 
 def ledger(binary, output, receipt):

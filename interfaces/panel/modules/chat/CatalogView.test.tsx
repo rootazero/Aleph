@@ -70,6 +70,9 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Catalog room", message_count: 1 }, { key: "other", label: "Other room", message_count: 1 }], count: 2 });
+          case "chat.models.list": return ok({ items: ["First", "Second"].map(model => ({
+            provider: "fixture", provider_label: "Fixture", model, model_label: model,
+          })) });
           case "chat.history": return ok({ session_key: params.session_key, messages: [{ role: "assistant", content: params.session_key === "s" ? "Catalog ready" : "Other ready", timestamp: "t0" }], total: 1, active_run: null });
           case "workbench.list": return ok({ session_instance: state.instance, keys: [key] });
           case "workbench.get": {
@@ -96,8 +99,9 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
           }
           case "chat.send":
             attempts.push(params);
-            sent.push(params.message);
-            if (width === 540 && sent.length <= 2) return { error: { code: -32090, message: "lost chat response" } };
+            sent.push(params.message.catalog_recovery ?? params.message);
+            if (width === 540 && sent.length === 2) return { error: { code: -32602, message: "missing receipt" } };
+            if (width === 540 && sent.length === 1) return { error: { code: -32090, message: "lost chat response" } };
             return ok({ session_key: "s", run_id: "run" });
           default: return { error: { code: -32601, message: "Unavailable" } };
         }
@@ -111,6 +115,9 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       await app.press("label:Open chat Catalog room");
       await app.waitFor("Catalog ready");
     }
+    await app.press("label:Choose chat model");
+    await app.press("label:Choose Fixture First");
+    await app.waitFor("Fixture · First");
     await app.type("label:Message", "untouched draft");
     await app.press("label:Open workspace");
     await app.waitFor("survey");
@@ -177,28 +184,35 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     expect(sent).toEqual([]);
     await app.press("确认发送");
     await app.waitUntil(() => sent.length > 0);
+    expect(attempts[0].model_override).toEqual({ kind: "qualified", provider: "fixture", model: "First" });
     if (width === 540) {
       await app.waitFor("已核对记录，允许新提交");
       await app.press("label:Close forms");
       await app.press("label:Back to sessions");
       await app.press("label:Open chat Other room");
       await app.waitFor("Other ready");
-      expect(app.shows("按原请求重试发送")).toBe(false);
+      expect(app.shows("查询原请求结果")).toBe(false);
       await app.press("label:Back to sessions");
       await app.press("label:Open chat Catalog room");
       await app.waitFor("Catalog ready");
+      await app.press("label:Choose chat model");
+      await app.press("label:Choose Fixture Second");
+      await app.waitFor("Fixture · Second");
       await app.press("label:Open workspace");
       if (app.shows("survey")) await app.press("survey");
-      await app.waitFor("按原请求重试发送");
-      await app.press("按原请求重试发送");
+      await app.waitFor("查询原请求结果");
+      await app.press("查询原请求结果");
       await app.waitUntil(() => attempts.length === 2);
-      expect(attempts[1]).toEqual(attempts[0]);
+      expect(attempts[1]).toEqual({ ...attempts[0], message: { catalog_recovery: attempts[0].message } });
       await app.waitFor("已核对记录，允许新提交");
+      await app.waitFor("未查到原请求结果，请核对会话记录后再决定是否新提交");
       await app.press("已核对记录，允许新提交");
+      expect(app.shows("未查到原请求结果，请核对会话记录后再决定是否新提交")).toBe(false);
       await app.press("核对 · Go");
       await app.waitFor("确认发送");
       await app.press("确认发送");
       await app.waitUntil(() => attempts.length === 3);
+      expect(attempts[2].model_override).toEqual({ kind: "qualified", provider: "fixture", model: "Second" });
       expect(attempts[2].idempotency_key === attempts[0].idempotency_key).toBe(false);
     }
     if (app.shows("label:Message")) expect(app.value("label:Message")).toBe("untouched draft");

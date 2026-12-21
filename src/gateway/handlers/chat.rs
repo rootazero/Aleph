@@ -738,6 +738,7 @@ pub async fn admit_catalog_submission(
             matches!(
                 k.as_str(),
                 "catalog_submission"
+                    | "model_override"
                     | "message"
                     | "session_key"
                     | "project_id"
@@ -835,11 +836,14 @@ pub async fn handle_send(
         ..params
     };
 
-    let started = if run_only {
-        run_manager.start_chat_run(agent_params).await
-    } else {
-        run_manager.start_run(agent_params).await
-    };
+    let catalog = request
+        .params
+        .as_ref()
+        .filter(|p| p.get("catalog_submission").is_some())
+        .map(|_| &request);
+    let started = run_manager
+        .start_chat_run(agent_params, run_only, catalog)
+        .await;
     match started {
         Ok(result) => {
             let response = SendResponse {

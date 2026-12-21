@@ -191,6 +191,7 @@ def verify(args, home, port, ipc, probe):
     send = dict(session_key=session, message=checked['message'], channel='gui:chat', stream=True,
                 idempotency_key=str(uuid4()), catalog_submission=dict(key=form, review=checked))
     dual.history(ipc, session, [marker])
+    recovery = dict(send, message=dict(catalog_recovery=send['message']))
     accepted = rpc('chat.send', send)
     assert ipc('chat.send', send) == accepted
     dual.history(ipc, session, [marker, send['message']])
@@ -206,12 +207,16 @@ def verify(args, home, port, ipc, probe):
         assert 'result' in call('connect', pairing)
         assert call('connection')['workspace_v1']
         assert rpc('workbench.get', read) == ipc('workbench.get', read)
+        assert rpc('chat.send', recovery) == accepted
+    dual.history(ipc, session, [marker, send['message']])
+    print('Remote receipt lookup after both reconnects returned the original run', flush=True)
     assert ipc('gateway.devices.revoke', dict(device_id=credential['device_id']))['revoked']
     assert 'error' in call('rpc', dict(method='workbench.get', params=read))
     assert 'error' in call('rpc', dict(method='workbench.apply', params=dict(
         edit=dual.sheet_edit(key, 3, 'revoked'), session_instance=instance)))
     assert ipc('workbench.get', read)['document']['revision'] == '3'
     assert 'error' in call('rpc', dict(method='workbench.review', params=review))
+    assert 'error' in call('rpc', dict(method='chat.send', params=recovery))
     assert 'error' in call('rpc', dict(method='chat.send', params=dict(send, idempotency_key=str(uuid4()))))
     assert 'error' in call('connect', credential)
     assert not call('connection').get('workspace_v1')

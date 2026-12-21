@@ -3,7 +3,7 @@ import { PanelAction, PanelInput } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { TradeChart, type Viewport } from "./TradeChart";
-import type { CatalogAttempt, CatalogKey as Key, CatalogOp, CatalogReview, CatalogSend, SheetMemory } from "./workbenchDraft";
+import type { CatalogKey as Key, CatalogOp, CatalogReview, CatalogSend, SheetMemory } from "./workbenchDraft";
 
 type SourceKey = { session: string; kind: "sheet" | "simulation"; id: string };
 type Reference = { id: string; key: SourceKey; revision: string; available: boolean };
@@ -137,7 +137,8 @@ export function CatalogView(props: { surface: Surface; draft: Draft; readOnly: b
 }
 
 type PanelProps = { sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
-  send(request: CatalogSend): Promise<string> };
+  modelOverride(): CatalogSend["model_override"];
+  send(request: CatalogSend, recovery: boolean): Promise<string> };
 export function CatalogPanel(props: PanelProps) {
   const { sdk, session } = props;
   const keys = signal<Key[]>([]);
@@ -172,8 +173,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const message = signal("读取中…");
   const conflict = signal(false);
   const pending = signal(false);
-  const attempt = signal<CatalogAttempt | undefined>(undefined);
-  const unknown = () => !!attempt() && sdk.chatSendUnknown(session, attempt()?.request.idempotency_key);
+  const attempt = signal<CatalogSend | undefined>(undefined);
+  const unknown = () => !!attempt() && sdk.chatSendUnknown(session, attempt()?.idempotency_key);
   const sending = signal(false);
   const owner = {};
   let memory: SheetMemory | undefined;
@@ -284,19 +285,19 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     catch { await load(); message.set("核对失败，请检查权限和来源版本"); }
     finally { editor.busy.set(false); }
   }
-  async function dispatch(send: CatalogAttempt) {
-    const { request } = send;
+  async function dispatch(request: CatalogSend, recovery: boolean) {
     const local = memory?.catalog;
     if (!local || !writable() || sending() || sdk.chatSendPending(session) ||
       request.catalog_submission.review.session_instance !== state()?.session_instance) return;
-    // Gateway keeps completed chat receipts for five minutes. Do not treat an expired key as a retry.
-    const elapsed = Date.now() - send.started;
-    if (elapsed < 0 || elapsed >= 300_000) { message.set("原请求已超出重试期限，请核对会话记录"); return; }
-    local.unknownSend = send;
-    attempt.set(send); sending.set(true);
+    local.unknownSend = request;
+    attempt.set(request); sending.set(true);
     try {
-      const result = await props.panel.send(request);
-      if (!current() || local.unknownSend !== send || sdk.chatSendUnknown(session, request.idempotency_key)) return;
+      const result = await props.panel.send(request, recovery);
+      if (!current() || local.unknownSend !== request) return;
+      if (sdk.chatSendUnknown(session, request.idempotency_key)) {
+        if (recovery) message.set("未查到原请求结果，请核对会话记录后再决定是否新提交");
+        return;
+      }
       local.unknownSend = undefined; attempt.set(undefined);
       message.set(result === "sent" ? "已发送到当前对话" : "未发送，请重新核对");
     } finally { sending.set(false); }
@@ -304,11 +305,12 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   function allowNew() {
     const send = attempt();
     if (!send || !unknown() || sdk.chatSendPending(session)) return;
-    sdk.dismissChatSendUnknown(session, send.request.idempotency_key);
+    sdk.dismissChatSendUnknown(session, send.idempotency_key);
     if (memory?.catalog?.unknownSend === send) memory.catalog.unknownSend = undefined;
-    attempt.set(undefined);
+    attempt.set(undefined); message.set("");
   }
   async function confirm(editor: Draft, p: Preview) {
+    const model = props.panel.modelOverride();
     try {
       await editor.confirm(() => check(p.button_id), async checked => {
         if (!writable() || editor !== draft() || !memory?.catalog) throw new Error();
@@ -319,9 +321,10 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         }
         if (!checked.review) throw new Error();
         const request: CatalogSend = { session_key: session, idempotency_key: newIdempotencyKey(), channel: "gui:chat", stream: true,
+          ...(model ? { model_override: model } : {}),
           ...(checked.project ? { project_id: checked.project } : {}), message: checked.review.message,
           catalog_submission: { key, review: checked.review } };
-        await dispatch({ request, started: Date.now() });
+        await dispatch(request, false);
       });
     } catch { await load(); message.set("确认已失效，请重新核对"); }
   }
@@ -339,8 +342,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     </If>
     <If when={sending()}><Text class="text-foreground">正在发送…</Text></If>
     <If when={unknown() && !sending()}><Text class="text-foreground">发送结果未知，请核对会话记录，不会自动重发。</Text>
-      <Text class="text-foreground">{attempt()?.request.session_key} · {attempt()?.request.message}</Text>
-      <PanelAction label="按原请求重试发送" disabled={!writable() || sdk.chatSendPending(session)} onPress={() => { const send = attempt(); if (send && unknown()) void dispatch(send); }} />
+      <Text class="text-foreground">{attempt()?.session_key} · {attempt()?.message}</Text>
+      <PanelAction label="查询原请求结果" disabled={!writable() || sdk.chatSendPending(session)} onPress={() => { const send = attempt(); if (send && unknown()) void dispatch(send, true); }} />
       <PanelAction label="已核对记录，允许新提交" disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">只读</Text></If>

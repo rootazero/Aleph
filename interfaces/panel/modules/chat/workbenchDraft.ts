@@ -141,8 +141,8 @@ export function endExportRecovery(memory: SheetMemory, request: ExportRequest) {
   return true;
 }
 export type CatalogKey = { kind: "surface"; session: string; id: string };
-export type CatalogAttempt = { request: CatalogSend; started: number };
 export type CatalogSend = {
+  model_override?: { kind: "qualified"; provider: string; model: string };
   session_key: string; project_id?: string; idempotency_key: string; channel: "gui:chat"; stream: true; message: string;
   catalog_submission: { key: CatalogKey; review: CatalogReview };
 };
@@ -156,7 +156,7 @@ export type CatalogOp = { op: "set_input"; id: string; value: string } | { op: "
 
 // Pending requests survive a remount. Authority always comes from a new read.
 export type SheetMemory = {
-  catalog?: { revision: string; ops: CatalogOp[]; pending?: string; unknownSend?: CatalogAttempt };
+  catalog?: { revision: string; ops: CatalogOp[]; pending?: string; unknownSend?: CatalogSend };
   importing?: { key: ResourceKey; request_id: string; session_instance: string };
   exporting?: ExportRequest;
   creation?: { session_instance: string; request_id: string; document: Document };

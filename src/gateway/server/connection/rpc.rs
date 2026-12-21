@@ -30,6 +30,7 @@ pub(super) struct RpcPlan {
     pub(super) key: Option<String>,
     note_mutation: Option<NoteMutationReplay>,
     payload_fingerprint: Option<[u8; 32]>,
+    catalog_recovery: bool,
 }
 
 struct NoteMutationReplay {
@@ -168,15 +169,38 @@ pub(super) fn prepare(
     } else {
         None
     };
+    // Only the fingerprint sees the original string. The wire request must remain
+    // invalid as a new chat turn, including on older gateways without this lookup.
+    let mut original = None;
+    if let Some(params) = req
+        .params
+        .as_ref()
+        .filter(|p| catalog && p["message"].is_object())
+    {
+        let message = &params["message"];
+        if !message["catalog_recovery"].is_string()
+            || message.as_object().map(|m| m.len()) != Some(1)
+        {
+            return Err(Box::new(JsonRpcResponse::error(
+                req.id.clone(),
+                INVALID_PARAMS,
+                "Invalid catalog recovery",
+            )));
+        }
+        let mut payload = params.clone();
+        payload["message"] = message["catalog_recovery"].clone();
+        original = Some(payload);
+    }
     let payload_fingerprint =
         if catalog || is_roster_creation || (key.is_some() && directory::handles(req)) {
-            let payload = serde_json::to_vec(&req.params).map_err(|_| {
-                Box::new(JsonRpcResponse::error(
-                    req.id.clone(),
-                    INVALID_PARAMS,
-                    "Invalid mutation request",
-                ))
-            })?;
+            let payload =
+                serde_json::to_vec(&original.as_ref().or(req.params.as_ref())).map_err(|_| {
+                    Box::new(JsonRpcResponse::error(
+                        req.id.clone(),
+                        INVALID_PARAMS,
+                        "Invalid mutation request",
+                    ))
+                })?;
             Some(Sha256::digest(payload).into())
         } else {
             None
@@ -187,6 +211,7 @@ pub(super) fn prepare(
         key: if is_queue_mutation { None } else { key },
         note_mutation,
         payload_fingerprint,
+        catalog_recovery: original.is_some(),
     })
 }
 
@@ -291,9 +316,21 @@ impl RpcExecutor {
             .as_ref()
             .map(|operation| operation.fingerprint)
             .or(plan.payload_fingerprint);
-        let acquisition = match fingerprint {
-            Some(fingerprint) => self.idempotency.try_acquire_for_payload(&key, fingerprint),
-            None => self.idempotency.try_acquire(&key),
+        let acquisition = match (plan.catalog_recovery, fingerprint) {
+            (true, fingerprint) => {
+                let Some(receipt) =
+                    fingerprint.and_then(|fp| self.idempotency.recover_payload(&key, fp))
+                else {
+                    return serde_json::to_string(&JsonRpcResponse::error(req.id.clone(), INVALID_PARAMS,
+                        "Original catalog receipt unavailable. Check conversation history before submitting again."))
+                        .unwrap_or_default();
+                };
+                receipt
+            }
+            (false, Some(fingerprint)) => {
+                self.idempotency.try_acquire_for_payload(&key, fingerprint)
+            }
+            (false, None) => self.idempotency.try_acquire(&key),
         };
         let value = match acquisition {
             AcquireResult::PayloadMismatch => {

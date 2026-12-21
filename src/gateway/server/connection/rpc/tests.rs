@@ -1445,6 +1445,64 @@ async fn panel_queue_mutations_require_a_key_and_replay_in_the_queue() {
 }
 
 #[tokio::test]
+async fn catalog_recovery_only_joins_the_original_principal_and_payload() {
+    let fresh = || {
+        executor(
+            HandlerRegistry::new(),
+            Arc::new(RateLimiter::new(Default::default())),
+        )
+    };
+    let gateway = fresh();
+    let alice = peer("alice");
+    let params = json!({"catalog_submission":{}, "message":"data", "idempotency_key":"id",
+        "model_override":{"kind":"qualified","provider":"p","model":"first"}});
+    let request = |params| JsonRpcRequest::with_id("chat.send", Some(params), json!(1));
+    let plan = prepare(
+        &request(params.clone()),
+        &alice.snapshot().await.unwrap(),
+        true,
+    )
+    .unwrap();
+    let mut query = params;
+    query["message"] = json!({"catalog_recovery":"data"});
+    let recover = || request(query.clone());
+    let missing = invoke(&gateway, &alice, recover()).await;
+    assert_eq!(missing["error"]["code"], INVALID_PARAMS);
+    assert!(gateway.idempotency.is_empty());
+    let AcquireResult::Proceed(slot) = gateway
+        .idempotency
+        .try_acquire_for_payload(&plan.key.unwrap(), plan.payload_fingerprint.unwrap())
+    else {
+        panic!()
+    };
+    let reconnect = peer("alice");
+    let waiting = invoke(&gateway, &reconnect, recover());
+    tokio::pin!(waiting);
+    assert!(matches!(futures::poll!(&mut waiting), Poll::Pending));
+    slot.complete(json!({"run_id":"once"}));
+    assert_eq!(waiting.await["result"]["run_id"], "once");
+    assert_eq!(
+        invoke(&gateway, &alice, recover()).await["result"]["run_id"],
+        "once"
+    );
+    assert_eq!(
+        invoke(&gateway, &peer("bob"), recover()).await["error"],
+        missing["error"]
+    );
+    assert_eq!(
+        invoke(&fresh(), &alice, recover()).await["error"],
+        missing["error"]
+    );
+    let mut changed = query.clone();
+    changed["model_override"]["model"] = json!("second");
+    assert_eq!(
+        invoke(&gateway, &alice, request(changed)).await["error"]["code"],
+        INVALID_PARAMS
+    );
+    assert_eq!(gateway.idempotency.len(), 1);
+}
+
+#[tokio::test]
 async fn ordinary_rpc_uses_one_inflight_slot() {
     let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let release = Arc::new(Notify::new());
