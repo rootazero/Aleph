@@ -1,4 +1,4 @@
-use super::{office, Access, Action, Commit, WorkbenchError};
+use super::{office, playback::TradeRequest, Access, Action, Commit, WorkbenchError};
 use crate::utils::sqlite_open::open_sqlite_safe;
 use aleph_protocol::workbench::{
     Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind, Revision,
@@ -19,6 +19,7 @@ enum Mutation {
     Create(Document),
     Import(Document, String),
     Edit(Edit),
+    Trade(TradeRequest),
 }
 
 impl Access {
@@ -39,8 +40,10 @@ impl Access {
         if self.session != key.session {
             return Err(WorkbenchError::Denied);
         }
-        if !matches!(key.kind, ResourceKind::Sheet | ResourceKind::Document)
-            || key.id.trim().is_empty()
+        if !matches!(
+            key.kind,
+            ResourceKind::Sheet | ResourceKind::Document | ResourceKind::Simulation
+        ) || key.id.trim().is_empty()
         {
             return Err(WorkbenchError::Invalid);
         }
@@ -255,6 +258,17 @@ impl Store {
         )
     }
 
+    pub(crate) fn trade<G>(
+        &mut self,
+        access: &Access,
+        request: TradeRequest,
+        viewer: bool,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<(Commit, Option<u64>)> {
+        let id = request.request_id.clone();
+        self.commit_checked(access, &id, Mutation::Trade(request), viewer, current)
+    }
+
     fn commit<G>(
         &mut self,
         access: &Access,
@@ -262,6 +276,18 @@ impl Store {
         mutation: Mutation,
         current: impl FnOnce() -> Result<G>,
     ) -> Result<Commit> {
+        self.commit_checked(access, request, mutation, false, current)
+            .map(|(commit, _)| commit)
+    }
+
+    fn commit_checked<G>(
+        &mut self,
+        access: &Access,
+        request: &str,
+        mutation: Mutation,
+        viewer: bool,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<(Commit, Option<u64>)> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -271,8 +297,14 @@ impl Store {
         let (key, action) = match &mutation {
             Mutation::Create(doc) | Mutation::Import(doc, _) => (&doc.key, Action::Create),
             Mutation::Edit(edit) => (&edit.key, Action::Edit),
+            Mutation::Trade(req) => (&req.key, req.action()),
         };
         let scope = access.authorize(action, key)?;
+        let trade = matches!(&mutation, Mutation::Trade(_));
+        if trade != (key.kind == ResourceKind::Simulation) {
+            return Err(WorkbenchError::Invalid);
+        }
+
         if request.trim().is_empty() {
             return Err(WorkbenchError::Invalid);
         }
@@ -283,13 +315,14 @@ impl Store {
             if prior != fingerprint.as_slice() {
                 return Err(WorkbenchError::RequestMismatch);
             }
-            return Ok(Commit::Replay(receipt));
+            return Ok((Commit::Replay(receipt), None));
         }
         if payload.len() > MAX_BYTES || request.len() > MAX_BYTES {
             return Err(WorkbenchError::TooLarge);
         }
         let current = load(&tx, &scope, key, &resource)?;
         let (mut doc, ops) = match mutation {
+            Mutation::Trade(req) => (req.apply(current, viewer)?, Vec::new()),
             Mutation::Create(doc) | Mutation::Import(doc, _) => {
                 if doc.revision != Revision(0) {
                     return Err(WorkbenchError::Invalid);
@@ -315,6 +348,7 @@ impl Store {
             }
         };
         match (&doc.key.kind, &mut doc.body) {
+            (ResourceKind::Simulation, Body::Simulation(_)) if trade => {}
             (ResourceKind::Sheet, Body::Sheet(grid)) => office::apply(grid, ops)?,
             (ResourceKind::Document, Body::Document(blocks)) => {
                 office::apply_blocks(blocks, ops, |source, revision| {
@@ -342,6 +376,10 @@ impl Store {
                 .checked_add(1)
                 .ok_or(WorkbenchError::Overflow)?,
         );
+        let next = match &doc.body {
+            Body::Simulation(sim) if sim.cursor < sim.bars.len() as u64 => Some(sim.cursor),
+            _ => None,
+        };
         let encoded = serde_json::to_string(&doc)?;
         if encoded.len() > MAX_BYTES {
             return Err(WorkbenchError::TooLarge);
@@ -370,12 +408,20 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        Ok(Commit::Written(receipt))
+        Ok((Commit::Written(receipt), next))
     }
 
     pub fn get(&self, access: &Access, key: &ResourceKey) -> Result<Document> {
         let scope = access.authorize(Action::Read, key)?;
-        load(&self.db, &scope, key, &serde_json::to_string(key)?)?.ok_or(WorkbenchError::NotFound)
+        let mut doc = load(&self.db, &scope, key, &serde_json::to_string(key)?)?
+            .ok_or(WorkbenchError::NotFound)?;
+        if let Body::Simulation(sim) = &mut doc.body {
+            sim.bars.truncate(sim.cursor as usize);
+            let visible: std::collections::HashSet<_> =
+                sim.bars.iter().map(|bar| &bar.symbol).collect();
+            sim.positions.retain(|symbol, _| visible.contains(symbol));
+        }
+        Ok(doc)
     }
 
     pub fn list(&self, access: &Access) -> Result<Vec<ResourceKey>> {

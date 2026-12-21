@@ -218,6 +218,10 @@ impl PanelShellGuard<'_> {
 }
 
 impl PanelShellOrigin {
+    pub(crate) fn connection_id(&self) -> &str {
+        &self.conn_id
+    }
+
     pub(crate) fn ingress(&self) -> PanelIngress {
         match self.proof {
             PanelProof::Desktop => PanelIngress::DesktopIpc,
@@ -399,7 +403,7 @@ async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied()
         Arc::new(OwnershipTree::new()),
     );
     host.mount_gateway_resources().unwrap();
-    set_projection_host(host);
+    set_projection_host(host.clone());
     let temp = tempfile::tempdir().unwrap();
     let sessions = Arc::new(
         FileSessionStore::new(FileSessionStoreConfig {
@@ -425,21 +429,23 @@ async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied()
     let cancel = CancellationToken::new();
     let peer = DispatchPeer::desktop(table.clone(), "desktop".into(), store, cancel.clone(), true);
     let origin = peer.panel_shell_origin(&start).await.unwrap();
-    let list = || {
-        let request = JsonRpcRequest::with_id(
-            "workbench.list",
-            Some(json!({"session":key.to_key_string(), "presentation":"editor"})),
-            json!(1),
-        );
+    let call = |method: &str, params: serde_json::Value| {
+        let request = JsonRpcRequest::with_id(method, Some(params), json!(1));
         CALLER_USER.scope(
             Some(OWNER_USER_ID.into()),
             CALLER_ROLE.scope(
                 Some("operator".into()),
                 PANEL.scope(
-                    (origin.clone(), true, false, false),
+                    (origin.clone(), true, false, false, true),
                     handle(request, sessions.clone()),
                 ),
             ),
+        )
+    };
+    let list = || {
+        call(
+            "workbench.list",
+            json!({"session":key.to_key_string(),"presentation":"editor"}),
         )
     };
     assert!(list().await.result.is_some());
@@ -454,8 +460,33 @@ async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied()
     assert_eq!(list().await.error.unwrap().code, SERVICE_UNAVAILABLE);
     drop(account);
     assert!(list().await.result.is_some());
+    let instance = sessions.workbench_instance(&key).await.unwrap();
+    let resource = json!({"session":key.to_key_string(),"kind":"simulation","id":"a"});
+    let mut create = json!({"session_instance":instance,"key":resource,"base_revision":"0","cursor":0,"request_id":"create","dataset_id":"example","command":{"type":"create","csv":include_str!("../../../../qa/workbench/market.csv"),"initial_cash":"100"}});
+    assert!(call("workbench.trade", create.clone())
+        .await
+        .result
+        .is_some());
+    let attach = json!({"session_instance":instance,"key":resource,"command":{"type":"attach","view_id":"v"}});
+    assert!(call("workbench.trade", attach).await.error.is_none());
+    create["request_id"] = json!("play");
+    create["base_revision"] = json!("1");
+    create["cursor"] = json!(2);
+    create["command"] = json!({"type":"play"});
+    assert!(call("workbench.trade", create.clone())
+        .await
+        .result
+        .is_some());
+    let read = || call("workbench.get", json!({"key":resource}));
+    assert_eq!(read().await.result.unwrap()["body"]["playing"], true);
     cancel.cancel();
     assert_eq!(list().await.error.unwrap().code, -32009);
+    assert_eq!(
+        call("workbench.trade", create).await.error.unwrap().code,
+        -32009
+    );
+    host.close_and_await().await;
+    assert_eq!(read().await.error.unwrap().code, SERVICE_UNAVAILABLE);
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -1114,8 +1145,13 @@ pub(super) async fn dispatch_for_peer(
                 .granted
                 .contains(&aleph_protocol::system_hello::Feature::WorkspaceDocumentV1)
         });
+        let trade = peer.bound.as_ref().is_some_and(|bound| {
+            bound
+                .granted
+                .contains(&aleph_protocol::system_hello::Feature::WorkspaceTradeV1)
+        });
         return crate::gateway::handlers::workbench::PANEL
-            .scope((origin, sheets, design, documents), dispatch)
+            .scope((origin, sheets, design, documents, trade), dispatch)
             .await;
     }
     if req.method == "chat.send" {

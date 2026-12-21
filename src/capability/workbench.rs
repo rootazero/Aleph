@@ -23,9 +23,9 @@ pub(crate) fn registration() -> OwnedResource {
         &serde_json::json!({
             "contract_version": 1, "scope": "session_owner",
             "read": ["workbench.list", "workbench.get", "workbench.receipt"],
-            "write": ["workbench.create", "workbench.apply", "workbench.import", "workbench.export"],
+            "write": ["workbench.create", "workbench.apply", "workbench.import", "workbench.export", "workbench.trade"],
             "tool":"workspace_document", "topic":crate::gateway::event_emitter::workbench::TOPIC,
-            "revision":"decimal_string", "kinds":["sheet","document"]
+            "revision":"decimal_string", "kinds":["sheet","document","simulation"]
         }),
         ResourceOrder::SessionPlan,
     );
@@ -34,8 +34,8 @@ pub(crate) fn registration() -> OwnedResource {
 }
 
 pub(crate) struct Lease {
-    host: Arc<ProjectionHost>,
-    lease: BackendLease,
+    pub(crate) host: Arc<ProjectionHost>,
+    pub(crate) lease: BackendLease,
 }
 
 pub(crate) fn acquire() -> Result<Lease, ResolveError> {

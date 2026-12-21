@@ -921,6 +921,7 @@ mod tests {
             "workbench.create",
             "workbench.import",
             "workbench.export",
+            "workbench.trade",
             "workbench.apply",
             "workbench.receipt",
             "research.list",

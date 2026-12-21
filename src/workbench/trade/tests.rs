@@ -258,3 +258,34 @@ fn wire_round_trip_and_office_isolation() {
     doc.key.kind = ResourceKind::Sheet;
     assert!(store.create(&access, doc, "b").is_err());
 }
+
+#[test]
+fn simulation_create_and_apply_cannot_replace_a_ledger() {
+    use crate::workbench::{playback::TradeRequest, Access, Action, Store};
+    use aleph_protocol::workbench::{ResourceKey, ResourceKind};
+    use serde_json::json;
+    let key = ResourceKey {
+        session: "s".into(),
+        kind: ResourceKind::Simulation,
+        id: "ledger".into(),
+    };
+    let access = Access {
+        subject: "owner".into(),
+        session: key.session.clone(),
+        project: None,
+        actions: [Action::Read, Action::Create, Action::Edit].into(),
+    };
+    let mut store = Store::open(":memory:").unwrap();
+    let req:TradeRequest=serde_json::from_value(json!({"key":key,"request_id":"create","base_revision":"0","cursor":0,"dataset_id":"market","command":{"type":"create","csv":std::str::from_utf8(EXAMPLE).unwrap(),"initial_cash":"100"}})).unwrap();
+    store.trade(&access, req, false, || Ok(())).unwrap();
+    let original = store.get(&access, &key).unwrap();
+    let mut forged = original.clone();
+    forged.revision = aleph_protocol::workbench::Revision(0);
+    assert!(store.create(&access, forged, "replace").is_err());
+    let edit = serde_json::from_value(
+        json!({"key":key,"base_revision":"1","request_id":"overwrite","ops":[]}),
+    )
+    .unwrap();
+    assert!(store.apply(&access, edit).is_err());
+    assert_eq!(store.get(&access, &key).unwrap(), original);
+}

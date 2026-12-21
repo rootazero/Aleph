@@ -390,6 +390,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "workbench.create",
     "workbench.import",
     "workbench.export",
+    "workbench.trade",
     "workbench.apply",
     "workbench.receipt",
     "research.list",
@@ -600,6 +601,7 @@ fn workbench_v1_keeps_admin_workspace_separate() {
         ("workbench.create", Lane::Mutate),
         ("workbench.import", Lane::Mutate),
         ("workbench.export", Lane::Mutate),
+        ("workbench.trade", Lane::Mutate),
         ("workbench.apply", Lane::Mutate),
     ] {
         assert!(v1_mounted(method));
@@ -858,6 +860,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::WorkspaceSheetV1,
     aleph_protocol::system_hello::Feature::WorkspaceDesignV1,
     aleph_protocol::system_hello::Feature::WorkspaceDocumentV1,
+    aleph_protocol::system_hello::Feature::WorkspaceTradeV1,
 ];
 
 /// The event topics a v1 connection may receive once it negotiated

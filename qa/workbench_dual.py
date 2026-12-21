@@ -1221,11 +1221,212 @@ def resources(binary, output, receipt):
                 run['deleted'] = True
 
 
+def ledger(binary, output, receipt):
+    features = ['live_events', 'chat_transcript', 'workspace_v1', 'workspace_trade_v1']
+    method = 'workbench.trade'
+    market = Path(__file__).with_name('workbench').joinpath('market.csv').read_text()
+    market += ''.join(f'AAA,{1700000000 + i * 60},9,12,8,10,20\n' for i in range(3, 12))
+    for index, order in enumerate([('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]):
+        folder = output / str(index)
+        folder.mkdir(exist_ok=True)
+        run = dict(order=order, assertions=[], channel_test='Panel protocol clients, no GUI')
+        receipt['runs'].append(run)
+        with (desktop_profile(folder, lambda _: 'Fixture answer', web=True) as (home, port),
+              tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime):
+            config = home / 'config.toml'
+            config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
+            env = fixture_env(home)
+            security = home / 'data' / 'security.db'
+
+            def connect(side, subject='u-owner', negotiated=features, observe=None):
+                if side == 'desktop_ipc':
+                    return desktop_rpc(endpoint, features=negotiated, observe_event=observe)
+                return paired_web_rpc(binary, home.parent, env, home, port, subject, features=negotiated, observe_event=observe)
+
+            def snapshot(call):
+                doc = call('workbench.get', {'key': key})
+                assert len(doc['body']['bars']) == doc['body']['cursor']
+                return doc
+
+            def action(doc, operation, **fields):
+                return dict(key=key, session_instance=instance, request_id=str(uuid4()), dataset_id='example',
+                            base_revision=doc['revision'], cursor=doc['body']['cursor'], command=dict(type=operation, **fields))
+
+            def view(call, kind, name):
+                call(method, dict(key=key, session_instance=instance, command=dict(type=kind, view_id=name)))
+
+            with (start_desktop(binary, home, folder, name='ledger', tmpdir=runtime) as (control, process),
+                  ExitStack() as stack):
+                endpoint = native_endpoint(binary, home, process)
+                pid = toggle(binary, home, process.pid, port, control, True)
+                events = {side: [] for side in order}
+
+                def observe(frame, side):
+                    params = frame.get('params', {})
+                    if params.get('topic') == 'workbench.changed':
+                        events[side].append(params['data'])
+
+                peers = {side: stack.enter_context(connect(side, observe=lambda frame, side=side: observe(frame, side)))
+                         for side in order}
+                run['peers'] = [dict(channel=side, server_id=pid, connection_id=call.hello['connection_id'],
+                                     subject=call.hello['subject']) for side, call in peers.items()]
+                require_live_peers(run['peers'], lambda side: peers[side]('workspace.list', {}))
+                ipc, web = peers['desktop_ipc'], peers['gateway:network']
+                with closing(sqlite3.connect(security)) as conn, conn:
+                    (device,), = conn.execute("SELECT device_id FROM devices WHERE user_id='u-owner'").fetchall()
+                    conn.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                 "VALUES ('u-other', 'Ledger QA', 'member', 'active', 1700000000)")
+                outsider = stack.enter_context(connect('gateway:network', 'u-other'))
+                old_events = []
+                old = stack.enter_context(connect('desktop_ipc', negotiated=features[:-1], observe=old_events.append))
+                marker = str(uuid4())
+                session = ipc('chat.send', dict(message=marker, mode='work'))['session_key']
+                history(web, session, [marker])
+                key = dict(session=session, kind='simulation', id='sim')
+                instance = web('workbench.list', dict(session=session, presentation='editor'))['session_instance']
+                create = action(dict(revision='0', body=dict(cursor=0)), 'create', csv=market, initial_cash='100')
+                denied(old, method, create)
+                denied(ipc, method, dict(create, command=dict(create['command'], fills=[])))
+                denied(web, method, dict(create, session_instance='stale'))
+                first = ipc(method, create)
+                assert web(method, create) == first
+                assert old('workbench.list', dict(session=session)) == []
+                denied(old, 'workbench.get', dict(key=key))
+                assert not any(f.get('params', {}).get('topic') == 'workbench.changed' for f in old_events)
+                initial = snapshot(web)
+                assert initial['body']['cursor'] == 2 and initial['revision'] == '1'
+                denied(ipc, 'workbench.create', dict(document=dict(initial, revision='0'), request_id=str(uuid4()), session_instance=instance))
+                denied(web, 'workbench.apply', dict(edit=sheet_edit(key, 1, 'invalid'), session_instance=instance))
+                denied(ipc, method, action(initial, 'tick'))
+                denied(ipc, method, action(initial, 'play'))
+                denied(web, method, dict(action(initial, 'advance'), dataset_id='different'))
+                denied(web, method, dict(action(initial, 'advance'), cursor=0))
+                marker = str(uuid4())
+                other = web('chat.send', dict(message=marker, mode='chat'))['session_key']
+                history(ipc, other, [marker])
+                assert other != session
+                assert ipc('workbench.receipt', dict(key=dict(key, session=other), request_id=first['request_id'])) is None
+                run['assertions'].append('strict_legacy_creation_write_scope_and_stale_commands')
+                place = action(initial, 'place', symbol='AAA', quantity='1', kind=dict(kind='market_buy', budget='10'))
+                web(method, place)
+                pending = snapshot(ipc)
+                assert pending['body']['cash']['frozen'] == '10'
+                requests = {'desktop_ipc': action(pending, 'cancel', id=1), 'gateway:network': action(pending, 'advance')}
+                with closing(sqlite3.connect(home / 'data' / 'workbench.db')) as barrier, ThreadPoolExecutor(max_workers=2) as pool:
+                    barrier.execute('BEGIN IMMEDIATE')
+                    futures = []
+                    try:
+                        for side in order:
+                            futures.append(pool.submit(peers[side], method, requests[side]))
+                            time.sleep(.2)
+                        assert all(not f.done() for f in futures)
+                    finally:
+                        barrier.rollback()
+                    winner = futures[0].result(timeout=10)
+                    try:
+                        futures[1].result(timeout=10)
+                    except (RuntimeError, Refused) as error:
+                        assert 'revision conflict' in str(error), error
+                    else:
+                        raise AssertionError('Both same-base writers succeeded')
+                replay = requests[order[0]]
+                query = dict(key=key, request_id=winner['request_id'])
+                assert winner['revision'] == '3' and winner['request_id'] == replay['request_id']
+                assert web('workbench.receipt', dict(key=key, request_id=requests[order[1]]['request_id'])) is None
+                denied(outsider, 'workbench.receipt', query)
+                denied(outsider, method, replay)
+                settled = snapshot(ipc)
+                assert settled == snapshot(web)
+                assert ipc(method, replay) == web(method, replay) == winner
+                for side, call in peers.items():
+                    assert snapshot(call) == settled
+                    assert events[side] == [dict(session_key=session, kind='simulation', id='sim', revision=str(i))
+                                            for i in (1, 2, 3)], events
+                run['race_events'] = {side: list(frames) for side, frames in events.items()}
+                status = settled['body']['orders'][0]['status']
+                assert status == ('cancelled' if not index else 'filled')
+                assert len(settled['body']['fills']) == index
+                run.update(winner=winner, winner_channel=order[0], race_status=status, both_pending=True)
+                run['assertions'].append('one_receipt_one_outcome_no_outsider_replay')
+                view(ipc, 'attach', 'a')
+                view(ipc, 'attach', 'a')  # Retry the same view, without adding another lease.
+                view(ipc, 'attach', 'b')
+                view(web, 'attach', 'a')
+                play = action(settled, 'play')
+                ipc(method, play)
+                view(ipc, 'detach', 'a')
+                view(web, 'detach', 'a')
+                assert snapshot(web)['body']['playing']
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    advanced = snapshot(web)
+                    if advanced['body']['cursor'] != settled['body']['cursor']:
+                        break
+                    time.sleep(.05)
+                assert int(advanced['revision']) == 5 and advanced['body']['cursor'] > settled['body']['cursor']
+                web(method, action(advanced, 'pause'))
+                paused = snapshot(ipc)
+                time.sleep(1.2)
+                assert snapshot(web) == paused and not paused['body']['playing']
+                view(ipc, 'detach', 'b')
+                denied(web, method, action(paused, 'play'))
+                with connect('desktop_ipc') as last:
+                    view(last, 'attach', 'a')
+                    last_play = action(paused, 'play')
+                    last_receipt = last(method, last_play)
+                    assert snapshot(web)['body']['playing']
+                time.sleep(1.3)
+                stopped = snapshot(web)
+                assert not stopped['body']['playing'] and stopped['body']['cursor'] == paused['body']['cursor']
+                view(web, 'attach', 'reopen')
+                assert web(method, last_play) == last_receipt and snapshot(ipc) == stopped
+                run.update(paused_cursor=paused['body']['cursor'], disconnected_cursor=stopped['body']['cursor'])
+                run['assertions'].append('multi_view_single_clock_pause_last_disconnect_reopen')
+                web(method, action(stopped, 'play'))
+                assert ipc('gateway.devices.revoke', {'device_id': device})['revoked']
+                try:
+                    web('workbench.receipt', query)
+                except (ConnectionClosed, Refused):
+                    run['revoked_retry_denied'] = True
+                else:
+                    raise AssertionError('Revoked viewer could still read receipt')
+                time.sleep(1.3)
+                before = snapshot(ipc)
+                assert not before['body']['playing'] and before['body']['cursor'] == stopped['body']['cursor']
+                toggle(binary, home, process.pid, port, ipc, False)
+                view(ipc, 'attach', 'restart')
+                restart_play = action(before, 'play')
+                played = ipc(method, restart_play)
+                before = snapshot(ipc)
+                assert before['body']['playing']
+            with (start_desktop(binary, home, folder, name='restart', tmpdir=runtime) as (control, process),
+                  ExitStack() as stack):
+                endpoint = native_endpoint(binary, home, process)
+                run['restart_pid'] = toggle(binary, home, process.pid, port, control, True)
+                fresh = {side: stack.enter_context(connect(side)) for side in reversed(order)}
+                run['restart_peers'] = [dict(channel=side, server_id=process.pid, connection_id=call.hello['connection_id'],
+                                            subject=call.hello['subject']) for side, call in fresh.items()]
+                require_live_peers(run['restart_peers'], lambda side: fresh[side]('workspace.list', {}))
+                view(fresh[order[0]], 'attach', 'restarted')
+                for call in fresh.values():
+                    assert call(method, replay) == winner and call('workbench.receipt', query) == winner
+                    assert call(method, restart_play) == played
+                time.sleep(1.2)
+                after = snapshot(fresh[order[0]])
+                before['body']['playing'] = False
+                assert after == before == snapshot(fresh[order[1]])
+                run.update(revision=after['revision'], fills=after['body']['fills'], playing=after['body']['playing'])
+                run['assertions'].append('revoked_and_restart_replay_no_fill_or_clock')
+                assert fresh[order[0]]('sessions.delete', dict(session_key=session))['deleted']
+                denied(fresh[order[1]], 'workbench.receipt', query)
+                toggle(binary, home, process.pid, port, control, False)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'export', 'design'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'export', 'design', 'ledger'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -1236,9 +1437,11 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case in ('editing', 'sheet', 'report', 'export', 'resources', 'negotiation', 'design'):
+        if args.case in ('editing', 'sheet', 'report', 'export', 'resources', 'negotiation', 'design', 'ledger'):
             tempfile.tempdir = str(output)
-        if args.case == 'resources':
+        if args.case == 'ledger':
+            ledger(args.binary.resolve(), output, receipt)
+        elif args.case == 'resources':
             resources(args.binary.resolve(), output, receipt)
         elif args.case == 'negotiation':
             baseline = Path('target/workbench/before/source/target/release/aleph-server').resolve(strict=True)

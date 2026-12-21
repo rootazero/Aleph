@@ -61,6 +61,7 @@ pub(super) async fn admit_event(
         false,
         false,
         false,
+        false,
     )
     .await
 }
@@ -74,6 +75,7 @@ async fn admit_with_presentation(
     desktop_ipc: bool,
     workspace_v1: bool,
     documents: bool,
+    trade: bool,
 ) -> EventVerdict {
     // Shared-token rotation closes remote network sessions. Desktop IPC
     // continues to derive its identity from the OS and the local owner.
@@ -137,6 +139,11 @@ async fn admit_with_presentation(
         let (topic, event_data) = extract_topic_and_data(event_obj);
         if topic == crate::gateway::event_emitter::workbench::TOPIC
             && (!workspace_v1
+                || (!trade
+                    && event_data
+                        .and_then(|d| d.get("kind"))
+                        .and_then(|k| k.as_str())
+                        == Some("simulation"))
                 || (!documents
                     && event_data
                         .and_then(|data| data.get("kind"))
@@ -456,6 +463,7 @@ pub(super) enum V1Event {
 pub(super) struct V1EventFeed {
     workspace: bool,
     documents: bool,
+    trade: bool,
     pub(super) receiver: broadcast::Receiver<String>,
     conn_id: String,
     device_id: Option<String>,
@@ -475,6 +483,7 @@ impl V1EventFeed {
     ) -> Self {
         Self {
             workspace: features.contains(&Feature::WorkspaceV1),
+            trade: features.contains(&Feature::WorkspaceTradeV1),
             documents: features.contains(&Feature::WorkspaceDocumentV1),
             receiver: ctx.event_bus.subscribe(),
             conn_id,
@@ -514,6 +523,7 @@ impl V1EventFeed {
             self.desktop_ipc,
             self.workspace,
             self.documents,
+            self.trade,
         )
         .await;
         let (wire, tool_presentation) = match verdict {
@@ -886,6 +896,7 @@ mod tests {
                 frame.to_string(),
                 false,
                 true,
+                false,
                 false,
                 false
             )

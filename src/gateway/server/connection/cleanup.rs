@@ -111,6 +111,9 @@ pub(super) async fn run_cleanup(
         detach_connection(&mut conns, conn_id);
     }
 
+    if let Some(host) = crate::capability::projection_host::projection_host() {
+        host.trade_views.lock().unwrap().disconnect(conn_id);
+    }
     // 2. Fail-fast every in-flight reverse-RPC call bound to this socket.
     let cancelled = rpc_pending.cancel_all();
     if cancelled > 0 {

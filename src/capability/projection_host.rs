@@ -710,6 +710,7 @@ struct HostInner {
 /// The live, long-lived projection of the two authority sources.
 pub struct ProjectionHost {
     pub(crate) workbench: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) trade_views: Mutex<crate::gateway::handlers::workbench::TradeViews>,
     inner: Arc<HostInner>,
     modes: super::mode::ModeHost,
 }
@@ -925,6 +926,7 @@ impl ProjectionHost {
 
         let host = Arc::new(ProjectionHost {
             workbench: Arc::new(tokio::sync::Mutex::new(())),
+            trade_views: Mutex::default(),
             modes: super::mode::ModeHost::attached(inner.facade.clone()),
             inner: Arc::clone(&inner),
         });
@@ -1419,7 +1421,10 @@ impl ProjectionHost {
     /// both real worker joins, so dropping one waiter cannot detach them.
     pub async fn close_and_await(self: Arc<Self>) -> ProjectionShutdownOutcome {
         start_shutdown(&self.inner);
-        drop(self.workbench.lock().await);
+        {
+            let _guard = self.workbench.lock().await;
+            *self.trade_views.lock().unwrap() = Default::default();
+        }
         loop {
             let notified = self.inner.completion_notify.notified();
             tokio::pin!(notified);

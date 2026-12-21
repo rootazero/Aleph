@@ -106,6 +106,7 @@ pub(super) fn prepare(
             | "workbench.create"
             | "workbench.import"
             | "workbench.export"
+            | "workbench.trade"
     );
     let raw_key = req
         .params
@@ -413,6 +414,7 @@ fn workbench_writes_skip_transport_response_caching() {
         "workbench.apply",
         "workbench.import",
         "workbench.export",
+        "workbench.trade",
     ] {
         for params in [
             serde_json::json!({}),

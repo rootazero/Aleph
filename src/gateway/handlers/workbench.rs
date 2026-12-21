@@ -18,7 +18,7 @@ use crate::{
 use aleph_protocol::workbench::{Document, Presentation, PresentedDocument, ResourceKind};
 use serde_json::{json, Value};
 
-tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool,bool); }
+tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool,bool,bool); }
 
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     let action = method.strip_prefix("workbench.").ok_or(Error::Invalid)?;
@@ -33,7 +33,297 @@ fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     serde_json::from_value(params).map_err(|_| Error::Invalid)
 }
 
+use crate::workbench::playback::{Clock, Playback, TradeRequest, UserCommand, ViewerLease};
+use aleph_protocol::workbench::{Body, Receipt, ResourceKey};
+use std::collections::HashMap;
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum ViewCommand {
+    Attach { view_id: String },
+    Detach { view_id: String },
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewRequest {
+    key: ResourceKey,
+    command: ViewCommand,
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Record {
+    subject: String,
+    project: Option<String>,
+    instance: String,
+    key: ResourceKey,
+}
+struct Viewers {
+    lease: crate::capability::facade::BackendLease,
+    playback: Playback,
+    views: HashMap<(String, String), (PanelShellOrigin, ViewerLease)>,
+}
+
+#[derive(Default)]
+pub(crate) struct TradeViews(HashMap<Record, Viewers>);
+impl TradeViews {
+    pub(crate) fn disconnect(&mut self, id: &str) {
+        self.0.retain(|_, v| {
+            v.views.retain(|(connection, _), _| connection != id);
+            !v.views.is_empty()
+        });
+    }
+    pub(crate) fn delete(&mut self, session: &str) {
+        self.0.retain(|r, _| r.key.session != session);
+    }
+    fn prune(&mut self, record: &Record, lease: &workbench::Lease) {
+        if let Some(v) = self.0.get_mut(record) {
+            v.views
+                .retain(|_, (origin, _)| !origin.disconnected.is_cancelled());
+            if v.views.is_empty() || v.lease != lease.lease {
+                self.0.remove(record);
+            }
+        }
+    }
+    fn update(
+        &mut self,
+        record: Record,
+        lease: &workbench::Lease,
+        origin: &PanelShellOrigin,
+        command: ViewCommand,
+    ) -> Result<(), Error> {
+        let (attach, id) = match command {
+            ViewCommand::Attach { view_id } => (true, view_id),
+            ViewCommand::Detach { view_id } => (false, view_id),
+        };
+        if id.trim().is_empty() || id.len() > 256 {
+            return Err(Error::Invalid);
+        }
+        self.prune(&record, lease);
+        let connection = origin.connection_id().to_string();
+        if attach {
+            let v = self.0.entry(record.clone()).or_insert_with(|| Viewers {
+                lease: lease.lease.clone(),
+                playback: Playback::default(),
+                views: HashMap::new(),
+            });
+            v.views
+                .entry((connection.clone(), id))
+                .or_insert_with(|| (origin.clone(), v.playback.attach(record.key, connection)));
+        } else if let Some(v) = self.0.get_mut(&record) {
+            v.views.remove(&(connection, id));
+            if v.views.is_empty() {
+                self.0.remove(&record);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct TradeCall<'a> {
+    lease: &'a Arc<workbench::Lease>,
+    sessions: Arc<dyn SessionStore>,
+    origin: Option<&'a PanelShellOrigin>,
+    access: &'a Access,
+    documents: &'a mut Store,
+}
+impl TradeCall<'_> {
+    fn execute<G>(
+        self,
+        key: &ResourceKey,
+        instance: String,
+        presentation: Option<PanelRequest>,
+        current: impl Fn() -> Result<G, Error>,
+    ) -> Result<Value, Error> {
+        let Self {
+            lease,
+            sessions,
+            origin,
+            access,
+            documents,
+        } = self;
+
+        documents.retry_deletion(&access.session, Some(&instance))?;
+        let record = Record {
+            key: key.clone(),
+            subject: access.subject.clone(),
+            project: access.project.clone(),
+            instance: instance.clone(),
+        };
+        let playback = {
+            let mut views = lease.host.trade_views.lock().unwrap();
+            views.prune(&record, lease);
+            views.0.get(&record).map(|v| v.playback.clone())
+        };
+        let request = match presentation {
+            Some(PanelRequest::View { command, .. }) => {
+                let _authority = current()?;
+                documents.get(access, key)?;
+                lease.host.trade_views.lock().unwrap().update(
+                    record,
+                    lease,
+                    origin.ok_or(Error::Denied)?,
+                    command,
+                )?;
+                return Ok(Value::Null);
+            }
+            Some(PanelRequest::Trade { request, .. }) => request,
+            Some(PanelRequest::Tick {
+                record: expected,
+                generation,
+                cursor,
+                ..
+            }) => {
+                let _authority = current()?;
+                if record != expected
+                    || !playback
+                        .as_ref()
+                        .is_some_and(|p| p.current(key, generation, cursor))
+                {
+                    return Err(Error::Denied);
+                }
+                let doc = documents.get(access, key)?;
+                let Body::Simulation(sim) = doc.body else {
+                    return Err(Error::Invalid);
+                };
+                TradeRequest {
+                    key: key.clone(),
+                    base_revision: doc.revision,
+                    cursor,
+                    dataset_id: sim.source,
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    command: UserCommand::Advance {},
+                }
+            }
+            None | Some(PanelRequest::Document(Presentation::Editor)) => {
+                let _authority = current()?;
+                let mut doc = documents.get(access, key)?;
+                let Body::Simulation(sim) = &mut doc.body else {
+                    return Err(Error::Invalid);
+                };
+                sim.playing = playback.and_then(|p| p.clock(key)).is_some();
+                return if presentation.is_none() {
+                    Ok(serde_json::to_value(doc)?)
+                } else {
+                    Ok(serde_json::to_value(PresentedDocument {
+                        document: doc,
+                        session_instance: instance,
+                        can_edit: origin.is_some() && access.actions.contains(&Action::Edit),
+                        preview_html: None,
+                    })?)
+                };
+            }
+            _ => return Err(Error::Invalid),
+        };
+        let play = matches!(request.command, UserCommand::Play {});
+        let pause = matches!(request.command, UserCommand::Pause {});
+        let (commit, next) = documents.trade(access, request, playback.is_some(), current)?;
+        if let crate::workbench::Commit::Written(receipt) = &commit {
+            if let Some(playback) = playback {
+                if pause {
+                    playback.pause(key)
+                } else if play {
+                    if let Some(clock) = next.and_then(|cursor| playback.start(key, cursor)) {
+                        Ticker {
+                            lease: lease.clone(),
+                            sessions,
+                            record,
+                            playback,
+                        }
+                        .spawn(clock);
+                    }
+                } else {
+                    playback.advanced(key, next)
+                }
+            }
+            crate::gateway::event_emitter::workbench::publish(receipt, None);
+        }
+        Ok(serde_json::to_value(commit.receipt())?)
+    }
+}
+
+struct Ticker {
+    lease: Arc<workbench::Lease>,
+    sessions: Arc<dyn SessionStore>,
+    record: Record,
+    playback: Playback,
+}
+impl Ticker {
+    fn spawn(self, clock: Clock) {
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _=clock.stop.cancelled()=>break,
+                    _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}
+                }
+                let Some(now) = self.playback.clock(&self.record.key) else {
+                    break;
+                };
+                if now.generation != clock.generation {
+                    break;
+                }
+                if let Err(error) = self
+                    .tick(&self.record.key, now.generation, now.cursor)
+                    .await
+                {
+                    // A manual step may have overtaken this queued tick. Keep the same
+                    // clock for the next interval, without advancing twice.
+                    if self
+                        .playback
+                        .clock(&self.record.key)
+                        .is_some_and(|c| c.generation == now.generation && c.cursor != now.cursor)
+                    {
+                        continue;
+                    }
+                    if self
+                        .playback
+                        .pause_generation(&self.record.key, now.generation)
+                    {
+                        tracing::warn!(%error,"simulation playback paused");
+                    }
+                    break;
+                }
+            }
+        });
+    }
+    async fn tick(
+        &self,
+        key: &ResourceKey,
+        generation: u64,
+        cursor: u64,
+    ) -> Result<Receipt, Error> {
+        let value = execute(
+            self.sessions.clone(),
+            Command::Get { key: key.clone() },
+            self.record.subject.clone(),
+            None,
+            None,
+            Some(PanelRequest::Tick {
+                lease: self.lease.clone(),
+                record: self.record.clone(),
+                generation,
+                cursor,
+            }),
+        )
+        .await?;
+        Ok(serde_json::from_value(value)?)
+    }
+}
+
 enum PanelRequest {
+    Trade {
+        instance: String,
+        request: TradeRequest,
+    },
+    View {
+        instance: String,
+        command: ViewCommand,
+    },
+    Tick {
+        lease: Arc<workbench::Lease>,
+        record: Record,
+        generation: u64,
+        cursor: u64,
+    },
     Design {
         canvases: Arc<crate::canvas::CanvasStore>,
         link: Option<(String, String)>,
@@ -93,7 +383,7 @@ pub async fn handle_directory(
 ) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
-        let (origin, sheets, design, documents) =
+        let (origin, sheets, design, documents, trade) =
             PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
         if current_caller_user().as_deref() != Some(origin.user_id())
             || !matches!(
@@ -105,9 +395,36 @@ pub async fn handle_directory(
             return Err(Error::Denied);
         }
         let mut params = request.params.unwrap_or_default();
-        let (command, presentation) = if params.get("presentation").and_then(Value::as_str)
-            == Some("design_draft")
-        {
+        let (command, presentation) = if request.method == "workbench.trade" {
+            if !trade {
+                return Err(Error::Denied);
+            }
+            let Some(Value::String(instance)) = params
+                .as_object_mut()
+                .and_then(|p| p.remove("session_instance"))
+            else {
+                return Err(Error::Invalid);
+            };
+            let (key, operation) = if matches!(
+                params["command"]["type"].as_str(),
+                Some("attach" | "detach")
+            ) {
+                let ViewRequest { key, command } =
+                    serde_json::from_value(params).map_err(|_| Error::Invalid)?;
+                (key, PanelRequest::View { instance, command })
+            } else {
+                let request: TradeRequest =
+                    serde_json::from_value(params).map_err(|_| Error::Invalid)?;
+                (
+                    request.key.clone(),
+                    PanelRequest::Trade { instance, request },
+                )
+            };
+            if key.kind != ResourceKind::Simulation {
+                return Err(Error::Invalid);
+            }
+            (Command::Get { key }, Some(operation))
+        } else if params.get("presentation").and_then(Value::as_str) == Some("design_draft") {
             if !design {
                 return Err(Error::Denied);
             }
@@ -132,8 +449,11 @@ pub async fn handle_directory(
                 Some(PanelRequest::Design { canvases, link }),
             )
         } else {
-            let (command, presentation) =
-                parse_panel(&request.method, params, sheets || documents)?;
+            let (command, presentation) = parse_panel(
+                &request.method,
+                params,
+                sheets || documents || (trade && request.method == "workbench.list"),
+            )?;
             let kind = match &command {
                 Command::Import { key, .. }
                 | Command::Export { key, .. }
@@ -146,6 +466,11 @@ pub async fn handle_directory(
             if matches!(command, Command::Import { .. } | Command::Export { .. })
                 && (!matches!(presentation, Some(PanelRequest::Write(_)))
                     || kind == Some(ResourceKind::Sheet) && !sheets)
+            {
+                return Err(Error::Denied);
+            }
+            if kind == Some(ResourceKind::Simulation)
+                && (!trade || !matches!(command, Command::Get { .. } | Command::Receipt { .. }))
             {
                 return Err(Error::Denied);
             }
@@ -168,17 +493,22 @@ pub async fn handle_directory(
             presentation,
         )
         .await?;
-        if !documents && request.method == "workbench.list" {
+        if (!documents || !trade) && request.method == "workbench.list" {
             let keys = if result.is_array() {
                 Some(&mut result)
             } else {
                 result.get_mut("keys")
             };
             if let Some(keys) = keys.and_then(Value::as_array_mut) {
-                keys.retain(|key| key["kind"] != "document");
+                keys.retain(|key| {
+                    (documents || key["kind"] != "document")
+                        && (trade || key["kind"] != "simulation")
+                });
             }
-            if let Some(exports) = result.get_mut("exports").and_then(Value::as_array_mut) {
-                exports.retain(|r| r["key"]["kind"] != "document");
+            if !documents {
+                if let Some(exports) = result.get_mut("exports").and_then(Value::as_array_mut) {
+                    exports.retain(|r| r["key"]["kind"] != "document");
+                }
             }
         }
         Ok(result)
@@ -256,12 +586,32 @@ async fn execute(
     run: Option<String>,
     presentation: Option<PanelRequest>,
 ) -> Result<Value, Error> {
-    let lease = workbench::acquire().map_err(unavailable)?;
+    let lease = match &presentation {
+        Some(PanelRequest::Tick { lease, .. }) => lease.clone(),
+        _ => Arc::new(workbench::acquire().map_err(unavailable)?),
+    };
     let key = SessionKey::from_key_string(command.session())
         .filter(|key| !key.is_tool_operation() && key.to_key_string() == command.session())
         .ok_or(Error::Denied)?;
     // Re-read session authority after waiting for any previous transaction or purge.
     let guard = lease.enter().await;
+    // Choose a live viewer after the queue delay. A connection that started
+    // playback may already have gone away while another view remains open.
+    let origin = if let Some(PanelRequest::Tick { record, .. }) = &presentation {
+        lease.validate().map_err(unavailable)?;
+        let mut views = lease.host.trade_views.lock().unwrap();
+        views.prune(record, &lease);
+        Some(
+            views
+                .0
+                .get(record)
+                .and_then(|v| v.views.values().next())
+                .map(|(origin, _)| origin.clone())
+                .ok_or(Error::Denied)?,
+        )
+    } else {
+        origin
+    };
     let meta = store
         .get_metadata(&key)
         .await
@@ -281,13 +631,25 @@ async fn execute(
     })
     .await
     .map_err(unavailable)??;
-    let instance =
-        if needs_instance || presentation.is_some() || matches!(command, Command::Import { .. }) {
-            Some(store.workbench_instance(&key).await.map_err(unavailable)?)
-        } else {
-            None
-        };
-    if let Some(PanelRequest::Write(expected)) = &presentation {
+    let instance = if needs_instance
+        || presentation.is_some()
+        || matches!(command, Command::Import { .. })
+        || matches!(&command,Command::Get{key} if key.kind==ResourceKind::Simulation)
+    {
+        Some(store.workbench_instance(&key).await.map_err(unavailable)?)
+    } else {
+        None
+    };
+    if let Some(
+        PanelRequest::Write(expected)
+        | PanelRequest::View {
+            instance: expected, ..
+        }
+        | PanelRequest::Trade {
+            instance: expected, ..
+        },
+    ) = &presentation
+    {
         if instance.as_ref() != Some(expected) {
             return Err(Error::Invalid);
         }
@@ -385,6 +747,17 @@ async fn execute(
                     })?;
                     keys.retain(|key| allowed(&key.id));
                     return Ok(json!({"keys":keys, "session_instance":instance}));
+                }
+                if let Command::Get { key } = &command {
+                    if key.kind == ResourceKind::Simulation {
+                        return TradeCall {
+                            lease: &lease,
+                            sessions: store,
+                            origin: origin.as_ref(),
+                            access: &access,
+                            documents: &mut documents,
+                        }.execute(key, instance.ok_or(Error::Denied)?, presentation, current);
+                    }
                 }
                 let can_edit = origin.is_some() && access.actions.contains(&Action::Edit);
                 if matches!(presentation,Some(PanelRequest::Directory)){
@@ -509,6 +882,9 @@ impl SessionDeletion {
         tokio::task::spawn_blocking(move || {
             if let Some(store) = &mut self.store {
                 if deleted {
+                    if let Some(host) = crate::capability::projection_host::projection_host() {
+                        host.trade_views.lock().unwrap().delete(&self.session);
+                    }
                     store.finish_deletion(&self.session)?;
                 } else if self.prepared {
                     store.cancel_deletion(&self.session)?;

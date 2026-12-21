@@ -2,6 +2,7 @@
 pub(crate) mod formats;
 mod formula;
 mod office;
+pub(crate) mod playback;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -33,7 +34,7 @@ pub enum Commit {
 }
 
 impl Commit {
-    fn receipt(self) -> Receipt {
+    pub(crate) fn receipt(self) -> Receipt {
         match self {
             Self::Written(r) | Self::Replay(r) => r,
         }
@@ -56,6 +57,8 @@ pub enum WorkbenchError {
     Conflict { current: Revision },
     #[error("workbench revision exhausted")]
     Overflow,
+    #[error("{0}")]
+    Trade(#[from] trade::TradeError),
     #[error("workbench size limit exceeded")]
     TooLarge,
     #[error("workbench database error: {0}")]
