@@ -237,9 +237,14 @@ fn wire_round_trip_and_office_isolation() {
     assert!(wire["body"]["cash"]["total"].is_string());
     assert!(wire["body"]["bars"][0]["open"].is_string());
     assert_eq!(serde_json::from_value::<Document>(wire).unwrap(), doc);
-    assert!(!serde_json::to_string(&schemars::schema_for!(Command))
-        .unwrap()
-        .contains("simulation"));
+    // Only a read-only catalog source can name a simulation in the tool schema.
+    let mut schema = serde_json::to_value(schemars::schema_for!(Command)).unwrap();
+    let kinds = schema["$defs"]["SourceKind"]["enum"]
+        .as_array_mut()
+        .unwrap();
+    let index = kinds.iter().position(|kind| kind == "simulation").unwrap();
+    kinds.remove(index);
+    assert!(!schema.to_string().contains("simulation"));
     assert!(formats::snapshot(
         &doc,
         Revision(0),
@@ -279,6 +284,7 @@ fn simulation_create_and_apply_cannot_replace_a_ledger() {
     let req:TradeRequest=serde_json::from_value(json!({"key":key,"request_id":"create","base_revision":"0","cursor":0,"dataset_id":"market","command":{"type":"create","csv":std::str::from_utf8(EXAMPLE).unwrap(),"initial_cash":"100"}})).unwrap();
     store.trade(&access, req, || false, || Ok(())).unwrap();
     let original = store.get(&access, &key).unwrap();
+    let receipt = store.receipt(&access, &key, "create").unwrap().unwrap();
     let mut forged = original.clone();
     forged.revision = aleph_protocol::workbench::Revision(0);
     assert!(store.create(&access, forged, "replace").is_err());
@@ -288,4 +294,11 @@ fn simulation_create_and_apply_cannot_replace_a_ledger() {
     .unwrap();
     assert!(store.apply(&access, edit).is_err());
     assert_eq!(store.get(&access, &key).unwrap(), original);
+    assert_eq!(
+        store.receipt(&access, &key, "create").unwrap(),
+        Some(receipt)
+    );
+    for request in ["replace", "overwrite"] {
+        assert!(store.receipt(&access, &key, request).unwrap().is_none());
+    }
 }

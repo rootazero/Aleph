@@ -1,4 +1,5 @@
 //! Core-owned workbench documents. Callers supply the current authorized scope.
+pub mod catalog;
 pub(crate) mod formats;
 mod formula;
 mod office;

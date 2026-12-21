@@ -1,5 +1,6 @@
 //! Built-in conversation workspace declarations shared by Core and legacy clients.
 
+pub mod catalog;
 pub mod trade;
 
 use crate::panel::{
@@ -38,6 +39,7 @@ pub enum ResourceKind {
     Approval,
     Sheet,
     DesignDraft,
+    Surface,
     Document,
     #[schemars(skip)]
     Simulation,
@@ -86,6 +88,13 @@ pub struct Document {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Body {
+    Surface(catalog::Surface),
+    #[schemars(skip)]
+    #[serde(skip_deserializing)]
+    UnsupportedSurface {
+        catalog_version: u32,
+        original_document: String,
+    },
     Sheet(Grid),
     #[serde(with = "blocks_wire")]
     #[schemars(with = "blocks_wire::Blocks")]
@@ -184,6 +193,22 @@ pub struct Edit {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
+    AppendComponents {
+        components: Vec<catalog::Component>,
+        layout: Vec<catalog::Placement>,
+        #[serde(default)]
+        references: Vec<catalog::Reference>,
+    },
+    FinishSurface {},
+    SetInput {
+        id: String,
+        value: String,
+    },
+    MoveComponent {
+        id: String,
+        parent: Option<String>,
+        index: usize,
+    },
     PutBlock {
         block: Block,
     },

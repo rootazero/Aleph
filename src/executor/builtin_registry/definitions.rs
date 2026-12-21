@@ -3706,8 +3706,9 @@ mod tests {
     /// `desktop` -18).
     // 2026-12-14: the runtime now registers project_manage (+768 measured bytes).
     // Contribution's six tagged variants measured 1,832 bytes with schemars 1.2.3.
-    // The five typed workspace_document commands add 2,672 bytes.
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 109_457;
+    // 67 registered tools. Before surfaces: 112,769 B (workspace_document +5,138 B,
+    // twelve other tools net -1,826 B). Surface schemas add 4,028 B to workspace_document.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 116_797;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3738,10 +3739,10 @@ mod tests {
     const REGISTRY_SCHEMA_BASELINE: &[(&str, usize)] = &[
         ("agent_identity", 978),
         ("answer_call", 194),
-        ("artifact_publish", 917),
+        ("artifact_publish", 1137),
         ("ask_user", 2780),
-        ("automation", 1244),
-        ("bash", 2431),
+        ("automation", 837),
+        ("bash", 2080),
         ("call_status", 278),
         ("cancel_output", 275),
         ("channel_directory", 627),
@@ -3750,9 +3751,13 @@ mod tests {
         ("channel_pairing", 743),
         ("code_check", 837),
         ("code_exec", 2080),
+        ("code_worker_apply", 311),
+        ("code_worker_start", 859),
+        ("code_worker_status", 209),
+        ("codemode", 270),
         ("context_plugin", 638),
         ("ctx_search", 548),
-        ("desktop", 20255),
+        ("desktop", 16617),
         ("file_edit", 2480),
         ("file_ops", 2989),
         ("file_read", 594),
@@ -3765,7 +3770,7 @@ mod tests {
         ("hooks_manage", 2151),
         ("initiate_call", 288),
         ("list_models", 597),
-        ("loop", 2998),
+        ("loop", 3105),
         ("loop_graph", 8235),
         ("media", 1045),
         ("media_send", 946),
@@ -3777,27 +3782,28 @@ mod tests {
         ("pdf_generate", 2310),
         ("permission", 833),
         ("pim", 2801),
-        ("plugin_manage", 2308),
+        ("plugin_manage", 2431),
         ("project_manage", 768),
         ("read_config_guide", 854),
         ("recall_events", 553),
         ("remember", 1907),
         ("research_contribute", 1832),
-        ("workspace_document", 2672),
         ("runtime_manage", 528),
-        ("scratchpad", 4014),
+        ("scratchpad", 3964),
         ("search", 2411),
         ("self_config", 2931),
         ("self_manage", 328),
         ("session_decompress", 1101),
         ("session_list", 931),
         ("session_send", 827),
+        ("shell_access", 521),
         ("skill_list", 281),
         ("skill_read", 563),
         ("strategy", 2322),
         ("system", 1256),
         ("voice_mode_set", 717),
         ("web_fetch", 791),
+        ("workspace_document", 11838),
     ];
 
     /// The tool map with nothing wired — the deterministic half of what the

@@ -20,6 +20,40 @@ use serde_json::{json, Value};
 
 tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool, bool, bool, bool); }
 
+fn filter_panel_list(result: &mut Value, documents: bool, trade: bool) {
+    let keys = if result.is_array() {
+        Some(&mut *result)
+    } else {
+        result.get_mut("keys")
+    };
+    if let Some(keys) = keys.and_then(Value::as_array_mut) {
+        keys.retain(|key| {
+            key["kind"] != "surface"
+                && (documents || key["kind"] != "document")
+                && (trade || key["kind"] != "simulation")
+        });
+    }
+    if !documents {
+        if let Some(exports) = result.get_mut("exports").and_then(Value::as_array_mut) {
+            exports.retain(|r| r["key"]["kind"] != "document");
+        }
+    }
+}
+
+#[test]
+fn workbench_legacy_lists_hide_surfaces() {
+    for mut result in [
+        json!([{"kind":"sheet"},{"kind":"surface"}]),
+        json!({"keys":[{"kind":"sheet"},{"kind":"surface"}]}),
+    ] {
+        filter_panel_list(&mut result, true, true);
+        assert_eq!(
+            result.get("keys").unwrap_or(&result),
+            &json!([{"kind":"sheet"}])
+        );
+    }
+}
+
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     let action = method.strip_prefix("workbench.").ok_or(Error::Invalid)?;
     if params
@@ -489,6 +523,9 @@ pub async fn handle_directory(
                 Command::Create { document, .. } => Some(document.key.kind),
                 Command::List { .. } => None,
             };
+            if kind == Some(ResourceKind::Surface) {
+                return Err(Error::Denied);
+            }
             if matches!(command, Command::Import { .. } | Command::Export { .. })
                 && (!matches!(presentation, Some(PanelRequest::Write(_)))
                     || kind == Some(ResourceKind::Sheet) && !sheets)
@@ -538,23 +575,8 @@ pub async fn handle_directory(
                 }
             }
         }
-        if (!documents || !trade) && request.method == "workbench.list" {
-            let keys = if result.is_array() {
-                Some(&mut result)
-            } else {
-                result.get_mut("keys")
-            };
-            if let Some(keys) = keys.and_then(Value::as_array_mut) {
-                keys.retain(|key| {
-                    (documents || key["kind"] != "document")
-                        && (trade || key["kind"] != "simulation")
-                });
-            }
-            if !documents {
-                if let Some(exports) = result.get_mut("exports").and_then(Value::as_array_mut) {
-                    exports.retain(|r| r["key"]["kind"] != "document");
-                }
-            }
+        if request.method == "workbench.list" {
+            filter_panel_list(&mut result, documents, trade);
         }
         Ok(result)
     }

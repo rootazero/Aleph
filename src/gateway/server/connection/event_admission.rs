@@ -151,6 +151,7 @@ async fn admit_with_presentation(
                     && state.verified_user.is_some()
                     && state.verified_user == state.caller_user))
                 && match kind {
+                    Some("surface") => false,
                     Some("simulation") => trade || remote.contains(&Feature::WorkspaceTradeV1),
                     Some("document") => documents || remote.contains(&Feature::WorkspaceDocumentV1),
                     _ => true,
@@ -1033,7 +1034,11 @@ mod tests {
         for negotiated in [false, true] {
             let mut features = vec![Feature::LiveEvents];
             if negotiated {
-                features.push(Feature::WorkspaceV1);
+                features.extend([
+                    Feature::WorkspaceV1,
+                    Feature::WorkspaceDocumentV1,
+                    Feature::WorkspaceTradeV1,
+                ]);
             }
             let mut feed = V1EventFeed::subscribe(
                 &fixture.ctx,
@@ -1049,6 +1054,12 @@ mod tests {
                 ),
                 negotiated
             );
+            let mut surface = frame.clone();
+            surface["data"]["kind"] = json!("surface");
+            assert!(!matches!(
+                feed.admit(&fixture.ctx, Ok(surface.to_string())).await,
+                Some(V1Event::Send(_))
+            ));
         }
         {
             let mut table = fixture.ctx.connections.write().await;
@@ -1064,7 +1075,7 @@ mod tests {
             admit(&fixture, "alice", &frame).await,
             EventVerdict::Send(_)
         ));
-        for kind in ["document", "simulation"] {
+        for kind in ["document", "simulation", "surface"] {
             let mut restricted = frame.clone();
             restricted["data"]["kind"] = json!(kind);
             assert_eq!(

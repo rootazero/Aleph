@@ -3,7 +3,7 @@ use aleph_protocol::workbench::*;
 use std::sync::{Arc, Barrier};
 use tempfile::TempDir;
 
-fn access() -> Access {
+pub(super) fn access() -> Access {
     Access {
         subject: "owner".into(),
         session: "session".into(),
@@ -34,7 +34,7 @@ fn document() -> Document {
     }
 }
 
-fn edit(id: &str, base: u64, text: &str) -> Edit {
+pub(super) fn edit(id: &str, base: u64, text: &str) -> Edit {
     Edit {
         key: key(),
         request_id: id.into(),
@@ -47,7 +47,7 @@ fn edit(id: &str, base: u64, text: &str) -> Edit {
     }
 }
 
-fn setup() -> (TempDir, Store) {
+pub(super) fn setup() -> (TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
     assert_eq!(

@@ -309,7 +309,9 @@ fn export_office(doc: &Document, format: OfficeFormat) -> Result<Vec<u8>, Error>
                     })
                     .unwrap_or(&doc.key.id),
                 Body::Sheet(_) => &doc.key.id,
-                Body::Simulation(_) => return Err(Invalid),
+                Body::Simulation(_) | Body::Surface(_) | Body::UnsupportedSurface { .. } => {
+                    return Err(Invalid)
+                }
             },
             doc.revision.0,
             &render_body(doc, MAX_EXPORTED_DOCUMENT_BYTES as usize)?,
@@ -378,7 +380,9 @@ pub(crate) fn render_body(document: &Document, max: usize) -> Result<String, Err
     }
     let mut html = String::new();
     match &document.body {
-        Body::Simulation(_) => return Err(Invalid),
+        Body::Simulation(_) | Body::Surface(_) | Body::UnsupportedSurface { .. } => {
+            return Err(Invalid)
+        }
         Body::Sheet(grid) => table(&mut html, grid, max)?,
         Body::Document(blocks) => {
             for block in blocks {

@@ -42,7 +42,10 @@ impl Access {
         }
         if !matches!(
             key.kind,
-            ResourceKind::Sheet | ResourceKind::Document | ResourceKind::Simulation
+            ResourceKind::Sheet
+                | ResourceKind::Document
+                | ResourceKind::Simulation
+                | ResourceKind::Surface
         ) || key.id.trim().is_empty()
         {
             return Err(WorkbenchError::Invalid);
@@ -348,6 +351,12 @@ impl Store {
             }
         };
         match (&doc.key.kind, &mut doc.body) {
+            (ResourceKind::Surface, Body::Surface(surface)) => {
+                super::catalog::apply(surface, access, ops)?;
+                for reference in &surface.references {
+                    check_reference(&tx, access, reference)?;
+                }
+            }
             (ResourceKind::Simulation, Body::Simulation(_)) if trade => {}
             (ResourceKind::Sheet, Body::Sheet(grid)) => office::apply(grid, ops)?,
             (ResourceKind::Document, Body::Document(blocks)) => {
@@ -421,8 +430,21 @@ impl Store {
         key: &ResourceKey,
     ) -> Result<(Document, bool)> {
         let scope = access.authorize(Action::Read, key)?;
-        let mut doc = load(&self.db, &scope, key, &serde_json::to_string(key)?)?
+        let snapshot = self.db.unchecked_transaction()?;
+        let mut doc = load(&snapshot, &scope, key, &serde_json::to_string(key)?)?
             .ok_or(WorkbenchError::NotFound)?;
+        if let Body::Surface(surface) = &mut doc.body {
+            super::catalog::validate_surface(surface, access)?;
+            for reference in &mut surface.references {
+                reference.available = Some(match check_reference(&snapshot, access, reference) {
+                    Ok(()) => true,
+                    Err(
+                        WorkbenchError::Denied | WorkbenchError::NotFound | WorkbenchError::Invalid,
+                    ) => false,
+                    Err(error) => return Err(error),
+                });
+            }
+        }
         let mut waiting = false;
         if let Body::Simulation(sim) = &mut doc.body {
             waiting = super::trade::waiting_for_data(sim);
@@ -595,6 +617,27 @@ impl Store {
     }
 }
 
+fn check_reference(
+    db: &Connection,
+    access: &Access,
+    reference: &aleph_protocol::workbench::catalog::Reference,
+) -> Result<()> {
+    let key = reference.key.resource();
+    let scope = access.authorize(Action::Read, &key)?;
+    let doc =
+        load(db, &scope, &key, &serde_json::to_string(&key)?)?.ok_or(WorkbenchError::NotFound)?;
+    if doc.key != key
+        || doc.revision != reference.revision
+        || !matches!(
+            (key.kind, doc.body),
+            (ResourceKind::Sheet, Body::Sheet(_)) | (ResourceKind::Simulation, Body::Simulation(_))
+        )
+    {
+        return Err(WorkbenchError::Invalid);
+    }
+    Ok(())
+}
+
 fn load(
     db: &Connection,
     scope: &str,
@@ -608,7 +651,36 @@ fn load(
             |r| r.get(0),
         )
         .optional()?;
-    raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+    let Some(raw) = raw else { return Ok(None) };
+    if key.kind == ResourceKind::Surface {
+        // Decode only the envelope before interpreting a potentially newer catalog.
+        #[derive(serde::Deserialize)]
+        struct Envelope {
+            key: ResourceKey,
+            revision: Revision,
+            body: Header,
+        }
+        #[derive(serde::Deserialize)]
+        struct Header {
+            kind: String,
+            catalog_version: u32,
+        }
+        let header: Envelope = serde_json::from_str(&raw)?;
+        if header.key != *key || header.body.kind != "surface" {
+            return Err(WorkbenchError::Invalid);
+        }
+        if header.body.catalog_version != aleph_protocol::workbench::catalog::CATALOG_VERSION {
+            return Ok(Some(Document {
+                key: header.key,
+                revision: header.revision,
+                body: Body::UnsupportedSurface {
+                    catalog_version: header.body.catalog_version,
+                    original_document: raw,
+                },
+            }));
+        }
+    }
+    Ok(Some(serde_json::from_str(&raw)?))
 }
 
 fn lookup(
