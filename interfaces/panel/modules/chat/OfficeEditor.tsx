@@ -43,21 +43,23 @@ export function OfficeEditor(props: Props) {
   const choices = signal<ResourceKey[]>([]);
   const choice = signal<{ source: ResourceKey; revision: string } | null>(null);
   const message = signal("");
+  const cannotAdd = () => props.readOnly || draft.status() === "rejected";
   let request = 0;
   cleanup(() => { ++request; });
   async function choose(source?: ResourceKey) {
+    if (cannotAdd()) return;
     const token = ++request;
-    choice.set(null); message.set("");
+    message.set("");
     try {
       if (source) {
         const result = await readSheet(sdk, source, "editor");
-        if (token !== request || !draft.current()) return;
+        if (token !== request || !draft.current() || cannotAdd()) return;
         if (result.session_instance !== draft.instance()) throw new Error("Session changed");
         choice.set({ source, revision: result.document.revision });
       } else {
         const session = draft.key.session;
         const result = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as {session_instance: string; keys: ResourceKey[]};
-        if (token !== request || !draft.current()) return;
+        if (token !== request || !draft.current() || cannotAdd()) return;
         if (result.session_instance !== draft.instance()) throw new Error("Session changed");
         choices.set(result.keys.filter(k => k.kind === "sheet" && k.session === session));
         if (!choices().length) message.set(t("No sheets", "暂无表格"));
@@ -65,30 +67,32 @@ export function OfficeEditor(props: Props) {
     } catch { if (token === request) message.set(t("Cannot read sheet", "无法读取表格")); }
   }
   function add(kind: Block["kind"]) {
-    if (props.readOnly) return;
+    if (cannotAdd()) return;
     const id = newIdempotencyKey();
     const block: Block = kind === "grid" ? { kind, id, grid: { rows: ["1", "2", "3"], columns: ["A", "B", "C"], cells: {} } }
       : kind === "list" ? { kind, id, items: [""] } : { kind, id, text: "" };
-    draft.stage([{ op: "put_block", block }]);
-    void draft.flush();
+    if (draft.stage([{ op: "put_block", block }])) void draft.flush();
   }
   function insert() {
     const selected = choice();
-    if (!selected || props.readOnly) return;
-    draft.stage([{ op: "copy_grid", ...selected, block_id: newIdempotencyKey() }]);
+    if (!selected || cannotAdd()) return;
+    if (!draft.stage([{ op: "copy_grid", ...selected, block_id: newIdempotencyKey() }])) return;
+    ++request;
     choice.set(null); choices.set([]);
     void draft.flush();
   }
   return <Scroll class="flex-1 min-h-0" scrollbar><View class="gap-3">
     <View class="flex-row flex-wrap gap-1">
-      <PanelAction label={t("Title", "标题")} disabled={props.readOnly} onPress={() => add("title")} />
-      <PanelAction label={t("Paragraph", "段落")} disabled={props.readOnly} onPress={() => add("paragraph")} />
-      <PanelAction label={t("List", "列表")} disabled={props.readOnly} onPress={() => add("list")} />
-      <PanelAction label={t("New table", "新建表格")} disabled={props.readOnly} onPress={() => add("grid")} />
-      <PanelAction label={t("From sheet", "从已有表格插入")} disabled={props.readOnly} onPress={() => void choose()} />
+      <PanelAction label={t("Title", "标题")} disabled={cannotAdd()} onPress={() => add("title")} />
+      <PanelAction label={t("Paragraph", "段落")} disabled={cannotAdd()} onPress={() => add("paragraph")} />
+      <PanelAction label={t("List", "列表")} disabled={cannotAdd()} onPress={() => add("list")} />
+      <PanelAction label={t("New table", "新建表格")} disabled={cannotAdd()} onPress={() => add("grid")} />
+      <PanelAction label={t("From sheet", "从已有表格插入")} disabled={cannotAdd()} onPress={() => void choose()} />
     </View>
-    <Each of={choices()} key={key => key.id}>{key => <PanelAction label={key().id} disabled={props.readOnly} onPress={() => void choose(key())} />}</Each>
-    <If when={choice()}>{item => <PanelAction label={`${t("Insert independent copy", "插入独立副本")} · ${item().source.id} v${item().revision}`} disabled={props.readOnly} onPress={insert} />}</If>
+    <Each of={choices()} key={key => key.id}>{key => <PanelAction label={key().id} disabled={cannotAdd()} onPress={() => void choose(key())} />}</Each>
+    <If when={choice()}>{item => <PanelAction label={`${t("Insert independent copy", "插入独立副本")} · ${item().source.id} v${item().revision}`} disabled={cannotAdd()} onPress={insert} />}</If>
+    <If when={draft.status() === "rejected"}><Text>{t("Correct or remove the rejected edit before adding a block. To replace a copy, choose Cancel copy.",
+      "请先修正或移除被拒绝的操作，再新增内容。如需替换副本，请先点「取消此次复制」。")}</Text></If>
     <If when={message()}><Text>{message()}</Text></If>
     <If when={draft.blocked() === "size"}><Text>{t("Edit or undo exceeds the connection limit. Nothing sent.", "编辑或撤销超出连接限额，未发送。")}</Text></If>
     <Each of={blocks()} key={block => block.id}>{block => <View class="gap-1">

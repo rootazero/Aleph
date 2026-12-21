@@ -244,9 +244,10 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
       (structural || op.edits.some(edit => "id" in edit)));
   }
   function stage(ops: Mutation[], base = document()?.revision) {
-    if (!writable()) return;
+    if (!writable()) return false;
     const body = document()!.body;
-    if (body.kind === "sheet" && ops.some(op => op.op !== "set_cell") && legacyGrid(body)) { blocked.set("legacy"); return; }
+    if (body.kind === "sheet" && ops.some(op => op.op !== "set_cell") && legacyGrid(body)) { blocked.set("legacy"); return false; }
+    let staged = false;
     for (const op of ops) {
       if (op.op === "edit_grid" && gridBusy(op.block_id, op.edits.some(edit => "id" in edit))) continue;
       const grid = findGrid(body, op.op === "edit_grid" ? op.block_id : undefined);
@@ -269,8 +270,8 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
             });
             if (overlap) remaining = rest;
           } else remaining = correct(grid, rejected as Op[], input);
-        } else return;
-        if (!remaining) { memory.staged.push(op); changed.set(changed() + 1); continue; }
+        } else return false;
+        if (!remaining) { staged = true; memory.staged.push(op); changed.set(changed() + 1); continue; }
         memory.staged = memory.pending ? [...remaining, ...memory.staged] : remaining;
         memory.pending = undefined;
         memory.rejected = false;
@@ -288,10 +289,12 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
           return prior.row_id !== input.row_id || prior.column_id !== input.column_id;
         });
       }
+      staged = true;
       memory.staged.push({ ...op });
       changed.set(changed() + 1);
       status.set("saving");
     }
+    return staged;
   }
   function forgetHistory() { undo.set([]); redo.set([]); }
   function clearLocal() {

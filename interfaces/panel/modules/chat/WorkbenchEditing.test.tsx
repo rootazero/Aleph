@@ -854,25 +854,28 @@ async function openReport(delay?: Promise<void>, rejectTable = false) {
       "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
-          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [reportDeclaration], project_context: { project_id: null, generation: 0 } });
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [reportDeclaration, declaration], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
           case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
-          case "workbench.list": return ok({ session_instance: "one", keys: [] });
+          case "workbench.list": return ok({ session_instance: "one", keys: [key] });
           case "workbench.create":
             doc = { ...params.document, revision: "1" };
             if (delay) doc.body.blocks.push({ kind: "grid", id: "existing", grid: { rows: ["1"], columns: ["A"], cells: {} } });
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
-          case "workbench.get": return ok({ session_instance: "one", document: doc, can_edit: true });
+          case "workbench.get": return ok(params.key.kind === "sheet" ? presentation(writes.length ? "2" : "1")
+            : { session_instance: "one", document: doc, can_edit: true });
           case "workbench.apply": {
             writes.push(params.edit);
-            if (writes.length === 1 && rejectTable) return { error: { code: -32602, message: "Rejected" } };
             if (writes.length === 1) await delay;
+            if (writes.length === 1 && rejectTable) return { error: { code: -32602, message: "Rejected" } };
             for (const op of params.edit.ops) {
               if (op.op === "put_block") {
                 const i = doc.body.blocks.findIndex((b: any) => b.id === op.block.id);
                 if (i < 0) doc.body.blocks.push(op.block); else doc.body.blocks[i] = op.block;
+              } else if (op.op === "copy_grid") {
+                doc.body.blocks.push({ kind: "grid", id: op.block_id, grid: { rows: ["r"], columns: ["c"], cells: {} } });
               } else if (op.op === "edit_grid") doc.body.blocks[2].grid.cells = { "1": { A: op.edits[0].text } };
             }
             doc.revision = String(Number(doc.revision) + 1);
@@ -1124,4 +1127,38 @@ test("native report removes a rejected table and saves the remaining paragraph",
   await app.waitFor("Saved v2");
   expect(writes[1].ops).toEqual([writes[0].ops[0]]);
   expect(writes[1].base_revision).toBe("1");
+});
+
+test("native report keeps the selected sheet when an earlier copy is rejected", async () => {
+  let reject!: () => void;
+  const { app, writes } = await openReport(new Promise<void>(resolve => { reject = resolve; }), true);
+  const select = async (revision: string) => {
+    await app.press("From sheet");
+    await app.waitFor("a");
+    await app.press("a");
+    await app.waitFor(`Insert independent copy · a v${revision}`);
+  };
+  await select("1");
+  const saving = app.press("Insert independent copy · a v1");
+  try {
+    await app.waitUntil(() => writes.length === 1);
+    await select("2");
+  } finally { reject(); await saving; }
+  await app.waitFor("Cancel copy");
+  const insert = "Insert independent copy · a v2";
+  for (const label of [insert, "From sheet", "a", "New table", "List"]) {
+    expect(app.enabled(label)).toBe(false);
+  }
+  expect(app.shows("Correct or remove the rejected edit before adding a block. To replace a copy, choose Cancel copy.")).toBe(true);
+  await app.type("label:Paragraph", "K");
+  await app.type("label:A 1", "x");
+  await app.press("Cancel copy");
+  expect(app.enabled(insert)).toBe(true);
+  await select("2");
+  expect(writes.length).toBe(1);
+  await app.press(insert);
+  await app.waitFor("Saved v2");
+  expect(app.shows(insert)).toBe(false);
+  expect(writes.length).toBe(2);
+  expect(writes[1].ops.map((op: Mutation) => op.op === "copy_grid" ? op.revision : op.op)).toEqual(["put_block", "edit_grid", "2"]);
 });
