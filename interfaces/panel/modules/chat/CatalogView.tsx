@@ -71,13 +71,20 @@ function SourceView(props: { component: Extract<Component, { reference: string }
   const ref = () => props.surface.references.find(r => r.id === props.component.reference)!;
   const rows = () => visibleRows(ref(), props.sources.find(s => s.id === ref().id));
   const next = signal("");
-  const viewport = signal<Viewport>({ end: null, count: 30 });
-  const bars = () => rows().flatMap((row, i) => {
+  const selected = signal("");
+  const series = () => rows().flatMap((row, i) => {
     const value = row.at(-1);
     if (!value?.trim() || !Number.isFinite(Number(value)) || Math.abs(Number(value)) > Number.MAX_SAFE_INTEGER) return [];
-    return [{ symbol: ref().key.id, timestamp: ref().key.kind === "simulation" ? row[1] : i + 1,
+    return [{ symbol: ref().key.kind === "simulation" ? row[0] : ref().key.id, timestamp: ref().key.kind === "simulation" ? row[1] : i + 1,
       open: value, high: value, low: value, close: value, volume: "0" }];
   });
+  const symbols = () => [...new Set(series().map(bar => bar.symbol))];
+  const symbol = () => symbols().includes(selected()) ? selected() : symbols()[0];
+  function Chart() {
+    const viewport = signal<Viewport>({ end: null, count: 30 });
+    return <TradeChart series={true} bars={series().filter(bar => bar.symbol === symbol())} viewport={viewport()} lines={[]} limit="" readOnly={true}
+      onViewport={v => viewport.set(v)} onLines={() => {}} onPricePreview={() => {}} />;
+  }
   return <View class="gap-1">
     <Text class="text-xs text-muted-foreground">{ref().key.id} · v{ref().revision}</Text>
     <If when={!ref().available}>
@@ -91,9 +98,16 @@ function SourceView(props: { component: Extract<Component, { reference: string }
     <If when={rows().length > 0}>
       <Text class="text-xs text-muted-foreground">预览最多 50 行、8 列，每格 128 字</Text>
       <If when={props.component.type === "chart"}>
-        <Text class="text-xs text-muted-foreground">{bars().length ? "末列数值" : "末列没有可绘制的数值"}</Text>
-        <If when={bars().length > 0}><TradeChart series={true} bars={bars()} viewport={viewport()} lines={[]} limit="" readOnly={true}
-          onViewport={v => viewport.set(v)} onLines={() => {}} onPricePreview={() => {}} /></If>
+        <Text class="text-xs text-muted-foreground">{series().length ? "末列数值" : "末列没有可绘制的数值"}</Text>
+        <If when={ref().key.kind === "simulation" && series().length > 0}>
+          <Text class="text-foreground">当前标的 {symbol()}</Text>
+          <View class="flex-row flex-wrap gap-1">
+            <Each of={symbols()} key={s => s}>{s => <PanelAction label={s()} onPress={() => selected.set(s())} />}</Each>
+          </View>
+        </If>
+        <If when={series().length > 0}>
+          <Each of={[JSON.stringify([ref().key, ref().revision, symbol()])]} key={id => id}>{() => <Chart />}</Each>
+        </If>
       </If>
       <If when={props.component.type === "table"}>
         <Each of={rows()}>{row => <View class="flex-row border-b border-border gap-1">

@@ -48,7 +48,9 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
   const state = { revision: "1", instance: "one", unsupported: true, editable: false };
   const requests: string[] = [];
   const receipts: string[] = [];
-  const ref = { id: "r", key: { kind: "sheet" as const, session: "s", id: "data" }, revision: "1", available: true };
+  const ref = { id: "r", key: { kind: width === 1320 ? "simulation" as const : "sheet" as const, session: "s", id: "data" }, revision: "1", available: true };
+  let rows = width === 1320 ? [["AAA", "1700000000", "8"], ["BBB", "1700000000", "6"],
+    ["AAA", "1700000060", "10"], ["AAA", "1700000120", "10"], ["BBB", "1700000120", "7"]] : [["42"]];
   let body: Surface = { ...surface, complete: false, inputs: { name: "" } };
   const change = (kind = "surface", id = "survey") => app.host.send("aleph.event", {
     topic: "workbench.changed", data: { session_key: "s", kind, id, revision: state.revision },
@@ -78,7 +80,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
           case "workbench.get": {
             const document = { key, revision: state.revision, body: state.unsupported
               ? { kind: "unsupported_surface", catalog_version: 9, original_document: "{}" } : body };
-            return ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, sources: ref.available ? [{ ...ref, rows: [["42"]] }] : [] } : document);
+            return ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, sources: ref.available ? [{ ...ref, rows }] : [] } : document);
           }
           case "workbench.receipt":
             receipts.push(params.request_id);
@@ -134,10 +136,25 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       components: [...surface.components, { type: "chart", id: "chart", reference: "r" }] };
     await change();
     await app.waitFor("label:数值图");
+    if (width === 1320) {
+      expect(app.shows("BBB")).toBe(true);
+      await app.drag("label:数值图", { x: -160 });
+      expect(app.shows("1700000000 · 8")).toBe(true);
+      await app.press("BBB");
+      expect(app.shows("1700000120 · 7")).toBe(true);
+      await app.drag("label:数值图", { x: -160 });
+      expect(app.shows("1700000000 · 6")).toBe(true);
+      ref.revision = "2";
+      rows = [["BBB", "9007199254740992", "12"], ["BBB", "9007199254740993", "13"]];
+      await change("simulation", "data");
+      await app.waitFor("9007199254740993 · 13");
+      await app.drag("label:数值图", { x: -160 });
+      expect(app.shows("9007199254740992 · 12")).toBe(true);
+    }
     await app.press("核对 · Go");
     await app.waitFor("确认发送");
     ref.available = false;
-    await change("sheet", "data");
+    await change(ref.key.kind, "data");
     await app.waitFor("来源权限或版本已变化，数据已隐藏");
     expect(app.shows("确认发送")).toBe(false);
     expect(app.shows("label:数值图")).toBe(false);
