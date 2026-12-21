@@ -18,12 +18,39 @@ fn plain(text: &str) -> bool {
         .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    !["javascript:", "vbscript:", "data:", "<script"]
-        .iter()
-        .any(|token| compact.contains(token))
+    if compact.contains("<script") {
+        return false;
+    }
+    // Check explicit link targets even when the scheme contains whitespace.
+    // Bare data URLs need a comma in the URL itself, not later in a sentence.
+    let script =
+        |target: &str| target.starts_with("javascript:") || target.starts_with("vbscript:");
+    if script(&compact) {
+        return false;
+    }
+    for marker in ["](", "<", "href="] {
+        for target in compact.split(marker).skip(1) {
+            let target = target.trim_start_matches(['"', '\'']);
+            if script(target) || target.starts_with("data:") {
+                return false;
+            }
+        }
+    }
+    !text.split_whitespace().any(|word| {
+        let word = word.to_ascii_lowercase();
+        script(&word) || (word.starts_with("data:") && word.contains(','))
+    })
 }
 
 pub fn validate_surface(surface: &Surface, access: &Access) -> Result<(), WorkbenchError> {
+    validate_structure(surface)?;
+    for reference in &surface.references {
+        access.authorize(Permission::Read, &reference.key.resource())?;
+    }
+    Ok(())
+}
+
+fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
     if surface.catalog_version != CATALOG_VERSION
         || surface.components.len() > MAX_COMPONENTS
         || surface.layout.len() != surface.components.len()
@@ -34,7 +61,6 @@ pub fn validate_surface(surface: &Surface, access: &Access) -> Result<(), Workbe
     }
     let mut sources = HashSet::new();
     for r in &surface.references {
-        access.authorize(Permission::Read, &r.key.resource())?;
         if !valid_id(&r.id) || !sources.insert(&r.id) || r.revision.0 == 0 {
             return Err(Invalid);
         }
@@ -127,11 +153,19 @@ pub fn validate_surface(surface: &Surface, access: &Access) -> Result<(), Workbe
 
 pub(super) fn apply(
     surface: &mut Surface,
-    access: &Access,
     ops: Vec<Op>,
+    mut check_reference: impl FnMut(&Reference) -> Result<(), WorkbenchError>,
 ) -> Result<(), WorkbenchError> {
-    validate_surface(surface, access)?;
+    validate_structure(surface)?;
+    // Creation, appending and finishing require a fully authorized snapshot.
+    // Independent edits never consume sources. A refresh checks only its own source.
+    if ops.is_empty() {
+        for reference in &surface.references {
+            check_reference(reference)?;
+        }
+    }
     for op in ops {
+        let require_all = matches!(op, Op::AppendComponents { .. } | Op::FinishSurface {});
         match op {
             Op::AppendComponents {
                 components,
@@ -143,6 +177,18 @@ pub(super) fn apply(
                 surface.references.extend(references);
             }
             Op::FinishSurface {} if !surface.complete => surface.complete = true,
+            Op::RefreshReference { id, revision } => {
+                let reference = surface
+                    .references
+                    .iter_mut()
+                    .find(|r| r.id == id)
+                    .ok_or(Invalid)?;
+                if revision.0 <= reference.revision.0 {
+                    return Err(Invalid);
+                }
+                reference.revision = revision;
+                check_reference(reference)?;
+            }
             Op::SetInput { id, value } if surface.complete => {
                 surface.inputs.insert(id, value);
             }
@@ -159,7 +205,12 @@ pub(super) fn apply(
             }
             _ => return Err(Invalid),
         }
-        validate_surface(surface, access)?;
+        validate_structure(surface)?;
+        if require_all {
+            for reference in &surface.references {
+                check_reference(reference)?;
+            }
+        }
     }
     if surface.references.iter().any(|r| r.available.is_some()) {
         return Err(Invalid);
@@ -334,11 +385,11 @@ mod tests {
         let s = surface(&mut doc);
         assert!(apply(
             s,
-            &a,
             vec![Op::SetInput {
                 id: "name".into(),
                 value: "early".into()
-            }]
+            }],
+            |_| Ok(())
         )
         .is_err());
         s.components[0] = Component::DesignSelection {
@@ -425,5 +476,224 @@ mod tests {
             Err(WorkbenchError::Conflict { .. })
         ));
         assert_eq!(store.apply(&a, change).unwrap().revision, Revision(2));
+    }
+    fn dashboard() -> Document {
+        let mut doc = draft();
+        let s = surface(&mut doc);
+        s.kind = SurfaceKind::Dashboard;
+        s.complete = true;
+        for id in ["sheet", "other"] {
+            s.references.push(Reference {
+                id: id.into(),
+                key: SourceKey {
+                    session: "session".into(),
+                    kind: SourceKind::Sheet,
+                    id: id.into(),
+                },
+                revision: Revision(1),
+                available: None,
+            });
+            s.components.push(Component::Chart {
+                id: id.into(),
+                reference: id.into(),
+            });
+            s.layout.push(Placement {
+                id: id.into(),
+                parent: None,
+            });
+        }
+        doc
+    }
+
+    fn changed_sources() -> (tempfile::TempDir, crate::workbench::Store, Document) {
+        let (dir, mut store) = setup();
+        let a = access();
+        let mut other = crate::workbench::tests::document();
+        other.key.id = "other".into();
+        store.create(&a, other, "second").unwrap();
+        let doc = dashboard();
+        store.create(&a, doc.clone(), "create").unwrap();
+        for id in ["sheet", "other"] {
+            let mut update = edit("change", 1, "private");
+            update.key.id = id.into();
+            store.apply(&a, update).unwrap();
+        }
+        (dir, store, doc)
+    }
+
+    fn patch(doc: &Document, base: u64, request: &str, ops: serde_json::Value) -> Edit {
+        Edit {
+            key: doc.key.clone(),
+            base_revision: Revision(base),
+            request_id: request.into(),
+            ops: serde_json::from_value(ops).unwrap(),
+        }
+    }
+
+    #[test]
+    fn stale_sources_allow_independent_input_and_layout_without_read_grant() {
+        let (dir, mut store, doc) = changed_sources();
+        let mut writer = access();
+        writer.actions.remove(&Permission::Read);
+        let save = patch(
+            &doc,
+            1,
+            "save",
+            json!([
+                {"op":"set_input","id":"name","value":"Ada"},
+                {"op":"move_component","id":"send","index":0}
+            ]),
+        );
+        store.apply(&writer, save.clone()).unwrap();
+        drop(store);
+        let mut store = crate::workbench::Store::open(dir.path().join("workbench.db")).unwrap();
+        let mut saved = store.get(&access(), &doc.key).unwrap();
+        assert_eq!(saved.revision, Revision(2));
+        assert!(!serde_json::to_string(&saved).unwrap().contains("private"));
+        let s = surface(&mut saved);
+        assert_eq!(s.inputs["name"], "Ada");
+        assert_eq!(s.layout[0].id, "send");
+        assert!(s
+            .references
+            .iter()
+            .all(|r| r.available == Some(false) && r.revision == Revision(1)));
+        assert_eq!(s.enabled_actions().count(), 0);
+        assert!(matches!(
+            store.apply_commit(&writer, save).unwrap(),
+            crate::workbench::Commit::Replay(_)
+        ));
+    }
+
+    #[test]
+    fn explicit_refresh_revalidates_each_source_and_replays_without_following() {
+        let (dir, mut store, doc) = changed_sources();
+        let a = access();
+        let refresh = |base, request: &str, id: &str, revision: &str| {
+            patch(
+                &doc,
+                base,
+                request,
+                json!([
+                    {"op":"refresh_reference","id":id,"revision":revision}
+                ]),
+            )
+        };
+        let first = refresh(1, "refresh", "sheet", "2");
+        let mut denied = access();
+        denied.actions.remove(&Permission::Read);
+        assert!(store.apply(&denied, first.clone()).is_err());
+        for bad in [
+            refresh(1, "missing", "missing", "2"),
+            refresh(1, "stale", "sheet", "1"),
+            refresh(1, "future", "sheet", "3"),
+        ] {
+            assert!(store.apply(&a, bad.clone()).is_err());
+            assert!(store
+                .receipt(&a, &doc.key, &bad.request_id)
+                .unwrap()
+                .is_none());
+        }
+        assert!(serde_json::from_value::<Op>(json!({"op":"refresh_reference","id":"sheet","revision":"2","key":{"session":"session","kind":"sheet","id":"other"}})).is_err());
+        assert_eq!(
+            store.apply(&a, first.clone()).unwrap().revision,
+            Revision(2)
+        );
+        let mut half = store.get(&a, &doc.key).unwrap();
+        let s = surface(&mut half);
+        assert_eq!(s.references[0].available, Some(true));
+        assert_eq!(s.references[1].available, Some(false));
+        assert_eq!(s.enabled_actions().count(), 0);
+        assert!(matches!(
+            store.apply(&a, refresh(1, "second", "other", "2")),
+            Err(WorkbenchError::Conflict { .. })
+        ));
+        assert!(matches!(
+            store.apply(&a, refresh(2, "refresh", "other", "2")),
+            Err(WorkbenchError::RequestMismatch)
+        ));
+        store.apply(&a, refresh(2, "second", "other", "2")).unwrap();
+        drop(store);
+        let mut store = crate::workbench::Store::open(dir.path().join("workbench.db")).unwrap();
+        let mut restored = store.get(&a, &doc.key).unwrap();
+        assert_eq!(surface(&mut restored).enabled_actions().count(), 1);
+        store.apply(&a, edit("newer", 2, "secret")).unwrap();
+        assert!(matches!(
+            store.apply_commit(&a, first).unwrap(),
+            crate::workbench::Commit::Replay(_)
+        ));
+        let mut saved = store.get(&a, &doc.key).unwrap();
+        assert_eq!(saved.revision, Revision(3));
+        assert_eq!(surface(&mut saved).references[0].revision, Revision(2));
+        assert_eq!(surface(&mut saved).enabled_actions().count(), 0);
+    }
+
+    #[test]
+    fn descriptive_text_is_not_a_script_link() {
+        let mut doc = draft();
+        let s = surface(&mut doc);
+        let Component::Input { label, .. } = &mut s.components[0] else {
+            panic!()
+        };
+        *label = "Data: 2026".into();
+        s.components.push(Component::Text {
+            id: "summary".into(),
+            text: "Metadata: monthly report".into(),
+        });
+        s.layout.push(Placement {
+            id: "summary".into(),
+            parent: None,
+        });
+        validate_surface(s, &access()).unwrap();
+        for caption in ["Data: 2026, 2027", "Summary (Data: 2026)"] {
+            assert!(plain(caption));
+        }
+        for link in [
+            "data:text/html,evil",
+            "<a href='JaVaScript:alert(1)'>bad</a>",
+            "[bad](JaVa\nScript:alert(1))",
+            "<DaTa:text/html,evil>",
+            "[bad](data: text/html,evil)",
+            "javascript:alert(1)",
+            "<script>alert(1)</script>",
+        ] {
+            s.components[2] = Component::Text {
+                id: "summary".into(),
+                text: link.into(),
+            };
+            assert!(validate_surface(s, &access()).is_err(), "{link}");
+        }
+    }
+    #[test]
+    fn draft_refresh_does_not_bypass_finish_or_create_checks() {
+        let (_dir, mut store) = setup();
+        let a = access();
+        let mut doc = dashboard();
+        let s = surface(&mut doc);
+        s.complete = false;
+        s.references.pop();
+        s.components.pop();
+        s.layout.pop();
+        store.create(&a, doc.clone(), "create").unwrap();
+        store
+            .apply(&a, edit("change-source", 1, "private"))
+            .unwrap();
+        let mut copy = doc.clone();
+        copy.key.id = "copy".into();
+        assert!(store.create(&a, copy, "copy").is_err());
+        let finish = patch(&doc, 1, "finish", json!([{"op":"finish_surface"}]));
+        assert!(store.apply(&a, finish).is_err());
+        let refresh = patch(
+            &doc,
+            1,
+            "refresh",
+            json!([{"op":"refresh_reference","id":"sheet","revision":"2"}]),
+        );
+        store.apply(&a, refresh).unwrap();
+        let mut saved = store.get(&a, &doc.key).unwrap();
+        assert_eq!(surface(&mut saved).enabled_actions().count(), 0);
+        let finish = patch(&doc, 2, "finish", json!([{"op":"finish_surface"}]));
+        store.apply(&a, finish).unwrap();
+        let mut saved = store.get(&a, &doc.key).unwrap();
+        assert_eq!(surface(&mut saved).enabled_actions().count(), 1);
     }
 }

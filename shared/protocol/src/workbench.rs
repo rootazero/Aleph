@@ -200,6 +200,10 @@ pub enum Op {
         references: Vec<catalog::Reference>,
     },
     FinishSurface {},
+    RefreshReference {
+        id: String,
+        revision: Revision,
+    },
     SetInput {
         id: String,
         value: String,

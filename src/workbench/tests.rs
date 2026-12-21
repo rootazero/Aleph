@@ -20,7 +20,7 @@ fn key() -> ResourceKey {
     }
 }
 
-fn document() -> Document {
+pub(super) fn document() -> Document {
     Document {
         key: key(),
         revision: Revision(0),

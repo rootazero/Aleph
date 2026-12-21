@@ -3708,7 +3708,8 @@ mod tests {
     // Contribution's six tagged variants measured 1,832 bytes with schemars 1.2.3.
     // 67 registered tools. Before surfaces: 112,769 B (workspace_document +5,138 B,
     // twelve other tools net -1,826 B). Surface schemas add 4,028 B to workspace_document.
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 116_797;
+    // Explicit same-source revision refresh adds 209 B to workspace_document.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 117_006;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3803,7 +3804,7 @@ mod tests {
         ("system", 1256),
         ("voice_mode_set", 717),
         ("web_fetch", 791),
-        ("workspace_document", 11838),
+        ("workspace_document", 12047),
     ];
 
     /// The tool map with nothing wired — the deterministic half of what the

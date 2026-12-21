@@ -9,7 +9,7 @@ impl AlephTool for WorkbenchTool {
         "Session sheets, documents and surfaces. Create at revision '0', edit last read revision. Reuse request_id only for identical retries or receipts. ",
         "Import session artifact_id or export revision for artifact_id (markdown documents, csv sheets, html export either). ",
         "Put_block upserts unique IDs. Copy_grid snapshots current sheet with new IDs; read before edit_grid. Set_cell is literal. Paste string, {number: decimal string} or {formula: =SUM(A1:B2)} rows. Read cells for display, sources for inputs. Zero-based indices. ",
-        "Surface v1: form/dashboard, <=256 unique ASCII alphanumeric/-/_ IDs, one placement each, depth <=8. Reference current sheets or read-only simulations. Start complete=false, append_components then finish_surface. Set_input/move_component after finish. Button fields name inputs or design selections. Writes never send."
+        "Surface v1: form/dashboard, <=256 unique ASCII alphanumeric/-/_ IDs, one placement each, depth <=8. Reference current sheets or read-only simulations. Start complete=false, append_components then finish_surface. Set_input/move_component after finish. Refresh_reference pins an existing source ID to an explicit newer revision. Button fields name inputs or design selections. Writes never send."
     );
     type Args = crate::workbench::Command;
     type Output = serde_json::Value;

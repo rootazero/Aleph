@@ -352,10 +352,9 @@ impl Store {
         };
         match (&doc.key.kind, &mut doc.body) {
             (ResourceKind::Surface, Body::Surface(surface)) => {
-                super::catalog::apply(surface, access, ops)?;
-                for reference in &surface.references {
-                    check_reference(&tx, access, reference)?;
-                }
+                super::catalog::apply(surface, ops, |reference| {
+                    check_reference(&tx, access, reference)
+                })?;
             }
             (ResourceKind::Simulation, Body::Simulation(_)) if trade => {}
             (ResourceKind::Sheet, Body::Sheet(grid)) => office::apply(grid, ops)?,
