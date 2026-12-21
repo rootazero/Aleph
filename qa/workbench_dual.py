@@ -425,6 +425,22 @@ def verify_exports(calls, run, connect, instance, report, sheet):
                               'markdown_csv_import_edit', 'retry_single_artifact', 'source_formula_reopened'])
 
 
+def verify_mode_switches(calls, run, source, report):
+    session = run['session_key']
+    snapshots = [source, report]
+    assert all(item['key']['session'] == session for item in snapshots)
+    run['mode_switches'] = []
+    for step, mode in enumerate(('design', 'research', 'trade', 'code', 'chat', None, 'work')):
+        side = run['order'][step % 2]
+        assert calls[side]('sessions.patch', dict(session_key=session, metadata=dict(session_mode=mode)))['updated']
+        for call in calls.values():
+            view = call('chat.history', dict(session_key=session))
+            assert view['session'].get('mode') == mode and not view['active_run']
+            for snapshot in snapshots:
+                assert call('workbench.get', dict(key=snapshot['key'])) == snapshot
+        run['mode_switches'].append(dict(side=side, mode=mode))
+
+
 def verify_report(calls, run, connect, source, instance):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
@@ -487,6 +503,8 @@ def verify_report(calls, run, connect, source, instance):
     for side in run['order']:
         assert calls[side]('workbench.get', dict(key=key)) == dict(snapshot, revision='4')
         assert [e['revision'] for e in run['report_events'][side] if e['id'] == key['id']] == ['1', '2', '3', '4']
+    if run.get('export_client'):
+        verify_mode_switches(calls, run, changed, dict(snapshot, revision='4'))
     run['report'] = dict(snapshot=snapshot, source=changed, mixed=mixed, report=report, undo=undo, preview=preview['preview_html'])
     run['assertions'].extend(['report_independent', 'stale_copy_atomic', 'mixed_revision_and_undo', 'report_reopened'])
     return batch(key, 4, paragraph('revoked'), dict(copy, revision='2', block_id='forbidden')), dict(snapshot, revision='4')
@@ -1874,46 +1892,65 @@ def ledger(binary, output, receipt):
                 toggle(binary, home, process.pid, port, control, False)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('binary', type=Path)
-    parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'export', 'design', 'catalog', 'ledger', 'trade-mode', 'trade'], required=True)
-    args = parser.parse_args()
-    output = args.output.resolve()
-    output.relative_to(Path('target').resolve())
+ALL_CASES = ('baseline', 'negotiation', 'legacy', 'resources', 'editing', 'design', 'sheet',
+             'report', 'export', 'ledger', 'trade-mode', 'trade', 'catalog')
+
+
+def run_case(case, binary, output, commit):
     output.mkdir(parents=True, exist_ok=True)
-    tempfile.tempdir = str(Path('target').resolve())
-    receipt = {'case': args.case, 'runs': [], 'passed': False}
+    receipt = dict(case=case, commit=commit, runs=[], passed=False)
     try:
-        receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-        if not __debug__:
-            raise RuntimeError('Workbench checks require Python assertions')
-        if args.case in ('editing', 'sheet', 'report', 'export', 'resources', 'negotiation', 'design', 'catalog', 'ledger', 'trade-mode', 'trade'):
-            tempfile.tempdir = str(output)
-        if args.case == 'catalog':
-            catalog(args.binary.resolve(), output, receipt)
-        elif args.case == 'ledger':
-            ledger(args.binary.resolve(), output, receipt)
-        elif args.case == 'resources':
-            resources(args.binary.resolve(), output, receipt)
-        elif args.case == 'negotiation':
+        tempfile.tempdir = str(output if case not in ('baseline', 'legacy') else Path('target').resolve())
+        if case == 'all':
+            failures = []
+            for name in ALL_CASES:
+                passed = False
+                try:
+                    run_case(name, binary, output / name, commit)
+                    passed = True
+                except Exception as error:
+                    failures.append(error)
+                receipt['runs'].append(dict(case=name, result=f'{name}/result.json', passed=passed))
+            if failures:
+                raise ExceptionGroup('Workbench cases failed', failures)
+        elif case == 'catalog':
+            catalog(binary, output, receipt)
+        elif case == 'ledger':
+            ledger(binary, output, receipt)
+        elif case == 'resources':
+            resources(binary, output, receipt)
+        elif case == 'negotiation':
             baseline = Path('target/workbench/before/source/target/release/aleph-server').resolve(strict=True)
             clients = [build_client(output / 'clients', BASELINE, False),
                        build_client(output / 'clients', PRE_SHEET, True),
                        build_client(output / 'clients', receipt['commit'], True)]
-            for new_core, binary in [(False, baseline), (True, args.binary.resolve())]:
+            for new_core, server in [(False, baseline), (True, binary)]:
                 for client in clients:
                     folder = output / f"core-{int(new_core)}-client-{client['revision'][:10]}"
-                    exercise(binary, folder, receipt, new_core=new_core, client=client)
+                    exercise(server, folder, receipt, new_core=new_core, client=client)
         else:
-            exercise(args.binary.resolve(), output, receipt)
+            exercise(binary, output, receipt)
         receipt['passed'] = True
+        return receipt
     except Exception as error:
         receipt['error'] = type(error).__name__
         raise
     finally:
         (output / 'result.json').write_text(json.dumps(receipt, indent=2) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('binary', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--case', choices=(*ALL_CASES, 'all'), required=True)
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.relative_to(Path('target').resolve())
+    if not __debug__:
+        raise RuntimeError('Workbench checks require Python assertions')
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    run_case(args.case, args.binary.resolve(), output, commit)
 
 
 if __name__ == '__main__':

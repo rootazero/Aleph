@@ -43,6 +43,9 @@ on:
       - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
       - 'qa/auto_mode_*.py'
+      - 'qa/*workbench*.py'
+      - 'qa/workbench/**'
+      - 'docs/reference/**'
       - 'qa/gateway_network_*.py'
       - 'qa/standalone_desktop_ipc.py'
       - 'qa/channels/webhook_provider_lifecycle.py'
@@ -94,6 +97,9 @@ on:
       - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
       - 'qa/auto_mode_*.py'
+      - 'qa/*workbench*.py'
+      - 'qa/workbench/**'
+      - 'docs/reference/**'
       - 'qa/gateway_network_*.py'
       - 'qa/standalone_desktop_ipc.py'
       - 'qa/channels/webhook_provider_lifecycle.py'
@@ -629,6 +635,8 @@ jobs:
           python qa/standalone_generation_probe.py target/debug/aleph-server
           python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
           python -m unittest discover -s qa/sandbox -p 'test_*.py'
+          PYTHONPATH="qa:$PYTHONPATH" python -m unittest test_workbench_dual
+          python qa/workbench_dual.py target/debug/aleph-server target/workbench/ci --case baseline
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
           python -m unittest discover -s qa -p 'test_workflow*.py'
           cargo build --locked -p aleph-subagents-provider --bin aleph-subagents-provider
@@ -866,6 +874,10 @@ jobs:
           test "$nsh_version" = "${NSH_VERSION#v}"
 
       # Keep these commands aligned with `just panel-tsx-test`.
+      - name: Check workspace renderers, references and experiment metrics
+        run: |
+          PYTHONPATH=qa python3 -m unittest test_workbench_docs test_research_docs
+          PYTHONPATH=qa/workbench python3 -m unittest test_metrics
       - name: Test the shared Panel
         run: |
           export PATH="$HOME/.nsh/bin:$PATH"

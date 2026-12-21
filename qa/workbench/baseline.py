@@ -1,4 +1,4 @@
-"""Archive, package and observe the pre-workbench macOS Panel without changing checkout."""
+"""Archive, package and observe the macOS Panel without changing checkout."""
 import argparse
 import json
 import math
@@ -13,7 +13,8 @@ import time
 
 QA = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(QA / 'nsh_s3_chat'))
-from run import native_control, native_press, native_text, s2
+sys.path.insert(0, str(QA))
+from nsh_s3_chat.run import native_control, native_press, native_text, s2
 
 
 def release(out, revision):
@@ -55,16 +56,26 @@ def release(out, revision):
     return shell, server
 
 
+BASELINE = 'dac5ae9c90707ab4e707da640d9a9a0949d17ebd'
+LEGACY = ('files', 'canvas', 'research', 'browser', 'design', 'tray', 'activity', 'approvals')
+TITLES = ('Conversation files|会话文件', 'Canvas library|画布库', 'Research|研究', 'Browser workspace|浏览器',
+          'Prototype preview|原型预览', 'File tray|文件托盘', 'Conversation activity|会话活动', 'Execution approvals|执行审批')
+
+
 def source_scope(source):
-    path = 'interfaces/panel/modules/Chat.tsx'
-    lines = (source / path).read_text().splitlines()
-    start = next(i for i, line in enumerate(lines) if 'const workspaceTabs =' in line)
-    end = lines.index('  ];', start)
-    tabs = re.findall(r'key: "(\w+)" as const, label: chinese\(\) \? "([^"]+)" : "([^"]+)"',
-                      '\n'.join(lines[start:end]))
-    if len(tabs) != 8:
+    directory = source / 'interfaces/panel/modules'
+    path = directory / 'chat/Workbench.tsx'
+    if path.exists():
+        text = path.read_text()
+        tabs = [(key, zh, en) for key, en, zh in re.findall(r'^  (\w+): \["([^"]+)", "([^"]+)"', text, re.M)
+                if key in LEGACY]
+    else:
+        path = directory / 'Chat.tsx'
+        text = path.read_text().split('const workspaceTabs =', 1)[1].split('  ];', 1)[0]
+        tabs = re.findall(r'key: "(\w+)" as const, label: chinese\(\) \? "([^"]+)" : "([^"]+)"', text)
+    if tuple(row[0] for row in tabs) != LEGACY:
         raise ValueError('Expected eight legacy workspace declarations')
-    return dict(path=path, total_lines=len(lines), tabs_lines=[start + 1, end + 1], declarations=tabs)
+    return dict(path=str(path.relative_to(source)), declarations=tabs)
 
 
 def tree(desktop, pid):
@@ -88,14 +99,21 @@ def workspace_order(nodes, declarations):
     return order
 
 
-def sample(desktop, pid, name, receipt):
+def sample(desktop, pid, name, receipt, index=0):
+    key, zh, en = receipt['scope']['declarations'][index]
     before = tree(desktop, pid)
     if workspace_order(before, receipt['scope']['declarations']):
         raise AssertionError('Workspace already open')
+    if index:
+        native_press(desktop, pid, 'Open conversation files', '打开会话文件')
+        native_text(desktop, pid, name + '-ready', re.compile(TITLES[0], re.I), chinese=True)
     shot = desktop.out / f'{name}.png'
     start = time.time_ns()
-    native_press(desktop, pid, 'Open conversation files', '打开会话文件')
-    match = native_text(desktop, pid, name, re.compile(r'Conversation files|会话文件', re.I), chinese=True)
+    if index:
+        native_press(desktop, pid, en, zh)
+    else:
+        native_press(desktop, pid, 'Open conversation files', '打开会话文件')
+    match = native_text(desktop, pid, name, re.compile(TITLES[index], re.I), chinese=True)
     captured = shot.stat().st_mtime_ns
     if not start < captured <= time.time_ns():
         raise AssertionError('Stale capture or invalid timestamp')
@@ -104,19 +122,21 @@ def sample(desktop, pid, name, receipt):
     order = workspace_order(opened, receipt['scope']['declarations'])
     if order != [tab[0] for tab in receipt['scope']['declarations']]:
         raise AssertionError(f'Missing workspace tabs: {order}')
-    native_press(desktop, pid, 'Close conversation files', '关闭会话文件')
+    close = [('Close conversation files', '关闭会话文件'), ('Close Canvas library', '关闭画布库'),
+             ('Close research', '关闭研究'), ('Back to Chat', '返回对话'), ('Close preview', '关闭预览')]
+    native_press(desktop, pid, *(close[index] if index < len(close) else ('Close workspace', '关闭工作区')))
     time.sleep(.3)
     closed = tree(desktop, pid)
     (desktop.out / f'{name}-closed.json').write_text(json.dumps(closed, ensure_ascii=False, indent=2))
     focus = [node['labels'] for node in closed if node.get('focused')]
     if workspace_order(closed, receipt['scope']['declarations']):
         raise AssertionError('Workspace did not close')
-    return dict(sample=name, order=order, focus_after_open=[node['labels'] for node in opened if node.get('focused')],
-                focus_after_close=focus, screenshot=shot.name,
+    return dict(sample=name, view=key, order=order, focus_after_open=[node['labels'] for node in opened if node.get('focused')],
+                focus_after_close=focus, screenshot=str(shot.relative_to(desktop.out.parent)),
                 match=match, first_correct_capture_ms=round((captured - start) / 1e6, 3))
 
 
-def measure(shell, server, out, receipt):
+def measure(shell, server, out, receipt, index):
     with tempfile.TemporaryDirectory(dir=Path('target').resolve(), prefix='wb') as folder:
         root = Path(folder)
         home = root / 'home'
@@ -156,13 +176,24 @@ def measure(shell, server, out, receipt):
                     receipt['calibration'] = sample(desktop, pid, 'calibration', receipt)
 
                 desktop.run('calibration', ipc, settle=4, action=prepare)
-                for index in range(5):
-                    def replay(pid):
-                        native_press(desktop, pid, 'Open chat Workbench sample')
-                        native_text(desktop, pid, f'restored-{index}', re.compile('Workbench sample', re.I))
+                def replay(pid):
+                    native_press(desktop, pid, 'Open chat Workbench sample')
+                    native_text(desktop, pid, f'restored-{index}', re.compile('Workbench sample', re.I))
+                    for view, key in enumerate(LEGACY):
                         for state in ('cold', 'warm'):
-                            receipt['samples'].append(sample(desktop, pid, f'{state}-{index}', receipt))
-                    desktop.run(f'round-{index}', ipc, settle=4, action=replay)
+                            name = f'{state}-{key}-{index}'
+                            try:
+                                row = sample(desktop, pid, name, receipt, view)
+                                row['processes'] = subprocess.check_output(
+                                    ['ps', '-p', f'{pid},{gateway.child.pid}', '-o', 'pid=,%cpu=,rss='], text=True)
+                                receipt['samples'].append(row)
+                            except Exception as error:
+                                receipt['failures'].append(dict(sample=name, error=str(error)))
+                                if workspace_order(tree(desktop, pid), receipt['scope']['declarations']):
+                                    native_press(desktop, pid, 'Close workspace', '关闭工作区', 'Close conversation files',
+                                                 '关闭会话文件', 'Close Canvas library', '关闭画布库', 'Close research', '关闭研究',
+                                                 'Back to Chat', '返回对话', 'Close preview', '关闭预览')
+                desktop.run(f'round-{index}', ipc, settle=4, action=replay)
             finally:
                 gateway.stop()
 
@@ -183,21 +214,35 @@ def main():
     out.relative_to(Path('target/workbench').resolve())
     out.mkdir(parents=True, exist_ok=True)
     revision = subprocess.check_output(['git', 'rev-parse', '--verify', f'{args.commit}^{{commit}}'], text=True).strip()
-    receipt = dict(commit=revision, samples=[], passed=False)
-    try:
-        shell, server = release(out, revision)
-        receipt['scope'] = source_scope(out / 'source')
-        receipt['artifacts'] = {str(path.relative_to(out)): s2.sha256(path)
-                                for path in [shell, server]}
-        measure(shell, server, out, receipt)
-        receipt['summary_ms'] = {state: summarize(row['first_correct_capture_ms'] for row in receipt['samples']
-                                                  if row['sample'].startswith(state)) for state in ('cold', 'warm')}
-        receipt['passed'] = True
-    except Exception as error:
-        receipt['error'] = type(error).__name__
-        raise
-    finally:
-        (out / 'result.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n')
+    builds = [(out, revision)]
+    if revision != BASELINE:
+        builds.insert(0, (out.parent / 'before', BASELINE))
+    runs = []
+    for folder, commit in builds:
+        folder.mkdir(parents=True, exist_ok=True)
+        shell, server = release(folder, commit)
+        receipt = dict(commit=commit, samples=[], failures=[], passed=False, scope=source_scope(folder / 'source'),
+                       artifacts={str(path.relative_to(folder)): s2.sha256(path) for path in (shell, server)})
+        runs.append((folder, shell, server, receipt))
+    for index in range(5):
+        for folder, shell, server, receipt in runs:
+            dest = folder / f'round-{index}'
+            dest.mkdir(exist_ok=True)
+            try:
+                measure(shell, server, dest, receipt, index)
+            except Exception as error:
+                receipt['failures'].append(dict(round=index, error=str(error)))
+            summary = {}
+            for key in LEGACY:
+                for state in ('cold', 'warm'):
+                    values = [row['first_correct_capture_ms'] for row in receipt['samples']
+                              if row['sample'].startswith(f'{state}-{key}-')]
+                    summary[f'{state}-{key}'] = summarize(values) if values else None
+            receipt['summary_ms'] = summary
+            receipt['passed'] = not receipt['failures'] and len(receipt['samples']) == 5 * 2 * len(LEGACY)
+            (folder / 'result.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n')
+    if not all(row[-1]['passed'] for row in runs):
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

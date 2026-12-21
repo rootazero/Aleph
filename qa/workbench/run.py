@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager, ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import hashlib
 from html import escape
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ import time
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from metrics import Content, lifecycle_passes, platform_status, restart_status, schedule, screenshot_status, summarize, verdict
+from metrics import Content, e6_passes, lifecycle_passes, platform_status, restart_status, schedule, screenshot_status, summarize, verdict
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -390,10 +391,10 @@ def connected(out, variants, binary):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--suite', choices=['E1,E2,E3,E4'], default='E1,E2,E3,E4')
+    parser.add_argument('--suite', choices=['E1,E2,E3,E4', 'E6'], default='E1,E2,E3,E4')
     parser.add_argument('--replay', action='store_true', help='recompute metrics without launching fixtures')
     parser.add_argument('--connected-only', action='store_true', help='run live host checks after screen measurements')
-    parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/aleph-server')
+    parser.add_argument('--binary', type=Path, default=None)
     parser.add_argument('--variants', default=','.join(VARIANTS))
     parser.add_argument('--rounds', type=int, default=5)
     parser.add_argument('--drags', type=int, default=100)
@@ -403,6 +404,30 @@ def main():
     variants = args.variants.split(',')
     if ROOT / 'target' not in out.parents or not set(variants) <= set(VARIANTS) or min(args.rounds, args.drags) < 1:
         parser.error('use target/ and positive counts for known variants')
+    if args.suite == 'E6':
+        if args.connected_only or args.replay:
+            parser.error('E6 requires a live release server')
+        release = ROOT / 'target/workbench/after'
+        server = release / 'source/target/release/aleph-server'
+        if args.binary and args.binary.resolve() != server:
+            parser.error('E6 requires the candidate release binary')
+        commit = sp.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+        marker = release / 'archive.commit'
+        if not server.is_file() or not marker.is_file() or marker.read_text().strip() != commit:
+            parser.error('candidate archive and script revisions differ')
+        out.mkdir(parents=True, exist_ok=True)
+        with server.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        results = []
+        for case in ('resources', 'ledger'):
+            status = sp.run([sys.executable, HERE.parent / 'workbench_dual.py', server, out / case,
+                             '--case', case]).returncode
+            results.append(dict(passed=False) if status else json.loads((out / case / 'result.json').read_text()))
+        passed = e6_passes(*results, commit)
+        save(out / 'result.json', dict(suite='E6', commit=commit, binary=str(server), sha256=digest, passed=passed,
+                                      resources='resources/result.json', ledger='ledger/result.json'))
+        return int(not passed)
+    args.binary = args.binary or ROOT / 'target/debug/aleph-server'
     if args.replay:
         return report(out)
     out.mkdir(parents=True, exist_ok=True)

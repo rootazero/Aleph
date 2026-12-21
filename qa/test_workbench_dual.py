@@ -68,3 +68,14 @@ class WorkbenchEditingTest(unittest.TestCase):
         for invalid in (before, dict(after, subject='other'), dict(after, connection_id='')):
             with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
                 require_reconnect(before, invalid)
+
+    def test_all_cases_in_order(self):
+        from workbench_dual import ALL_CASES
+        self.assertEqual(list(ALL_CASES), 'baseline negotiation legacy resources editing design sheet report export ledger trade-mode trade catalog'.split())
+
+    def test_baseline_discover_legacy_views_after_split(self):
+        from pathlib import Path
+        from workbench.baseline import source_scope
+        scope = source_scope(Path(__file__).resolve().parents[1])
+        self.assertEqual([row[0] for row in scope['declarations']],
+                         'files canvas research browser design tray activity approvals'.split())

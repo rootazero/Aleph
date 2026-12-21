@@ -223,3 +223,14 @@ def lifecycle_passes(data, variant='native'):
     if disabled.get('requests') is not None and stopped.get('requests') is not None:
         checks.append(disabled['requests'] == stopped['requests'])
     return verdict(checks)
+
+
+def e6_passes(resources, ledger, commit):
+    orders = [['desktop_ipc', 'gateway:network'], ['gateway:network', 'desktop_ipc']]
+    for case in (resources, ledger):
+        if not case['passed'] or case['commit'] != commit or [r['order'] for r in case['runs']] != orders:
+            return False
+    return (all(r['restart_pid'] and r['tool_result'] and r['winner_channel'] == r['order'][0]
+                for r in resources['runs']) and
+            all(r['restart_pid'] and 'revoked_and_restart_replay_no_fill_or_clock' in r['assertions']
+                for r in ledger['runs']))

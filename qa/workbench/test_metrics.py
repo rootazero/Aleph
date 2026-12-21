@@ -130,3 +130,15 @@ class Metrics(unittest.TestCase):
         self.assertIsNone(platform_status(True, evidence)['E3'])
         evidence['Windows.Web']['edit'] = False
         self.assertFalse(platform_status(True, evidence)['E3'])
+
+class ReplayEvidence(unittest.TestCase):
+    def test_e6_needs_real_tool_and_matching_build(self):
+        from metrics import e6_passes
+        runs = [dict(order=[a, b], restart_pid=2, winner_channel=a, tool_result='returned',
+                     assertions=['revoked_and_restart_replay_no_fill_or_clock'])
+                for a, b in [('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]]
+        receipt = dict(passed=True, commit='candidate', runs=runs)
+        self.assertTrue(e6_passes(receipt, receipt, 'candidate'))
+        self.assertFalse(e6_passes(receipt, receipt, 'other'))
+        runs[0]['tool_result'] = None
+        self.assertFalse(e6_passes(receipt, receipt, 'candidate'))
