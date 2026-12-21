@@ -53,6 +53,7 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         authorization::registration(),
         crate::builtin_tools::scratchpad::version::registration(),
         crate::capability::research::registration(),
+        crate::capability::workbench::registration(),
         crate::gateway::thinking::registration(),
         search(1, SPARSE),
         search(2, SPARSE),
@@ -105,6 +106,7 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     for name in [
         "aleph/chat/plan",
         "aleph/chat/research",
+        "aleph/chat/workbench",
         "aleph/chat/thinking",
         "aleph/gateway/network",
         "aleph/gateway/authorization",

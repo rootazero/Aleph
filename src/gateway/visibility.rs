@@ -1610,8 +1610,10 @@ mod tests {
             ("src/builtin_tools/agent_identity.rs", 1, 1),
             // COMPOSE: the team canvas message author.
             ("src/gateway/handlers/teams/canvas.rs", 1, 1),
-            // COMPOSE: three `apply_from` op authors; COMPARE: one visibility check.
-            ("src/builtin_tools/canvas.rs", 4, 3),
+            // COMPOSE: shared canvas operation author. COMPARE: project visibility.
+            ("src/builtin_tools/canvas.rs", 2, 1),
+            // COMPARE: design canvas visibility for the current viewer.
+            ("src/gateway/handlers/workbench.rs", 1, 0),
             // COMPOSE: two `authority_change` audit actors; COMPARE: `Self::actor()`
             // (list / room / require_owner). Room creation composes from
             // `run_principal()` since the r11 fix wave.
