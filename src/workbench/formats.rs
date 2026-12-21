@@ -120,6 +120,16 @@ fn append_row(grid: &mut Grid, cells: Vec<CellValue>) -> Result<(), Error> {
     Ok(())
 }
 
+// Accept fixed-scale amounts without stripping any significant digits or identifier prefixes.
+fn csv_number_literal(value: &str) -> &str {
+    if let Some((_, fraction)) = value.split_once('.') {
+        if fraction.ends_with('0') && fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+            return value.trim_end_matches('0').trim_end_matches('.');
+        }
+    }
+    value
+}
+
 fn csv(input: &str) -> Result<Body, Error> {
     let mut grid = empty_grid();
     let mut chars = input.chars().peekable();
@@ -152,7 +162,7 @@ fn csv(input: &str) -> Result<Body, Error> {
                 CellValue::Text(value[1..].into())
             } else if value
                 .parse::<f64>()
-                .is_ok_and(|n| n.is_finite() && n.to_string() == value)
+                .is_ok_and(|n| n.is_finite() && n.to_string() == csv_number_literal(&value))
             {
                 CellValue::Number { number: value }
             } else {
@@ -423,6 +433,23 @@ mod tests {
             revision: Revision(1),
             body,
         }
+    }
+    #[test]
+    fn csv_fixed_decimals_are_numeric_in_products_and_sums() {
+        let mut d = doc(import_office(Csv, b"12.50,-2.50,0,0,0,2.00,00123.00,9007199254740993.00,1.2345678901234567890,=2,-2+3,2.,2.0e0").unwrap());
+        let Body::Sheet(grid) = &mut d.body else {
+            panic!()
+        };
+        let op = serde_json::from_value(serde_json::json!({
+            "op":"paste", "row_id":"r0", "column_id":"c2",
+            "values":[[{"formula":"=A1*2"},{"formula":"=B1*2"},{"formula":"=SUM(A1:B1)"}]]
+        }))
+        .unwrap();
+        office::apply(grid, vec![op]).unwrap();
+        assert_eq!(grid.cells["r0"]["c2"], "25");
+        assert_eq!(grid.cells["r0"]["c3"], "-5");
+        assert_eq!(grid.cells["r0"]["c4"], "10");
+        assert_eq!(export_office(&d,Csv).unwrap(), b"12.5,-2.5,25,-5,10,2,00123.00,9007199254740993.00,1.2345678901234567890,'=2,'-2+3,2.,2.0e0\r\n");
     }
     #[test]
     fn csv_preserves_identifiers_and_precision() {

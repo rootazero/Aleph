@@ -843,6 +843,7 @@ test("report saves prose and two grids in one revision and undoes together", asy
 
 
 async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false) {
+  let unavailableExport = false;
   const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
   const exports: any[] = [];
   let sheetRevision = 0;
@@ -880,6 +881,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "workbench.export":
             exports.push(params);
             if (exports.length === 1) return { error: { code: -32000, message: "Lost response" } };
+            if (unavailableExport && params.request_id === exports[0].request_id) return { error: { code: -32009, message: "Not found" } };
             return ok({ ...params, artifact_id: "published" });
           case "workbench.create":
             doc = { ...params.document, revision: "1" };
@@ -922,7 +924,10 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   }
   if (loseImport) await app.waitFor("Import failed. Check the file and retry.");
   else await app.waitFor("label:Paragraph");
-  return { app, writes, exports, imports, checks, advance: () => { doc.revision = "2"; } };
+  return { app, writes, exports, imports, checks, advance: ({ evictExport = false } = {}) => {
+    unavailableExport = evictExport;
+    doc.revision = "2";
+  } };
 }
 
 test("conversation files import a reference and reopen the exported source", async () => {
@@ -985,6 +990,32 @@ test("office recovery checks export after remount and a new revision", async () 
   await app.waitFor("Exported v1 to Files");
   expect(exports).toEqual([exports[0], exports[0]]);
   expect(new Set(exports.map(request => request.request_id)).size).toBe(1);
+});
+
+test("office recovery ends an unavailable v1 export only on request before exporting v2", async () => {
+  const { app, exports, advance } = await openReport();
+  await app.press("Export HTML");
+  await app.waitFor("Export failed. Retry to check the same request.");
+  advance({ evictExport: true });
+  await app.press("All documents");
+  await app.waitFor(exports[0].key.id);
+  await app.press(exports[0].key.id);
+  await app.waitFor("Saved v2");
+  expect(exports.length).toBe(1);
+  await app.press("Export HTML");
+  await app.waitFor("End HTML recovery for v1");
+  expect(exports).toEqual([exports[0], exports[0]]);
+  await app.press("Export HTML");
+  await app.waitFor("End HTML recovery for v1");
+  expect(exports).toEqual([exports[0], exports[0], exports[0]]);
+  await app.press("End HTML recovery for v1");
+  await app.waitFor("Recovery ended. Export again to save the current version.");
+  expect(exports.length).toBe(3);
+  await app.press("Export HTML");
+  await app.waitFor("Exported v2 to Files");
+  expect(exports.length).toBe(4);
+  expect(exports[3].request_id === exports[0].request_id).toBe(false);
+  expect(exports[3]).toEqual({ ...exports[0], request_id: exports[3].request_id, revision: "2" });
 });
 
 test("report export retries the saved revision with one request ID", async () => {

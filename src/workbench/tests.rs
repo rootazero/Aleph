@@ -712,6 +712,93 @@ fn legacy_sheet_edit_shrink_and_reopen() {
     }
 }
 
+#[test]
+fn evicted_export_retry_keeps_the_original_receipt_until_a_new_request() {
+    use crate::artifacts::{ArtifactOrigin, ArtifactStore, MAX_ARTIFACTS_PER_SESSION};
+    use crate::builtin_tools::artifact_publish::publish_office;
+    let (dir, mut store) = setup();
+    let artifacts = ArtifactStore::new(dir.path().join("artifacts"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let export = |store: &mut Store, revision, id: &str| {
+        store.export(
+            &access(),
+            ExportReceipt {
+                key: key(),
+                revision: Revision(revision),
+                request_id: id.into(),
+                format: OfficeFormat::Html,
+                artifact_id: String::new(),
+            },
+            || Ok(()),
+            |receipt, bytes, digest| {
+                runtime.block_on(publish_office(&artifacts, receipt, bytes, digest, || {
+                    Some(())
+                }))
+            },
+        )
+    };
+    let original = export(&mut store, 1, "lost").unwrap();
+    let live = || {
+        runtime
+            .block_on(artifacts.list("session"))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(live(), vec![original.artifact_id.clone()]);
+    // Give every later deliverable a strictly newer timestamp than the lost one.
+    let (first, _) = runtime
+        .block_on(artifacts.read("session", &original.artifact_id))
+        .unwrap();
+    while chrono::Utc::now().timestamp_millis() <= first.created_at {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    for _ in 0..MAX_ARTIFACTS_PER_SESSION {
+        runtime
+            .block_on(artifacts.put(
+                "session",
+                None,
+                ArtifactOrigin::Deliverable,
+                "other.csv",
+                "text/csv",
+                b"1",
+            ))
+            .unwrap();
+    }
+    let retained = live();
+    assert_eq!(retained.len(), MAX_ARTIFACTS_PER_SESSION);
+    assert!(!retained.contains(&original.artifact_id));
+    store
+        .apply(&access(), edit("change", 1, "current"))
+        .unwrap();
+    drop(store);
+    let mut reopened = Store::open(dir.path().join("workbench.db")).unwrap();
+    assert!(matches!(
+        export(&mut reopened, 1, "lost"),
+        Err(WorkbenchError::NotFound)
+    ));
+    assert!(matches!(
+        export(&mut reopened, 2, "lost"),
+        Err(WorkbenchError::RequestMismatch)
+    ));
+    assert_eq!(live(), retained);
+    assert!(reopened.exports(&access(), &retained).unwrap().is_empty());
+    let new = export(&mut reopened, 2, "new-export").unwrap();
+    assert_ne!(new.artifact_id, original.artifact_id);
+    assert_eq!(
+        reopened.exports(&access(), &live()).unwrap(),
+        vec![new.clone()]
+    );
+    let (_, bytes) = runtime
+        .block_on(artifacts.read("session", &new.artifact_id))
+        .unwrap();
+    assert!(String::from_utf8(bytes).unwrap().contains("current"));
+}
+
 fn report(store: &mut Store) -> ResourceKey {
     let key = ResourceKey {
         kind: ResourceKind::Document,

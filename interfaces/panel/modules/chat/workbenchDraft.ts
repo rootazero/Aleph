@@ -133,10 +133,17 @@ type Presentation = { session_instance?: string; document: Document; can_edit: b
 type Change = { forward: Mutation[]; inverse: Mutation[] };
 type Pending = { edit: { key: ResourceKey; request_id: string; base_revision: string; ops: Mutation[] };
   change: Change; direction: "edit" | "undo" | "redo" };
-// Only confirmed local input survives a remount. Authority always comes from a new read.
+export type ExportRequest = { request_id: string; revision: string };
+// A late response must not clear a newer request in the same recovery slot.
+export function endExportRecovery(memory: SheetMemory, request: ExportRequest) {
+  if (memory.exporting !== request) return false;
+  memory.exporting = undefined;
+  return true;
+}
+// Pending requests survive a remount. Authority always comes from a new read.
 export type SheetMemory = {
   importing?: { key: ResourceKey; request_id: string; session_instance: string };
-  exporting?: { request_id: string; revision: string };
+  exporting?: ExportRequest;
   creation?: { session_instance: string; request_id: string; document: Document };
   instance?: string; rejected?: boolean; pending?: Pending; staged: Mutation[]; selectedBlock?: string; base?: string;
   selected?: [string, string]; selectionRevision?: string; owner?: object;
