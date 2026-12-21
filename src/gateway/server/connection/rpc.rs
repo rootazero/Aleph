@@ -408,6 +408,7 @@ fn workbench_writes_skip_transport_response_caching() {
         user: Some("alice".into()),
         verified_user: Some("alice".into()),
         device_id: Some("device".into()),
+        remote_workspace: Vec::new(),
     };
     for method in [
         "workbench.create",

@@ -51,6 +51,7 @@ pub async fn dispatch_with_caller_context(
             user: caller_user,
             verified_user: caller_verified_user,
             device_id: None,
+            remote_workspace: Vec::new(),
         },
         caller_is_loopback,
         caller_conn_id,
@@ -83,9 +84,7 @@ async fn dispatch_snapshot(
         PanelCallerContext::authenticated(viewer_principal(&snapshot), snapshot.device_id.clone())
     };
     caller.desktop_ipc = desktop;
-    if let Some(peer) = bound {
-        caller = caller.with_features(&peer.granted);
-    }
+    caller = caller.with_features(snapshot.features(bound));
     let context = mc.panel_context(caller);
     crate::gateway::caller_identity::with_verified_caller_identity(
         snapshot.role.clone(),
@@ -106,15 +105,24 @@ pub struct CallerSnapshot {
     pub user: Option<String>,
     pub verified_user: Option<String>,
     pub device_id: Option<String>,
+    pub(crate) remote_workspace: Vec<aleph_protocol::system_hello::Feature>,
 }
 
 impl CallerSnapshot {
+    fn features<'a>(
+        &'a self,
+        bound: Option<&'a BoundPeer>,
+    ) -> &'a [aleph_protocol::system_hello::Feature] {
+        bound.map_or(&self.remote_workspace, |peer| &peer.granted)
+    }
+
     fn from_state(state: &ConnectionState) -> Self {
         Self {
             role: Some(state.caller_role.clone()),
             user: state.caller_user.clone(),
             verified_user: state.verified_user.clone(),
             device_id: state.device_id.clone(),
+            remote_workspace: state.remote_workspace.clone(),
         }
     }
 
@@ -136,6 +144,7 @@ impl CallerSnapshot {
                     .then(|| crate::gateway::security::store::OWNER_USER_ID.to_string()),
                 verified_user: None,
                 device_id: None,
+                remote_workspace: Vec::new(),
             },
         }
     }
@@ -725,6 +734,7 @@ impl DispatchPeer {
                     user: Some(crate::gateway::security::store::OWNER_USER_ID.to_owned()),
                     verified_user: None,
                     device_id: None,
+                    remote_workspace: Vec::new(),
                 },
                 authority: BoundAuthority::Desktop(owner_store),
                 cancellation,
@@ -1135,43 +1145,24 @@ pub(super) async fn dispatch_for_peer(
     let dispatch = dispatch_ordinary(text, mc, &view, &req.method, req.id.clone(), start, permit);
     // Preserve the same verified connection and revocation proof until the transaction starts.
     if req.method.starts_with("workbench.") {
-        if !peer.bound.as_ref().is_some_and(|bound| {
-            bound
-                .granted
-                .contains(&aleph_protocol::system_hello::Feature::WorkspaceV1)
-        }) {
+        use aleph_protocol::system_hello::Feature;
+        let features = start.features(peer.bound.as_ref());
+        if !features.contains(&Feature::WorkspaceV1) {
             return viewer_denied_response(req.id.clone());
         }
         let Some(origin) = peer.panel_shell_origin(start).await else {
             return viewer_denied_response(req.id.clone());
         };
-        let sheets = peer.bound.as_ref().is_some_and(|bound| {
-            bound
-                .granted
-                .contains(&aleph_protocol::system_hello::Feature::WorkspaceSheetV1)
-        });
-        let design = peer.bound.as_ref().is_some_and(|bound| {
-            bound
-                .granted
-                .contains(&aleph_protocol::system_hello::Feature::WorkspaceDesignV1)
-        });
-        let documents = peer.bound.as_ref().is_some_and(|bound| {
-            bound
-                .granted
-                .contains(&aleph_protocol::system_hello::Feature::WorkspaceDocumentV1)
-        });
-        let trade = peer.bound.as_ref().is_some_and(|bound| {
-            bound
-                .granted
-                .contains(&aleph_protocol::system_hello::Feature::WorkspaceTradeV1)
-        });
-        let trade_time = peer.bound.as_ref().is_some_and(|bound| {
-            bound.granted.contains(
-                &aleph_protocol::system_hello::Feature::WorkspaceTradeTimeV1,
-            )
-        });
+        let sheets = features.contains(&Feature::WorkspaceSheetV1);
+        let design = features.contains(&Feature::WorkspaceDesignV1);
+        let documents = features.contains(&Feature::WorkspaceDocumentV1);
+        let trade = features.contains(&Feature::WorkspaceTradeV1);
+        let trade_time = features.contains(&Feature::WorkspaceTradeTimeV1);
         return crate::gateway::handlers::workbench::PANEL
-            .scope((origin, sheets, design, documents, trade, trade_time), dispatch)
+            .scope(
+                (origin, sheets, design, documents, trade, trade_time),
+                dispatch,
+            )
             .await;
     }
     if req.method == "chat.send" {

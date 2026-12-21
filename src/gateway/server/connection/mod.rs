@@ -849,6 +849,46 @@ fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
     )));
 }
 
+/// A nested hello leaves the legacy connect response and credential exchange intact.
+fn remote_workspace_hello(
+    request: &JsonRpcRequest,
+    conn_id: &str,
+) -> (
+    Option<serde_json::Value>,
+    Vec<aleph_protocol::system_hello::Feature>,
+) {
+    use aleph_protocol::system_hello::{Feature, HelloLimits};
+    let Some(hello) = request
+        .params
+        .as_ref()
+        .and_then(|p| p.get("workspace_hello"))
+    else {
+        return Default::default();
+    };
+    let (reply, granted) = crate::gateway::handlers::system_hello::negotiate(
+        JsonRpcRequest::with_id("system.hello", Some(hello.clone()), serde_json::json!(0)),
+        conn_id.to_owned(),
+        HelloLimits {
+            max_message_bytes: 8_388_608,
+            max_inflight_requests: 128,
+        },
+        None,
+        &[
+            Feature::WorkspaceV1,
+            Feature::WorkspaceSheetV1,
+            Feature::WorkspaceDesignV1,
+            Feature::WorkspaceDocumentV1,
+            Feature::WorkspaceTradeV1,
+            Feature::WorkspaceTradeTimeV1,
+        ],
+    );
+    if granted.contains(&Feature::WorkspaceV1) {
+        (reply.result, granted)
+    } else {
+        Default::default()
+    }
+}
+
 /// The optional `system.hello` features both v1 entries implement. Granted
 /// only when the client also requests them; see
 /// [`event_admission::V1EventFeed`] for what `live_events` delivers.
@@ -1801,6 +1841,17 @@ pub async fn handle_connection(
                                                     // connects so the pre-existing response is
                                                     // unchanged. Cloned here because the stamp below
                                                     // moves `resolved_user`.
+                                                    let (workspace_hello, granted) = if holds_authority
+                                                        && paired_store.is_some()
+                                                        && authed_device_id.is_some()
+                                                        && token_id.is_some()
+                                                        && verified_user.is_some()
+                                                        && verified_user == resolved_user
+                                                    {
+                                                        remote_workspace_hello(req, &conn_id)
+                                                    } else {
+                                                        Default::default()
+                                                    };
                                                     let echo_identity: Option<(String, Option<String>)> =
                                                         if holds_authority {
                                                             authed_device_id
@@ -1854,6 +1905,7 @@ pub async fn handle_connection(
                                                             state.caller_user = resolved_user;
                                                             state.verified_user = verified_user;
                                                             state.verified_device_token_id = token_id;
+                                                            state.remote_workspace = granted;
                                                             // Device binding for the per-device revoke.
                                                             // Same value as the connection-local latch
                                                             // above, written under this one lock: the
@@ -2123,6 +2175,9 @@ pub async fn handle_connection(
                                                             "needs_token".to_string(),
                                                             serde_json::Value::Bool(needs_token),
                                                         );
+                                                        if let Some(hello) = workspace_hello {
+                                                            obj.insert("workspace_hello".into(), hello);
+                                                        }
                                                         if let Some(dt) = issued_device_token {
                                                             obj.insert(
                                                                 "device_token".to_string(),

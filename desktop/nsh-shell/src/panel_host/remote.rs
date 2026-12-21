@@ -21,11 +21,7 @@ pub(super) struct Pairing {
     token: Option<String>,
 }
 
-pub(super) enum Credential {
-    Device(DeviceCredential),
-    OriginalDeviceToken(String),
-    SharedToken(String),
-}
+pub(super) use aleph_client::ConnectionCredential as Credential;
 
 pub(super) struct IssuedDevice {
     pub(super) device_id: String,
@@ -105,19 +101,7 @@ pub(super) async fn connect(
         device_name: "Aleph Desktop".into(),
         ..CliConfig::default()
     };
-    let attempt = async {
-        match credential {
-            Credential::Device(credential) => {
-                AlephClient::connect_with_credential(gateway, &config, credential).await
-            }
-            Credential::OriginalDeviceToken(token) => {
-                AlephClient::connect_with_device_token(gateway, &config, token).await
-            }
-            Credential::SharedToken(token) => {
-                AlephClient::connect_with_shared_token(gateway, &config, token).await
-            }
-        }
-    };
+    let attempt = AlephClient::connect_remote_panel(gateway, &config, credential, super::hello());
     let (client, events) = tokio::time::timeout(Duration::from_secs(35), attempt)
         .await
         .map_err(|_| ConnectError {

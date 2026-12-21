@@ -119,6 +119,8 @@ pub struct ConnectionState {
     pub verified_user: Option<String>,
     /// Non-secret row ID from the exact credential revalidated at handshake.
     pub(crate) verified_device_token_id: Option<String>,
+    /// Optional /ws grant, replaced together with the verified device proof.
+    pub(crate) remote_workspace: Vec<aleph_protocol::system_hello::Feature>,
     pub(crate) disconnected: tokio_util::sync::CancellationToken,
     /// Cancels connection-owned STT, including an open still in progress.
     pub(crate) voice_stream_lifetime: tokio_util::sync::CancellationToken,
@@ -169,6 +171,7 @@ impl ConnectionState {
             caller_user: None,
             verified_user: None,
             verified_device_token_id: None,
+            remote_workspace: Vec::new(),
             disconnected: Default::default(),
             voice_stream_lifetime: tokio_util::sync::CancellationToken::new(),
         }
@@ -216,6 +219,7 @@ pub(crate) fn invalidate_device_sessions_locked(
             // device must not keep proving a user to per-user capabilities.
             state.verified_user = None;
             state.verified_device_token_id = None;
+            state.remote_workspace.clear();
             state.permissions.clear();
             hit += 1;
         }
