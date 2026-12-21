@@ -22,7 +22,7 @@ use crate::tools::AlephTool;
 /// Arguments for the `session_set_mode` tool
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct SessionSetModeArgs {
-    /// auto, chat, work, code, design or research.
+    /// auto, chat, work, code, design, research or trade.
     pub mode: String,
 
     /// Injected by registry — serialized session key (internal, hidden from LLM schema)
@@ -56,7 +56,8 @@ impl AlephTool for SessionSetModeTool {
     const NAME: &'static str = "session_set_mode";
     const DESCRIPTION: &'static str =
         "Switch this session to 'auto' (per turn), 'chat' (conversation), 'work' (office), \
-         'code' (software), 'design' (visual prototypes), or 'research' (compare and cite sources). \
+         'code' (software), 'design' (visual prototypes), 'research' (compare and cite sources), \
+         or 'trade' (chart analysis and simulated order suggestions only). \
          Call only when the user asks to switch. The change takes effect on the NEXT turn.";
 
     type Args = SessionSetModeArgs;
@@ -198,7 +199,7 @@ mod tests {
         let _ = SessionStore::get_or_create(&*sm, &key).await.unwrap();
 
         let tool = SessionSetModeTool::new(Arc::clone(&sm) as Arc<dyn SessionStore>);
-        for mode in ["code", "research"] {
+        for mode in ["code", "research", "trade"] {
             let result = tool
                 .call(SessionSetModeArgs {
                     mode: mode.into(),
@@ -238,7 +239,7 @@ mod tests {
         let _ = SessionStore::get_or_create(&*sm, &key).await.unwrap();
 
         let tool = SessionSetModeTool::new(Arc::clone(&sm) as Arc<dyn SessionStore>);
-        for mode in ["code", "research", "auto"] {
+        for mode in ["code", "research", "trade", "auto"] {
             let result = tool
                 .call(SessionSetModeArgs {
                     mode: mode.into(),

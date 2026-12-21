@@ -48,7 +48,12 @@ async fn required_profile_unavailable() {
     let mut request = human();
     request.input.clear();
     let research = SessionMode::Research;
-    for mode in [SessionMode::Code, SessionMode::Chat, research] {
+    for mode in [
+        SessionMode::Code,
+        SessionMode::Chat,
+        research,
+        SessionMode::Trade,
+    ] {
         assert!(host.remove_mode(mode).unwrap());
     }
     for choice in [
@@ -64,6 +69,8 @@ async fn required_profile_unavailable() {
         }),
         Selection::Resume(SessionMode::Code),
         Selection::Resume(research),
+        Selection::Resume(SessionMode::Trade),
+        Selection::User(ModeChoice::Fixed(SessionMode::Trade)),
         Selection::Task(TaskMode::default()),
         Selection::User(ModeChoice::Auto),
     ] {
@@ -145,6 +152,12 @@ async fn preference_precedence_and_best_effort_storage() {
         assert_eq!(pick(&implicit).await, Fixed(SessionMode::Work));
         assert_eq!(pick(&auto).await, Auto);
         assert_eq!(pick(&implicit).await, Auto);
+        let mut trade = human();
+        trade
+            .metadata
+            .insert(MODE_SESSION_KEY.into(), "trade".into());
+        assert_eq!(pick(&trade).await, Fixed(SessionMode::Trade));
+        assert_eq!(pick(&implicit).await, Fixed(SessionMode::Trade));
     })
     .await
     .expect("an explicit or stored choice does not wait for global settings");
@@ -222,7 +235,7 @@ async fn mode_route_only_for_new_human_turns() {
     ] {
         let mut team = human();
         team.session_key = SessionKey::task("main", task, "task-1");
-        for choice in ["work", "research"] {
+        for choice in ["work", "research", "trade"] {
             team.metadata.insert(MODE_SESSION_KEY.into(), choice.into());
             assert_eq!(
                 run(&team, &model, &cancel).await.unwrap().mode,
@@ -580,4 +593,37 @@ async fn mode_route_context_is_visible_bounded_text() {
         .await,
         no_memory
     );
+}
+
+#[tokio::test]
+async fn task_mode_keeps_precedence() {
+    use SessionMode::{Chat, Trade, Work};
+    let model = Model("trade", AtomicUsize::new(0));
+    for (declared, inherited, expected) in [
+        (Some(Trade), Some(Work), Trade),
+        (Some(Work), Some(Trade), Work),
+        (None, Some(Trade), Trade),
+        (None, None, Chat),
+    ] {
+        let mut request = human();
+        request.session_key = SessionKey::task(
+            "main",
+            crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+            "task-1",
+        );
+        request
+            .metadata
+            .insert(MODE_SESSION_KEY.into(), "code".into());
+        TaskMode {
+            declared,
+            inherited,
+        }
+        .stamp(&mut request.metadata);
+        let decision = run(&request, &model, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(decision.mode, expected);
+        assert_eq!(decision.presentation, ToolPresentation::PreserveConfigured);
+    }
+    assert_eq!(model.1.load(Ordering::Relaxed), 0);
 }

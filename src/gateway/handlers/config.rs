@@ -2164,7 +2164,7 @@ model = "claude-opus-4-5"
         assert_eq!(
             value["modes"],
             json!([
-                {"id": "auto"}, {"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}, {"id": "research"}
+                {"id": "auto"}, {"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}, {"id": "research"}, {"id": "trade"}
             ])
         );
         assert_eq!(value["mode"], "auto");

@@ -12047,9 +12047,9 @@ test("desktop slash suggestions refresh the selected agent's command catalogue",
     .toEqual([["work", "/notes lookup release"]]);
 });
 
-test("Chat Design mode aliases persist and reset without sending a model turn", async () => {
+async function checkModeAlias(command: string, id: string, label: string) {
   let mode: string | null = "work";
-  const ids = ["chat", "work", "code", "design"];
+  const ids = ["chat", "work", "code", "design", "research", "trade"];
   const { handlers } = chatGateway({
     "commands.list": () => ({ commands: coreModeCommands(...ids) }),
     "config.get_tool_permissions": () => ({ mode: "work", modes: ids.map((id) => ({ id })) }),
@@ -12061,21 +12061,32 @@ test("Chat Design mode aliases persist and reset without sending a model turn", 
     },
   });
   const app = await openChat(handlers);
-  await app.type("label:Message", "/design");
+  await app.type("label:Message", command);
   await app.submit("label:Message");
-  await app.waitFor("Mode · Design");
+  await app.waitFor(`Mode · ${label}`);
   await app.type("label:Message", "/mode default");
   await app.submit("label:Message");
   await app.waitFor("Mode · Default");
   expect(rpcParams(app, "sessions.patch")).toEqual([
-    { session_key: "s-1", metadata: { session_mode: "design" } },
+    { session_key: "s-1", metadata: { session_mode: id } },
     { session_key: "s-1", metadata: { session_mode: null } },
   ]);
   expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(rpcParams(app, "workbench.create")).toHaveLength(0);
+  expect(rpcParams(app, "workbench.trade")).toHaveLength(0);
   await app.type("label:Message", "/mode");
   await app.submit("label:Message");
-  await app.waitFor("Mode: Work. Modes: Chat, Work, Code, Design. Use /mode <id> or /mode default.");
+  await app.waitFor("Mode: Work. Modes: Chat, Work, Code, Design, Research, Trade (simulation). Use /mode <id> or /mode default.");
   expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
+}
+
+test("Chat Design mode aliases persist and reset without sending a model turn", async () => {
+  await checkModeAlias("/design", "design", "Design");
+});
+
+test("Chat Trade mode aliases persist and reset without sending a model turn", async () => {
+  await checkModeAlias("/trade", "trade", "Trade (simulation)");
+  await checkModeAlias("/mode trade", "trade", "Trade (simulation)");
 });
 
 function researchSnapshot(revision = "1") {

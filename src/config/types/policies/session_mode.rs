@@ -284,6 +284,7 @@ pub enum SessionMode {
     Code,
     Design,
     Research,
+    Trade,
 }
 
 pub(crate) struct ModeProfile {
@@ -353,12 +354,13 @@ impl ToolPresentation {
 }
 
 impl SessionMode {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Chat,
         Self::Work,
         Self::Code,
         Self::Design,
         Self::Research,
+        Self::Trade,
     ];
 
     #[must_use]
@@ -412,6 +414,16 @@ impl SessionMode {
                 delegated: "Usage mode: design — follow the brief, work on the prototype or canvas, and verify revisions against the current preview or artifact. Discover additional tools through `tool_search`.",
                 add: DESIGN_CORE_ADD, subtract: &[],
                 defer_families: DESIGN_DEFER_FAMILIES, defer_exact: CHAT_DEFER_EXACT,
+            },
+            Self::Trade => &ModeProfile {
+                id: "trade",
+                purpose: "Market chart analysis and simulated spot trading suggestions or order previews.",
+                primary: "Usage mode: trade — clearly label simulated trading. Analyze charts, suggest scenarios or prefill a simulated spot order for user review. \
+                    Never confirm, submit or cancel orders, control playback, advance prices or trade real funds. \
+                    Call `session_set_mode` only when the user asks to switch.",
+                delegated: "Usage mode: trade — analyze charts and suggest or prefill simulated spot orders only. \
+                    Never confirm, submit or cancel orders, control playback, advance prices or trade real funds.",
+                add: &[], subtract: &[], defer_families: &[], defer_exact: &[],
             },
             Self::Research => &ModeProfile {
                 id: "research",
@@ -749,7 +761,10 @@ mod tests {
     #[test]
     fn builtin_modes_cover_every_variant() {
         let ids: Vec<&str> = builtin_modes().iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["auto", "chat", "work", "code", "design", "research"]);
+        assert_eq!(
+            ids,
+            ["auto", "chat", "work", "code", "design", "research", "trade"]
+        );
     }
 
     #[test]

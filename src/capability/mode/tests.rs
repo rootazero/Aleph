@@ -10,7 +10,7 @@ fn research_catalog_round_trip() {
     let host = ModeHost::new();
     let modes = host.installed_modes();
     assert_eq!(modes, SessionMode::ALL);
-    assert_eq!(modes.len(), 5);
+    assert_eq!(modes.len(), 6);
     assert_eq!(
         host.require_mode(SessionMode::Research),
         Ok(SessionMode::Research)
@@ -241,4 +241,38 @@ async fn concurrent_turns_use_their_own_model_and_context() {
     let second = run(Turn(r#"{"task":"weekly report"}"#, "work"));
     assert_eq!(first.await.unwrap(), Ok((Code, None)));
     assert_eq!(second.await.unwrap(), Ok((Work, None)));
+}
+
+#[tokio::test]
+async fn trade_removed_during_route() {
+    let host = ModeHost::new();
+    let model = Model(|prompt: &str| {
+        assert!(prompt.contains("trade"));
+        host.remove_mode(SessionMode::Trade).unwrap();
+        host.install_mode(SessionMode::Trade, "Simulation analysis")
+            .unwrap();
+        Ok("trade".into())
+    });
+    assert_eq!(host.route("{}", &model).await, Err(RouteError::Revoked));
+}
+
+#[tokio::test]
+async fn trade_history_after_disable() {
+    assert_eq!(SessionMode::ALL.len(), 6);
+    assert_eq!(SessionMode::from_id("trade"), Some(SessionMode::Trade));
+    let host = ModeHost::new();
+    let saved = json!(host.require_mode(SessionMode::Trade).unwrap());
+    assert!(host.remove_mode(SessionMode::Trade).unwrap());
+    let history_mode_id = serde_json::from_value::<SessionMode>(saved).unwrap().id();
+    assert_eq!(history_mode_id, "trade");
+    assert!(host.require_mode(SessionMode::Trade).is_err());
+    assert!(!host.installed_modes().contains(&SessionMode::Trade));
+    let model = Model(|prompt: &str| {
+        assert!(!prompt.contains("trade"));
+        Ok("trade".into())
+    });
+    assert_eq!(
+        host.route("{}", &model).await,
+        Err(RouteError::InvalidOutput)
+    );
 }

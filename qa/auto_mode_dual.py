@@ -48,18 +48,24 @@ async def send_turn(call, text, session=None, mode=None, *, baseline, memory='on
 
 ROUTES = {'Before networking': 'chat', 'Implement a parser': 'code', 'Design a card': 'design',
           'Add tests': 'code', 'Write a report': 'work', 'Explain a parser': 'chat',
-          'Explain concurrency': 'chat', 'Draft a slide': 'work'}
+          'Explain concurrency': 'chat', 'Draft a slide': 'work',
+          'Analyze simulated spot prices': 'trade', 'Preview a simulated limit order': 'trade'}
 
 
-async def concurrent_turns(send, local, web, desktop):
+async def concurrent_turns(send, local, web, desktop, baseline):
     _, remote = await asyncio.gather(send(local, 'Implement a parser', desktop),
                                      send(web, 'Design a card'))
     assert desktop != remote
     await asyncio.gather(send(local, 'Add tests', desktop), send(web, 'Write a report', remote))
     await asyncio.gather(send(local, 'Explain concurrency', desktop, memory='off'),
                          send(web, 'Draft a slide', remote, memory='off'))
+    await asyncio.gather(send(local, 'Analyze simulated spot prices', desktop, memory='off'),
+                         send(web, 'Preview a simulated limit order', remote, memory='off'))
     await asyncio.gather(send(local, 'Manual desktop', desktop, 'work'),
                          send(web, 'Manual web', remote, 'chat'))
+    if not baseline:
+        await asyncio.gather(send(local, 'Fixed simulation desktop', mode='trade'),
+                             send(web, 'Fixed simulation web', mode='trade'))
     for call, key, mode, excluded in [(web, desktop, 'work', 'Manual web'),
                                       (local, remote, 'chat', 'Manual desktop')]:
         history = await call('chat.history', {'session_key': key})
@@ -92,7 +98,7 @@ async def exercise(binary, home, process, rpc, port, baseline, second=None):
             return await asyncio.to_thread(second, method, params)
 
         desktop = await send(local, 'Before networking')
-        await concurrent_turns(send, local, paired, desktop)
+        await concurrent_turns(send, local, paired, desktop, baseline)
         await send(local, 'Explain a parser')
         assert rpc('chat.history', {'session_key': desktop})['session']['mode'] == 'work'
         return
@@ -105,7 +111,7 @@ async def exercise(binary, home, process, rpc, port, baseline, second=None):
         web = Rpc(ws).result
         await web('connect', {'client_type': 'panel', 'bootstrap_ticket': ticket,
                               'device_id': 'auto-mode-qa', 'device_name': 'Auto mode QA'})
-        await concurrent_turns(send, local, web, desktop)
+        await concurrent_turns(send, local, web, desktop, baseline)
         assert ws.close_code is None
         toggle(ready, False)
         await asyncio.wait_for(ws.wait_closed(), timeout=5)
@@ -119,9 +125,12 @@ def run(binary, evidence, baseline, *, web=False):
     overlaps = Counter()
     routing = Barrier(2, timeout=4, action=lambda: overlaps.update(['routing']))
     execution = Barrier(2, timeout=4, action=lambda: overlaps.update(['execution']))
-    contexts, executions = {}, {}
+    contexts, executions, candidates = {}, {}, {}
     expected = {text: 'work' if baseline else mode for text, mode in ROUTES.items()}
     expected.update({'Manual desktop': 'work', 'Manual web': 'chat'})
+
+    if not baseline:
+        expected.update({'Fixed simulation desktop': 'trade', 'Fixed simulation web': 'trade'})
 
     def reply(body):
         first = body['messages'][0]['content']
@@ -129,6 +138,10 @@ def run(binary, evidence, baseline, *, web=False):
             context = json.loads(first.split('Context JSON: ', 1)[1])
             text = context['current']
             assert text not in contexts and not body.get('tools')
+            modes = json.loads(first.split('Available modes: ', 1)[1].split('\nContext JSON: ', 1)[0])
+            candidates[text] = {item['id']: item['purpose'] for item in modes}
+            assert list(candidates[text]) == ['chat', 'work', 'code', 'design', 'research', 'trade']
+            assert 'simulated' in candidates[text]['trade']
             contexts[text] = context['previous_user']
             if text not in ('Before networking', 'Explain a parser'):
                 routing.wait()
@@ -139,6 +152,9 @@ def run(binary, evidence, baseline, *, web=False):
             text = max(expected, key=messages.rfind)
             assert text in messages, 'missing test prompt'
             assert text not in executions and f'Usage mode: {expected[text]}' in system, text
+            if expected[text] == 'trade':
+                assert 'simulated trading' in system
+                assert not {'workbench.trade', 'workbench_trade'} & {tool['name'] for tool in body.get('tools', [])}
             executions[text] = expected[text]
             if text not in ('Before networking', 'Explain a parser'):
                 execution.wait()
@@ -152,14 +168,16 @@ def run(binary, evidence, baseline, *, web=False):
         else:
             asyncio.run(exercise(binary, home, process, rpc, port, baseline))
     assert not routing.broken and not execution.broken
-    assert overlaps['routing'] == (0 if baseline else 3) and overlaps['execution'] == 4
+    assert overlaps['routing'] == (0 if baseline else 4) and overlaps['execution'] == (5 if baseline else 6)
     previous = {'Before networking': None, 'Implement a parser': 'Before networking',
                 'Design a card': None, 'Add tests': 'Implement a parser',
                 'Write a report': 'Design a card', 'Explain a parser': None,
-                'Explain concurrency': None, 'Draft a slide': None}
+                'Explain concurrency': None, 'Draft a slide': None,
+                'Analyze simulated spot prices': None, 'Preview a simulated limit order': None}
     assert contexts == ({} if baseline else previous), contexts
     assert executions == expected, executions
     receipt = {'transport': 'web-v1-pair' if web else 'desktop-and-web', 'previous_user': contexts, 'executions': executions,
+               'candidates': candidates,
                'overlapping_auto_pairs': overlaps['routing'], 'overlapping_execution_pairs': overlaps['execution']}
     (evidence / 'dual.json').write_text(json.dumps(receipt, indent=2))
     print(receipt)

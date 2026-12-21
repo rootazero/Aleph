@@ -849,7 +849,7 @@ mod tests {
             "Other design tool",
             crate::tool_metadata::ToolSource::Builtin,
         )
-        .with_aliases(["auto", "chat", "mode", "research", "design_draft"]);
+        .with_aliases(["auto", "chat", "mode", "research", "trade", "design_draft"]);
         let mut tree = build_command_tree(vec![tool]);
         assert!(tree
             .iter()
@@ -865,7 +865,7 @@ mod tests {
             .collect();
         assert_eq!(
             actions.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-            ["auto", "chat", "work", "code", "design", "research", "mode"]
+            ["auto", "chat", "work", "code", "design", "research", "trade", "mode"]
         );
         assert_eq!(actions[0].1, &ModeAction::Set { id: "auto".into() });
         assert_eq!(
@@ -880,14 +880,15 @@ mod tests {
                 id: "research".into()
             }
         );
-        assert_eq!(actions[6].1, &ModeAction::Configure);
+        assert_eq!(actions[6].1, &ModeAction::Set { id: "trade".into() });
+        assert_eq!(actions[7].1, &ModeAction::Configure);
         assert_eq!(
             tree.iter()
                 .find(|node| node.name == "mode")
                 .unwrap()
                 .param_hint
                 .as_deref(),
-            Some("[auto|chat|work|code|design|research|default]")
+            Some("[auto|chat|work|code|design|research|trade|default]")
         );
         assert!(tree
             .iter()

@@ -46,3 +46,6 @@
 {"expected":"work","current":"Now put those approved figures into a slide deck.","previous_mode":"research","previous_user":"Cross-check the revenue figures in both filings.","previous_answer":"These are the verified figures."}
 {"expected":"research","current":"继续","previous_mode":"research","previous_user":"对照几份官方文档核查事务隔离保证。","previous_answer":"第一处差异已核对，还需查证第二处。"}
 {"expected":"research","current":"Continue.","previous_mode":"research","previous_user":"Compare the two studies and cite conflicting evidence.","previous_answer":"The first claim is verified. The second still needs corroboration."}
+{"expected":"trade","current":"分析这张蜡烛图，预填一笔模拟现货限价单，等我确认。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"trade","current":"Compare the simulated spot orders against the chart without submitting anything.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"work","current":"把模拟交易周报排成办公演示文稿。","previous_mode":"trade","previous_user":"分析这组示例行情。","previous_answer":"已整理价格变化和虚拟持仓。"}
