@@ -831,12 +831,9 @@ mod tests {
         let link = temp.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        let seen: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&seen);
+        let (changed, received) = std::sync::mpsc::channel();
         let watcher = ExtensionWatcher::new_with_dirs(vec![link.clone()], move |ev| {
-            sink.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .extend(ev.changed_paths);
+            let _ = changed.send(ev.changed_paths);
         })
         .with_excluded_dirs(vec![link.join("data")]);
 
@@ -852,21 +849,27 @@ mod tests {
             r#"{"rev":1}"#,
         )
         .unwrap();
-        thread::sleep(Duration::from_millis(1200));
-        let after_canvas = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        assert!(
-            after_canvas.is_empty(),
-            "a canvas doc.json write must not reach the extension reload path, got {after_canvas:?}"
+        assert_eq!(
+            received.recv_timeout(Duration::from_millis(1200)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "a canvas doc.json write must not reach the extension reload path"
         );
 
-        // Real extension source: must still arrive.
+        // A delayed canvas notification can arrive in the same batch as the skill.
         fs::write(real.join("skills").join("s.md"), "# skill").unwrap();
-        thread::sleep(Duration::from_millis(1200));
-        let after_skill = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        assert!(
-            after_skill.iter().any(|p| p.ends_with("s.md")),
-            "the watcher must still deliver a genuine skill edit, got {after_skill:?}"
-        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let paths = received
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("missing skill change for skills/s.md");
+            assert!(
+                !paths.iter().any(|p| p.ends_with("doc.json")),
+                "delayed canvas write reached the extension reload path: {paths:?}"
+            );
+            if paths.iter().any(|p| p.ends_with("skills/s.md")) {
+                break;
+            }
+        }
 
         watcher.stop().unwrap();
     }
