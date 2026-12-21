@@ -146,6 +146,17 @@ def sample(desktop, pid, name, receipt, index=0):
                 match=match, first_correct_capture_ms=round((captured - start) / 1e6, 3))
 
 
+def wait_for_workspace(desktop, pid, *, design=False):
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        labels = {label for row in tree(desktop, pid) for label in row['labels']}
+        if labels.intersection({'Open conversation files', '打开会话文件'}) and (
+                not design or labels.intersection({'Mode · Design', '模式 · 设计'})):
+            return
+        time.sleep(.1)
+    raise AssertionError(f'Workspace did not become ready (design={design}): {sorted(labels)}')
+
+
 def measure(shell, server, out, receipt, index):
     with tempfile.TemporaryDirectory(dir=Path('target').resolve(), prefix='wb') as folder:
         root = Path(folder)
@@ -177,18 +188,27 @@ def measure(shell, server, out, receipt, index):
                 key, layout = desktop.layout()
                 desktop.write_layout(key, {**layout, 'active': s2.tabs('chat')[0]})
 
-                def prepare(pid):
+                def seed(pid):
                     native_control(desktop, pid, 'submit-text', 'Message', '消息', value='Workbench sample',
                                    roles={'AXTextField', 'AXTextArea'})
                     native_text(desktop, pid, 'known-message', re.compile('Workbench sample', re.I))
+
+                # Restore committed history before changing mode, outside the timed path.
+                desktop.run('seed', ipc, settle=4, action=seed)
+
+                def prepare(pid):
+                    native_press(desktop, pid, 'Open chat Workbench sample')
+                    wait_for_workspace(desktop, pid)
                     native_control(desktop, pid, 'submit-text', 'Message', '消息', value='/mode design',
                                    roles={'AXTextField', 'AXTextArea'})
+                    wait_for_workspace(desktop, pid, design=True)
                     receipt['calibration'] = sample(desktop, pid, 'calibration', receipt)
 
                 desktop.run('calibration', ipc, settle=4, action=prepare)
                 def replay(pid):
                     native_press(desktop, pid, 'Open chat Workbench sample')
                     native_text(desktop, pid, f'restored-{index}', re.compile('Workbench sample', re.I))
+                    wait_for_workspace(desktop, pid, design=True)
                     for view, key in enumerate(LEGACY):
                         for state in ('cold', 'warm'):
                             name = f'{state}-{key}-{index}'

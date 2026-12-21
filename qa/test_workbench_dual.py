@@ -116,3 +116,14 @@ class WorkspaceNegotiationTest(unittest.TestCase):
                 probe.return_value.stdout = json.dumps(dict(reply, wire=invalid))
                 with self.assertRaises(AssertionError):
                     verify_clients(client, run, 'ipc', None, None, None)
+
+
+class WorkbenchCalibrationTest(unittest.TestCase):
+    def test_waits_for_session_and_design_before_sampling(self):
+        from unittest.mock import patch
+        from workbench.baseline import wait_for_workspace
+        files = {'labels': ['打开会话文件']}
+        design = {'labels': ['模式 · 设计']}
+        with patch('workbench.baseline.tree', side_effect=[[], [files], [files, design]]) as read:
+            wait_for_workspace(None, 1, design=True)
+            self.assertEqual(read.call_count, 3)
