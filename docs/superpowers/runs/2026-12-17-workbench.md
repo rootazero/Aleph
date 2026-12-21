@@ -324,7 +324,7 @@ python3 qa/workbench/run.py --suite E1,E2,E3,E4 --variants native,html,origin,ob
 
 ### 双端、恢复和授权
 
-[双端驱动](../../../qa/workbench_dual.py)在同一服务同时连接 Desktop IPC 与配对 Gateway v1，每个场景交换连接先后。最终 `all` 退出 0，13 项、36 轮。`target/workbench/all/<场景>/result.json` 记录连接、事件、断言和结果。旧版协商初次缺少 `ws`，隔离安装锁定依赖后复测，第 11 轮发现 QA 漏算 `catalog`。两次均按 12/13 记录。改用独立有序预期后，2 个 Core × 3 个生产客户端 × 2 种顺序的 12 轮协商全部通过，覆盖旧客户端、仅支持原八项的版本及新版。真实客户端探针分别连接，协议探针同时在线。全程不等同于两台设备同时执行图形操作。
+[双端驱动](../../../qa/workbench_dual.py)在同一服务同时连接 Desktop IPC 与配对 Gateway v1，每个场景交换连接先后。补测前的 `all` 退出 0，13 项、36 轮。下表保留初轮范围，最新逐类结果见下文。`target/workbench/all/<场景>/result.json` 记录连接、事件、断言和结果。旧版协商初次缺少 `ws`，隔离安装锁定依赖后复测，第 11 轮发现 QA 漏算 `catalog`。两次均按 12/13 记录。改用独立有序预期后，2 个 Core × 3 个生产客户端 × 2 种顺序的 12 轮协商全部通过，覆盖旧客户端、仅支持原八项的版本及新版。真实客户端探针分别连接，协议探针同时在线。全程不等同于两台设备同时执行图形操作。
 
 | 证据目录 | 操作和核对结果 | 范围限制 |
 | --- | --- | --- |
@@ -338,6 +338,44 @@ python3 qa/workbench/run.py --suite E1,E2,E3,E4 --variants native,html,origin,ob
 `target/task21/auto/dual.json` 记录 14 次执行、4 组 Auto 重叠和 6 组执行重叠。`target/task21/research/receipt.json` 两种顺序各先到方获胜，重连成功、两次异会话拒绝。两脚本均退出 0。`qa/workbench/remote.py` 驱动真实桌面 Remote Handle 对新旧 Core 两次退出 0，见 `target/task21/remote-{before,after}.log`。在本机连接隔离服务，没有测跨主机网络。Auto、E6 和 all 的 HTTP 夹具日志出现 `ConnectionResetError`，未使回执断言失败。
 
 E6 单独重跑 `resources`、`ledger`，`target/workbench/E6/result.json` 记录发行二进制哈希，退出 0。两个写者基于版本 1，IPC 先到时用户胜，网络先到时工具胜，每次恰有一个版本 2。模拟账本在撤权、重启与再次提交旧请求后没有增加成交或播放时钟。
+
+### 第一轮审阅后的逐类验收
+
+`5e4114d374eb818777250db68132f995be547dac` 补测只改 QA 与 Panel 测试，复用上表 `15187ea225` 的发行服务。原始结果保留在 `target/workbench/all/`。补测目录为 `target/task21/r1/5e4114d374eb818777250db68132f995be547dac/`，其中 `commands` 记录命令和退出码，`before.log` 和 `after.log` 核对两版服务与宿主哈希。复测时请指定新的输出目录。
+
+```sh
+server=target/workbench/after/source/target/release/aleph-server
+out=target/workbench/review-$(git rev-parse HEAD)
+python3 qa/workbench_dual.py "$server" "$out/legacy" --case legacy
+python3 qa/workbench_dual.py "$server" "$out/design" --case design
+python3 qa/workbench_dual.py "$server" "$out/all" --case all
+```
+
+[汇总规则](../../../qa/workbench/acceptance.py)按 13 个视图分别核对七种操作，其中目录组件的表单和仪表盘各占一行。`all/result.json` 中 `scenarios_passed` 只描述子场景退出情况。`matrix` 各格按 `source` 定位到子回执和 JSON 指针，`assertion` 指向实际检查，`actual` 保存结果。`live_rpc` 表示对发行服务发出请求，模型和业务数据由测试提供。`panel_fixture` 表示在整页 Panel 上使用脚本化宿主，附具体测试名和日志。缺项、证据不足或任何适用操作未通过时，`complete` 和 `passed` 为假，`all` 退出非零。
+
+`legacy`、`design` 单独执行均退出 0。`all` 的 13 个子场景共 36 轮，全部执行成功。**逐类验收未通过，`all` 退出 1。** 98 格中 90 格通过、1 格失败、4 格未验证、3 格不适用。下表“协议”和“夹具”分别表示通过的证据类型。
+
+| 视图或资源 | 首次 | 取消 | 重开 | 并发 | 断线 | 撤权 | 异会话 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `files` | 协议 | 夹具 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `canvas` | 协议 | 夹具 | 协议 | 协议 | 协议 | 协议 | 不适用 |
+| `research` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `browser` | 失败 | 未验证 | 未验证 | 未验证 | 未验证 | 不适用 | 不适用 |
+| `design` | 夹具 | 夹具 | 夹具 | 夹具 | 夹具 | 夹具 | 夹具 |
+| `tray` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `activity` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `approvals` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 夹具 |
+| `design_draft` | 协议 | 夹具 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `sheet` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `document` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `trade` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `catalog` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
+| `dashboard` | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 | 协议 |
+
+- `legacy` 中断未完成的托盘上传，核对条目未发布且无法读取。`export` 用另一会话固定同一产物时被拒。活动测试先用 `scratchpad` 写入唯一计划，再停止该轮，确认两端步骤未变。审批测试按会话和命令匹配待处理记录，拒绝后核对另一端已移除。三类均按实际记录核对两端同时读取、重连与撤权。
+- [研究驱动](../../../qa/research_dual.py)对真实研究任务停止、竞争与跨会话拒绝进行检查。画布和文件并发项核对双端读到同一对象或字节。表格与周报取消项核对取消对话后原稿不变。表单和仪表盘取消项在审核后关闭连接，核对未提交消息且保存内容未变。并发包含同时读取、同一基础版本的竞争修改和过期写入拒绝，具体以每格断言为准。
+- [画布整页测试](../../../interfaces/panel/modules/chat/CanvasEditor.test.tsx)验证同一会话中设计稿输入提示、切到普通网页、查看审批再返回时保留草稿且不提交决定。结合 [App 测试](../../../interfaces/panel/App.test.tsx)核对原型预览的迟到响应、断线清屏、会话拒绝及跨会话隔离。原型的七项均为夹具。文件预览、画布和设计稿的取消，以及审批的异会话过滤也只在夹具中验证。
+- 真实普通网页测试通过 Desktop IPC 请求打开本机 HTTP 页。两轮均因 `/Volumes/TBU4` 上的浏览器提供程序安装路径不满足信任检查而失败。没有更改卷权限。标签未创建，后续关闭、重开、并发和断线均未验证。整页夹具的标签切换、恢复和隐藏后停止取帧另见 `legacy/panel-*.log`，不计入真实浏览器结果。浏览器标签按本机标签标识及代次访问，配对设备撤权和异会话不适用。普通画布按主体和画布标识读取，异会话关联另由设计稿检查。
 
 ### E5 原文重放
 
