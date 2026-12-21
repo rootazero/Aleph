@@ -262,11 +262,11 @@ impl Store {
         &mut self,
         access: &Access,
         request: TradeRequest,
-        viewer: bool,
+        has_viewer: impl FnOnce() -> bool,
         current: impl FnOnce() -> Result<G>,
     ) -> Result<(Commit, Option<u64>)> {
         let id = request.request_id.clone();
-        self.commit_checked(access, &id, Mutation::Trade(request), viewer, current)
+        self.commit_checked(access, &id, Mutation::Trade(request), has_viewer, current)
     }
 
     fn commit<G>(
@@ -276,7 +276,7 @@ impl Store {
         mutation: Mutation,
         current: impl FnOnce() -> Result<G>,
     ) -> Result<Commit> {
-        self.commit_checked(access, request, mutation, false, current)
+        self.commit_checked(access, request, mutation, || false, current)
             .map(|(commit, _)| commit)
     }
 
@@ -285,7 +285,7 @@ impl Store {
         access: &Access,
         request: &str,
         mutation: Mutation,
-        viewer: bool,
+        has_viewer: impl FnOnce() -> bool,
         current: impl FnOnce() -> Result<G>,
     ) -> Result<(Commit, Option<u64>)> {
         let tx = self
@@ -322,7 +322,7 @@ impl Store {
         }
         let current = load(&tx, &scope, key, &resource)?;
         let (mut doc, ops) = match mutation {
-            Mutation::Trade(req) => (req.apply(current, viewer)?, Vec::new()),
+            Mutation::Trade(req) => (req.apply(current, has_viewer)?, Vec::new()),
             Mutation::Create(doc) | Mutation::Import(doc, _) => {
                 if doc.revision != Revision(0) {
                     return Err(WorkbenchError::Invalid);

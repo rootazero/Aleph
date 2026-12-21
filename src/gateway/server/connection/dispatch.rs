@@ -374,6 +374,21 @@ pub(super) fn active_local_owner(
 }
 
 #[cfg(all(test, any(unix, windows)))]
+pub(crate) async fn workbench_test_origin(id: &str) -> PanelShellOrigin {
+    use crate::gateway::security::{store::OWNER_USER_ID, SecurityStore};
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    state.first_message = false;
+    state.caller_role = active_local_owner(&store).unwrap().into();
+    state.caller_user = Some(OWNER_USER_ID.into());
+    let start = CallerSnapshot::from_state(&state);
+    let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
+    let cancel = CancellationToken::new();
+    let peer = DispatchPeer::desktop(table.clone(), id.into(), store, cancel.clone(), true);
+    peer.panel_shell_origin(&start).await.unwrap()
+}
+
+#[cfg(all(test, any(unix, windows)))]
 #[tokio::test]
 async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied() {
     use crate::capability::{

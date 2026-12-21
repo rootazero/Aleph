@@ -154,6 +154,7 @@ impl TradeCall<'_> {
             views.prune(&record, lease);
             views.0.get(&record).map(|v| v.playback.clone())
         };
+        let mut tick_position = None;
         let request = match presentation {
             Some(PanelRequest::View { command, .. }) => {
                 let _authority = current()?;
@@ -181,6 +182,7 @@ impl TradeCall<'_> {
                 {
                     return Err(Error::Denied);
                 }
+                tick_position = Some((generation, cursor));
                 let doc = documents.get(access, key)?;
                 let Body::Simulation(sim) = doc.body else {
                     return Err(Error::Invalid);
@@ -216,7 +218,29 @@ impl TradeCall<'_> {
         };
         let play = matches!(request.command, UserCommand::Play {});
         let pause = matches!(request.command, UserCommand::Pause {});
-        let (commit, next) = documents.trade(access, request, playback.is_some(), current)?;
+        #[cfg(test)]
+        crate::workbench::playback::observe_contention(documents);
+        // Lock only after BEGIN IMMEDIATE and caller authorization. Keep the
+        // viewer set stable through a fresh play's commit and clock start.
+        // Receipt replays skip this check and never start a clock.
+        let mut live_views = None;
+        let has_viewer = || {
+            let views = live_views.insert(lease.host.trade_views.lock().unwrap());
+            views.prune(&record, lease);
+            views.0.contains_key(&record)
+        };
+        let (commit, next) = documents.trade(access, request, has_viewer, || {
+            let authority = current()?;
+            if let Some((generation, cursor)) = tick_position {
+                if !playback
+                    .as_ref()
+                    .is_some_and(|p| p.current(key, generation, cursor))
+                {
+                    return Err(Error::Denied);
+                }
+            }
+            Ok(authority)
+        })?;
         if let crate::workbench::Commit::Written(receipt) = &commit {
             if let Some(playback) = playback {
                 if pause {
@@ -235,6 +259,7 @@ impl TradeCall<'_> {
                     playback.advanced(key, next)
                 }
             }
+            drop(live_views);
             crate::gateway::event_emitter::workbench::publish(receipt, None);
         }
         Ok(serde_json::to_value(commit.receipt())?)
@@ -595,23 +620,6 @@ async fn execute(
         .ok_or(Error::Denied)?;
     // Re-read session authority after waiting for any previous transaction or purge.
     let guard = lease.enter().await;
-    // Choose a live viewer after the queue delay. A connection that started
-    // playback may already have gone away while another view remains open.
-    let origin = if let Some(PanelRequest::Tick { record, .. }) = &presentation {
-        lease.validate().map_err(unavailable)?;
-        let mut views = lease.host.trade_views.lock().unwrap();
-        views.prune(record, &lease);
-        Some(
-            views
-                .0
-                .get(record)
-                .and_then(|v| v.views.values().next())
-                .map(|(origin, _)| origin.clone())
-                .ok_or(Error::Denied)?,
-        )
-    } else {
-        origin
-    };
     let meta = store
         .get_metadata(&key)
         .await
@@ -698,29 +706,54 @@ async fn execute(
         let _guard = guard;
         lease
             .with_current(|| {
+                // The workbench permit excludes attach, detach and replacement while
+                // queued. Disconnect can still invalidate any candidate. Recheck each
+                // proof at the effect boundary, including after SQLite grants the write.
+                let tick_viewers = if let Some(PanelRequest::Tick { record, .. }) = &presentation {
+                    let mut views = lease.host.trade_views.lock().unwrap();
+                    views.prune(record, &lease);
+                    let viewers = views.0.get(record).ok_or(Error::Denied)?;
+                    Some(
+                        viewers
+                            .views
+                            .values()
+                            .map(|(origin, _)| origin.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    None
+                };
                 let current = || {
                     // Wait only for authority on this blocking worker, never replay a document call.
                     let mut backoff_ms = [1, 2, 4, 8, 16].into_iter();
                     loop {
                         lease.validate().map_err(unavailable)?;
-                        if access_project.as_ref().is_some_and(|project| {
-                            !crate::projects::roster::is_member(project, &actor)
-                        }) {
+                        if access_project
+                            .as_ref()
+                            .is_some_and(|project| !crate::projects::roster::is_member(project, &actor))
+                        {
                             return Err(Error::Denied);
                         }
-                        let Some(origin) = &origin else {
-                            return Ok(None);
+                        let candidates = match &tick_viewers {
+                            Some(viewers) => viewers.as_slice(),
+                            None if origin.is_some() => origin.as_slice(),
+                            None => return Ok(None),
                         };
-                        match origin.try_effect_guard() {
-                            Ok(guard) => return Ok(Some(guard)),
-                            Err(ShellEffectDenied::Busy) => {
-                                let Some(delay) = backoff_ms.next() else {
-                                    return Err(unavailable(ShellEffectDenied::Busy));
-                                };
-                                std::thread::sleep(std::time::Duration::from_millis(delay));
+                        let mut busy = false;
+                        for candidate in candidates {
+                            match candidate.try_effect_guard() {
+                                Ok(guard) => return Ok(Some(guard)),
+                                Err(ShellEffectDenied::Busy) => busy = true,
+                                Err(_) => continue,
                             }
-                            Err(_) => return Err(Error::Denied),
                         }
+                        if !busy {
+                            return Err(Error::Denied);
+                        }
+                        let Some(delay) = backoff_ms.next() else {
+                            return Err(unavailable(ShellEffectDenied::Busy));
+                        };
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
                     }
                 };
                 if let (Some((visible, viewer)), Some(PanelRequest::Design { link, .. })) =
@@ -940,6 +973,204 @@ fn authorize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn workbench_trade_wait_tick_uses_surviving_viewer() {
+        if crate::utils::test_process::in_fresh_test_process().await {
+            trade_wait(true).await;
+        }
+    }
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn workbench_trade_wait_play_requires_last_viewer() {
+        if crate::utils::test_process::in_fresh_test_process().await {
+            trade_wait(false).await;
+        }
+    }
+    #[cfg(any(unix, windows))]
+    async fn trade_wait(tick: bool) {
+        use crate::capability::{
+            ownership::OwnershipTree,
+            projection_host::{set_projection_host, ProjectionHost},
+        };
+        use crate::gateway::{
+            security::store::OWNER_USER_ID,
+            server::connection::dispatch::workbench_test_origin,
+            session_store::file_backend::{FileSessionStore, FileSessionStoreConfig},
+        };
+        use aleph_protocol::workbench::{trade::OrderStatus, Revision};
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let _events = crate::session::store::install_test_event_store();
+        let host = ProjectionHost::mount(
+            crate::tools::registry::ToolHandlerRegistry::new(),
+            Arc::new(OwnershipTree::new()),
+        );
+        host.mount_gateway_resources().unwrap();
+        set_projection_host(host.clone());
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let session = SessionKey::main("trade-wait");
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal(OWNER_USER_ID)),
+            sessions.get_or_create(&session),
+        )
+        .await
+        .unwrap();
+        let instance = sessions.workbench_instance(&session).await.unwrap();
+        let key = ResourceKey {
+            session: session.to_key_string(),
+            kind: ResourceKind::Simulation,
+            id: "ledger".into(),
+        };
+        let record = Record {
+            subject: OWNER_USER_ID.into(),
+            project: None,
+            instance: instance.clone(),
+            key: key.clone(),
+        };
+        let access = authorize(
+            &sessions.get_metadata(&session).await.unwrap().unwrap(),
+            record.subject.clone(),
+            key.session.clone(),
+        )
+        .unwrap();
+        let lease = Arc::new(workbench::Lease::capture(&host).unwrap());
+        let mut db = Store::open(
+            crate::utils::paths::get_data_dir()
+                .unwrap()
+                .join("workbench.db"),
+        )
+        .unwrap();
+        let request = |rev: u64, id: &str, command: Value| -> TradeRequest {
+            serde_json::from_value(json!({"key":key,"request_id":id,"dataset_id":"example","base_revision":Revision(rev),"cursor":if rev==0 {0}else{2},"command":command})).unwrap()
+        };
+        let play = request(2, "play", json!({"type":"play"}));
+        for req in [
+            request(
+                0,
+                "create",
+                json!({"type":"create","csv":include_str!("../../../qa/workbench/market.csv"),"initial_cash":"100"}),
+            ),
+            request(
+                1,
+                "place",
+                json!({"type":"place","symbol":"AAA","quantity":"1","kind":{"kind":"market_buy","budget":"10"}}),
+            ),
+            play.clone(),
+        ] {
+            db.trade(&access, req, || true, || Ok(())).unwrap();
+        }
+        let before = db.get(&access, &key).unwrap();
+        let a = workbench_test_origin("a").await;
+        let b = workbench_test_origin("b").await;
+        let (playback, selected) = {
+            let mut views = host.trade_views.lock().unwrap();
+            for origin in if tick { vec![&a, &b] } else { vec![&a] } {
+                views
+                    .update(
+                        record.clone(),
+                        &lease,
+                        origin,
+                        ViewCommand::Attach {
+                            view_id: "view".into(),
+                        },
+                    )
+                    .unwrap();
+            }
+            let v = &views.0[&record];
+            (
+                v.playback.clone(),
+                v.views.values().next().unwrap().0.clone(),
+            )
+        };
+        let ticker = Ticker {
+            lease: lease.clone(),
+            sessions: sessions.clone(),
+            record: record.clone(),
+            playback: playback.clone(),
+        };
+        let submit = |request| {
+            execute(
+                sessions.clone(),
+                Command::Get { key: key.clone() },
+                record.subject.clone(),
+                Some(b.clone()),
+                None,
+                Some(PanelRequest::Trade {
+                    instance: instance.clone(),
+                    request,
+                }),
+            )
+        };
+        let wait = crate::workbench::playback::WRITE_WAIT.get_or_init(tokio::sync::Notify::new);
+        let mut barrier = rusqlite::Connection::open(
+            crate::utils::paths::get_data_dir()
+                .unwrap()
+                .join("workbench.db"),
+        )
+        .unwrap();
+        let lock = barrier
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let disconnect = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), wait.notified())
+                .await
+                .unwrap();
+            // This is the first candidate in the same unchanged map used by the tick.
+            selected.disconnected.cancel();
+            let mut views = host.trade_views.lock().unwrap();
+            views.disconnect(selected.connection_id());
+            assert_eq!(
+                views.0.get(&record).map_or(0, |v| v.views.len()),
+                usize::from(tick)
+            );
+            drop(views);
+            lock.rollback().unwrap();
+        };
+        if tick {
+            let clock = playback.start(&key, 2).unwrap();
+            let (result, ()) = tokio::join!(ticker.tick(&key, clock.generation, 2), disconnect);
+            assert_eq!(result.unwrap().revision, Revision(4));
+            assert!(playback.current(&key, clock.generation, 3));
+            let after = db.get(&access, &key).unwrap();
+            let Body::Simulation(sim) = &after.body else {
+                panic!()
+            };
+            assert_eq!(
+                (
+                    after.revision,
+                    sim.cursor,
+                    sim.orders[0].status,
+                    sim.fills.len()
+                ),
+                (Revision(4), 3, OrderStatus::Filled, 1)
+            );
+            assert!(ticker.tick(&key, clock.generation, 2).await.is_err());
+            playback.pause(&key);
+            let next = playback.start(&key, 3).unwrap();
+            assert!(ticker.tick(&key, clock.generation, 3).await.is_err());
+            assert!(playback.current(&key, next.generation, 3));
+            assert_eq!(db.get(&access, &key).unwrap(), after);
+        } else {
+            let fresh = request(3, "fresh", json!({"type":"play"}));
+            let (result, ()) = tokio::join!(submit(fresh), disconnect);
+            assert!(
+                result.is_err(),
+                "play succeeded after last viewer left: {result:?}"
+            );
+            assert!(db.receipt(&access, &key, "fresh").unwrap().is_none());
+            assert_eq!(submit(play).await.unwrap()["revision"], "3");
+            assert!(playback.clock(&key).is_none());
+            assert_eq!(db.get(&access, &key).unwrap(), before);
+        }
+    }
+
     #[tokio::test]
     async fn workbench_same_second_recreation_recovers_after_confirmation_failure_and_restart() {
         use crate::capability::{

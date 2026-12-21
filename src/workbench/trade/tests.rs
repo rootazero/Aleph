@@ -277,7 +277,7 @@ fn simulation_create_and_apply_cannot_replace_a_ledger() {
     };
     let mut store = Store::open(":memory:").unwrap();
     let req:TradeRequest=serde_json::from_value(json!({"key":key,"request_id":"create","base_revision":"0","cursor":0,"dataset_id":"market","command":{"type":"create","csv":std::str::from_utf8(EXAMPLE).unwrap(),"initial_cash":"100"}})).unwrap();
-    store.trade(&access, req, false, || Ok(())).unwrap();
+    store.trade(&access, req, || false, || Ok(())).unwrap();
     let original = store.get(&access, &key).unwrap();
     let mut forged = original.clone();
     forged.revision = aleph_protocol::workbench::Revision(0);

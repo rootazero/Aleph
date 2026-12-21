@@ -1353,28 +1353,70 @@ def ledger(binary, output, receipt):
                 view(ipc, 'attach', 'b')
                 view(web, 'attach', 'a')
                 play = action(settled, 'play')
-                ipc(method, play)
                 view(ipc, 'detach', 'a')
                 view(web, 'detach', 'a')
-                assert snapshot(web)['body']['playing']
+                def wait_for_cleanup(phase):
+                    # V1 redacts connection IDs. Only the scoped peer closes in each phase.
+                    # Core publishes presence.left after it has released that peer's views.
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        frame = ipc.read_frame('viewer disconnect')
+                        if frame.get('params', {}).get('topic') == 'presence.left':
+                            run.setdefault('cleanup_events', []).append(phase)
+                            return
+                    raise AssertionError(f'Missing viewer cleanup during {phase}')
+
+                # The precise selected-viewer interleaving is covered by the Rust busy handler.
+                # Here one physical connection leaves while the clock waits behind SQLite.
+                with closing(sqlite3.connect(home / 'data' / 'workbench.db')) as barrier:
+                    with connect(order[1]) as leaving:
+                        view(leaving, 'attach', 'leaving')
+                        ipc(method, play)
+                        assert snapshot(web)['body']['playing']
+                        barrier.execute('BEGIN IMMEDIATE')
+                        time.sleep(1.2)
+                    wait_for_cleanup('tick')
+                    barrier.rollback()
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
                     advanced = snapshot(web)
-                    if advanced['body']['cursor'] != settled['body']['cursor']:
+                    if advanced['body']['cursor'] != settled['body']['cursor'] or not advanced['body']['playing']:
                         break
-                    time.sleep(.05)
-                assert int(advanced['revision']) == 5 and advanced['body']['cursor'] > settled['body']['cursor']
+                    time.sleep(.25)
+                run['after_blocked_tick'] = dict(revision=advanced['revision'], cursor=advanced['body']['cursor'],
+                                                 playing=advanced['body']['playing'], fills=len(advanced['body']['fills']))
+                assert int(advanced['revision']) == 5 and advanced['body']['cursor'] > settled['body']['cursor'], run['after_blocked_tick']
                 web(method, action(advanced, 'pause'))
                 paused = snapshot(ipc)
                 time.sleep(1.2)
                 assert snapshot(web) == paused and not paused['body']['playing']
                 view(ipc, 'detach', 'b')
                 denied(web, method, action(paused, 'play'))
+                waiting_play = action(paused, 'play')
+                with closing(sqlite3.connect(home / 'data' / 'workbench.db')) as barrier, ThreadPoolExecutor(max_workers=1) as pool:
+                    try:
+                        with connect('desktop_ipc') as only:
+                            view(only, 'attach', 'only')
+                            barrier.execute('BEGIN IMMEDIATE')
+                            queued = pool.submit(denied, web, method, waiting_play)
+                            time.sleep(.2)
+                            assert not queued.done()
+                        wait_for_cleanup('play')
+                        assert not queued.done()
+                    finally:
+                        barrier.rollback()
+                    queued_error = queued.result(timeout=10)
+                assert ipc('workbench.receipt', dict(key=key, request_id=waiting_play['request_id'])) is None
+                assert web(method, play)['revision'] == '4'
+                assert snapshot(ipc) == snapshot(web) == paused
+                run['viewer_races'] = dict(tick_revision=advanced['revision'], rejected_play=queued_error,
+                                           unchanged_revision=paused['revision'], replayed_play='4')
                 with connect('desktop_ipc') as last:
                     view(last, 'attach', 'a')
                     last_play = action(paused, 'play')
                     last_receipt = last(method, last_play)
                     assert snapshot(web)['body']['playing']
+                wait_for_cleanup('last')
                 time.sleep(1.3)
                 stopped = snapshot(web)
                 assert not stopped['body']['playing'] and stopped['body']['cursor'] == paused['body']['cursor']

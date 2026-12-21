@@ -61,7 +61,7 @@ impl TradeRequest {
     pub(super) fn apply(
         self,
         current: Option<Document>,
-        viewer: bool,
+        has_viewer: impl FnOnce() -> bool,
     ) -> Result<Document, WorkbenchError> {
         use UserCommand::*;
         if let Create { csv, initial_cash } = self.command {
@@ -111,7 +111,7 @@ impl TradeRequest {
             }
             Cancel { id } => TradeCommand::Cancel(id),
             Advance {} => TradeCommand::Advance,
-            Play {} if viewer => TradeCommand::Play,
+            Play {} if has_viewer() => TradeCommand::Play,
             Pause {} => TradeCommand::Pause,
             _ => return Err(WorkbenchError::Invalid),
         })?;
@@ -218,6 +218,22 @@ impl Playback {
     }
 }
 #[cfg(test)]
+pub(crate) static WRITE_WAIT: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+#[cfg(test)]
+pub(crate) fn observe_contention(store: &super::Store) {
+    if WRITE_WAIT.get().is_some() {
+        store
+            .db
+            .busy_handler(Some(|attempt| {
+                WRITE_WAIT.get().unwrap().notify_one();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                attempt < 1000
+            }))
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::workbench::{Access, Action, Command, Commit, Store};
@@ -257,7 +273,7 @@ mod tests {
                 json!({"type":"place","symbol":"AAA","quantity":"1","kind":{"kind":"market_buy","budget":"10"}}),
             ),
         ] {
-            db.trade(&owner(), req, false, || Ok(())).unwrap();
+            db.trade(&owner(), req, || false, || Ok(())).unwrap();
         }
     }
     fn read(db: &Store) -> Simulation {
@@ -279,9 +295,9 @@ mod tests {
                 actions.reverse()
             }
             let [first, late] = actions;
-            db.trade(&owner(), first, false, || Ok(())).unwrap();
+            db.trade(&owner(), first, || false, || Ok(())).unwrap();
             assert!(matches!(
-                db.trade(&owner(), late, false, || Ok(())),
+                db.trade(&owner(), late, || false, || Ok(())),
                 Err(WorkbenchError::Conflict { .. })
             ));
             let sim = read(&db);
@@ -299,11 +315,12 @@ mod tests {
         let mut db = Store::open(&path).unwrap();
         setup(&mut db);
         let req = request(2, 2, json!({"type":"advance"}));
-        db.trade(&owner(), req.clone(), false, || Ok(())).unwrap();
+        db.trade(&owner(), req.clone(), || false, || Ok(()))
+            .unwrap();
         db.trade(
             &owner(),
             request(3, 3, json!({"type":"play"})),
-            true,
+            || true,
             || Ok(()),
         )
         .unwrap();
@@ -311,7 +328,7 @@ mod tests {
         drop(db);
         let mut db = Store::open(path).unwrap();
         assert!(matches!(
-            db.trade(&owner(), req.clone(), false, || Ok(())),
+            db.trade(&owner(), req.clone(), || false, || Ok(())),
             Ok((Commit::Replay(_), _))
         ));
         let after_restart = read(&db);
