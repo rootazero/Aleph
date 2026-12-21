@@ -121,6 +121,29 @@ impl ArtifactStore {
         mime_type: &str,
         bytes: &[u8],
     ) -> Result<ArtifactRecord, ArtifactError> {
+        self.put_with_id(
+            Uuid::new_v4(),
+            session_key,
+            run_id,
+            origin,
+            filename,
+            mime_type,
+            bytes,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn put_with_id(
+        &self,
+        id: Uuid,
+        session_key: &str,
+        run_id: Option<&str>,
+        origin: ArtifactOrigin,
+        filename: &str,
+        mime_type: &str,
+        bytes: &[u8],
+    ) -> Result<ArtifactRecord, ArtifactError> {
         let size = bytes.len() as u64;
         if size > MAX_ARTIFACT_BYTES {
             return Err(ArtifactError::TooLarge {
@@ -139,7 +162,7 @@ impl ArtifactStore {
         let _publishing = publication_lock(&dir).lock_owned().await;
 
         let record = ArtifactRecord {
-            id: Uuid::new_v4().hyphenated().to_string(),
+            id: id.hyphenated().to_string(),
             session_key: session_key.to_string(),
             run_id: run_id.map(str::to_string),
             origin,
@@ -151,6 +174,23 @@ impl ArtifactStore {
 
         let blob = dir.join(format!("{}.bin", record.id));
         let sidecar = dir.join(format!("{}.json", record.id));
+        if fs::try_exists(&sidecar).await? {
+            let (prior, stored) = self.read(session_key, &record.id).await?;
+            if prior.id != record.id
+                || prior.session_key != record.session_key
+                || prior.origin != record.origin
+                || prior.run_id != record.run_id
+                || prior.filename != record.filename
+                || prior.mime_type != record.mime_type
+                || stored != bytes
+            {
+                return Err(ArtifactError::Io(std::io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "artifact publication mismatch",
+                )));
+            }
+            return Ok(prior);
+        }
         // A failed publication undoes whatever this call already wrote: a blob
         // without its sidecar is invisible to `list`, so it would sit outside
         // the session cap forever and no eviction would ever revisit it.

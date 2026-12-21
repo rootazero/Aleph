@@ -6,6 +6,23 @@ use crate::panel::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OfficeFormat {
+    Markdown,
+    Csv,
+    Html,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExportReceipt {
+    pub key: ResourceKey,
+    pub revision: Revision,
+    pub request_id: String,
+    pub format: OfficeFormat,
+    pub artifact_id: String,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {

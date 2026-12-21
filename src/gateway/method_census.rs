@@ -427,6 +427,8 @@ pub(crate) mod tests {
         ("research.get", Class::Open),
         ("workbench.apply", Class::Open),
         ("workbench.create", Class::Open),
+        ("workbench.import", Class::Open),
+        ("workbench.export", Class::Open),
         ("workbench.get", Class::Open),
         ("workbench.list", Class::Open),
         ("workbench.receipt", Class::Open),

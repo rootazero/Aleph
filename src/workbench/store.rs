@@ -1,7 +1,7 @@
 use super::{office, Access, Action, Commit, WorkbenchError};
 use crate::utils::sqlite_open::open_sqlite_safe;
 use aleph_protocol::workbench::{
-    Body, Document, Edit, Receipt, ResourceKey, ResourceKind, Revision,
+    Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind, Revision,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,7 @@ pub struct Store {
 #[derive(serde::Serialize)]
 enum Mutation {
     Create(Document),
+    Import(Document, String),
     Edit(Edit),
 }
 
@@ -33,7 +34,7 @@ impl Access {
         Ok(serde_json::to_string(&(&self.subject, &self.project))?)
     }
 
-    fn authorize(&self, action: Action, key: &ResourceKey) -> Result<String> {
+    pub(super) fn authorize(&self, action: Action, key: &ResourceKey) -> Result<String> {
         let scope = self.scope(action)?;
         if self.session != key.session {
             return Err(WorkbenchError::Denied);
@@ -58,6 +59,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
+            CREATE TABLE IF NOT EXISTS office_exports(
+            session TEXT NOT NULL, scope TEXT NOT NULL, request TEXT NOT NULL,
+            receipt TEXT NOT NULL, pending BLOB, digest BLOB NOT NULL,
+            PRIMARY KEY(session,scope,request));
             CREATE TABLE IF NOT EXISTS receipts(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             request TEXT NOT NULL, created INTEGER NOT NULL, fingerprint BLOB NOT NULL, receipt TEXT NOT NULL,
@@ -99,6 +104,98 @@ impl Store {
         self.commit(access, request_id, Mutation::Create(document), current)
     }
 
+    pub(super) fn import<G>(
+        &mut self,
+        access: &Access,
+        document: Document,
+        request: &str,
+        source: String,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Commit> {
+        self.commit(access, request, Mutation::Import(document, source), current)
+    }
+
+    pub(crate) fn exports(&self, access: &Access) -> Result<Vec<ExportReceipt>> {
+        let scope = access.scope(Action::Read)?;
+        let mut stmt = self.db.prepare(
+            "SELECT receipt FROM office_exports WHERE session=? AND scope=?
+             AND pending IS NULL ORDER BY rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![access.session, scope], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub(super) fn export<G>(
+        &mut self,
+        access: &Access,
+        mut receipt: ExportReceipt,
+        current: impl FnOnce() -> Result<G>,
+        publish: impl FnOnce(&ExportReceipt, Option<&[u8]>, &[u8]) -> Result<()>,
+    ) -> Result<ExportReceipt> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let _authority = current()?;
+        let scope = access.authorize(Action::Copy, &receipt.key)?;
+        access.authorize(Action::Read, &receipt.key)?;
+        if receipt.request_id.trim().is_empty() || receipt.request_id.len() > MAX_BYTES {
+            return Err(WorkbenchError::Invalid);
+        }
+        let resource = serde_json::to_string(&receipt.key)?;
+        let doc = load(&tx, &scope, &receipt.key, &resource)?.ok_or(WorkbenchError::NotFound)?;
+        let prior = tx
+            .query_row(
+                "SELECT receipt,pending,digest FROM office_exports
+             WHERE session=? AND scope=? AND request=?",
+                params![access.session, scope, receipt.request_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (bytes, digest) = if let Some((encoded, bytes, digest)) = prior {
+            let prior: ExportReceipt = serde_json::from_str(&encoded)?;
+            receipt.artifact_id = prior.artifact_id.clone();
+            if prior != receipt {
+                return Err(WorkbenchError::RequestMismatch);
+            }
+            (bytes, digest)
+        } else {
+            let (_, bytes) = super::formats::snapshot(&doc, receipt.revision, receipt.format)?;
+            let digest = Sha256::digest(&bytes).to_vec();
+            receipt.artifact_id = uuid::Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO office_exports(session,scope,request,receipt,pending,digest)
+                 VALUES(?,?,?,?,?,?)",
+                params![
+                    access.session,
+                    scope,
+                    receipt.request_id,
+                    serde_json::to_string(&receipt)?,
+                    bytes,
+                    digest
+                ],
+            )?;
+            (Some(bytes), digest)
+        };
+        // Persist the ID and immutable bytes before the separate artifact store can commit.
+        tx.commit()?;
+        publish(&receipt, bytes.as_deref(), &digest)?;
+        if bytes.is_some() {
+            self.db.execute(
+                "UPDATE office_exports SET pending=NULL WHERE session=? AND scope=? AND request=?",
+                params![access.session, scope, receipt.request_id],
+            )?;
+        }
+        Ok(receipt)
+    }
+
     pub fn apply(&mut self, access: &Access, edit: Edit) -> Result<Receipt> {
         self.apply_commit(access, edit).map(Commit::receipt)
     }
@@ -135,7 +232,7 @@ impl Store {
         // and retain it through both receipt lookup and commit.
         let _authority = current()?;
         let (key, action) = match &mutation {
-            Mutation::Create(doc) => (&doc.key, Action::Create),
+            Mutation::Create(doc) | Mutation::Import(doc, _) => (&doc.key, Action::Create),
             Mutation::Edit(edit) => (&edit.key, Action::Edit),
         };
         let scope = access.authorize(action, key)?;
@@ -156,7 +253,7 @@ impl Store {
         }
         let current = load(&tx, &scope, key, &resource)?;
         let (mut doc, ops) = match mutation {
-            Mutation::Create(doc) => {
+            Mutation::Create(doc) | Mutation::Import(doc, _) => {
                 if doc.revision != Revision(0) {
                     return Err(WorkbenchError::Invalid);
                 }
@@ -388,6 +485,7 @@ impl Store {
                 "session deletion changed".into(),
             ));
         }
+        tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
         tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
         tx.commit()?;
@@ -396,6 +494,7 @@ impl Store {
 
     pub fn purge(&mut self, session: &str) -> Result<()> {
         let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
         tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
         tx.commit()?;

@@ -1,11 +1,12 @@
 //! Core-owned workbench documents. Callers supply the current authorized scope.
+pub(crate) mod formats;
 mod formula;
 mod office;
 mod store;
 #[cfg(test)]
 mod tests;
 
-use aleph_protocol::workbench::{Receipt, Revision};
+use aleph_protocol::workbench::{ExportReceipt, OfficeFormat, Receipt, Revision};
 use std::collections::HashSet;
 pub use store::Store;
 
@@ -77,6 +78,18 @@ pub enum Command {
         document: Document,
         request_id: String,
     },
+    Import {
+        key: ResourceKey,
+        artifact_id: String,
+        request_id: String,
+        format: OfficeFormat,
+    },
+    Export {
+        key: ResourceKey,
+        revision: Revision,
+        request_id: String,
+        format: OfficeFormat,
+    },
     Apply {
         edit: Edit,
     },
@@ -90,7 +103,10 @@ impl Command {
     pub(crate) fn session(&self) -> &str {
         match self {
             Self::List { session } => session,
-            Self::Get { key } | Self::Receipt { key, .. } => &key.session,
+            Self::Import { key, .. }
+            | Self::Export { key, .. }
+            | Self::Get { key }
+            | Self::Receipt { key, .. } => &key.session,
             Self::Create { document, .. } => &document.key.session,
             Self::Apply { edit } => &edit.key.session,
         }
@@ -104,6 +120,7 @@ pub(crate) enum Reply {
     Document(Document),
     Receipt(Option<Receipt>),
     Written(Receipt),
+    Exported(ExportReceipt),
 }
 impl Reply {
     pub(crate) fn changed(&self) -> Option<&Receipt> {
@@ -120,7 +137,7 @@ pub(crate) struct DocumentCall<'a, F> {
     pub(crate) current: F,
 }
 
-impl<G, F: FnOnce() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
+impl<G, F: Fn() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
     pub(crate) fn execute(self, access: Access, command: Command) -> Result<Reply, WorkbenchError> {
         let Self {
             store,
@@ -148,6 +165,76 @@ impl<G, F: FnOnce() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
                 document,
                 request_id,
             } => store.create_commit_checked(&access, document, &request_id, current)?,
+            Command::Import {
+                key,
+                artifact_id,
+                request_id,
+                format,
+            } => {
+                let artifacts =
+                    crate::artifacts::ArtifactStore::shared().ok_or(WorkbenchError::Denied)?;
+                let (record, bytes) = {
+                    access.authorize(Action::Create, &key)?;
+                    access.authorize(Action::Read, &key)?;
+                    let _authority = current()?;
+                    tokio::runtime::Handle::current()
+                        .block_on(artifacts.read_with_limit(
+                            &access.session,
+                            &artifact_id,
+                            8 * 1024 * 1024,
+                        ))
+                        .map_err(|e| match e {
+                            crate::artifacts::ArtifactError::TooLarge { .. } => {
+                                WorkbenchError::TooLarge
+                            }
+                            _ => WorkbenchError::Denied,
+                        })?
+                };
+                if record.session_key != access.session || record.id != artifact_id {
+                    return Err(WorkbenchError::Denied);
+                }
+                let body = formats::import_office(format, &bytes)?;
+                store.import(
+                    &access,
+                    Document {
+                        key,
+                        body,
+                        revision: Revision(0),
+                    },
+                    &request_id,
+                    artifact_id,
+                    current,
+                )?
+            }
+            Command::Export {
+                key,
+                revision,
+                request_id,
+                format,
+            } => {
+                let artifacts =
+                    crate::artifacts::ArtifactStore::shared().ok_or(WorkbenchError::Denied)?;
+                return store
+                    .export(
+                        &access,
+                        ExportReceipt {
+                            key,
+                            revision,
+                            request_id,
+                            format,
+                            artifact_id: String::new(),
+                        },
+                        current,
+                        |receipt, bytes, digest| {
+                            tokio::runtime::Handle::current().block_on(
+                                crate::builtin_tools::artifact_publish::publish_office(
+                                    artifacts, receipt, bytes, digest,
+                                ),
+                            )
+                        },
+                    )
+                    .map(Reply::Exported);
+            }
             Command::Apply { edit } => store.apply_commit_checked(&access, edit, current)?,
         };
         Ok(match commit {

@@ -256,6 +256,26 @@ export function SheetPane(props: Props) {
     return JSON.stringify(op);
   }
   const ready = () => draft.status() === "saved" && !busy();
+  const canExport = () => sheetPermission(sdk, session, "workbench.export", kind);
+  const requests = new Map<string, string>();
+  async function exportOffice(format: "html" | "markdown" | "csv") {
+    const revision = draft.document()?.revision, session_instance = draft.instance();
+    if (!ready() || !revision || !session_instance || !draft.current() || !canExport()) return;
+    const token = JSON.stringify([session_instance, revision, format]);
+    const request_id = requests.get(token) ?? newIdempotencyKey();
+    requests.set(token, request_id);
+    busy.set(true); message.set("");
+    try {
+      const result = await sdk.invokeOnConnection("workbench.export", { key: draft.key, revision, format, request_id, session_instance }) as
+        { key: ResourceKey; revision: string; format: string; request_id: string; artifact_id: string };
+      if (!active() || !draft.current() || !canExport()) return;
+      if (!sameKey(result.key, draft.key) || result.request_id !== request_id || result.revision !== revision || result.format !== format || !result.artifact_id) throw new Error();
+      requests.delete(token);
+      message.set(t(`Exported v${revision} to Files`, `已导出 v${revision} 到文件`));
+    } catch {
+      if (active()) message.set(t("Export failed. Retry to check the same request.", "导出失败，重试将核对同一请求。"));
+    } finally { if (active()) busy.set(false); }
+  }
   let update = 0;
   async function check(mode: "preview" | "feedback") {
     const token = update;
@@ -295,6 +315,10 @@ export function SheetPane(props: Props) {
       <PanelAction label={report ? t("All documents", "全部文档") : t("All sheets", "全部表格")} onPress={props.directory} />
       <Text>{`${draft.discardOnly() ? t("Discard the rejected edit to continue.", "请放弃被拒绝的操作后继续。") : labels[draft.status()]} v${draft.document()?.revision ?? "–"}`}</Text>
       <PanelAction label={report && draft.status() === "unknown" ? t("Check and retry", "核对并重试") : t("Refresh", "刷新")} onPress={() => { preview.set(null); void draft.recover(true); }} />
+      <If when={canExport()}>
+        <PanelAction label={t("Export HTML", "导出 HTML")} disabled={!ready()} onPress={() => void exportOffice("html")} />
+        <PanelAction label={report ? t("Export Markdown", "导出 Markdown") : t("Export CSV", "导出 CSV")} disabled={!ready()} onPress={() => void exportOffice(report ? "markdown" : "csv")} />
+      </If>
       <If when={preview()} else={<PanelAction label={t("HTML preview", "HTML 预览")} disabled={!ready()} onPress={() => void check("preview")} />}>
         <PanelAction label={report ? t("Back to editor", "返回编辑器") : t("Back to sheet", "返回表格")} onPress={() => preview.set(null)} />
       </If>

@@ -919,6 +919,8 @@ mod tests {
             "workbench.list",
             "workbench.get",
             "workbench.create",
+            "workbench.import",
+            "workbench.export",
             "workbench.apply",
             "workbench.receipt",
             "research.list",

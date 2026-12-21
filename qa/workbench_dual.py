@@ -156,6 +156,11 @@ def verify_negotiation(calls, run):
             for key in ('browser', 'design'):
                 if side == 'gateway:network':
                     assert states[key] == 'disabled', states
+        if run.get('export_client'):
+            for item in rows:
+                descriptor = item['descriptor']
+                if descriptor['view_id'] in ('sheet', 'document'):
+                    assert {'workbench.import', 'workbench.export'} <= set(descriptor['permissions']), descriptor
         run[side] = states
 
     for call in calls.values():
@@ -341,6 +346,74 @@ def replay_report_structure(calls, run, connect, source, instance, traces):
     run['assertions'].append('panel_report_axes_paste_undo_reopened')
 
 
+def verify_exports(calls, run, connect, instance, report, sheet):
+    import base64
+    import csv
+    import io
+    from html.parser import HTMLParser
+
+    class Text(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.values = []
+
+        def handle_data(self, data):
+            self.values.append(data.strip())
+
+    writer, reader = (calls[side] for side in run['order'])
+    session = report['key']['session']
+    exports = run['exports'] = {}
+    for fmt, doc in [('html', report), ('markdown', report), ('csv', sheet)]:
+        request = dict(key=doc['key'], revision=doc['revision'], request_id=str(uuid4()),
+                       format=fmt, session_instance=instance)
+        denied(reader, 'workbench.export', dict(request, revision='1'))
+        receipt = writer('workbench.export', request)
+        assert reader('workbench.export', request) == receipt
+        assert receipt['key'] == doc['key'] and receipt['revision'] == doc['revision']
+        chunk = reader('artifacts.read_chunk', dict(session_key=session, id=receipt['artifact_id'], offset=0))
+        raw = base64.b64decode(chunk['data'], validate=True)
+        assert len(raw) == chunk['size']
+        text = raw.decode()
+        exports[fmt] = dict(request=request, receipt=receipt, filename=chunk['filename'], content=text)
+        assert '=A1*3' not in text
+        if fmt == 'html':
+            page = Text()
+            page.feed(text)
+            assert {'Weekly report', 'After <text>', '5', '15'} <= set(page.values)
+            assert '<script' not in text
+            continue
+        if fmt == 'csv':
+            assert list(csv.reader(io.StringIO(text))) == [['4', '12']]
+        else:
+            assert '# Weekly report' in text and '|5|15|' in text
+        key = dict(doc['key'], id='import-' + fmt)
+        imp = dict(key=key, request_id=str(uuid4()), format=fmt, session_instance=instance,
+                   artifact_id=receipt['artifact_id'])
+        denied(reader, 'workbench.import', dict(imp, format='html'))
+        imported = reader('workbench.import', imp)
+        assert writer('workbench.import', imp) == imported
+        body = writer('workbench.get', dict(key=key))['body']
+        if fmt == 'csv':
+            assert body['cells']['r0']['c1'] == '12'
+            op = dict(op='set_cell', row_id='r0', column_id='c1', text='edited')
+        else:
+            assert body['blocks'][1]['text'] == 'After <text>'
+            assert body['blocks'][2]['grid']['cells']['r0']['c1'] == '15'
+            op = dict(op='put_block', block=dict(body['blocks'][1], text='edited'))
+        edit = dict(key=key, request_id=str(uuid4()), base_revision='1', ops=[op])
+        assert reader('workbench.apply', dict(edit=edit, session_instance=instance))['revision'] == '2'
+        assert 'edited' in str(writer('workbench.get', dict(key=key))['body'])
+    with connect(run['order'][0]) as reopened:
+        directory = reopened('workbench.list', dict(session=session, presentation='editor'))
+        assert len(directory['exports']) == 3
+        for item in exports.values():
+            assert item['receipt'] in directory['exports']
+            source = reopened('workbench.get', dict(key=item['receipt']['key']))
+            assert '=A1*3' in str(source['body'])
+    run['assertions'].extend(['immutable_export', 'offline_html_parsed', 'csv_values_only',
+                              'markdown_csv_import_edit', 'retry_single_artifact', 'source_formula_reopened'])
+
+
 def verify_report(calls, run, connect, source, instance):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
@@ -393,8 +466,13 @@ def verify_report(calls, run, connect, source, instance):
     assert writer('workbench.get', dict(key=source)) == changed
     with connect('desktop_ipc') as reopened:
         assert reopened('workbench.get', dict(key=key)) == report
+    if run.get("export_client"):
+        verify_exports(calls, run, connect, instance, report, changed)
     undo = batch(key, 3, paragraph('Before'), dict(op='edit_grid', block_id='table', edits=[number(row, col, 2)]))
     assert writer('workbench.apply', undo)['revision'] == '4'
+    if run.get('export_client'):
+        saved = run['exports']['html']
+        assert reader('workbench.export', saved['request']) == saved['receipt']
     for side in run['order']:
         assert calls[side]('workbench.get', dict(key=key)) == dict(snapshot, revision='4')
         assert [e['revision'] for e in run['report_events'][side] if e['id'] == key['id']] == ['1', '2', '3', '4']
@@ -474,6 +552,10 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
         assert offline('workbench.create', old_create)['revision'] == '1'
         base = offline('workbench.get', dict(key=reused, presentation='editor'))
         assert base['session_instance'] == old and base['document']['revision'] == '1'
+    if run.get('export_client'):
+        denied(reader, 'workbench.import', dict(key=reused, format='csv', request_id=str(uuid4()),
+               session_instance=old, artifact_id=run['exports']['csv']['receipt']['artifact_id']))
+        run['assertions'].append('other_session_artifact_denied')
     pending = sheet_edit(reused, 1, 'never replay')
     assert reader('sessions.delete', dict(session_key=session))['deleted']
     marker = str(uuid4())
@@ -506,7 +588,10 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
             assert selected['revision'] == attempt['ops'][1]['revision']
         assert calls['desktop_ipc']('gateway.devices.revoke', dict(device_id=device))['revoked']
         try:
-            revoked('workbench.apply', dict(edit=attempt, session_instance=instance))
+            if run.get('export_client'):
+                revoked('workbench.export', run['exports']['html']['request'])
+            else:
+                revoked('workbench.apply', dict(edit=attempt, session_instance=instance))
         except (ConnectionClosed, Refused):
             pass
         else:
@@ -661,7 +746,8 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 return None
         return 'Fixture answer'
 
-    traces = panel_edits(output, receipt['case']) if receipt['case'] in ('sheet', 'report') else None
+    scenario = 'report' if receipt['case'] == 'export' else receipt['case']
+    traces = panel_edits(output, scenario) if scenario in ('sheet', 'report') else None
     design = DesignTurn() if receipt['case'] == 'design' else None
     with desktop_profile(output, reply, web=True, tool_turn=design) as (home, port):
         config = home / 'config.toml'
@@ -669,7 +755,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         if design:
             with config.open('a') as fixture:
                 fixture.write('\n[tools]\ncore = ["canvas"]\n')
-        if receipt['case'] in ('editing', 'sheet', 'report', 'design'):
+        if receipt['case'] in ('editing', 'sheet', 'report', 'export', 'design'):
             # Both connection orders and the reconnect probes share a single rate window.
             with config.open('a') as fixture:
                 fixture.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 500\n'
@@ -678,13 +764,13 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
               start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
             features = None
-            if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'design'):
+            if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design'):
                 receipt['server_id'] = process.pid
                 endpoint = native_endpoint(binary, home, process)
                 features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1', 'workspace_sheet_v1']
                 if design:
                     features.append('workspace_design_v1')
-                if receipt['case'] == 'report':
+                if receipt['case'] in ('report', 'export'):
                     features.append('workspace_document_v1')
             elif new_core is None:
                 receipt['server_id'] = process.pid
@@ -709,7 +795,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                             params = frame.get('params', {})
                             if params.get('topic') == 'workbench.changed' and params['data']['kind'] == 'document':
                                 run.setdefault('report_events', {}).setdefault(side, []).append(params['data'])
-                        observer = observe if receipt['case'] == 'report' else None
+                        observer = observe if receipt['case'] in ('report', 'export') else None
                         if side == 'desktop_ipc':
                             calls[side] = control if features is None else stack.enter_context(
                                 desktop_rpc(endpoint, features=features, observe_event=observer))
@@ -719,8 +805,8 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
-                    if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'design'):
-                        run.update(new_client=True, new_core=True, sheet_client='workspace_sheet_v1' in features, design_client=bool(design), report_client=receipt['case'] == 'report')
+                    if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design'):
+                        run.update(new_client=True, new_core=True, sheet_client='workspace_sheet_v1' in features, design_client=bool(design), export_client=receipt['case'] == 'export', report_client=receipt['case'] in ('report', 'export'))
                         verify_negotiation(calls, run)
                     elif features is not None:
                         run.update(new_client=client['modern'], new_core=new_core, sheet_client='workspace_sheet_v1' in features, design_client='workspace_design_v1' in features)
@@ -746,7 +832,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
-                    if receipt['case'] in ('editing', 'sheet', 'report', 'design'):
+                    if receipt['case'] in ('editing', 'sheet', 'report', 'export', 'design'):
                         def connect(side):
                             if side == 'desktop_ipc':
                                 return desktop_rpc(endpoint, features=features)
@@ -760,6 +846,9 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                                 listing = legacy('workbench.list', dict(session=key, presentation='editor'))
                                 assert listing['keys'] and all(k['kind'] == 'sheet' for k in listing['keys'])
                                 denied(legacy, 'workbench.get', dict(key=run['report']['report']['key']))
+                                if run.get('export_client'):
+                                    assert all(r['key']['kind'] == 'sheet' for r in listing['exports'])
+                                    denied(legacy, 'workbench.export', run['exports']['html']['request'])
                                 assert not any(e.get('params', {}).get('data', {}).get('kind') == 'document'
                                                for e in old_events if e.get('params', {}).get('topic') == 'workbench.changed')
                                 run['assertions'].append('legacy_document_hidden')
@@ -780,7 +869,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                                 assert (doc['id'], doc['revision']) == (canvas['id'], canvas['revision'])
                         require_live_peers(run['peers'], reopen)
                         run['assertions'].extend(['research_history', 'files_scope', 'canvas_reopen'])
-                    exercise_conflict(calls, run, gates[order[0]], editing=receipt['case'] in ('editing', 'sheet', 'report'))
+                    exercise_conflict(calls, run, gates[order[0]], editing=receipt['case'] in ('editing', 'sheet', 'report', 'export'))
                     toggle(binary, home, process.pid, port, ipc, False)
                     try:
                         web('chat.history', {'session_key': key})
@@ -1113,7 +1202,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'design'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'export', 'design'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -1124,7 +1213,7 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case in ('editing', 'sheet', 'report', 'resources', 'negotiation', 'design'):
+        if args.case in ('editing', 'sheet', 'report', 'export', 'resources', 'negotiation', 'design'):
             tempfile.tempdir = str(output)
         if args.case == 'resources':
             resources(args.binary.resolve(), output, receipt)

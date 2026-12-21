@@ -23,9 +23,9 @@ pub(crate) fn registration() -> OwnedResource {
         &serde_json::json!({
             "contract_version": 1, "scope": "session_owner",
             "read": ["workbench.list", "workbench.get", "workbench.receipt"],
-            "write": ["workbench.create", "workbench.apply"],
+            "write": ["workbench.create", "workbench.apply", "workbench.import", "workbench.export"],
             "tool":"workspace_document", "topic":crate::gateway::event_emitter::workbench::TOPIC,
-            "revision":"decimal_string", "kinds":["sheet"]
+            "revision":"decimal_string", "kinds":["sheet","document"]
         }),
         ResourceOrder::SessionPlan,
     );

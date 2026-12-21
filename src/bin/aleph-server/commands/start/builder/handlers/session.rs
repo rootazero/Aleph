@@ -32,6 +32,8 @@ pub(in crate::commands::start) fn register_session_handlers(
             async move { workbench::handle_directory(req, sessions, canvases).await }
         });
     }
+    register_handler!(server, "workbench.import", workbench::handle, session_store);
+    register_handler!(server, "workbench.export", workbench::handle, session_store);
     register_handler!(server, "workbench.get", workbench::handle, session_store);
     register_handler!(server, "workbench.apply", workbench::handle, session_store);
     register_handler!(

@@ -223,12 +223,20 @@ fn disk_full_at_receipt_rolls_back_document() {
     store
         .db
         .execute_batch(
-            "PRAGMA max_page_count=10;
-         CREATE TABLE padding(data BLOB);
+            "CREATE TABLE padding(data BLOB);
          CREATE TRIGGER fill_disk BEFORE INSERT ON receipts BEGIN
              INSERT INTO padding VALUES (zeroblob(1048576));
          END;",
         )
+        .unwrap();
+    // Freeze growth only after the schema and fault injection trigger exist.
+    let pages: u64 = store
+        .db
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    store
+        .db
+        .execute_batch(&format!("PRAGMA max_page_count={pages};"))
         .unwrap();
     let result = store.apply(&a, edit("req", 1, "changed"));
     assert!(matches!(result, Err(WorkbenchError::Database(e))
@@ -831,4 +839,78 @@ fn report_rejects_wrong_kind_duplicate_blocks_and_foreign_copy() {
         Err(WorkbenchError::Denied)
     ));
     assert_eq!(db.get(&access(), &k).unwrap().revision, Revision(1));
+}
+
+#[test]
+fn export_recovers_publication_once_and_rechecks_access() {
+    let temp = TempDir::new().unwrap();
+    let mut store = Store::open(temp.path().join("docs")).unwrap();
+    store.create(&access(), document(), "create").unwrap();
+    store
+        .apply(&access(), edit("first", 1, "original"))
+        .unwrap();
+    let receipt = ExportReceipt {
+        key: key(),
+        revision: Revision(2),
+        format: OfficeFormat::Csv,
+        request_id: "save".into(),
+        artifact_id: String::new(),
+    };
+    let mut attempts = Vec::new();
+    assert!(store
+        .export(
+            &access(),
+            receipt.clone(),
+            || Ok(()),
+            |r, b, _| {
+                attempts.push(r.clone());
+                assert_eq!(b.unwrap(), b"original\r\n");
+                Err(WorkbenchError::Denied)
+            }
+        )
+        .is_err());
+    assert!(store.exports(&access()).unwrap().is_empty());
+    store.apply(&access(), edit("next", 2, "changed")).unwrap();
+    let result = store
+        .export(
+            &access(),
+            receipt.clone(),
+            || Ok(()),
+            |r, b, _| {
+                assert_eq!(r, &attempts[0]);
+                assert_eq!(b.unwrap(), b"original\r\n");
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(store.exports(&access()).unwrap(), vec![result.clone()]);
+    assert_eq!(
+        store
+            .export(
+                &access(),
+                receipt.clone(),
+                || Ok(()),
+                |_, b, _| {
+                    assert!(b.is_none());
+                    Ok(())
+                }
+            )
+            .unwrap(),
+        result
+    );
+    let mut denied = access();
+    denied.actions.remove(&Action::Copy);
+    assert!(store
+        .export(&denied, receipt.clone(), || Ok(()), |_, _, _| panic!())
+        .is_err());
+    assert!(store
+        .export(
+            &access(),
+            receipt,
+            || Err::<(), _>(WorkbenchError::Denied),
+            |_, _, _| panic!()
+        )
+        .is_err());
+    store.purge("session").unwrap();
+    assert!(store.exports(&access()).unwrap().is_empty());
 }

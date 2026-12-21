@@ -15,9 +15,7 @@ use crate::{
     sync_primitives::Arc,
     workbench::{Access, Action, Command, DocumentCall, Store, WorkbenchError as Error},
 };
-use aleph_protocol::workbench::{
-    Block, Body, Document, Grid, Presentation, PresentedDocument, ResourceKind,
-};
+use aleph_protocol::workbench::{Document, Presentation, PresentedDocument, ResourceKind};
 use serde_json::{json, Value};
 
 tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool,bool); }
@@ -64,7 +62,9 @@ fn parse_panel(
             fields.remove("presentation");
             Some(PanelRequest::Directory)
         }
-        "workbench.create" | "workbench.apply" if sheets => {
+        "workbench.create" | "workbench.apply" | "workbench.import" | "workbench.export"
+            if sheets =>
+        {
             let Some(Value::String(instance)) = fields.remove("session_instance") else {
                 return Err(Error::Invalid);
             };
@@ -79,101 +79,7 @@ fn parse_panel(
 }
 
 fn preview(document: &Document) -> Result<String, Error> {
-    const MAX: usize = 1024 * 1024;
-    fn text(html: &mut String, value: &str) -> Result<(), Error> {
-        for ch in value.chars() {
-            if html.len() >= MAX {
-                return Err(Error::TooLarge);
-            }
-            match ch {
-                '&' => html.push_str("&amp;"),
-                '<' => html.push_str("&lt;"),
-                '>' => html.push_str("&gt;"),
-                _ => html.push(ch),
-            }
-        }
-        Ok(())
-    }
-    fn table(html: &mut String, grid: &Grid) -> Result<(), Error> {
-        html.push_str("<table>");
-        for row in &grid.rows {
-            html.push_str("<tr>");
-            for column in &grid.columns {
-                html.push_str("<td>");
-                let style = grid
-                    .styles
-                    .get(row)
-                    .and_then(|line| line.get(column))
-                    .copied()
-                    .unwrap_or_default();
-                if style.bold {
-                    html.push_str("<strong>")
-                }
-                if style.italic {
-                    html.push_str("<em>")
-                }
-                if let Some(value) = grid.cells.get(row).and_then(|line| line.get(column)) {
-                    text(html, value)?;
-                }
-                if style.italic {
-                    html.push_str("</em>")
-                }
-                if style.bold {
-                    html.push_str("</strong>")
-                }
-                html.push_str("</td>");
-                if html.len() > MAX {
-                    return Err(Error::TooLarge);
-                }
-            }
-            html.push_str("</tr>");
-            if html.len() > MAX {
-                return Err(Error::TooLarge);
-            }
-        }
-        html.push_str("</table>");
-        Ok(())
-    }
-    let mut html = String::new();
-    match &document.body {
-        Body::Sheet(grid) => table(&mut html, grid)?,
-        Body::Document(blocks) => {
-            for block in blocks {
-                match block {
-                    Block::Grid { grid, .. } => table(&mut html, grid)?,
-                    Block::Title { text: value, .. } => {
-                        html.push_str("<h1>");
-                        text(&mut html, value)?;
-                        html.push_str("</h1>");
-                    }
-                    Block::Paragraph { text: value, .. } => {
-                        html.push_str("<p>");
-                        text(&mut html, value)?;
-                        html.push_str("</p>");
-                    }
-                    Block::List { items, .. } => {
-                        html.push_str("<ul>");
-                        for item in items {
-                            html.push_str("<li>");
-                            text(&mut html, item)?;
-                            html.push_str("</li>");
-                            if html.len() > MAX {
-                                return Err(Error::TooLarge);
-                            }
-                        }
-                        html.push_str("</ul>");
-                    }
-                }
-                if html.len() > MAX {
-                    return Err(Error::TooLarge);
-                }
-            }
-        }
-    }
-    if html.len() > MAX {
-        return Err(Error::TooLarge);
-    }
-    Ok(html)
+    crate::workbench::formats::render_body(document, 1024 * 1024)
 }
 
 pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> JsonRpcResponse {
@@ -229,11 +135,20 @@ pub async fn handle_directory(
             let (command, presentation) =
                 parse_panel(&request.method, params, sheets || documents)?;
             let kind = match &command {
-                Command::Get { key } | Command::Receipt { key, .. } => Some(key.kind),
+                Command::Import { key, .. }
+                | Command::Export { key, .. }
+                | Command::Get { key }
+                | Command::Receipt { key, .. } => Some(key.kind),
                 Command::Apply { edit } => Some(edit.key.kind),
                 Command::Create { document, .. } => Some(document.key.kind),
                 Command::List { .. } => None,
             };
+            if matches!(command, Command::Import { .. } | Command::Export { .. })
+                && (!matches!(presentation, Some(PanelRequest::Write(_)))
+                    || kind == Some(ResourceKind::Sheet) && !sheets)
+            {
+                return Err(Error::Denied);
+            }
             if kind == Some(ResourceKind::Document) && !documents
                 || kind == Some(ResourceKind::Sheet)
                     && !sheets
@@ -261,6 +176,9 @@ pub async fn handle_directory(
             };
             if let Some(keys) = keys.and_then(Value::as_array_mut) {
                 keys.retain(|key| key["kind"] != "document");
+            }
+            if let Some(exports) = result.get_mut("exports").and_then(Value::as_array_mut) {
+                exports.retain(|r| r["key"]["kind"] != "document");
             }
         }
         Ok(result)
@@ -452,6 +370,11 @@ async fn execute(
                     return Ok(json!({"keys":keys, "session_instance":instance}));
                 }
                 let can_edit = origin.is_some() && access.actions.contains(&Action::Edit);
+                if matches!(presentation,Some(PanelRequest::Directory)){
+                    let _authority=current()?;
+                    documents.retry_deletion(&access.session,instance.as_deref())?;
+                    return Ok(json!({"keys":documents.list(&access)?,"exports":documents.exports(&access)?,"session_instance":instance}));
+                }
                 let reply = DocumentCall {
                     instance: instance.as_deref(),
                     store: &mut documents,
@@ -460,9 +383,6 @@ async fn execute(
                 .execute(access, command)?;
                 if let Some(receipt) = reply.changed() {
                     crate::gateway::event_emitter::workbench::publish(receipt, run.as_deref());
-                }
-                if matches!(presentation, Some(PanelRequest::Directory)) {
-                    return Ok(json!({"keys":reply, "session_instance":instance}));
                 }
                 if let Some(PanelRequest::Document(mode)) = presentation {
                     let crate::workbench::Reply::Document(document) = reply else {
@@ -939,7 +859,7 @@ fn workbench_presentation_is_panel_only_and_inert() {
         "<table><tr><td>&lt;script&gt;&amp;</td></tr></table>"
     );
     let mut oversized = doc.clone();
-    let Body::Sheet(grid) = &mut oversized.body else {
+    let aleph_protocol::workbench::Body::Sheet(grid) = &mut oversized.body else {
         panic!()
     };
     grid.cells

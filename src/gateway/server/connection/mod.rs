@@ -388,6 +388,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "workbench.list",
     "workbench.get",
     "workbench.create",
+    "workbench.import",
+    "workbench.export",
     "workbench.apply",
     "workbench.receipt",
     "research.list",
@@ -596,6 +598,8 @@ fn workbench_v1_keeps_admin_workspace_separate() {
         ("workbench.get", Lane::Query),
         ("workbench.receipt", Lane::Query),
         ("workbench.create", Lane::Mutate),
+        ("workbench.import", Lane::Mutate),
+        ("workbench.export", Lane::Mutate),
         ("workbench.apply", Lane::Mutate),
     ] {
         assert!(v1_mounted(method));

@@ -3,6 +3,7 @@ import { Button, TextView } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
+import { sheetPermission, type ResourceKey } from "./workbenchDraft";
 import { ProjectWorkspace } from "../ProjectWorkspace";
 
 type Artifact = {
@@ -102,6 +103,7 @@ export function ConversationFiles(props: {
   sdk: PanelSdk;
   files?: ReturnType<typeof createConversationFiles>;
   sheets?: () => void;
+  openOffice?: (key: ResourceKey) => void;
   pin?: (id: string) => Promise<void>;
   chinese: () => boolean;
 }) {
@@ -130,6 +132,43 @@ export function ConversationFiles(props: {
   let previewRequest = 0;
 
   const active = () => !disposed && props.sdk.active();
+  type Source = { artifact_id: string; key: ResourceKey; revision: string };
+  const sources = signal<Source[]>([]);
+  const importing = signal(false);
+  const allowed = (kind: ResourceKey["kind"]) => !!props.openOffice && sheetPermission(props.sdk, props.sessionKey, "workbench.import", kind);
+  const source = (id: string) => sources().find(item => item.artifact_id === id && allowed(item.key.kind));
+  const kindFor = (name: string): ResourceKey["kind"] | null => /\.csv$/i.test(name) ? "sheet" : /\.(md|markdown)$/i.test(name) ? "document" : null;
+  let lookup = 0;
+  effect(() => {
+    const request = ++lookup, session = props.sessionKey, scope = props.sdk.connectionScope();
+    sources.set([]);
+    if (!rows()?.length || !(allowed("sheet") || allowed("document"))) return;
+    void props.sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }).then(value => {
+      if (active() && lookup === request && scope === props.sdk.connectionScope()) {
+        const result = value as { exports?: Source[] };
+        sources.set((result.exports ?? []).filter(item => item.key.session === session));
+      }
+    }).catch(() => { if (active() && lookup === request) failure.set(label("无法读取原稿记录", "Cannot load source records")); });
+  });
+  const pending = new Map<string, { key: ResourceKey; request_id: string; session_instance: string }>();
+  async function importOffice(row: Artifact) {
+    const kind = kindFor(row.filename), session = props.sessionKey, scope = props.sdk.connectionScope();
+    if (!kind || !allowed(kind) || importing()) return;
+    const current = () => active() && scope === props.sdk.connectionScope() && session === props.sessionKey && allowed(kind);
+    importing.set(true); failure.set(null);
+    try {
+      const { session_instance } = await props.sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { session_instance: string };
+      if (!current() || !session_instance) return;
+      const previous = pending.get(row.id);
+      const request = previous?.session_instance === session_instance ? previous : {
+        key: { session, kind, id: newIdempotencyKey() }, request_id: newIdempotencyKey(), session_instance
+      };
+      pending.set(row.id, request);
+      await props.sdk.invokeOnConnection("workbench.import", { ...request, artifact_id: row.id, format: kind === "sheet" ? "csv" : "markdown" });
+      if (current()) { pending.delete(row.id); props.openOffice?.(request.key); }
+    } catch { if (current()) failure.set(label("导入失败，请检查文件后重试", "Import failed. Check the file and retry.")); }
+    finally { if (active()) importing.set(false); }
+  }
   const imageSource = () => {
     const current = preview();
     return current?.kind === "image" ? current.src : null;
@@ -281,6 +320,12 @@ export function ConversationFiles(props: {
                     <Text>{row().filename}</Text>
                     <Text class="text-muted-foreground">{row().size.toLocaleString()} bytes</Text>
                   </View>
+                  <If when={source(row().id)}>{item =>
+                    <Button onPress={() => props.openOffice?.(item().key)}><Text>{label("打开原稿", "Open source")} · v{item().revision}</Text></Button>
+                  }</If>
+                  <If when={kindFor(row().filename) && allowed(kindFor(row().filename)!)}>
+                    <Button disabled={importing()} onPress={() => void importOffice(row())}><Text>{label("导入编辑", "Import to edit")}</Text></Button>
+                  </If>
                   <If when={row().text_preview || row().image_preview}>
                     <Button accessibilityLabel={`Preview ${row().filename}`} onPress={() => void open(row())}><Text>Preview</Text></Button>
                   </If>

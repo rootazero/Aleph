@@ -78,7 +78,7 @@ def verify_clients(client, run, endpoint, origin, certificate, cookie):
         assert set(row['wire']) == (expected if negotiated else set()), row
         assert set(row['workspace']) == (expected if modern else set()), row
         if 'sheet' in expected:
-            assert set(row['sheetPermissions']) == {'workbench.create', 'workbench.apply'}, row
+            assert set(row['sheetPermissions']) == {'workbench.create', 'workbench.apply', 'workbench.import', 'workbench.export'}, row
         if modern:
             assert row.get('tray') and bool(row.get('native')) == desktop, row
             for key in expected:

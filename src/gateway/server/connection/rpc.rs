@@ -104,6 +104,8 @@ pub(super) fn prepare(
             | "research.update"
             | "workbench.apply"
             | "workbench.create"
+            | "workbench.import"
+            | "workbench.export"
     );
     let raw_key = req
         .params
@@ -406,7 +408,12 @@ fn workbench_writes_skip_transport_response_caching() {
         verified_user: Some("alice".into()),
         device_id: Some("device".into()),
     };
-    for method in ["workbench.create", "workbench.apply"] {
+    for method in [
+        "workbench.create",
+        "workbench.apply",
+        "workbench.import",
+        "workbench.export",
+    ] {
         for params in [
             serde_json::json!({}),
             serde_json::json!({"idempotency_key":"old"}),

@@ -64,6 +64,14 @@ pub fn render_document_html_with_diagram(
     wrap_document(&doc.title, &body)
 }
 
+pub(crate) fn render_office_html(title: &str, revision: u64, contents: &str) -> String {
+    let head = render_page_head(title, &format!("Aleph · v{revision}"));
+    wrap_document(
+        title,
+        &format!(r#"{head}<main><article class="doc prose">{contents}</article></main>"#),
+    )
+}
+
 /// Numeric geometry comes from the shared layout; labels always remain text.
 fn render_flowchart(body: &mut String, scene: &FlowchartScene) {
     let _ = writeln!(body,

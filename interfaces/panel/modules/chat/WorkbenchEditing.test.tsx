@@ -842,9 +842,15 @@ test("report saves prose and two grids in one revision and undoes together", asy
 });
 
 
-async function openReport(delay?: Promise<void>, rejectTable = false) {
+async function openReport(delay?: Promise<void>, rejectTable = false, files = false) {
   const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
+  const exports: any[] = [];
+  let sheetRevision = 0;
   const reportDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "document"));
+  reportDeclaration.descriptor.permissions.push("workbench.export", "workbench.import");
+  const fileDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "files"));
+  Object.assign(fileDeclaration.descriptor, { document_kind: "file", accepts: ["file"], permissions: [] });
+  const imports: any[] = [];
   const writes: any[] = [];
   let doc: any;
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
@@ -854,17 +860,28 @@ async function openReport(delay?: Promise<void>, rejectTable = false) {
       "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
-          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [reportDeclaration, declaration], project_context: { project_id: null, generation: 0 } });
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: files ? [reportDeclaration, declaration, fileDeclaration] : [reportDeclaration, declaration], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
           case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
-          case "workbench.list": return ok({ session_instance: "one", keys: [key] });
+          case "artifacts.summary": return ok({ session_key: "s", items: [
+            { id: "source", filename: "report.md", size: 16 }, { id: "published", filename: "report.html", size: 50 }
+          ] });
+          case "workbench.list": return ok({ session_instance: "one", keys: [key], exports: doc ? [{ artifact_id: "published", key: doc.key, revision: "1" }] : [] });
+          case "workbench.import":
+            imports.push(params);
+            doc = { key: params.key, revision: "1", body: { kind: "document", blocks: [{ id: "p", kind: "paragraph", text: "Original" }] } };
+            return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
+          case "workbench.export":
+            exports.push(params);
+            if (exports.length === 1) return { error: { code: -32000, message: "Lost response" } };
+            return ok({ ...params, artifact_id: "published" });
           case "workbench.create":
             doc = { ...params.document, revision: "1" };
             if (delay) doc.body.blocks.push({ kind: "grid", id: "existing", grid: { rows: ["1"], columns: ["A"], cells: {} } });
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
-          case "workbench.get": return ok(params.key.kind === "sheet" ? presentation(writes.length ? "2" : "1")
+          case "workbench.get": return ok(params.key.kind === "sheet" ? presentation(String(++sheetRevision))
             : { session_instance: "one", document: doc, can_edit: true });
           case "workbench.apply": {
             writes.push(params.edit);
@@ -891,11 +908,43 @@ async function openReport(delay?: Promise<void>, rejectTable = false) {
   await app.press("label:Open sessions");
   await app.press("label:Open chat Sheet room");
   await app.waitFor("Sheet ready");
-  await app.press("label:Open workspace");
-  await app.press("New report");
+  if (files) {
+    await app.press("label:Open conversation files");
+    await app.waitFor("Import to edit");
+    await app.press("Import to edit");
+  } else {
+    await app.press("label:Open workspace");
+    await app.press("New report");
+  }
   await app.waitFor("label:Paragraph");
-  return { app, writes };
+  return { app, writes, exports, imports };
 }
+
+test("conversation files import a reference and reopen the exported source", async () => {
+  const { app, imports } = await openReport(undefined, false, true);
+  expect(imports.length).toBe(1);
+  expect(imports[0]).toEqual({ key: { session: "s", kind: "document", id: imports[0].key.id },
+    request_id: imports[0].request_id, session_instance: "one", artifact_id: "source", format: "markdown" });
+  await app.press("label:Open conversation files");
+  await app.waitFor("Open source · v1");
+  await app.press("Open source · v1");
+  await app.waitFor("label:Paragraph");
+  expect(imports.length).toBe(1);
+});
+
+test("report export retries the saved revision with one request ID", async () => {
+  const { app, exports } = await openReport();
+  await app.press("Export HTML");
+  await app.waitFor("Export failed. Retry to check the same request.");
+  await app.press("Export HTML");
+  await app.waitFor("Exported v1 to Files");
+  expect(exports.length).toBe(2);
+  expect(exports[0]).toEqual(exports[1]);
+  expect(exports[0].format).toBe("html");
+  expect(exports[0].revision).toBe("1");
+  expect(exports[0].session_instance).toBe("one");
+  expect(exports[0].key.kind).toBe("document");
+});
 
 test("focused report cell continues typing after delayed v1 to v2 to v3 receipts", async () => {
   let release!: () => void;
@@ -1154,11 +1203,12 @@ test("native report keeps the selected sheet when an earlier copy is rejected", 
   await app.type("label:A 1", "x");
   await app.press("Cancel copy");
   expect(app.enabled(insert)).toBe(true);
-  await select("2");
+  await select("3");
+  const replacement = "Insert independent copy · a v3";
   expect(writes.length).toBe(1);
-  await app.press(insert);
+  await app.press(replacement);
   await app.waitFor("Saved v2");
-  expect(app.shows(insert)).toBe(false);
+  expect(app.shows(replacement)).toBe(false);
   expect(writes.length).toBe(2);
-  expect(writes[1].ops.map((op: Mutation) => op.op === "copy_grid" ? op.revision : op.op)).toEqual(["put_block", "edit_grid", "2"]);
+  expect(writes[1].ops.map((op: Mutation) => op.op === "copy_grid" ? op.revision : op.op)).toEqual(["put_block", "edit_grid", "3"]);
 });

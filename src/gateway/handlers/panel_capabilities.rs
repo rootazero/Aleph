@@ -182,7 +182,12 @@ pub(crate) fn project_workspace(
             }
             ViewId::Sheet | ViewId::Document => {
                 if mounted("workbench.receipt") {
-                    for method in ["workbench.apply", "workbench.create"] {
+                    for method in [
+                        "workbench.apply",
+                        "workbench.create",
+                        "workbench.import",
+                        "workbench.export",
+                    ] {
                         if mounted(method) {
                             descriptor.permissions.push(method.into());
                         }
@@ -712,7 +717,7 @@ fn workbench_sheet_requires_both_features_and_a_live_capability() {
                 assert_eq!(sheet["status"], if live { "enabled" } else { "disabled" });
                 assert_eq!(
                     sheet["permissions"].as_array().unwrap().len(),
-                    if live { 2 } else { 0 }
+                    if live { 4 } else { 0 }
                 );
             }
         }

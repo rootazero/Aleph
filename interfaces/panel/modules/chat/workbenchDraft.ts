@@ -148,7 +148,7 @@ export function sheetAvailable(sdk: PanelSdk, session: string, kind: ResourceKey
   return sdk.active() && state.state === "connected" && !!state.subject && state.workspace_v1 === true &&
     sdk.workspaceViews().some(view => view.id === kind && view.status === "enabled" && (!view.room || view.room.sessionKey === session));
 }
-export function sheetPermission(sdk: PanelSdk, session: string, method: "workbench.apply" | "workbench.create", kind: ResourceKey["kind"] = "sheet") {
+export function sheetPermission(sdk: PanelSdk, session: string, method: "workbench.apply" | "workbench.create" | "workbench.import" | "workbench.export", kind: ResourceKey["kind"] = "sheet") {
   return sheetAvailable(sdk, session, kind) && sdk.workspaceViews().some(view => view.id === kind && view.permissions?.includes(method));
 }
 export async function readSheet(sdk: PanelSdk, key: ResourceKey, presentation: "editor" | "preview") {
