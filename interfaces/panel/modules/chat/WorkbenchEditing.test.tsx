@@ -134,8 +134,8 @@ test("busy apply and receipt preserve pending input until authorization is denie
   await draft.recover();
   expect(calls).toEqual(["workbench.get", "workbench.apply", "workbench.receipt"]);
   expect(draft.status()).toBe("unknown");
-  expect(draft.local()).toEqual([op("keep")]);
-  expect(draft.document()?.revision).toBe("1");
+  expect(draft.local()).toEqual([]);
+  expect(draft.document()).toBe(null);
   code = -32009;
   await draft.recover();
   expect(draft.status()).toBe("denied");
@@ -245,6 +245,27 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
   await app.press("label:Open workspace");
   await app.press("New sheet");
   await app.waitFor("label:A 1");
+  if (width === 1300) {
+    await app.type("label:A 1", "unsaved");
+    const connected = { state: "connected", endpoint, subject, pairing: false, workspace_v1: true };
+    await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
+    await app.host.send("aleph.connection", connected);
+    await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("Sheet ready"));
+    if (!app.shows("Sheet ready")) {
+      if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
+      if (!app.shows("label:Open chat Sheet room")) await app.press("label:Open sessions");
+      await app.press("label:Open chat Sheet room");
+      await app.waitFor("Sheet ready");
+    }
+    await app.press("label:Open workspace");
+    await app.press(doc!.key.id);
+    await app.waitFor("label:A 1");
+    expect(app.value("label:A 1")).toBe("unsaved");
+    expect(attempted).toBe(0);
+    await app.compose("label:A 1", "");
+    await app.keyboard.press("Escape");
+    expect(app.value("label:A 1")).toBe("");
+  }
   await app.compose("label:A 1", "zhong");
   expect(writes.length).toBe(0);
   await app.compose("label:A 1", "");
@@ -1445,6 +1466,33 @@ for (const [text, allowed] of [["x".repeat(65536), true], ["字".repeat(21846), 
   expect(calls).toBe(allowed ? 1 : 0);
 });
 
+test("metadata outage hides the draft until reauthorized and a real denial clears it", async () => {
+  let code = 0;
+  const memory: SheetMemory = { staged: [] };
+  const sdk = fake(async method => {
+    if (code) throw { code };
+    return method === "workbench.receipt" ? null : presentation("1");
+  });
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, key);
+  await draft.recover();
+  draft.stage([op("private")]);
+  code = -32099;
+  await draft.flush();
+  const original = memory.pending;
+  expect(draft.document()).toBe(null);
+  expect(draft.local()).toEqual([]);
+  expect(draft.writable()).toBe(false);
+  code = 0;
+  await draft.recover(false);
+  expect(draft.local()).toEqual([op("private")]);
+  expect(memory.pending).toBe(original);
+  code = -32009;
+  await draft.recover(false);
+  expect(memory.pending).toBe(undefined);
+  expect(draft.status()).toBe("denied");
+});
+
 test("transport preflight refuses a container of 4097 operations without writing", async () => {
   const sdk = fake(async method => {
     expect(method).toBe("workbench.get");
@@ -1456,4 +1504,31 @@ test("transport preflight refuses a container of 4097 operations without writing
   await draft.flush();
   expect(draft.blocked()).toBe("size");
   expect(draft.local()).toHaveLength(4097);
+});
+
+for (const change of ["row removed", "revoked", "recreated"] as const) test(`unfinished cell after ${change}`, async () => {
+  const memory: SheetMemory = { staged: [] };
+  let changed = false;
+  const sdk = fake(async method => {
+    expect(method).toBe("workbench.get");
+    const page = presentation(changed && change === "row removed" ? "2" : "1", !changed || change !== "revoked");
+    if (changed && change === "row removed") page.document.body.rows = ["new"];
+    if (changed && change === "recreated") page.session_instance = "two";
+    return page;
+  });
+  sdk.sheetMemory = () => memory;
+  const original = createDraft(sdk, key);
+  await original.recover();
+  original.rememberInput({ row: "r", column: "c", base: "1", text: "private", op: op("private") });
+  changed = true;
+  const next = createDraft(sdk, key);
+  await next.recover(false);
+  expect(next.input("r", "c")).toBe(undefined);
+  expect(next.canReapply()).toBe(false);
+  if (change === "row removed") {
+    expect(next.status()).toBe("conflict");
+    expect(next.local()).toEqual([op("private")]);
+    next.resolve(false);
+  }
+  expect(memory.input).toBe(undefined);
 });

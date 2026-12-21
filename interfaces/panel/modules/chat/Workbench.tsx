@@ -1,4 +1,4 @@
-import { createDraft, type Draft } from "./workbenchDraft";
+import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
 import { PanelAction, PanelStatus, PanelTabs } from "../../ui";
@@ -63,7 +63,7 @@ type Context = {
   onReset(): void;
 };
 
-async function read(sdk: PanelSdk, key: ResourceKey, run?: string): Promise<Read | null> {
+async function read(sdk: PanelSdk, key: ResourceKey, project: string, run?: string): Promise<Read | null> {
   switch (key.kind) {
     case "surface": {
       const doc = await sdk.invokeOnConnection("workbench.get", { key }) as { key: ResourceKey; revision: string };
@@ -72,8 +72,8 @@ async function read(sdk: PanelSdk, key: ResourceKey, run?: string): Promise<Read
     }
     case "document":
     case "sheet": {
-      const sheet = createDraft(sdk, { ...key, kind: key.kind });
-      await sheet.recover(key.kind === "sheet" && !run);
+      const sheet = createDraft(sdk, { ...key, kind: key.kind }, project);
+      await sheet.recover(false);
       const doc = sheet.document();
       if (!doc && sheet.status() === "unknown") throw new Error("Cannot read sheet");
       return doc ? { revision: doc.revision, sheet } : null;
@@ -123,16 +123,22 @@ export function createWorkbench(ctx: Context) {
   let frame = 0;
   let viewport: Viewport | null = null;
   let capture: (() => Viewport) | undefined;
+  let design: SheetMemory["design"];
   const dispatch = (event: object) => model.dispatch(event) as Result;
   const views = () => sdk.workspaceViews().filter(row => row.status === "enabled" &&
     (row.availability !== "session" || row.id === "canvas" || ctx.ready()) &&
     (row.id !== "design" || ctx.ready()));
   const available = (view: ViewId) => visibleViewer(view, views(), true) !== null;
   const visible = () => visibleViewer(current(), views(), !ctx.hidden() && !ctx.fullscreen() && !ctx.team() && sdk.chatForeground());
+  function snapshot() {
+    if (!capture) return;
+    viewport = capture();
+    if (design) design.viewport = viewport;
+  }
   function save() {
     const item = resource();
     if (scope && item && capture) {
-      viewport = capture();
+      snapshot();
       dispatch({ type: "save", scope, key: item.key, revision: item.revision, viewport });
     }
   }
@@ -146,6 +152,7 @@ export function createWorkbench(ctx: Context) {
     loaded.set(null);
     resource.set(null);
     viewport = null;
+    design = undefined;
     capture = undefined;
   }
   function closeUnavailable() {
@@ -209,13 +216,19 @@ export function createWorkbench(ctx: Context) {
     let data: Read | null = null;
     let status = "denied";
     try {
-      data = listed ?? await read(sdk, key, run);
+      data = listed ?? await read(sdk, key, origin.project, run);
       if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
     if (!sdk.active() || scope !== origin || !available(view)) return;
     save();
+    const cache = key.kind === "design_draft" ? sdk.sheetMemory?.(key.session, JSON.stringify([origin.project, key.kind, key.id])) : null;
+    const writable = views().some(row => row.id === "design_draft" && row.permissions?.includes("workbench.create"));
+    if (cache && (status === "denied" || !writable || (data && cache.instance !== data.designInstance))) {
+      if (cache.design === design) design = undefined;
+      cache.design = {};
+    }
     const result = dispatch({ type: "resolve", scope: origin, key, request: begin.request,
       result: status === "granted" ? { status, revision: data?.revision } : { status },
       activity: { editing: ctx.editing(), composing: ctx.composing(), dirty: ctx.dirty() || current() === "catalog" || !!loaded()?.sheet || resource()?.key.kind === "design_draft", opening: false,
@@ -232,7 +245,9 @@ export function createWorkbench(ctx: Context) {
     if (result.effect !== "show" || !data) return;
     batch(() => {
       capture = undefined;
-      viewport = result.viewport;
+      design = writable && cache ? (cache.design ??= {}) : undefined;
+      if (cache) cache.instance = data.designInstance;
+      viewport = cache ? design?.viewport ?? null : result.viewport;
       remembered.set(result.resource.view, result.resource.key);
       loaded.set(data);
       resource.set(result.resource);
@@ -308,7 +323,7 @@ export function createWorkbench(ctx: Context) {
         else if (foreground && suspended) { const id = suspended; suspended = null; select(id); }
       });
     });
-    cleanup(() => { cancelAnimationFrame(frame); scope = null; model.dispose(); });
+    cleanup(() => { snapshot(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
   }
   return { activate, instance, rememberBrowser, openBrowser, openResource, offerResource, visible, available, views, select, directory, toggle, close, reset, hide,
     hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },

@@ -152,7 +152,7 @@ export function CanvasEditor(props: {
   const viewport = signal({ width: 400, height: 300 });
   let initial = props.initial;
   const instance = props.designInstance;
-  const saved = props.viewport;
+  const saved = design && props.readOnly ? null : props.viewport;
   let pending: Batch | null = null;
   if (saved?.selection) {
     const state = JSON.parse(saved.selection);
@@ -172,7 +172,7 @@ export function CanvasEditor(props: {
     }
   }
   props.capture?.(() => ({
-    scroll: Math.round(offset().y), zoom: transform().scale,
+    scroll: Math.round(offset().y), zoom: transform().scale, base_revision: document()?.canvas.revision ?? saved?.base_revision,
     selection: JSON.stringify({ instance, selection: selection(), offset: offset(), presentation: presentation() }),
     draft: editingText() !== null || generationDraft() || unconfirmed() || pending
       ? JSON.stringify({ instance, pending, unconfirmed: unconfirmed(), text: editingText(), generation: generationDraft() }) : undefined,

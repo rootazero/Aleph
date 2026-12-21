@@ -316,8 +316,9 @@ export function Shell() {
     if (!current || workspacePending()) return;
     const office = current.workspace.some(row => (row.id === "sheet" || row.id === "document") && row.status === "enabled");
     const catalog = current.workspace.some(row => row.id === "catalog" && row.status === "enabled");
-    if (!office || !catalog) for (const documents of sheets.values()) {
-      for (const [id, memory] of documents) if (memory.catalog ? !catalog : !office) {
+    const design = current.workspace.some(row => row.id === "design_draft" && row.status === "enabled" && row.permissions?.includes("workbench.create"));
+    if (!office || !catalog || !design) for (const documents of sheets.values()) {
+      for (const [id, memory] of documents) if (memory.design ? !design : memory.catalog ? !catalog : !office) {
         memory.owner = undefined;
         documents.delete(id);
       }

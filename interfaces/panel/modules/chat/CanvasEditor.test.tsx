@@ -510,3 +510,28 @@ test("Design draft cancels a text edit without changing the saved shape", async 
   expect(canvas.shapes[0].text).toBe(before);
   expect(writes.length).toBe(1);
 });
+
+for (const input of ["Shape text", "Image prompt"] as const) test(`design keeps ${input} through a Shell reconnect`, async () => {
+  const { app, writes } = await designFixture("edit", input === "Shape text" ? "Add text" : "Add image frame");
+  if (input === "Shape text") await app.press("Edit shape text");
+  const label = "label:" + input;
+  await app.type(label, "本地未提交");
+  const original = app.value(label);
+  await app.compose(label, "zhong");
+  const connected = { ...CONNECTION, workspace_v1: true, native_browser_workspace: false };
+  await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", connected);
+  await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("Studio ready"));
+  if (!app.shows("Studio ready")) {
+    if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
+    if (!app.shows("label:Open chat Studio")) await app.press("label:Open sessions");
+    await app.press("label:Open chat Studio");
+    await app.waitFor("Studio ready");
+  }
+  await app.press("label:Open workspace");
+  await app.press("label:Open canvas Banner");
+  await app.waitFor("label:Canvas drawing");
+  expect(app.shows(label)).toBe(true);
+  expect(app.value(label)).toBe(original);
+  expect(writes.length).toBe(1);
+});
