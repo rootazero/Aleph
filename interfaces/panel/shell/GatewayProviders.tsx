@@ -48,7 +48,7 @@ type RosterModel = {
   cost?: RateCard;
   cost_tiers?: { min_input_tokens: number; rates: RateCard }[];
 };
-type Preset = {
+export type Preset = {
   id: string; display_name: string; default_model: string; base_url: string; protocol: string;
   color?: string; aliases?: string[]; models?: string[]; roster?: RosterModel[];
   homepage?: string; signup_url?: string; notes?: string; endpoint?: string; discoverable?: boolean;

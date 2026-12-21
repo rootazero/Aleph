@@ -278,6 +278,99 @@ test("Dashboard disconnect uses the current Host and can reconnect", async () =>
   await app.waitFor("Gateway: healthy");
 });
 
+test("firstAI starts before Panel and only hands off after a verified save", async () => {
+  const app = await openPanel({ width: 900, host: { handlers: {
+    ...gateway({
+      "wizard.firstAIStatus": () => ({ status: "Eligible", local: true, version: "1" }),
+      "wizard.discoverLocal": () => ({ services: [{ service: "ollama", status: "Ready", models: ["qwen3"] }] }),
+      "wizard.connectFirstAI": () => ({ status: "Connected", chatOnly: false }),
+      "sessions.list": () => ({ sessions: [], count: 0 }),
+      "chat.send": () => ({ run_id: "first", session_key: "first-session", streaming: true }),
+    }),
+    "aleph.connection": () => ({ ...CONNECTED, first_ai_required: true }),
+  } } });
+  await app.waitFor("Welcome to Aleph");
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(0);
+  await app.press("Ollama · qwen3");
+  await app.waitFor("AI connected");
+  expect(rpcCalls(app, "wizard.connectFirstAI")).toBe(1);
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.press("Help me set up Aleph");
+  await waitForView("first message", () => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("I'm new to Aleph. Ask what I want to do, then help me set it up.");
+});
+
+test("firstAI Windows retries a failed probe and requires chat-only consent", async () => {
+  let attempts = 0;
+  const app = await openPanel({ platform: "windows", width: 620, host: { handlers: {
+    ...gateway({
+      "wizard.firstAIStatus": () => ({ status: "Eligible", local: true, version: "1" }),
+      "wizard.discoverLocal": () => ({ services: [{ service: "lmstudio", status: "Ready", models: ["local"] }] }),
+      "wizard.connectFirstAI": params => ++attempts === 1 ? { status: "RecoverableFailure", error: "timeout" }
+        : (params as { confirmChatOnly: boolean }).confirmChatOnly ? { status: "Connected", chatOnly: true } : { status: "ChatOnlyConfirmation" },
+    }),
+    "aleph.connection": () => ({ ...CONNECTED, first_ai_required: true }),
+  } } });
+  await app.waitFor("LM Studio · local");
+  await app.press("LM Studio · local");
+  await app.waitFor("No reply yet. The model may still be loading. Try again.");
+  await app.press("LM Studio · local");
+  await app.waitFor("Start chatting anyway");
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(0);
+  await app.press("Start chatting anyway");
+  await app.waitFor("What can you help me with?");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("firstAI Linux offers manual installation and a rescan without starting Panel", async () => {
+  const app = await openPanel({ platform: "linux", width: 480, host: { handlers: {
+    ...gateway({
+      "wizard.firstAIStatus": () => ({ status: "Eligible", local: true, version: "1" }),
+      "wizard.discoverLocal": () => ({ services: [] }),
+    }),
+    "aleph.connection": () => ({ ...CONNECTED, first_ai_required: true }),
+  } } });
+  await app.waitFor("Run AI on this computer");
+  await app.press("Run AI on this computer");
+  await app.waitFor("Ollama ↗");
+  await app.press("Back to search");
+  await app.waitFor("Search again");
+  expect(rpcCalls(app, "wizard.discoverLocal")).toBe(2);
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(0);
+});
+
+test("firstAI online credentials are cleared when returning to search", async () => {
+  const app = await openPanel({ width: 720, host: { handlers: {
+    ...gateway({
+      "wizard.firstAIStatus": () => ({ status: "Eligible", local: true, version: "1" }),
+      "wizard.discoverLocal": () => ({ services: [] }),
+      "providers.catalog": () => ({ items: [{ id: "fixture", display_name: "Example AI", default_model: "suggested", base_url: "https://fixture.invalid", protocol: "openai" }] }),
+      "wizard.connectFirstAI": () => ({ status: "RecoverableFailure", error: "credentials" }),
+    }),
+    "aleph.connection": () => ({ ...CONNECTED, first_ai_required: true }),
+  } } });
+  await app.waitFor("Use an online AI");
+  await app.press("Use an online AI");
+  await app.press("Example AI");
+  await app.type("label:Access key (API key)", "test-only");
+  await app.press("Test and connect");
+  await app.waitFor("Check your access key or sign in again.");
+  expect(rpcParams(app, "wizard.connectFirstAI")[0].model).toBe("suggested");
+  await app.press("Back to search");
+  await app.press("Use an online AI");
+  await app.press("Example AI");
+  expect(app.value("label:Access key (API key)")).toBe("");
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(0);
+});
+
+test("firstAI existing config skips every wizard request", async () => {
+  const app = await openPanel({ width: 900, host: { handlers: gateway() } });
+  await app.waitFor("label:Settings");
+  expect(rpcCalls(app, "wizard.firstAIStatus")).toBe(0);
+  expect(rpcCalls(app, "wizard.discoverLocal")).toBe(0);
+});
+
 const desktopOffer = { state: "available", revision: 7, version: "2.0.0" };
 
 const desktopEmbeddingProvider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],

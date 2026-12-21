@@ -21,6 +21,10 @@
 
 ## Current state / 当前现状
 
+### 首次接入 AI、启动向导和本机模型发现
+
+[NSH 桌面启动](DESKTOP_SHELL.md#首次接入-ai)由 `src/config/load.rs` 读取配置，`src/gateway/server/connection/local_ipc.rs` 在握手中传递首次状态。界面分流见 `interfaces/panel/App.tsx` 和 `interfaces/panel/shell/FirstAIWizard.tsx`。Ollama、LM Studio 发现见 `src/providers/local_discovery.rs`，模型验证见 `src/providers/probe.rs`，保存与回滚见 `src/gateway/handlers/wizard/first_ai.rs` 和 `src/config/save.rs`。首次聊天与日常修复见 `interfaces/panel/modules/Chat.tsx`。验证入口见[实施计划](../superpowers/plans/2026-12-21-first-ai-wizard.md)。
+
 ### Core 回归检查 / Core regression checks
 
 - [源码扫描](../../src/utils/source_scan.rs)按扫描轮次复用父模块声明。排查漏报时对照[调用点和文本视图](../superpowers/runs/2026-12-13-core-source-scan-performance/callers.tsv)及[差分与反例](../superpowers/runs/2026-12-13-core-source-scan-performance.md)。 / Parent declarations are reused within a batch. For missed findings, check the caller’s text view and replay the differential and mutation tests.
