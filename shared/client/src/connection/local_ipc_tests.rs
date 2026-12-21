@@ -59,6 +59,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
                 "protocol": {"major": 1, "minor": 0},
                 "server": {"name": "fixture", "version": "1"},
                 "connection_id": "fixture-connection",
+                "first_ai_required": true,
                 "features": [],
                 "limits": {"max_message_bytes": MAX_FRAME_BYTES, "max_inflight_requests": 2},
             }),
@@ -120,14 +121,11 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
             "client": {"name": "fixture", "version": "1", "platform": std::env::consts::OS, "ui_runtime": "test"},
             "features": [],
         })).unwrap();
-        // Exercise the shared socket state machine even while Windows stays opt-out.
-        #[cfg(windows)]
-        let (client, _events) = AlephClient::open_local(&endpoint, None, &hello)
-            .await
-            .unwrap();
-        #[cfg(unix)]
         let (client, _events) = AlephClient::connect_local(&endpoint, &hello).await.unwrap();
         assert!(!client.hello_live_events());
+        assert!(client.hello_first_ai_required());
+        client.finish_first_ai();
+        assert!(!client.hello_first_ai_required());
         let (first, second) = tokio::join!(
             client.call::<(), String>("first", None),
             client.call::<(), String>("second", None)
