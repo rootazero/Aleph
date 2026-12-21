@@ -73,7 +73,7 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
   const dispatched = new Promise<void>(resolve => { start = resolve; });
   const response = new Promise(resolve => { finish = () => resolve({ error: { code: -32090, message: "connection lost" } }); });
   const calls: string[] = [];
-  const state = { revision: "1", instance: "one", editable: !readOnly, receipt: false, subject, endpoint };
+  const state = { revision: "1", instance: "one", editable: !readOnly, receipt: false, limited: "", subject, endpoint };
   const requests: { request_id: string; key: typeof key }[] = [], queries: unknown[] = [];
   const connection = () => ({ state: "connected", endpoint: state.endpoint, subject: state.subject, pairing: false, workspace_v1: true });
   const body = { source: "sample", cursor: 3, playing: false, initial_cash: "100", cash: { total: "100", frozen: "0" },
@@ -96,11 +96,13 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
           case "workbench.get": return ok({ session_instance: state.instance, document: { key, body, revision: state.revision }, can_edit: state.editable });
           case "workbench.receipt":
             queries.push(params);
+            if (state.limited === "receipt") return { error: { code: -32002, message: "rate limited" } };
             return state.receipt ? ok({ ...params, revision: "2" }) : { error: { code: -32090, message: "offline" } };
           case "workbench.trade": {
             const type = params.command.type;
             calls.push(type);
             if (params.request_id) requests.push({ request_id: params.request_id, key: params.key });
+            if (state.limited === type) return { error: { code: -32002, message: "rate limited" } };
             if (type === "place" && failure === "delayed") { start(); return response; }
             if (failure === type && calls.filter(c => c === type).length === 1) return { error: { code: -32090, message: "lost" } };
             return ok(null);
@@ -284,4 +286,108 @@ test("trade remembers a committed request even if the connection changes before 
   expect(queries).toEqual([requests[0]]);
   expect(requests).toHaveLength(1);
   expect(app.shows("确认模拟委托")).toBe(false);
+});
+
+test("read-only trade restores local chart per symbol, on reopen and on reconnect", async () => {
+  const { app, reconnect, calls, queries } = await tradeApp(1300, true);
+  await app.press("a");
+  await app.press("历史");
+  for (let i = 0; i < 4; i++) await app.press("放大");
+  await app.press("画线");
+  await app.drag("label:模拟行情图", { x: 40, y: 20 });
+  await app.press("十字光标");
+  const restored = () => {
+    expect(app.shows("历史视口 · 十字光标")).toBe(true);
+    expect(app.enabled("放大")).toBe(false);
+    expect(app.enabled("清线")).toBe(true);
+    expect(app.shows("label:数量")).toBe(false);
+    expect(app.enabled("拖限价")).toBe(false);
+  };
+  await app.press("BBB");
+  await app.press("AAA");
+  restored();
+  await app.press("BBB");
+  expect(app.enabled("清线")).toBe(false);
+  expect(app.enabled("放大")).toBe(true);
+  await app.press("AAA");
+  await app.press("label:Close simulation");
+  await app.press("label:Open workspace");
+  await app.press("a");
+  restored();
+  await reconnect();
+  await app.press("a");
+  restored();
+  await app.press("清线");
+  expect(app.enabled("清线")).toBe(false);
+  await app.press("记录");
+  expect(calls).toEqual([]);
+  expect(queries).toEqual([]);
+});
+
+test("read-only trade keeps the chart but hides an existing order draft", async () => {
+  const { app, state, reconnect, calls, queries } = await tradeApp(1300);
+  await app.press("a");
+  await app.type("label:限价", "8.25");
+  await app.press("历史");
+  await app.press("画线");
+  await app.drag("label:模拟行情图", { x: 40, y: 20 });
+  state.editable = false;
+  await reconnect();
+  await app.press("a");
+  expect(app.shows("历史视口 · 十字光标")).toBe(true);
+  expect(app.enabled("清线")).toBe(true);
+  expect(app.shows("AAA · 最近收盘 9 · 限价 —")).toBe(true);
+  expect(app.shows("label:限价")).toBe(false);
+  await app.press("BBB");
+  await app.press("AAA");
+  expect(app.shows("AAA · 最近收盘 9 · 限价 —")).toBe(true);
+  expect(calls).toEqual(["attach"]);
+  expect(queries).toEqual([]);
+});
+
+for (const operation of ["create", "place"] as const) test(`trade allows manual ${operation} after pre-execution rate limiting`, async () => {
+  const { app, state, requests, queries, reconnect } = await tradeApp(1300);
+  state.limited = operation;
+  if (operation === "place") {
+    await app.press("a");
+    await app.press("限价 ⇄");
+    await app.press("核对委托");
+    await app.press("确认模拟委托");
+  } else await app.press("创建示例");
+  expect(queries).toEqual([]);
+  expect(app.shows("Error: rate limited")).toBe(true);
+  const button = operation === "place" ? "核对委托" : "创建示例";
+  expect(app.enabled(button)).toBe(true);
+  state.limited = "";
+  await reconnect();
+  if (operation === "place") await app.press("a");
+  expect(app.shows("核对原回执")).toBe(false);
+  await app.press(button);
+  if (operation === "place") {
+    expect(requests).toHaveLength(1);
+    await app.press("确认模拟委托");
+  }
+  expect(requests).toHaveLength(2);
+  expect(requests[0].request_id).not.toBe(requests[1].request_id);
+  expect(queries).toEqual([]);
+});
+
+test("rate limiting only the receipt keeps the original trade pending", async () => {
+  const { app, state, queries, requests, reconnect } = await tradeApp(1300, false, "place");
+  state.limited = "receipt";
+  await app.press("a");
+  await app.press("限价 ⇄");
+  await app.press("核对委托");
+  await app.press("确认模拟委托");
+  await reconnect();
+  await app.press("a");
+  await app.waitFor("核对原回执");
+  expect(app.enabled("核对委托")).toBe(false);
+  expect(queries).toEqual([requests[0], requests[0]]);
+  state.limited = "";
+  state.receipt = true;
+  await app.press("核对原回执");
+  await app.waitFor("已查到原操作回执");
+  expect(queries).toEqual([requests[0], requests[0], requests[0]]);
+  expect(requests).toHaveLength(1);
 });

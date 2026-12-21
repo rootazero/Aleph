@@ -59,11 +59,11 @@ export function TradeChart(props: {
     <View class="flex-row flex-wrap gap-1">
       <PanelAction label="历史" onPress={() => props.onViewport(pan(props.bars.length, props.viewport, -1))} />
       <PanelAction label="最新" onPress={() => props.onViewport({ ...props.viewport, end: null })} />
-      <PanelAction label="放大" onPress={() => zoom(0.5)} /><PanelAction label="缩小" onPress={() => zoom(2)} />
+      <PanelAction label="放大" disabled={props.viewport.count <= 2} onPress={() => zoom(0.5)} /><PanelAction label="缩小" onPress={() => zoom(2)} />
       <PanelAction label="平移" onPress={() => tool.set("pan")} />
       <PanelAction label="十字光标" onPress={() => tool.set("inspect")} />
       <PanelAction label="画线" onPress={() => tool.set("line")} />
-      <PanelAction label="清线" onPress={() => props.onLines([])} />
+      <PanelAction label="清线" disabled={!props.lines.length} onPress={() => props.onLines([])} />
       <PanelAction label="拖限价" disabled={props.readOnly} onPress={() => tool.set("limit")} />
     </View>
     <Text class="text-xs text-muted-foreground">{props.viewport.end === null ? "跟随进度" : "历史视口"} · {{ pan: "平移", inspect: "十字光标", line: "画线", limit: "拖限价" }[tool()]}</Text>

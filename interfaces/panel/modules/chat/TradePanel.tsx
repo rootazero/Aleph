@@ -56,8 +56,10 @@ export function confirm(card: Card, live: Base, submit: (request: Request) => vo
 }
 type Pending = Pick<Request, "key" | "request_id">;
 type Recovery = { pending?: Pending };
-type Draft = { order: TradeProposal; viewport: Viewport; lines: Line[] };
-type RecordMemory = Recovery & { symbol?: string; drafts: Map<string, Draft> };
+type ChartState = { viewport: Viewport; lines: Line[] };
+type RecordMemory = Recovery & {
+  symbol?: string; charts: Map<string, ChartState>; drafts: Map<string, TradeProposal>;
+};
 export type TradeMemory = Recovery & {
   instance: string; initial?: string; source?: string; records: Map<string, RecordMemory>;
 };
@@ -78,8 +80,8 @@ export async function sendTrade(invoke: Invoke, request: Request, memory: Recove
   let result: unknown;
   try { result = await invoke("workbench.trade", request); }
   catch (error) {
-    // Rejection is final. A transport failure can arrive after Core committed.
-    if ([-32031, -32008, -32009, -32601, -32602].includes((error as { code?: number })?.code ?? 0)) {
+    // Gateway rate limiting rejects the command before execution. A receipt failure stays ambiguous.
+    if ([-32002, -32031, -32008, -32009, -32601, -32602].includes((error as { code?: number })?.code ?? 0)) {
       if (memory.pending === pending) memory.pending = undefined;
       throw error;
     }
@@ -210,7 +212,8 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
   const bars = () => body().bars.filter(b => b.symbol === symbol());
   const marketBudget = () => budget() ?? budgetFor(bars().at(-1)?.close ?? "", quantity());
   const readOnly = computed(() => props.readOnly || !editor()?.can_edit);
-  let memory: RecordMemory | undefined;
+  let record: RecordMemory | undefined;
+  let editableRecord: RecordMemory | undefined;
   const operation = recovery(invoke, () => !disposed && !readOnly(), refresh);
   const disabled = () => disposed || busy() || readOnly() || !!operation.pending();
   const base = (): Base => ({ key, session_instance, base_revision: editor()!.document.revision, cursor: body().cursor, dataset_id: body().source });
@@ -240,30 +243,31 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
       }
       const sim = next.document.body;
       const allowed = next.can_edit && !props.readOnly;
-      if (!allowed && memory) {
-        save(); memory = undefined;
-        restore(sim.bars[0].symbol);
-      } else if (!memory && allowed) {
-        const session = sdk.tradeMemory?.(key.session, session_instance);
-        memory = session?.records.get(key.id) ?? { drafts: new Map() };
-        session?.records.set(key.id, memory);
-        operation.sync(memory);
-        const saved = memory.symbol;
+      if (!record || allowed !== !!editableRecord) {
+        if (record) save();
+        else {
+          const session = sdk.tradeMemory?.(key.session, session_instance);
+          record = session?.records.get(key.id) ?? { charts: new Map(), drafts: new Map() };
+          session?.records.set(key.id, record);
+        }
+        editableRecord = allowed ? record : undefined;
+        if (editableRecord) operation.sync(editableRecord);
+        const saved = record.symbol;
         restore(saved && Object.hasOwn(sim.positions, saved) ? saved : sim.bars[0].symbol);
-      } else if (!symbol()) restore(sim.bars[0].symbol);
+      }
       editor.set(next);
       if (allowed && operation.pending() && !busy()) void operation.check();
     } catch (e) { if (!disposed && seq === sequence) { editor.set(null); error.set(String(e)); } }
   }
   async function send(request: Request) {
-    if (disabled() || !memory || !current(request, base())) return;
-    const owner = memory;
+    if (disabled() || !editableRecord || !current(request, base())) return;
+    const owner = editableRecord;
     busy.set(true); error.set(""); card.set(null);
     try { await sendTrade(invoke, request, owner); }
     catch (e) { if (!disposed && !owner.pending) error.set(String(e)); }
     finally {
       if (!disposed) {
-        if (owner === memory) operation.sync(owner);
+        if (owner === editableRecord) operation.sync(owner);
         await refresh();
         if (!disposed) busy.set(false);
       }
@@ -273,18 +277,18 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
     if (!disabled()) void send({ ...base(), request_id: newIdempotencyKey(), command: id === undefined ? { type } : { type, id } });
   }
   function save() {
-    if (!memory || !symbol()) return;
-    memory.symbol = symbol();
-    memory.drafts.set(symbol(), {
-      order: { symbol: symbol(), quantity: quantity(), type: type(), side: side(), limit: limit(), budget: budget() ?? undefined },
-      lines: lines(), viewport: viewport(),
+    if (!record || !symbol()) return;
+    record.symbol = symbol();
+    record.charts.set(symbol(), { lines: lines(), viewport: viewport() });
+    editableRecord?.drafts.set(symbol(), {
+      symbol: symbol(), quantity: quantity(), type: type(), side: side(), limit: limit(), budget: budget() ?? undefined,
     });
   }
   function restore(next: string) {
-    const draft = memory?.drafts.get(next), order = draft?.order;
+    const chart = record?.charts.get(next), order = editableRecord?.drafts.get(next);
     symbol.set(next); limit.set(order?.limit ?? ""); budget.set(order?.budget ?? null);
     quantity.set(order?.quantity ?? "1"); type.set(order?.type ?? "limit"); side.set(order?.side ?? "buy");
-    lines.set(draft?.lines ?? []); viewport.set(draft?.viewport ?? { count: 32, end: null }); card.set(null);
+    lines.set(chart?.lines ?? []); viewport.set(chart?.viewport ?? { count: 32, end: null }); card.set(null);
   }
   function choose(next: string) { save(); restore(next); }
   function preview(price: string) { type.set("limit"); limit.set(price); card.set(null); }
@@ -335,7 +339,7 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
         </View>
         <View class="flex-row flex-wrap gap-1">
           <PanelAction label="复制草稿" onPress={() => void copyDraft()} />
-          <PanelAction label="放弃草稿" onPress={() => { memory?.drafts.delete(symbol()); restore(symbol()); }} />
+          <PanelAction label="放弃草稿" onPress={() => { save(); editableRecord?.drafts.delete(symbol()); restore(symbol()); }} />
         </View>
         <Text class="text-foreground">数量</Text>
         <PanelInput accessibilityLabel="数量" value={quantity()} onChange={({value}) => { quantity.set(value); budget.set(null); card.set(null); }} />
