@@ -141,18 +141,10 @@ impl FirstAi {
             .get_secret(&vault_key(name))
             .map_err(|_| failure("credentials"))?;
         if draft.auth == "oauth" && name == "chatgpt" {
-            let mut provider = config
-                .providers
-                .get(name)
-                .cloned()
-                .ok_or_else(|| failure("credentials"))?;
-            let preset = providers::presets::get_preset(name).ok_or_else(|| failure("model"))?;
-            if !provider.enabled
-                || provider.base_url.as_deref() != Some(preset.base_url)
-                || provider.protocol() != preset.protocol
-            {
+            if config.providers.contains_key(name) {
                 return Err(conflict());
             }
+            let mut provider = super::super::oauth::new_provider_from_preset(name);
             provider.models = vec![draft.model.clone()];
             provider.api_key = Some(
                 key.ok_or_else(|| failure("credentials"))?
@@ -194,7 +186,14 @@ impl FirstAi {
             }
             _ => return Err(failure("restricted")),
         };
-        let params=serde_json::from_value(json!({"enabled":true,"models":[draft.model],"base_url":url,"protocol":protocol,"api_key":api_key})).map_err(|_|failure("model"))?;
+        let params = serde_json::from_value(json!({
+            "enabled": true,
+            "models": [draft.model],
+            "base_url": url,
+            "protocol": protocol,
+            "api_key": api_key,
+        }))
+        .map_err(|_| failure("model"))?;
         build_provider_config_for_persistence(name, params, &config.presets_override, None)
             .map_err(|_| failure("model"))
     }

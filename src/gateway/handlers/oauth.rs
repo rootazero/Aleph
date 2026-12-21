@@ -115,7 +115,7 @@ fn canonical_provider_name(name: &str) -> &'static str {
 
 /// Build a `ProviderConfig` from preset defaults (used when the provider
 /// entry doesn't exist yet in config).
-fn new_provider_from_preset(provider_name: &str) -> ProviderConfig {
+pub(super) fn new_provider_from_preset(provider_name: &str) -> ProviderConfig {
     let preset = get_preset(provider_name);
     ProviderConfig {
         protocol: preset.map(|p| p.protocol.to_string()),
@@ -198,6 +198,12 @@ async fn update_config_api_key(
     let mut cfg = config.write().await;
     let vault_key = format!("ai:{provider_name}");
     if let Some(token) = token {
+        // Login supplies a credential. Only the verified wizard may publish a provider.
+        if Config::first_ai_required() {
+            return vault
+                .store_secret(&vault_key, token)
+                .map_err(|_| "Failed to store OAuth token");
+        }
         let mut provider = cfg
             .providers
             .get(provider_name)
