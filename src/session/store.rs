@@ -4521,6 +4521,11 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
          UNKNOWN (two builder sites)",
     ),
     (
+        "src/gateway/continuation_lifecycle.rs",
+        "`handoff_block` returns `Ok(None)` after the loop and goal checks pass, skipping \
+         the recovery-event check",
+    ),
+    (
         "src/gateway/execution_engine/run_loop/inner.rs",
         "the legacy `messages`→`session_events` backfill is skipped in silence (the read is \
          paired with the service handle; no `else` arm)",

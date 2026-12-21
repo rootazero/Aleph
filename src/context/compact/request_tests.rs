@@ -843,6 +843,7 @@ async fn handoff_revocation_inside_plugin_stops_fallback_and_later_plugins() {
     }
 }
 
+#[cfg(test)]
 impl crate::providers::AiProvider for RevokeSource {
     fn process(
         &self,

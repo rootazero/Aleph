@@ -382,10 +382,10 @@ mod tests {
 
     /// `capture` is restricted to these server-authored persistence paths:
     /// durable queue payloads, goal and session wakeup storage, the run-loop
-    /// hook-stop receipt, the direct-tool fast path, and the harness runner's
-    /// resume snapshot writer. The latter preserves telecom provenance when a
-    /// resumed run is re-journaled. Counts exact call occurrences per file
-    /// (comments excluded), so a second call in an allowed file is caught.
+    /// hook-stop receipt, the direct-tool fast path, desktop steering, and
+    /// the harness runner's resume snapshot writer. The latter preserves
+    /// telecom provenance when a resumed run is re-journaled. Counts exact
+    /// calls per file (comments excluded), so a second call is caught.
     #[test]
     fn capture_has_only_the_authorized_production_call_sites() {
         fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
@@ -437,6 +437,9 @@ mod tests {
                 "gateway/busy_queue/durable.rs",
                 "gateway/execution_engine/fast_path.rs",
                 "gateway/execution_engine/run_loop/mod.rs",
+                // An admitted desktop steer persists SeedProvenance with the
+                // request's telecom context (Ordinary when absent).
+                "gateway/execution_engine/steering.rs",
                 "goal/store.rs",
                 "looping/types.rs",
                 "orchestrator/harness_bridge/runner_impl.rs",

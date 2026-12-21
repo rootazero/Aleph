@@ -3172,8 +3172,8 @@ mod tests {
 
     /// Every production construction of `SessionEvent::UserMessage` — a
     /// construction supplies all five fields and therefore never contains
-    /// `..`; a pattern always does. Equality, so a sixth producer is a red
-    /// test.
+    /// `..`; a pattern always does. Equality catches each new construction,
+    /// including in-memory projections that never write to a session.
     ///
     /// The reason: §5.2's premise is "the only writer of a `UserMessage`
     /// outside `[RunStarted, RunFinished]` on a resumable session is
@@ -3234,6 +3234,9 @@ mod tests {
             ("gateway/execution_engine/simple.rs", 1),
             // steer: only into a RUNNING session
             ("gateway/execution_engine/steering.rs", 1),
+            // `plain_row` projects existing turns for ModelPrefix only. It
+            // never appends a session event or creates an Unanswered seed.
+            ("gateway/handoff/prefix.rs", 1),
             // client history replay, Ephemeral key
             ("gateway/openai_api/completions/agent.rs", 1),
             // legacy transcript backfill, followed by a run

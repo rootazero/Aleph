@@ -1348,12 +1348,8 @@ mod tests {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            // Split on the bare attribute, never on `\n#[cfg(test)]\n`: this
-            // repo's Windows checkouts are CRLF, where an anchored separator
-            // matches nothing and the "production prefix" quietly becomes the
-            // whole file — including every test that legitimately invents a
-            // lane key.
-            let production = crate::utils::source_scan::production_prefix(&text);
+            // Queue fixtures also live in modules gated by a parent's `#[cfg(test)]`.
+            let production = crate::utils::source_scan::production_text(&path, &text);
             let rel = path
                 .strip_prefix(env!("CARGO_MANIFEST_DIR"))
                 .unwrap_or(&path)
