@@ -79,3 +79,10 @@ class WorkbenchEditingTest(unittest.TestCase):
         scope = source_scope(Path(__file__).resolve().parents[1])
         self.assertEqual([row[0] for row in scope['declarations']],
                          'files canvas research browser design tray activity approvals'.split())
+
+    def test_screen_title_excludes_openers_and_tabs(self):
+        from workbench.baseline import title_region
+        anchor = dict(x=.685, y=.089)
+        self.assertTrue(title_region(anchor, dict(x=.68, y=.089)))
+        for point in (dict(x=.516, y=.109), dict(x=.445, y=.105), dict(x=.826, y=.135)):
+            self.assertFalse(title_region(anchor, point))

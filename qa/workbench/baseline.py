@@ -99,6 +99,11 @@ def workspace_order(nodes, declarations):
     return order
 
 
+def title_region(anchor, row):
+    # The ready frame gives the pane title position for this window and scale.
+    return abs(row['x'] - anchor['x']) < .08 and abs(row['y'] - anchor['y']) < .02
+
+
 def sample(desktop, pid, name, receipt, index=0):
     key, zh, en = receipt['scope']['declarations'][index]
     before = tree(desktop, pid)
@@ -106,19 +111,24 @@ def sample(desktop, pid, name, receipt, index=0):
         raise AssertionError('Workspace already open')
     if index:
         native_press(desktop, pid, 'Open conversation files', '打开会话文件')
-        native_text(desktop, pid, name + '-ready', re.compile(TITLES[0], re.I), chinese=True)
+        anchor = native_text(desktop, pid, name + '-ready', re.compile(TITLES[0], re.I), chinese=True)
     shot = desktop.out / f'{name}.png'
     start = time.time_ns()
     if index:
         native_press(desktop, pid, en, zh)
     else:
         native_press(desktop, pid, 'Open conversation files', '打开会话文件')
-    match = native_text(desktop, pid, name, re.compile(TITLES[index], re.I), chinese=True)
+    title = re.compile(f'^(?:{TITLES[index]})$', re.I)
+    match = native_text(desktop, pid, name, title, chinese=True,
+                        where=(lambda row: title_region(anchor, row)) if index else None)
     captured = shot.stat().st_mtime_ns
     if not start < captured <= time.time_ns():
         raise AssertionError('Stale capture or invalid timestamp')
     opened = tree(desktop, pid)
     (desktop.out / f'{name}-tree.json').write_text(json.dumps(opened, ensure_ascii=False, indent=2))
+    if not any('panel-workspace-pane' in row['labels'] and any(title.fullmatch(text) for text in row['labels'])
+               for row in opened):
+        raise AssertionError(f'Unexpected workspace pane for {key}')
     order = workspace_order(opened, receipt['scope']['declarations'])
     if order != [tab[0] for tab in receipt['scope']['declarations']]:
         raise AssertionError(f'Missing workspace tabs: {order}')
