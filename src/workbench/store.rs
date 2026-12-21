@@ -412,16 +412,26 @@ impl Store {
     }
 
     pub fn get(&self, access: &Access, key: &ResourceKey) -> Result<Document> {
+        Ok(self.get_with_market_status(access, key)?.0)
+    }
+
+    pub(crate) fn get_with_market_status(
+        &self,
+        access: &Access,
+        key: &ResourceKey,
+    ) -> Result<(Document, bool)> {
         let scope = access.authorize(Action::Read, key)?;
         let mut doc = load(&self.db, &scope, key, &serde_json::to_string(key)?)?
             .ok_or(WorkbenchError::NotFound)?;
+        let mut waiting = false;
         if let Body::Simulation(sim) = &mut doc.body {
+            waiting = super::trade::waiting_for_data(sim);
             sim.bars.truncate(sim.cursor as usize);
             let visible: std::collections::HashSet<_> =
                 sim.bars.iter().map(|bar| &bar.symbol).collect();
             sim.positions.retain(|symbol, _| visible.contains(symbol));
         }
-        Ok(doc)
+        Ok((doc, waiting))
     }
 
     pub fn list(&self, access: &Access) -> Result<Vec<ResourceKey>> {

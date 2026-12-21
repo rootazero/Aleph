@@ -95,6 +95,11 @@ pub fn import_bars(bytes: &[u8]) -> Result<Vec<Bar>, TradeError> {
     Ok(bars)
 }
 
+// Determine exhaustion before removing future bars from the client projection.
+pub(crate) fn waiting_for_data(sim: &Simulation) -> bool {
+    sim.cursor >= sim.bars.len() as u64
+}
+
 pub fn simulation(
     source: &str,
     bytes: &[u8],
@@ -234,7 +239,7 @@ impl SimulationLedger for Simulation {
             }
             TradeCommand::Advance => changed_orders = advance(self)?,
             TradeCommand::Play => {
-                if self.cursor >= self.bars.len() as u64 {
+                if waiting_for_data(self) {
                     return Err(Waiting);
                 }
                 self.playing = true;

@@ -20,6 +20,7 @@ export const labels = {
   design_draft: ["Design drafts", "设计稿", "Design drafts", "设计稿", "Close design draft", "关闭设计稿"],
   sheet: ["Sheets", "表格", "Sheets", "表格", "Close sheet", "关闭表格"],
   document: ["Documents", "文档", "Documents", "文档", "Close document", "关闭文档"],
+  trade: ["Simulated trading", "模拟交易", "Simulated trading", "模拟交易", "Close simulation", "关闭模拟交易"],
 } satisfies Record<ViewId, string[]>;
 
 export function visibleViewer(id: ViewId | null, views: readonly WorkspaceViewSpec[], visible: boolean) {

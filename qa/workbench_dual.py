@@ -134,6 +134,8 @@ def verify_negotiation(calls, run):
         views.add('sheet')
     if run.get('report_client') and negotiated:
         views.add('document')
+    if run.get('trade_client') and negotiated:
+        views.add('trade')
     if run.get('design_client') and negotiated:
         views.add('design_draft')
     for peer in run['peers']:
@@ -142,6 +144,7 @@ def verify_negotiation(calls, run):
         assert 'workspace_tray' in hello['features'], hello
         assert ('workspace_sheet_v1' in hello['features']) == sheet, hello
         assert ('workspace_document_v1' in hello['features']) == bool(run.get('report_client') and negotiated)
+        assert ('workspace_trade_v1' in hello['features']) == bool(run.get('trade_client') and negotiated)
         peer['features'] = hello['features']
 
     def check(side):
@@ -153,6 +156,9 @@ def verify_negotiation(calls, run):
         assert len(rows) == len(states) and set(states) == (views if negotiated else set()), states
         if negotiated:
             assert states['tray'] == 'enabled', states
+            if run.get('trade_client'):
+                trade = next(row['descriptor'] for row in rows if row['descriptor']['view_id'] == 'trade')
+                assert trade['status'] == 'enabled' and 'workbench.trade' in trade['permissions'], trade
             for key in ('browser', 'design'):
                 if side == 'gateway:network':
                     assert states[key] == 'disabled', states
@@ -755,6 +761,86 @@ def verify_design(calls, run, sessions, connect, home, turn):
     run['channel_test'] = 'Panel protocol clients and registered Canvas tool. GUI exports checked separately.'
 
 
+def verify_trade(calls, run, connect, session, old):
+    ipc, web = calls['desktop_ipc'], calls['gateway:network']
+    method = 'workbench.trade'
+    key = dict(session=session, kind='simulation', id='sample')
+    instance = ipc('workbench.list', dict(session=session, presentation='editor'))['session_instance']
+    evidence = run['trade'] = {}
+    assert all(row['descriptor'].get('view_id') != 'trade'
+               for row in old('panel.capabilities.snapshot', {})['declarations'])
+
+    def request(doc, operation, **fields):
+        return dict(key=key, session_instance=instance, request_id=str(uuid4()), dataset_id='example',
+                    base_revision=doc['revision'], cursor=doc['body']['cursor'], command=dict(type=operation, **fields))
+
+    def view(side, operation):
+        calls[side](method, dict(key=key, session_instance=instance, command=dict(type=operation, view_id=side)))
+
+    def check(stage):
+        rows = {side: call('workbench.get', dict(key=key, presentation='editor')) for side, call in calls.items()}
+        assert rows['desktop_ipc'] == rows['gateway:network'], rows
+        evidence[stage] = rows
+        editor = rows['desktop_ipc']
+        assert editor['can_edit'] and editor['session_instance'] == instance
+        return editor['document']
+
+    csv = Path(__file__).with_name('workbench').joinpath('market.csv').read_text()
+    csv += ''.join(f'AAA,{1700000000 + i * 60},9,12,8,10,20\n' for i in range(3, 8))
+    calls[run['order'][0]](method, request(dict(revision='0', body=dict(cursor=0)), 'create', csv=csv, initial_cash='100'))
+    initial = check('initial')
+    assert initial['body']['cursor'] == 2 and not initial['body']['orders']
+    assert key not in old('workbench.list', dict(session=session))
+    denied(old, 'workbench.get', dict(key=key))
+    for side in run['order']:
+        view(side, 'attach')
+    stale = request(initial, 'place', symbol='AAA', quantity='2', kind=dict(kind='limit_buy', limit='4'))
+    ipc(method, request(initial, 'play'))
+    deadline = time.monotonic() + 5
+    while True:
+        moving = web('workbench.get', dict(key=key))
+        if moving['body']['cursor'] > 2 or time.monotonic() >= deadline:
+            break
+        time.sleep(.1)
+    assert moving['body']['playing'] and moving['body']['cursor'] > 2
+    assert moving['body']['bars'][:2] == initial['body']['bars']
+    web(method, request(moving, 'pause'))
+    paused = check('paused')
+    assert not paused['body']['playing']
+    denied(web, method, stale)
+    assert not web('workbench.receipt', dict(key=key, request_id=stale['request_id']))
+    assert check('stale') == paused and not paused['body']['orders']
+    place = request(paused, 'place', symbol='AAA', quantity='2', kind=dict(kind='limit_buy', limit='4'))
+    receipt = web(method, place)
+    assert web('workbench.receipt', dict(key=key, request_id=place['request_id'])) == receipt
+    pending = check('pending')
+    assert pending['body']['cash'] == dict(total='100', frozen='8')
+    with connect('gateway:network') as reopened:
+        assert reopened('workbench.get', dict(key=key)) == pending
+    web(method, request(pending, 'cancel', id=1))
+    doc = check('cancelled')
+    assert doc['body']['cash'] == dict(total='100', frozen='0')
+    assert doc['body']['orders'][0]['status'] == 'cancelled'
+    web(method, request(doc, 'place', symbol='AAA', quantity='1', kind=dict(kind='market_buy', budget='12')))
+    doc = check('market')
+    assert doc['body']['cash']['frozen'] == '12'
+    for i in range(1, len(csv.splitlines())):
+        ipc(method, request(doc, 'advance'))
+        doc = check(f'step{i}')
+        if evidence[f'step{i}']['desktop_ipc']['waiting_for_data']:
+            break
+    assert doc['body']['cursor'] == len(csv.splitlines()) - 1
+    assert doc['body']['positions']['AAA'] == dict(total='1', frozen='0')
+    assert len(doc['body']['fills']) == 1 and doc['body']['fills'][0]['order_id'] == 2
+    assert doc['body']['cash']['frozen'] == '0'
+    denied(web, method, request(doc, 'advance'))
+    assert check('waiting') == doc
+    for side in run['order']:
+        view(side, 'detach')
+    run['assertions'].extend(['legacy_trade_hidden', 'shared_play_pause', 'stale_refused', 'receipt',
+                              'frozen_cash_reopen', 'cancel_releases', 'market_fill', 'waiting_for_data'])
+
+
 def verify_trade_mode(calls, run, connect, session):
     first, second = run['order']
     evidence = run['trade_mode'] = {}
@@ -830,7 +916,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         if design:
             with config.open('a') as fixture:
                 fixture.write('\n[tools]\ncore = ["canvas"]\n')
-        if receipt['case'] in ('editing', 'sheet', 'report', 'export', 'design', 'trade-mode'):
+        if receipt['case'] in ('editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
             # Both connection orders and the reconnect probes share a single rate window.
             with config.open('a') as fixture:
                 fixture.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 500\n'
@@ -839,11 +925,11 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
               start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
             features = None
-            if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design', 'trade-mode'):
+            if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
                 receipt['server_id'] = process.pid
                 endpoint = native_endpoint(binary, home, process)
                 features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1', 'workspace_sheet_v1']
-                if receipt['case'] == 'trade-mode':
+                if receipt['case'] in ('trade-mode', 'trade'):
                     features.append('workspace_trade_v1')
                 if design:
                     features.append('workspace_design_v1')
@@ -857,7 +943,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 if client['modern']:
                     features.append('workspace_v1')
                 if client['modern'] and client['revision'] != PRE_SHEET:
-                    features.extend(['workspace_sheet_v1', 'workspace_design_v1'])
+                    features.extend(['workspace_sheet_v1', 'workspace_design_v1', 'workspace_document_v1', 'workspace_trade_v1'])
             sessions = {}
             for order in [('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]:
                 run = {'order': order, 'peers': [], 'assertions': []}
@@ -882,11 +968,11 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
-                    if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design', 'trade-mode'):
-                        run.update(new_client=True, new_core=True, sheet_client='workspace_sheet_v1' in features, design_client=bool(design), export_client=receipt['case'] == 'export', report_client=receipt['case'] in ('report', 'export'))
+                    if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
+                        run.update(new_client=True, new_core=True, trade_client='workspace_trade_v1' in features, sheet_client='workspace_sheet_v1' in features, design_client=bool(design), export_client=receipt['case'] == 'export', report_client=receipt['case'] in ('report', 'export'))
                         verify_negotiation(calls, run)
                     elif features is not None:
-                        run.update(new_client=client['modern'], new_core=new_core, sheet_client='workspace_sheet_v1' in features, design_client='workspace_design_v1' in features)
+                        run.update(new_client=client['modern'], new_core=new_core, trade_client='workspace_trade_v1' in features, report_client='workspace_document_v1' in features, sheet_client='workspace_sheet_v1' in features, design_client='workspace_design_v1' in features)
                         verify_negotiation(calls, run)
                         session = paired_web_session(binary, home.parent, fixture_env(home), home, port, 'u-owner')
                         verify_clients(client, run, endpoint, *session)
@@ -909,7 +995,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
-                    if receipt['case'] in ('editing', 'sheet', 'report', 'export', 'design', 'trade-mode'):
+                    if receipt['case'] in ('editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
                         def connect(side):
                             if side == 'desktop_ipc':
                                 return desktop_rpc(endpoint, features=features)
@@ -917,6 +1003,9 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
 
                         if receipt['case'] == 'trade-mode':
                             verify_trade_mode(calls, run, connect, key)
+                        elif receipt['case'] == 'trade':
+                            with desktop_rpc(endpoint, features=[f for f in features if f != 'workspace_trade_v1']) as old:
+                                verify_trade(calls, run, connect, key, old)
                         elif run.get('report_client'):
                             old_events = []
                             old_features = [name for name in features if name != 'workspace_document_v1']
@@ -1524,7 +1613,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'export', 'design', 'ledger', 'trade-mode'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'export', 'design', 'ledger', 'trade-mode', 'trade'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -1535,7 +1624,7 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case in ('editing', 'sheet', 'report', 'export', 'resources', 'negotiation', 'design', 'ledger', 'trade-mode'):
+        if args.case in ('editing', 'sheet', 'report', 'export', 'resources', 'negotiation', 'design', 'ledger', 'trade-mode', 'trade'):
             tempfile.tempdir = str(output)
         if args.case == 'ledger':
             ledger(args.binary.resolve(), output, receipt)

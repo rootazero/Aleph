@@ -1178,6 +1178,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceSheetV1,
             Feature::WorkspaceDesignV1,
             Feature::WorkspaceDocumentV1,
+            Feature::WorkspaceTradeV1,
         ],
     }
 }
@@ -1445,6 +1446,7 @@ mod tests {
             json!({ "topic": "connection.warning", "data": { "reason": "events_overflow" } })
         );
         assert!(hello().features.contains(&Feature::LiveEvents));
+        assert!(hello().features.contains(&Feature::WorkspaceTradeV1));
     }
 
     #[test]

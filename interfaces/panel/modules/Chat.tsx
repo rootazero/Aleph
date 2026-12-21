@@ -1,3 +1,4 @@
+import { TradePanel } from "./chat/TradePanel";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
@@ -2919,6 +2920,7 @@ export function Chat(props: {
           </If>
         </View>
       </View>} render={{
+        trade: () => <TradePanel sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
         sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}

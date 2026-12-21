@@ -283,6 +283,25 @@ mod tests {
         sim
     }
     #[test]
+    fn market_status_uses_uncut_bars_without_exposing_them() {
+        let mut db = Store::open(":memory:").unwrap();
+        setup(&mut db);
+        for (rev, cursor, waiting) in [(2, 2, false), (3, 3, false), (4, 5, true)] {
+            let (doc, exhausted) = db.get_with_market_status(&owner(), &key()).unwrap();
+            assert_eq!(exhausted, waiting);
+            let Body::Simulation(sim) = doc.body else {
+                panic!()
+            };
+            assert_eq!(sim.bars.len() as u64, cursor);
+            if !waiting {
+                let mut next = request(rev, cursor, json!({"type":"advance"}));
+                next.request_id = format!("step-{rev}");
+                db.trade(&owner(), next, || false, || Ok(())).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn cancel_races_advance() {
         for cancel_first in [false, true] {
             let mut db = Store::open(":memory:").unwrap();

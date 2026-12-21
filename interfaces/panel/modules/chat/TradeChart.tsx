@@ -1,0 +1,117 @@
+import { Canvas, signal, Text, View } from "nsh";
+import { PanelAction } from "../../ui";
+
+export type Bar = { symbol: string; timestamp: number; open: string; high: string; low: string; close: string; volume: string };
+export type Viewport = { end: number | null; count: number };
+type Point = { time: number; price: number };
+export type Line = { from: Point; to: Point };
+type Range = { low: number; high: number };
+const height = 240;
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+export function chartWindow<T>(bars: T[], viewport: Viewport) {
+  const end = viewport.end ?? bars.length;
+  return bars.slice(Math.max(0, end - viewport.count), end);
+}
+export function pan(length: number, viewport: Viewport, offset: number): Viewport {
+  const end = Math.min(length, Math.max(1, (viewport.end ?? length) + offset));
+  return { ...viewport, end: end === length ? null : end };
+}
+function range(bars: Bar[]) {
+  let low = Infinity, high = 0;
+  for (const b of bars) { low = Math.min(low, Number(b.low)); high = Math.max(high, Number(b.high)); }
+  const pad = Math.max(1e-8, (high - low || high) / 8);
+  return { low: Math.max(0, low - pad), high: high + pad };
+}
+function at(y: number, scale: Range) {
+  return scale.low + (scale.high - scale.low) * (1 - clamp(y / height, 0, 1));
+}
+export function previewPrice(y: number, scale: Range, preview: (price: string) => void) {
+  // Pixel coordinates are approximate. Only an explicit confirmation can use this draft price.
+  preview(Math.max(1e-8, at(y, scale)).toFixed(8).replace(/\.?0+$/, ""));
+}
+
+export function TradeChart(props: {
+  bars: Bar[]; viewport: Viewport; lines: Line[]; limit: string; readOnly: boolean;
+  onViewport(next: Viewport): void; onLines(lines: Line[]): void; onPricePreview(price: string): void;
+}) {
+  const width = signal(320);
+  const tool = signal<"pan" | "line" | "limit" | "inspect">("inspect");
+  const cursor = signal<Point | null>(null);
+  const drawing = signal<Line | null>(null);
+  const visible = () => chartWindow(props.bars, props.viewport);
+  const focused = () => visible().find(bar => bar.timestamp === cursor()?.time) ?? visible().at(-1);
+  let start: { x: number; y: number; point: Point; viewport: Viewport; bars: Bar[]; scale: Range; length: number } | undefined;
+  function point(x: number, y: number, bars: Bar[], scale: Range): Point {
+    return { time: bars[clamp(Math.floor(x * bars.length / width()), 0, bars.length - 1)].timestamp, price: at(y, scale) };
+  }
+  function move(x: number, y: number) {
+    if (!start) return;
+    const next = point(x, y, start.bars, start.scale);
+    if (tool() === "pan") {
+      props.onViewport(pan(start.length, start.viewport, Math.round((start.x - x) * start.bars.length / width())));
+    } else if (tool() === "limit" && !props.readOnly) previewPrice(y, start.scale, props.onPricePreview);
+    else if (tool() === "line") drawing.set({ from: start.point, to: next });
+    else cursor.set(next);
+  }
+  const zoom = (factor: number) => props.onViewport({ ...props.viewport, count: clamp(Math.round(props.viewport.count * factor), 2, 240) });
+  return <View class="gap-1">
+    <View class="flex-row flex-wrap gap-1">
+      <PanelAction label="历史" onPress={() => props.onViewport(pan(props.bars.length, props.viewport, -1))} />
+      <PanelAction label="最新" onPress={() => props.onViewport({ ...props.viewport, end: null })} />
+      <PanelAction label="放大" onPress={() => zoom(0.5)} /><PanelAction label="缩小" onPress={() => zoom(2)} />
+      <PanelAction label="平移" onPress={() => tool.set("pan")} />
+      <PanelAction label="十字光标" onPress={() => tool.set("inspect")} />
+      <PanelAction label="画线" onPress={() => tool.set("line")} />
+      <PanelAction label="清线" onPress={() => props.onLines([])} />
+      <PanelAction label="拖限价" disabled={props.readOnly} onPress={() => tool.set("limit")} />
+    </View>
+    <Text class="text-xs text-muted-foreground">{props.viewport.end === null ? "跟随进度" : "历史视口"} · {{ pan: "平移", inspect: "十字光标", line: "画线", limit: "拖限价" }[tool()]}</Text>
+    <Canvas accessibilityLabel="模拟行情图" style={{ height, width: "100%" }}
+      onLayout={({ bounds }) => width.set(Math.max(1, bounds.size.width))}
+      onStartShouldSetResponder={() => true} onResponderGrant={({ locationX: x, locationY: y }) => {
+        const bars = visible();
+        if (!bars.length) return false;
+        const scale = range(bars);
+        start = { x, y, bars, point: point(x, y, bars, scale), scale, viewport: props.viewport, length: props.bars.length };
+        // A grab must not reprice an existing order draft through rounded screen coordinates.
+        if (tool() !== "limit" || !props.limit) move(x, y);
+        return true;
+      }} onResponderMove={e => move(e.locationX, e.locationY)}
+      onResponderRelease={e => {
+        if (tool() !== "limit" || start?.y !== e.locationY) move(e.locationX, e.locationY);
+        const line = drawing();
+        if (line) props.onLines([...props.lines, line]);
+        drawing.set(null); start = undefined;
+      }} onResponderTerminate={() => { start = undefined; drawing.set(null); }}
+      draw={cx => {
+        const bars = visible(), w = width();
+        cx.fillStyle = "#122238"; cx.fillRect(0, 0, w, height);
+        if (!bars.length) return;
+        const scale = range(bars), step = w / bars.length;
+        const y = (price: number) => height * (scale.high - price) / (scale.high - scale.low);
+        const x = (p: Point) => (bars.findIndex(b => b.timestamp === p.time) + 0.5) * step;
+        cx.fillStyle = "#263d55";
+        for (let row = 1; row < 6; row++) cx.fillRect(0, row * 40, w, 1);
+        bars.forEach((b, index) => {
+          const center = (index + 0.5) * step, size = Math.min(32, step * 0.65);
+          const open = y(Number(b.open)), close = y(Number(b.close));
+          cx.fillStyle = close <= open ? "#47daba" : "#ff896b";
+          cx.fillRect(center - 1, y(Number(b.high)), 2, Math.max(1, y(Number(b.low)) - y(Number(b.high))));
+          cx.fillRect(center - size / 2, Math.min(open, close), size, Math.max(2, Math.abs(open - close)));
+        });
+        const drawLine = ({ from, to }: Line) => {
+          if (x(from) < 0 || x(to) < 0) return;
+          cx.strokeStyle = "#ffd467"; cx.lineWidth = 2; cx.beginPath(); cx.moveTo(x(from), y(from.price)); cx.lineTo(x(to), y(to.price)); cx.stroke();
+        };
+        props.lines.forEach(drawLine);
+        const line = drawing(); if (line) drawLine(line);
+        const p = cursor();
+        if (p && x(p) >= 0) { cx.fillStyle = "#cddfed"; cx.fillRect(x(p), 0, 1, height); cx.fillRect(0, y(p.price), w, 1); }
+        const limit = Number(props.limit);
+        if (limit > 0 && Number.isFinite(limit)) { cx.fillStyle = "#ff00ff"; cx.fillRect(0, Math.round(y(limit)) - 3, w, 6); }
+      }} />
+    <If when={cursor()}>{p => <Text class="text-xs text-muted-foreground">光标参考价 ≈ {p().price.toFixed(8)}</Text>}</If>
+    <If when={focused()}>{bar => <Text class="text-xs text-foreground">{bar().timestamp} · 开 {bar().open} 高 {bar().high} 低 {bar().low} 收 {bar().close} 量 {bar().volume}</Text>}</If>
+  </View>;
+}

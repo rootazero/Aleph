@@ -198,7 +198,7 @@ impl TradeCall<'_> {
             }
             None | Some(PanelRequest::Document(Presentation::Editor)) => {
                 let _authority = current()?;
-                let mut doc = documents.get(access, key)?;
+                let (mut doc, waiting_for_data) = documents.get_with_market_status(access, key)?;
                 let Body::Simulation(sim) = &mut doc.body else {
                     return Err(Error::Invalid);
                 };
@@ -211,6 +211,7 @@ impl TradeCall<'_> {
                         session_instance: instance,
                         can_edit: origin.is_some() && access.actions.contains(&Action::Edit),
                         preview_html: None,
+                        waiting_for_data: Some(waiting_for_data),
                     })?)
                 };
             }
@@ -820,6 +821,7 @@ async fn execute(
                         session_instance: instance.ok_or(Error::Invalid)?,
                         can_edit,
                         preview_html,
+                        waiting_for_data: None,
                     })?);
                 }
                 Ok(serde_json::to_value(reply)?)

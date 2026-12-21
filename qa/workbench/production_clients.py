@@ -62,6 +62,10 @@ def verify_clients(client, run, endpoint, origin, certificate, cookie):
         expected.add('sheet')
     if run.get('design_client') and run['new_core']:
         expected.add('design_draft')
+    if run.get('report_client') and run['new_core']:
+        expected.add('document')
+    if run.get('trade_client') and run['new_core']:
+        expected.add('trade')
     for channel in run['order']:
         desktop = channel == 'desktop_ipc'
         transport = dict(endpoint=str(endpoint)) if desktop else dict(origin=origin, certificate=str(certificate), cookie=cookie)

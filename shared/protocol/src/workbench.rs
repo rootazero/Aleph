@@ -287,6 +287,7 @@ pub enum ViewId {
     Sheet,
     DesignDraft,
     Document,
+    Trade,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -354,6 +355,7 @@ impl ViewId {
             Self::Approvals => "approvals",
             Self::Sheet => "sheet",
             Self::Document => "document",
+            Self::Trade => "trade",
             Self::DesignDraft => "design_draft",
         }
     }
@@ -409,6 +411,12 @@ impl ViewId {
                 Availability::Session,
                 vec![Session, Project],
             ),
+            Self::Trade => (
+                "simulation",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Project],
+            ),
             Self::Document => (
                 "document",
                 Renderer::Native,
@@ -444,7 +452,12 @@ pub fn is_workspace_key(key: &PanelTabKey) -> bool {
     key.plugin_id == PANEL_BUILTIN_NAMESPACE
         && ViewId::LEGACY
             .iter()
-            .chain([&ViewId::Sheet, &ViewId::DesignDraft, &ViewId::Document])
+            .chain([
+                &ViewId::Sheet,
+                &ViewId::DesignDraft,
+                &ViewId::Document,
+                &ViewId::Trade,
+            ])
             .any(|view| view.as_str() == key.tab_id)
 }
 
@@ -473,13 +486,15 @@ pub fn negotiated_workspace_declarations(
     sheet: bool,
     design: bool,
     document: bool,
+    trade: bool,
 ) -> Vec<PanelUiCapabilityDeclaration> {
     declarations(
         ViewId::LEGACY
             .into_iter()
             .chain(sheet.then_some(ViewId::Sheet))
             .chain(design.then_some(ViewId::DesignDraft))
-            .chain(document.then_some(ViewId::Document)),
+            .chain(document.then_some(ViewId::Document))
+            .chain(trade.then_some(ViewId::Trade)),
     )
 }
 
@@ -530,4 +545,7 @@ pub struct PresentedDocument {
     pub can_edit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_html: Option<String>,
+    /// Only for a simulation editor. The visible bars alone cannot indicate exhaustion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_for_data: Option<bool>,
 }

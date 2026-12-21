@@ -315,6 +315,7 @@ export type PanelSdk = {
   /** A started request may finish after this module unmounts, while its shell generation remains current. */
   invokeOnConnection(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Close a Design viewer on its original connection, including after Chat unmounts. */
+  tradeViewerCloser(sessionKey: string): (id: string, instance: string, viewerId: string) => Promise<void>;
   designPreviewCloser(sessionKey: string): (viewerId: string) => Promise<void>;
   voiceActive(): boolean;
   invokeVoice<M extends keyof VoiceRpcParams>(method: M, params: VoiceRpcParams[M]): Promise<unknown>;
@@ -442,6 +443,16 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         if (shell.generation() !== generation) throw new Error("connection changed");
         throw error;
       }
+    },
+    tradeViewerCloser(sessionKey) {
+      const ownedSession = ownsChatSession(sessionKey);
+      return async (id, instance, viewerId) => {
+        if (!ownedSession || shell.generation() !== generation) return;
+        await shell.rpc("workbench.trade", {
+          key: { session: sessionKey, kind: "simulation", id }, session_instance: instance,
+          command: { type: "detach", view_id: viewerId },
+        });
+      };
     },
     designPreviewCloser(sessionKey) {
       const ownedSession = ownsChatSession(sessionKey);

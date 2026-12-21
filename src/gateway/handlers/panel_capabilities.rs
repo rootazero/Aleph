@@ -163,6 +163,7 @@ pub(crate) fn project_workspace(
         caller.workspace_sheet_v1,
         caller.workspace_design_v1,
         caller.workspace_document_v1,
+        caller.workspace_trade_v1,
     );
     for row in &mut workspace {
         row.source_revision = revision;
@@ -179,6 +180,12 @@ pub(crate) fn project_workspace(
                     "workbench.list",
                     mounted("canvas.get") && mounted("canvas.list"),
                 )
+            }
+            ViewId::Trade => {
+                if mounted("workbench.trade") && mounted("workbench.receipt") {
+                    descriptor.permissions.push("workbench.trade".into());
+                }
+                ("workbench.list", mounted("workbench.get"))
             }
             ViewId::Sheet | ViewId::Document => {
                 if mounted("workbench.receipt") {
@@ -669,29 +676,38 @@ mod tests {
 fn workbench_read_only_projection_does_not_offer_mutations() {
     use crate::gateway::panel_project_context::PanelCallerContext;
     use aleph_protocol::system_hello::Feature;
-    let caller = PanelCallerContext::local_owner()
-        .with_features(&[Feature::WorkspaceV1, Feature::WorkspaceSheetV1]);
+    let caller = PanelCallerContext::local_owner().with_features(&[
+        Feature::WorkspaceV1,
+        Feature::WorkspaceSheetV1,
+        Feature::WorkspaceTradeV1,
+    ]);
     let mut snapshot = serde_json::json!({"revision": 1, "declarations": []});
     project_workspace(&mut snapshot, &caller, |method| {
         matches!(method, "workbench.get" | "workbench.list")
     });
-    let sheet = snapshot["declarations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["descriptor"]["view_id"] == "sheet")
-        .unwrap();
-    assert_eq!(sheet["descriptor"]["status"], "enabled");
-    assert_eq!(sheet["descriptor"]["permissions"], serde_json::json!([]));
+    for id in ["sheet", "trade"] {
+        let view = snapshot["declarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["descriptor"]["view_id"] == id)
+            .unwrap();
+        assert_eq!(view["descriptor"]["status"], "enabled");
+        assert_eq!(view["descriptor"]["permissions"], serde_json::json!([]));
+    }
 }
 
 #[test]
 fn workbench_sheet_requires_both_features_and_a_live_capability() {
     use crate::gateway::panel_project_context::PanelCallerContext;
-    use aleph_protocol::system_hello::Feature::{WorkspaceDesignV1, WorkspaceSheetV1, WorkspaceV1};
+    use aleph_protocol::system_hello::Feature::{
+        WorkspaceDesignV1, WorkspaceSheetV1, WorkspaceTradeV1, WorkspaceV1,
+    };
     for (features, count) in [
         (vec![], 0),
         (vec![WorkspaceSheetV1], 0),
+        (vec![WorkspaceTradeV1], 0),
+        (vec![WorkspaceV1, WorkspaceTradeV1], 9),
         (vec![WorkspaceDesignV1], 0),
         (vec![WorkspaceV1, WorkspaceDesignV1], 9),
         (vec![WorkspaceV1, WorkspaceSheetV1, WorkspaceDesignV1], 10),
@@ -710,6 +726,12 @@ fn workbench_sheet_requires_both_features_and_a_live_capability() {
                 let design = &rows[count - 1]["descriptor"];
                 assert_eq!(design["view_id"], "design_draft");
                 assert_eq!(design["status"], if live { "enabled" } else { "disabled" });
+            }
+            if count > 8 && features.contains(&WorkspaceTradeV1) {
+                let trade = &rows[8]["descriptor"];
+                assert_eq!(trade["view_id"], "trade");
+                assert_eq!(trade["document_kind"], "simulation");
+                assert_eq!(trade["status"], if live { "enabled" } else { "disabled" });
             }
             if count > 8 && features.contains(&WorkspaceSheetV1) {
                 let sheet = &rows[8]["descriptor"];
