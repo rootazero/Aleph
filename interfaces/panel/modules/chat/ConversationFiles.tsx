@@ -3,7 +3,7 @@ import { Button, TextView } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { sheetPermission, type ResourceKey } from "./workbenchDraft";
+import { officeMemory, sameKey, sheetPermission, type Receipt, type ResourceKey } from "./workbenchDraft";
 import { ProjectWorkspace } from "../ProjectWorkspace";
 
 type Artifact = {
@@ -150,7 +150,6 @@ export function ConversationFiles(props: {
       }
     }).catch(() => { if (active() && lookup === request) failure.set(label("无法读取原稿记录", "Cannot load source records")); });
   });
-  const pending = new Map<string, { key: ResourceKey; request_id: string; session_instance: string }>();
   async function importOffice(row: Artifact) {
     const kind = kindFor(row.filename), session = props.sessionKey, scope = props.sdk.connectionScope();
     if (!kind || !allowed(kind) || importing()) return;
@@ -159,13 +158,22 @@ export function ConversationFiles(props: {
     try {
       const { session_instance } = await props.sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { session_instance: string };
       if (!current() || !session_instance) return;
-      const previous = pending.get(row.id);
-      const request = previous?.session_instance === session_instance ? previous : {
+      const format = kind === "sheet" ? "csv" : "markdown";
+      const memory = officeMemory(props.sdk, session, session_instance, "import", { kind, id: row.id }, format);
+      if (!memory) return;
+      const previous = memory.importing;
+      const request = memory.importing ??= {
         key: { session, kind, id: newIdempotencyKey() }, request_id: newIdempotencyKey(), session_instance
       };
-      pending.set(row.id, request);
-      await props.sdk.invokeOnConnection("workbench.import", { ...request, artifact_id: row.id, format: kind === "sheet" ? "csv" : "markdown" });
-      if (current()) { pending.delete(row.id); props.openOffice?.(request.key); }
+      let receipt = previous ? await props.sdk.invokeOnConnection("workbench.receipt", {
+        key: request.key, request_id: request.request_id
+      }) as Receipt | null : null;
+      if (!current()) return;
+      if (!receipt) receipt = await props.sdk.invokeOnConnection("workbench.import", { ...request, artifact_id: row.id, format }) as Receipt;
+      if (!current()) return;
+      if (!sameKey(receipt?.key, request.key) || receipt.request_id !== request.request_id || receipt.revision !== "1") throw new Error();
+      if (memory.importing === request) memory.importing = undefined;
+      props.openOffice?.(request.key);
     } catch { if (current()) failure.set(label("导入失败，请检查文件后重试", "Import failed. Check the file and retry.")); }
     finally { if (active()) importing.set(false); }
   }

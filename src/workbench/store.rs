@@ -63,6 +63,11 @@ impl Store {
             session TEXT NOT NULL, scope TEXT NOT NULL, request TEXT NOT NULL,
             receipt TEXT NOT NULL, pending BLOB, digest BLOB NOT NULL,
             PRIMARY KEY(session,scope,request));
+            CREATE INDEX IF NOT EXISTS office_export_artifacts ON office_exports(
+                session,scope,json_extract(receipt,'$.artifact_id')) WHERE pending IS NULL;
+            CREATE TABLE IF NOT EXISTS office_source_instances(
+                session TEXT NOT NULL, artifact TEXT NOT NULL, instance TEXT NOT NULL,
+                PRIMARY KEY(session,artifact));
             CREATE TABLE IF NOT EXISTS receipts(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             request TEXT NOT NULL, created INTEGER NOT NULL, fingerprint BLOB NOT NULL, receipt TEXT NOT NULL,
@@ -115,15 +120,45 @@ impl Store {
         self.commit(access, request, Mutation::Import(document, source), current)
     }
 
-    pub(crate) fn exports(&self, access: &Access) -> Result<Vec<ExportReceipt>> {
+    // A session key can be reused after deletion. Record the incarnation of
+    // existing files before metadata disappears, even for sessions without drafts.
+    pub(crate) fn bind_sources(
+        &mut self,
+        session: &str,
+        instance: &str,
+        ids: &[String],
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for id in ids {
+            tx.execute("INSERT OR IGNORE INTO office_source_instances(session,artifact,instance) VALUES(?,?,?)",params![session,id,instance])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn check_source(&self, session: &str, instance: &str, id: &str) -> Result<()> {
+        let stale:bool=self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM office_source_instances WHERE session=? AND artifact=? AND instance<>?)",
+            params![session,id,instance],|r|r.get(0))?;
+        if stale {
+            return Err(WorkbenchError::Denied);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn exports(&self, access: &Access, live: &[String]) -> Result<Vec<ExportReceipt>> {
         let scope = access.scope(Action::Read)?;
         let mut stmt = self.db.prepare(
             "SELECT receipt FROM office_exports WHERE session=? AND scope=?
-             AND pending IS NULL ORDER BY rowid DESC",
+             AND pending IS NULL AND json_extract(receipt,'$.artifact_id') IN
+                 (SELECT value FROM json_each(?)) ORDER BY rowid DESC",
         )?;
-        let rows = stmt.query_map(params![access.session, scope], |row| {
-            row.get::<_, String>(0)
-        })?;
+        let rows = stmt.query_map(
+            params![access.session, scope, serde_json::to_string(live)?],
+            |row| row.get::<_, String>(0),
+        )?;
         rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
     }
 
@@ -131,7 +166,7 @@ impl Store {
         &mut self,
         access: &Access,
         mut receipt: ExportReceipt,
-        current: impl FnOnce() -> Result<G>,
+        current: impl Fn() -> Result<G>,
         publish: impl FnOnce(&ExportReceipt, Option<&[u8]>, &[u8]) -> Result<()>,
     ) -> Result<ExportReceipt> {
         let tx = self
@@ -186,7 +221,9 @@ impl Store {
         };
         // Persist the ID and immutable bytes before the separate artifact store can commit.
         tx.commit()?;
+        drop(_authority);
         publish(&receipt, bytes.as_deref(), &digest)?;
+        let _authority = current()?;
         if bytes.is_some() {
             self.db.execute(
                 "UPDATE office_exports SET pending=NULL WHERE session=? AND scope=? AND request=?",

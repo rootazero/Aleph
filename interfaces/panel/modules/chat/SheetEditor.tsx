@@ -2,7 +2,7 @@ import { cleanup, Clipboard, effect, keymap, signal, Scroll, Text, View } from "
 import { PanelAction, PanelInput, panelInputClass } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { cellStyle, legacyGrid, source, type CellValue, type Op, type Mutation, readSheet, sameKey, sheetAvailable, sheetPermission, type Draft, type Grid, type ResourceKey, type SheetMemory } from "./workbenchDraft";
+import { officeMemory, cellStyle, legacyGrid, source, type CellValue, type Op, type Mutation, readSheet, sameKey, sheetAvailable, sheetPermission, type Draft, type Grid, type ResourceKey, type SheetMemory } from "./workbenchDraft";
 import { OfficeEditor } from "./OfficeEditor";
 import { WorkbenchPreview } from "./WorkbenchPreview";
 
@@ -257,22 +257,28 @@ export function SheetPane(props: Props) {
   }
   const ready = () => draft.status() === "saved" && !busy();
   const canExport = () => sheetPermission(sdk, session, "workbench.export", kind);
-  const requests = new Map<string, string>();
   async function exportOffice(format: "html" | "markdown" | "csv") {
-    const revision = draft.document()?.revision, session_instance = draft.instance();
-    if (!ready() || !revision || !session_instance || !draft.current() || !canExport()) return;
-    const token = JSON.stringify([session_instance, revision, format]);
-    const request_id = requests.get(token) ?? newIdempotencyKey();
-    requests.set(token, request_id);
+    const saved = draft.document()?.revision, session_instance = draft.instance();
+    if (!ready() || !saved || !session_instance || !draft.current() || !canExport()) return;
+    const memory = officeMemory(sdk, session, session_instance, "export", draft.key, format);
+    if (!memory) return;
+    // Only an explicit click reconciles an unknown publication, using its original version.
+    const request = memory.exporting ??= { request_id: newIdempotencyKey(), revision: saved };
+    const { revision, request_id } = request;
     busy.set(true); message.set("");
     try {
       const result = await sdk.invokeOnConnection("workbench.export", { key: draft.key, revision, format, request_id, session_instance }) as
         { key: ResourceKey; revision: string; format: string; request_id: string; artifact_id: string };
       if (!active() || !draft.current() || !canExport()) return;
       if (!sameKey(result.key, draft.key) || result.request_id !== request_id || result.revision !== revision || result.format !== format || !result.artifact_id) throw new Error();
-      requests.delete(token);
+      if (memory.exporting === request) memory.exporting = undefined;
       message.set(t(`Exported v${revision} to Files`, `已导出 v${revision} 到文件`));
-    } catch {
+    } catch (error) {
+      if ((error as { code?: number })?.code === -32031) {
+        if (memory.exporting === request) memory.exporting = undefined;
+        if (active()) message.set(t("Version changed. Refresh before exporting.", "版本已变化，请刷新后导出。"));
+        return;
+      }
       if (active()) message.set(t("Export failed. Retry to check the same request.", "导出失败，重试将核对同一请求。"));
     } finally { if (active()) busy.set(false); }
   }

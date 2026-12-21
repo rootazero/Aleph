@@ -370,24 +370,17 @@ async fn handle_delete_db_inner(
             };
 
             let result = manager.delete_session(&session_key).await;
+            // Keep the deletion and publication permits until cleanup has run.
+            // The pre-delete instance bindings still protect surviving sources on failure.
+            if result.as_ref().is_ok_and(|r| r.deleted) {
+                purge_session_artifacts(&session_key.to_key_string()).await;
+            }
             let workbench_cleanup = deletion
                 .finish(result.as_ref().is_ok_and(|r| r.deleted))
                 .await;
             match result {
                 Ok(result) => {
                     let research_cleanup = crate::research::purge(&session_key.to_key_string());
-                    // The transcript is gone; the bytes it produced must go
-                    // with it. Without this the store keeps up to
-                    // `MAX_ARTIFACTS_PER_SESSION` blobs per deleted session on
-                    // disk forever, and a re-created session under the same
-                    // (stable) key would inherit the dead session's artifacts.
-                    //
-                    // Canonical spelling, not the caller's `key_str`: the
-                    // harvest points stamp `to_key_string()`, and the store
-                    // encodes the key straight into a directory name — a
-                    // legacy spelling would purge a directory that never
-                    // existed and silently leave the real one behind.
-                    purge_session_artifacts(&session_key.to_key_string()).await;
                     // Same for the resume snapshot: it is a summary OF this
                     // conversation, and the assembler feeds the newest one into
                     // the next session's prompt.

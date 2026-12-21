@@ -176,7 +176,12 @@ impl<G, F: Fn() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
                 let (record, bytes) = {
                     access.authorize(Action::Create, &key)?;
                     access.authorize(Action::Read, &key)?;
-                    let _authority = current()?;
+                    store.check_source(
+                        &access.session,
+                        instance.ok_or(WorkbenchError::Denied)?,
+                        &artifact_id,
+                    )?;
+                    drop(current()?);
                     tokio::runtime::Handle::current()
                         .block_on(artifacts.read_with_limit(
                             &access.session,
@@ -214,6 +219,18 @@ impl<G, F: Fn() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
             } => {
                 let artifacts =
                     crate::artifacts::ArtifactStore::shared().ok_or(WorkbenchError::Denied)?;
+                let pin = || {
+                    let guard = current()?;
+                    let member = access
+                        .project
+                        .as_ref()
+                        .map(|project| {
+                            crate::projects::roster::try_pin_member(project, &access.subject)
+                                .ok_or(WorkbenchError::Denied)
+                        })
+                        .transpose()?;
+                    Ok((guard, member))
+                };
                 return store
                     .export(
                         &access,
@@ -224,11 +241,15 @@ impl<G, F: Fn() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
                             format,
                             artifact_id: String::new(),
                         },
-                        current,
+                        &pin,
                         |receipt, bytes, digest| {
                             tokio::runtime::Handle::current().block_on(
                                 crate::builtin_tools::artifact_publish::publish_office(
-                                    artifacts, receipt, bytes, digest,
+                                    artifacts,
+                                    receipt,
+                                    bytes,
+                                    digest,
+                                    || pin().ok(),
                                 ),
                             )
                         },

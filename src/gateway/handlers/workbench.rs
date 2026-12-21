@@ -281,11 +281,12 @@ async fn execute(
     })
     .await
     .map_err(unavailable)??;
-    let instance = if needs_instance || presentation.is_some() {
-        Some(store.workbench_instance(&key).await.map_err(unavailable)?)
-    } else {
-        None
-    };
+    let instance =
+        if needs_instance || presentation.is_some() || matches!(command, Command::Import { .. }) {
+            Some(store.workbench_instance(&key).await.map_err(unavailable)?)
+        } else {
+            None
+        };
     if let Some(PanelRequest::Write(expected)) = &presentation {
         if instance.as_ref() != Some(expected) {
             return Err(Error::Invalid);
@@ -313,6 +314,22 @@ async fn execute(
         Some((visible, viewer))
     } else {
         None
+    };
+    let live = if matches!(presentation, Some(PanelRequest::Directory)) {
+        let artifacts = crate::artifacts::ArtifactStore::shared().ok_or(Error::Denied)?;
+        artifacts
+            .list(&access.session)
+            .await
+            .map_err(unavailable)?
+            .into_iter()
+            .filter(|record| {
+                record.session_key == access.session
+                    && record.origin == crate::artifacts::ArtifactOrigin::Deliverable
+            })
+            .map(|record| record.id)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
     };
     let access_project = access.project.clone();
     tokio::task::spawn_blocking(move || {
@@ -373,7 +390,7 @@ async fn execute(
                 if matches!(presentation,Some(PanelRequest::Directory)){
                     let _authority=current()?;
                     documents.retry_deletion(&access.session,instance.as_deref())?;
-                    return Ok(json!({"keys":documents.list(&access)?,"exports":documents.exports(&access)?,"session_instance":instance}));
+                    return Ok(json!({"keys":documents.list(&access)?,"exports":documents.exports(&access,&live)?,"session_instance":instance}));
                 }
                 let reply = DocumentCall {
                     instance: instance.as_deref(),
@@ -411,6 +428,7 @@ async fn execute(
 // A missing projection host prevents document calls, but must not skip deletion.
 pub(crate) struct SessionDeletion {
     _permit: Option<tokio::sync::OwnedMutexGuard<()>>,
+    publication: Option<tokio::sync::OwnedMutexGuard<()>>,
     session: String,
     store: Option<Store>,
     prepared: bool,
@@ -424,6 +442,7 @@ impl SessionDeletion {
         };
         Self {
             _permit: permit,
+            publication: None,
             session: key.to_key_string(),
             store: None,
             prepared: false,
@@ -453,11 +472,30 @@ impl SessionDeletion {
         key: &SessionKey,
     ) -> Result<Self, Error> {
         let mut deletion = self.open_existing().await?;
-        if deletion.store.is_none() {
+        let artifacts = crate::artifacts::ArtifactStore::shared().ok_or(Error::Denied)?;
+        deletion.publication = Some(artifacts.lock_publication(&deletion.session).await);
+        let ids = artifacts
+            .source_ids(&deletion.session)
+            .await
+            .map_err(unavailable)?;
+        if deletion.store.is_none() && ids.is_empty() {
             return Ok(deletion);
         }
         let instance = manager.workbench_instance(key).await.map_err(unavailable)?;
         tokio::task::spawn_blocking(move || {
+            if !ids.is_empty() {
+                if deletion.store.is_none() {
+                    let path = crate::utils::paths::get_data_dir()
+                        .map_err(unavailable)?
+                        .join("workbench.db");
+                    deletion.store = Some(Store::open(path)?);
+                }
+                deletion.store.as_mut().ok_or(Error::Denied)?.bind_sources(
+                    &deletion.session,
+                    &instance,
+                    &ids,
+                )?;
+            }
             if let Some(store) = &deletion.store {
                 deletion.prepared = store.prepare_deletion(&deletion.session, &instance)?;
             }
@@ -571,6 +609,23 @@ mod tests {
             }
         };
         let first = create_session(store.clone()).await;
+        let artifacts = crate::artifacts::ArtifactStore::shared().unwrap();
+        let source = artifacts
+            .put(
+                &session,
+                None,
+                crate::artifacts::ArtifactOrigin::Inbound,
+                "input.csv",
+                "text/csv",
+                b"2,3",
+            )
+            .await
+            .unwrap();
+        let root = crate::artifacts::ArtifactStore::default_root()
+            .unwrap()
+            .join(crate::artifacts::encode_session_key(&session));
+        let files = ["bin", "json"].map(|ext| root.join(format!("{}.{ext}", source.id)));
+        let retained = files.each_ref().map(|p| std::fs::read(p).unwrap());
         let instance = store.workbench_instance(&key).await.unwrap();
         let call = |store: Arc<FileSessionStore>, command| {
             execute(
@@ -657,6 +712,15 @@ mod tests {
             .unwrap()
             .join("workbench.db");
         let db = rusqlite::Connection::open(path).unwrap();
+        // Deny removal inside the isolated artifact directory. Privileged runners
+        // can bypass permissions, so retain the exact files for that fallback.
+        #[cfg(unix)]
+        let permissions = std::fs::metadata(&root).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
         db.execute_batch("CREATE TRIGGER fail_confirmation BEFORE UPDATE ON pending_deletions BEGIN SELECT RAISE(ABORT,'failure'); END").unwrap();
         assert!(delete(store.clone()).await.error.is_some());
         assert!(store.get_metadata(&key).await.unwrap().is_none());
@@ -674,11 +738,50 @@ mod tests {
             first.created_at
         );
         assert_ne!(store.workbench_instance(&key).await.unwrap(), instance);
+        std::fs::create_dir_all(&root).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&root, permissions).unwrap();
+        for (path, bytes) in files.iter().zip(retained) {
+            if !path.exists() {
+                std::fs::write(path, bytes).unwrap();
+            }
+        }
         assert_eq!(
-            call(store.clone(), Command::List { session })
-                .await
-                .unwrap(),
+            artifacts.read(&session, &source.id).await.unwrap().1,
+            b"2,3"
+        );
+        let import = |id: &str| {
+            parse("workbench.import",json!({"key":{"session":session,"kind":"sheet","id":"imported"},"artifact_id":id,"format":"csv","request_id":"import"})).unwrap()
+        };
+        assert!(matches!(
+            call(store.clone(), import(&source.id)).await,
+            Err(Error::Denied)
+        ));
+        assert_eq!(
+            call(
+                store.clone(),
+                Command::List {
+                    session: session.clone()
+                }
+            )
+            .await
+            .unwrap(),
             json!([])
+        );
+        let new_source = artifacts
+            .put(
+                &key.to_key_string(),
+                None,
+                crate::artifacts::ArtifactOrigin::Inbound,
+                "new.csv",
+                "text/csv",
+                b"3,4",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            call(store.clone(), import(&new_source.id)).await.unwrap()["revision"],
+            "1"
         );
         assert_eq!(call(store.clone(), receipt).await.unwrap(), Value::Null);
         assert!(matches!(

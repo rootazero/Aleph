@@ -869,7 +869,10 @@ fn export_recovers_publication_once_and_rechecks_access() {
             }
         )
         .is_err());
-    assert!(store.exports(&access()).unwrap().is_empty());
+    assert!(store
+        .exports(&access(), std::slice::from_ref(&attempts[0].artifact_id))
+        .unwrap()
+        .is_empty());
     store.apply(&access(), edit("next", 2, "changed")).unwrap();
     let result = store
         .export(
@@ -883,7 +886,14 @@ fn export_recovers_publication_once_and_rechecks_access() {
             },
         )
         .unwrap();
-    assert_eq!(store.exports(&access()).unwrap(), vec![result.clone()]);
+    // Eviction affects directory projection only. A retry still locates the receipt.
+    assert!(store.exports(&access(), &[]).unwrap().is_empty());
+    assert_eq!(
+        store
+            .exports(&access(), std::slice::from_ref(&attempts[0].artifact_id))
+            .unwrap(),
+        vec![result.clone()]
+    );
     assert_eq!(
         store
             .export(
@@ -912,5 +922,32 @@ fn export_recovers_publication_once_and_rechecks_access() {
         )
         .is_err());
     store.purge("session").unwrap();
-    assert!(store.exports(&access()).unwrap().is_empty());
+    assert!(store
+        .exports(&access(), std::slice::from_ref(&attempts[0].artifact_id))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn workbench_surviving_sources_keep_the_first_instance_across_recreation() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("source.db");
+    let mut store = Store::open(&path).unwrap();
+    store.check_source("s", "first", "legacy").unwrap();
+    store
+        .bind_sources("s", "first", &["legacy".into()])
+        .unwrap();
+    store.check_source("s", "first", "legacy").unwrap();
+    store.purge("s").unwrap();
+    drop(store);
+    let mut store = Store::open(path).unwrap();
+    store
+        .bind_sources("s", "second", &["legacy".into(), "fresh".into()])
+        .unwrap();
+    assert!(matches!(
+        store.check_source("s", "second", "legacy"),
+        Err(WorkbenchError::Denied)
+    ));
+    store.check_source("s", "second", "fresh").unwrap();
+    store.check_source("other", "second", "legacy").unwrap();
 }

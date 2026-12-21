@@ -150,7 +150,10 @@ fn csv(input: &str) -> Result<Body, Error> {
                 .is_some_and(|s| dangerous(s) || s.starts_with('\''))
             {
                 CellValue::Text(value[1..].into())
-            } else if !value.starts_with('+') && value.parse::<f64>().is_ok_and(f64::is_finite) {
+            } else if value
+                .parse::<f64>()
+                .is_ok_and(|n| n.is_finite() && n.to_string() == value)
+            {
                 CellValue::Number { number: value }
             } else {
                 CellValue::Text(value)
@@ -236,7 +239,19 @@ fn write_markdown(blocks: &[Block]) -> Result<String, Error> {
                     out.push('|');
                     for col in &grid.columns {
                         if let Some(value) = grid.cells.get(row).and_then(|line| line.get(col)) {
-                            out.push_str(&literal(value))
+                            // Character references survive the table lexer, including literal
+                            // pipes, backslashes, line breaks and edge whitespace.
+                            use std::fmt::Write;
+                            for ch in value.chars() {
+                                if matches!(ch, '\n' | '\r' | '\t' | ' ' | '|' | '\\' | '&') {
+                                    write!(out, "&#{};", ch as u32).unwrap();
+                                } else {
+                                    if ch.is_ascii_punctuation() {
+                                        out.push('\\');
+                                    }
+                                    out.push(ch);
+                                }
+                            }
                         }
                         out.push('|')
                     }
@@ -272,7 +287,16 @@ fn export_office(doc: &Document, format: OfficeFormat) -> Result<Vec<u8>, Error>
         (OfficeFormat::Csv, Body::Sheet(grid)) => write_csv(grid)?,
         (OfficeFormat::Markdown, Body::Document(blocks)) => write_markdown(blocks)?,
         (OfficeFormat::Html, _) => crate::export::render_office_html(
-            &doc.key.id,
+            match &doc.body {
+                Body::Document(blocks) => blocks
+                    .iter()
+                    .find_map(|block| match block {
+                        Block::Title { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or(&doc.key.id),
+                Body::Sheet(_) => &doc.key.id,
+            },
             doc.revision.0,
             &render_body(doc, MAX_EXPORTED_DOCUMENT_BYTES as usize)?,
         ),
@@ -399,6 +423,47 @@ mod tests {
             revision: Revision(1),
             body,
         }
+    }
+    #[test]
+    fn csv_preserves_identifiers_and_precision() {
+        let input = "00123,9007199254740993,1.234567890123456789,-2, =X,000,-0012";
+        let d = doc(import_office(Csv, input.as_bytes()).unwrap());
+        let Body::Sheet(grid) = &d.body else { panic!() };
+        assert_eq!(grid.cells["r0"]["c0"], "00123");
+        assert_eq!(grid.cells["r0"]["c1"], "9007199254740993");
+        assert_eq!(
+            export_office(&d, Csv).unwrap(),
+            b"00123,9007199254740993,1.234567890123456789,-2,' =X,000,'-0012\r\n"
+        );
+    }
+    #[test]
+    fn multiline_markdown_table_preserves_literal_escapes() {
+        let mut d = doc(import_office(Markdown, b"|X|Y|\n|---|---|\n|a|b|\n").unwrap());
+        let Body::Document(blocks) = &mut d.body else {
+            panic!()
+        };
+        let Block::Grid { grid, .. } = &mut blocks[0] else {
+            panic!()
+        };
+        grid.cells
+            .get_mut("r0")
+            .unwrap()
+            .insert("c0".into(), "第一行\n第二行\\|\\n\r\n<br>&#10;".into());
+        grid.cells
+            .get_mut("r1")
+            .unwrap()
+            .insert("c1".into(), "\\\\| \n \r".into());
+        assert_eq!(
+            import_office(Markdown, &export_office(&d, Markdown).unwrap()).unwrap(),
+            d.body
+        );
+    }
+    #[test]
+    fn html_uses_first_title() {
+        let d = doc(import_office(Markdown, b"paragraph\n\n# Weekly report\n\n# Next").unwrap());
+        assert!(String::from_utf8(export_office(&d, Html).unwrap())
+            .unwrap()
+            .contains("<title>Weekly report</title>"));
     }
     #[test]
     fn csv_quotes_and_formula_text() {

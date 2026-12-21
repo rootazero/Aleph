@@ -380,6 +380,7 @@ def verify_exports(calls, run, connect, instance, report, sheet):
             page = Text()
             page.feed(text)
             assert {'Weekly report', 'After <text>', '5', '15'} <= set(page.values)
+            assert '<title>Weekly report</title>' in text and '<h1>Weekly report</h1>' in text
             assert '<script' not in text
             continue
         if fmt == 'csv':
@@ -402,10 +403,14 @@ def verify_exports(calls, run, connect, instance, report, sheet):
             op = dict(op='put_block', block=dict(body['blocks'][1], text='edited'))
         edit = dict(key=key, request_id=str(uuid4()), base_revision='1', ops=[op])
         assert reader('workbench.apply', dict(edit=edit, session_instance=instance))['revision'] == '2'
+        assert writer('workbench.import', imp) == imported
         assert 'edited' in str(writer('workbench.get', dict(key=key))['body'])
     with connect(run['order'][0]) as reopened:
         directory = reopened('workbench.list', dict(session=session, presentation='editor'))
         assert len(directory['exports']) == 3
+        assert sum(key['id'].startswith('import-') for key in directory['keys']) == 2
+        artifacts = reopened('artifacts.summary', dict(session_key=session))['items']
+        assert sorted(item['id'] for item in artifacts) == sorted(row['artifact_id'] for row in directory['exports'])
         for item in exports.values():
             assert item['receipt'] in directory['exports']
             source = reopened('workbench.get', dict(key=item['receipt']['key']))
@@ -581,25 +586,43 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
     with connect('gateway:network') as revoked:
         device, = devices() - before
         assert revoked('workbench.get', dict(key=key)) == default
-        attempt = sheet_edit(key, 2, 'revoked')
-        if run.get('report_client'):
-            attempt = rejected['edit']
-            selected = revoked('workbench.get', dict(key=attempt['ops'][1]['source']))
-            assert selected['revision'] == attempt['ops'][1]['revision']
+        if run.get('export_client'):
+            def published():
+                directory = reader('workbench.list', dict(session=key['session'], presentation='editor'))
+                artifacts = reader('artifacts.summary', dict(session_key=key['session']))
+                return dict(exports=directory['exports'], artifacts=sorted(item['id'] for item in artifacts['items']))
+
+            prior = published()
+            method = 'workbench.export'
+            params = dict(run['exports']['html']['request'], revision=unchanged['revision'], request_id=str(uuid4()))
+            assert revoked('workbench.get', dict(key=params['key'])) == unchanged
+        else:
+            attempt = sheet_edit(key, 2, 'revoked')
+            if run.get('report_client'):
+                attempt = rejected['edit']
+                selected = revoked('workbench.get', dict(key=attempt['ops'][1]['source']))
+                assert selected['revision'] == attempt['ops'][1]['revision']
+            method = 'workbench.apply'
+            params = dict(edit=attempt, session_instance=instance)
         assert calls['desktop_ipc']('gateway.devices.revoke', dict(device_id=device))['revoked']
         try:
-            if run.get('export_client'):
-                revoked('workbench.export', run['exports']['html']['request'])
-            else:
-                revoked('workbench.apply', dict(edit=attempt, session_instance=instance))
+            revoked(method, params)
         except (ConnectionClosed, Refused):
             pass
         else:
-            raise AssertionError('Revoked device could still edit')
-        assert reader('workbench.receipt', dict(key=attempt['key'], request_id=attempt['request_id'])) is None
-        if run.get('report_client'):
-            assert writer('workbench.get', dict(key=attempt['key'])) == unchanged
-            run['assertions'].append('revoked_copy_rolls_back_text')
+            raise AssertionError(f'Revoked device could still call {method}')
+        if run.get('export_client'):
+            after = published()
+            assert prior['exports'] == after['exports']
+            assert len(prior['artifacts']) == len(after['artifacts']) == 3
+            assert prior['artifacts'] == after['artifacts']
+            run['revoked_export'] = dict(before=prior, after=after, request=params)
+            run['assertions'].extend(['revoked_export_directory_unchanged', 'revoked_export_artifacts_unchanged'])
+        else:
+            assert reader('workbench.receipt', dict(key=attempt['key'], request_id=attempt['request_id'])) is None
+            if run.get('report_client'):
+                assert writer('workbench.get', dict(key=attempt['key'])) == unchanged
+                run['assertions'].append('revoked_copy_rolls_back_text')
         assert writer('workbench.get', dict(key=key)) == default
     run['assertions'].extend(['revoked_write_denied', 'sheet_reconnect', 'editor_permission', 'preview_escaped_same_revision', 'preview_zero_revision_change'])
     run['channel_test'] = 'Panel protocol clients, no GUI'

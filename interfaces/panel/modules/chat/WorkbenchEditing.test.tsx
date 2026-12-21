@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { cellInput } from "./SheetEditor";
 import { offlineTable } from "./WorkbenchPreview";
-import { createDraft, type Block, type Grid, type Mutation, type Op, type SheetMemory } from "./workbenchDraft";
+import { createDraft, officeMemory, type Block, type Grid, type Mutation, type Op, type SheetMemory } from "./workbenchDraft";
 import type { PanelSdk } from "../../shell/sdk";
 
 const key = { session: "s", kind: "sheet" as const, id: "a" };
@@ -842,7 +842,7 @@ test("report saves prose and two grids in one revision and undoes together", asy
 });
 
 
-async function openReport(delay?: Promise<void>, rejectTable = false, files = false) {
+async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false) {
   const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
   const exports: any[] = [];
   let sheetRevision = 0;
@@ -850,7 +850,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   reportDeclaration.descriptor.permissions.push("workbench.export", "workbench.import");
   const fileDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "files"));
   Object.assign(fileDeclaration.descriptor, { document_kind: "file", accepts: ["file"], permissions: [] });
-  const imports: any[] = [];
+  const imports: any[] = [], checks: any[] = [];
   const writes: any[] = [];
   let doc: any;
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
@@ -868,10 +868,14 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "artifacts.summary": return ok({ session_key: "s", items: [
             { id: "source", filename: "report.md", size: 16 }, { id: "published", filename: "report.html", size: 50 }
           ] });
-          case "workbench.list": return ok({ session_instance: "one", keys: [key], exports: doc ? [{ artifact_id: "published", key: doc.key, revision: "1" }] : [] });
+          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key] : [key], exports: doc ? [{ artifact_id: "published", key: doc.key, revision: "1" }] : [] });
+          case "workbench.receipt":
+            checks.push(params);
+            return ok(imports.find(r => r.request_id === params.request_id && r.key.id === params.key.id) ? { ...params, revision: "1" } : null);
           case "workbench.import":
             imports.push(params);
             doc = { key: params.key, revision: "1", body: { kind: "document", blocks: [{ id: "p", kind: "paragraph", text: "Original" }] } };
+            if (loseImport && imports.length === 1) return { error: { code: -32000, message: "Lost response" } };
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.export":
             exports.push(params);
@@ -916,8 +920,9 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
     await app.press("label:Open workspace");
     await app.press("New report");
   }
-  await app.waitFor("label:Paragraph");
-  return { app, writes, exports, imports };
+  if (loseImport) await app.waitFor("Import failed. Check the file and retry.");
+  else await app.waitFor("label:Paragraph");
+  return { app, writes, exports, imports, checks, advance: () => { doc.revision = "2"; } };
 }
 
 test("conversation files import a reference and reopen the exported source", async () => {
@@ -930,6 +935,56 @@ test("conversation files import a reference and reopen the exported source", asy
   await app.press("Open source · v1");
   await app.waitFor("label:Paragraph");
   expect(imports.length).toBe(1);
+});
+
+test("office recovery separates principals, instances, resources and formats", () => {
+  const sdk = fake(async () => null);
+  const slots = new Map<string, SheetMemory>();
+  sdk.sheetMemory = (session, id) => {
+    const token = JSON.stringify([session, id]);
+    if (!slots.has(token)) slots.set(token, { staged: [] });
+    return slots.get(token)!;
+  };
+  const saved = officeMemory(sdk, "s", "one", "export", key, "html")!;
+  saved.exporting = { request_id: "lost", revision: "1" };
+  expect(officeMemory(sdk, "s", "one", "export", key, "html")?.exporting?.request_id).toBe("lost");
+  expect(officeMemory(sdk, "s", "two", "export", key, "html")?.exporting).toBe(undefined);
+  expect(officeMemory(sdk, "s", "one", "export", { ...key, id: "b" }, "html")?.exporting).toBe(undefined);
+  expect(officeMemory(sdk, "s", "one", "export", { ...key, kind: "document" }, "html")?.exporting).toBe(undefined);
+  expect(officeMemory(sdk, "s", "one", "export", key, "csv")?.exporting).toBe(undefined);
+  const before = sdk.connection();
+  sdk.connection = () => ({ ...before, subject: "other" });
+  expect(officeMemory(sdk, "s", "one", "export", key, "html")?.exporting).toBe(undefined);
+});
+
+test("office recovery checks import after leaving Files without a second original", async () => {
+  const { app, imports, checks } = await openReport(undefined, false, true, true);
+  await app.press("Sheets >> nth=0");
+  await app.waitFor("New sheet");
+  await app.press("label:Open conversation files");
+  await app.waitFor("Import to edit");
+  expect(imports.length).toBe(1);
+  expect(checks.length).toBe(0);
+  await app.press("Import to edit");
+  await app.waitFor("label:Paragraph");
+  expect(checks).toEqual([{ key: imports[0].key, request_id: imports[0].request_id }]);
+  expect(imports.length).toBe(1);
+});
+
+test("office recovery checks export after remount and a new revision", async () => {
+  const { app, exports, advance } = await openReport();
+  await app.press("Export HTML");
+  await app.waitFor("Export failed. Retry to check the same request.");
+  advance();
+  await app.press("All documents");
+  await app.waitFor(exports[0].key.id);
+  await app.press(exports[0].key.id);
+  await app.waitFor("Saved v2");
+  expect(exports.length).toBe(1);
+  await app.press("Export HTML");
+  await app.waitFor("Exported v1 to Files");
+  expect(exports).toEqual([exports[0], exports[0]]);
+  expect(new Set(exports.map(request => request.request_id)).size).toBe(1);
 });
 
 test("report export retries the saved revision with one request ID", async () => {

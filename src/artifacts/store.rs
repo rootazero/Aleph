@@ -129,12 +129,13 @@ impl ArtifactStore {
             filename,
             mime_type,
             bytes,
+            None::<fn() -> Option<()>>,
         )
         .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn put_with_id(
+    pub(crate) async fn put_with_id<G>(
         &self,
         id: Uuid,
         session_key: &str,
@@ -143,6 +144,7 @@ impl ArtifactStore {
         filename: &str,
         mime_type: &str,
         bytes: &[u8],
+        authorize: Option<impl FnOnce() -> Option<G>>,
     ) -> Result<ArtifactRecord, ArtifactError> {
         let size = bytes.len() as u64;
         if size > MAX_ARTIFACT_BYTES {
@@ -194,7 +196,7 @@ impl ArtifactStore {
         // A failed publication undoes whatever this call already wrote: a blob
         // without its sidecar is invisible to `list`, so it would sit outside
         // the session cap forever and no eviction would ever revisit it.
-        if let Err(e) = publish(&blob, &sidecar, &record, bytes).await {
+        if let Err(e) = publish(&blob, &sidecar, &record, bytes, authorize).await {
             remove_quietly(&blob).await;
             remove_quietly(&sidecar).await;
             return Err(e);
@@ -342,6 +344,36 @@ impl ArtifactStore {
         }
     }
 
+    pub(crate) async fn lock_publication(&self, session: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        publication_lock(&self.session_dir(session))
+            .lock_owned()
+            .await
+    }
+
+    // Include unreadable sidecars too. A transient read failure must not allow
+    // a surviving source to become importable under a later session instance.
+    pub(crate) async fn source_ids(&self, session: &str) -> Result<Vec<String>, ArtifactError> {
+        let mut entries = match fs::read_dir(self.session_dir(session)).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut ids = Vec::new();
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                if let Some(id) = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|id| validate_id(id).is_ok())
+                {
+                    ids.push(id.to_owned());
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     fn session_dir(&self, session_key: &str) -> PathBuf {
         self.root.join(encode_session_key(session_key))
     }
@@ -398,15 +430,16 @@ pub(super) fn publication_lock(dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
 /// Bytes first, sidecar second: a crash between the two leaves an orphan `.bin`
 /// that `list` never sees (it reads only `.json`), rather than a published
 /// record pointing at bytes that are not there.
-async fn publish(
+async fn publish<G>(
     blob: &Path,
     sidecar_path: &Path,
     record: &ArtifactRecord,
     bytes: &[u8],
+    authorize: Option<impl FnOnce() -> Option<G>>,
 ) -> Result<(), ArtifactError> {
-    write_atomic(blob, bytes).await?;
+    write_atomic(blob, bytes, None::<fn() -> Option<()>>).await?;
     let sidecar = serde_json::to_vec(record)?;
-    write_atomic(sidecar_path, &sidecar)
+    write_atomic(sidecar_path, &sidecar, authorize)
         .await
         .map_err(ArtifactError::from)
 }
@@ -639,7 +672,11 @@ async fn is_stale(path: &Path) -> bool {
 /// Write via a sibling temp file plus rename, so readers only ever observe a
 /// complete file, and fsync both the bytes and the directory entry before the
 /// write is acknowledged: a `put` that returned `Ok` has to survive a crash.
-async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+async fn write_atomic<G>(
+    path: &Path,
+    bytes: &[u8],
+    authorize: Option<impl FnOnce() -> Option<G>>,
+) -> Result<(), std::io::Error> {
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
@@ -648,7 +685,17 @@ async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
         remove_quietly(&tmp).await;
         return Err(e);
     }
-    if let Err(e) = fs::rename(&tmp, path).await {
+    // The sidecar rename makes a publication visible. Pin authority only for
+    // that synchronous commit, after waiting for the publication lock and I/O.
+    let commit = if let Some(authorize) = authorize {
+        match authorize() {
+            Some(_guard) => std::fs::rename(&tmp, path),
+            None => Err(std::io::Error::from(ErrorKind::PermissionDenied)),
+        }
+    } else {
+        fs::rename(&tmp, path).await
+    };
+    if let Err(e) = commit {
         remove_quietly(&tmp).await;
         return Err(e);
     }
@@ -1194,4 +1241,86 @@ mod tests {
             ArtifactError::Io(_)
         ));
     }
+}
+
+#[tokio::test]
+async fn workbench_export_rechecks_roster_after_waiting_for_publication() {
+    use crate::{
+        projects::roster::{self, RosterSnapshot},
+        workbench::{Access, Action, Command, DocumentCall, Store, WorkbenchError},
+    };
+    use aleph_protocol::workbench::*;
+    if !crate::utils::test_process::in_fresh_test_process().await {
+        return;
+    }
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let store = ArtifactStore::shared().unwrap();
+    let dir = store.session_dir("s");
+    fs::create_dir_all(&dir).await.unwrap();
+    let lock = publication_lock(&dir);
+    let held = lock.lock().await;
+    let path = dir.join("workbench.db");
+    let authority = || Access {
+        subject: "alice".into(),
+        session: "s".into(),
+        project: Some("p".into()),
+        actions: [Action::Read, Action::Create, Action::Copy].into(),
+    };
+    let mut docs = Store::open(&path).unwrap();
+    let key = ResourceKey {
+        session: "s".into(),
+        kind: ResourceKind::Document,
+        id: "weekly".into(),
+    };
+    docs.create(
+        &authority(),
+        Document {
+            key: key.clone(),
+            revision: Revision(0),
+            body: Body::Document(vec![Block::Title {
+                id: "title".into(),
+                text: "report".into(),
+            }]),
+        },
+        "create",
+    )
+    .unwrap();
+    roster::publish(RosterSnapshot::from_pairs([("p".into(), "alice".into())]));
+    let export = tokio::task::spawn_blocking(move || {
+        DocumentCall {
+            store: &mut docs,
+            instance: Some("one"),
+            current: || {
+                roster::is_member("p", "alice")
+                    .then_some(())
+                    .ok_or(WorkbenchError::Denied)
+            },
+        }
+        .execute(
+            authority(),
+            Command::Export {
+                key,
+                revision: Revision(1),
+                request_id: "export".into(),
+                format: OfficeFormat::Html,
+            },
+        )
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while Arc::strong_count(&lock) == 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    roster::publish(RosterSnapshot::default());
+    drop(held);
+    let result = export.await.unwrap();
+    assert!(store.list("s").await.unwrap().is_empty());
+    assert!(matches!(result, Err(WorkbenchError::Denied)));
+    assert!(Store::open(&path)
+        .unwrap()
+        .exports(&authority(), &[])
+        .unwrap()
+        .is_empty());
 }

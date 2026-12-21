@@ -135,10 +135,18 @@ type Pending = { edit: { key: ResourceKey; request_id: string; base_revision: st
   change: Change; direction: "edit" | "undo" | "redo" };
 // Only confirmed local input survives a remount. Authority always comes from a new read.
 export type SheetMemory = {
+  importing?: { key: ResourceKey; request_id: string; session_instance: string };
+  exporting?: { request_id: string; revision: string };
   creation?: { session_instance: string; request_id: string; document: Document };
   instance?: string; rejected?: boolean; pending?: Pending; staged: Mutation[]; selectedBlock?: string; base?: string;
   selected?: [string, string]; selectionRevision?: string; owner?: object;
 };
+// Scope recovery to one principal and session incarnation, even after a pane remount.
+export function officeMemory(sdk: PanelSdk, session: string, instance: string, operation: "import" | "export", resource: Pick<ResourceKey, "kind" | "id">, format: string) {
+  const { endpoint, subject } = sdk.connection();
+  if (!subject || !instance) return null;
+  return sdk.sheetMemory?.(session, JSON.stringify(["office", endpoint, subject, instance, operation, resource.kind, resource.id, format]));
+}
 export type Draft = ReturnType<typeof createDraft>;
 export function sameKey(a: ResourceKey | undefined, b: ResourceKey) {
   return a?.kind === b.kind && a.id === b.id && a.session === b.session;
