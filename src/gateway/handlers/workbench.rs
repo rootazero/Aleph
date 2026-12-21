@@ -695,6 +695,12 @@ pub async fn handle_directory(
         Err(Error::Database(_) | Error::Encoding(_)) => {
             JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, "workbench storage unavailable")
         }
+        Err(e @ Error::AuthorityBusy) => JsonRpcResponse::error_with_data(
+            id,
+            SERVICE_UNAVAILABLE,
+            e.to_string(),
+            json!({"outcome":"not_executed"}),
+        ),
         Err(e @ Error::Unavailable(_)) => {
             JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, e.to_string())
         }
@@ -767,7 +773,10 @@ async fn execute(
     let meta = store
         .get_metadata(&key)
         .await
-        .map_err(|_| Error::Denied)?
+        .map_err(|error| match error {
+            crate::gateway::session_store::error::SessionStoreError::NotFound(_) => Error::Denied,
+            _ => Error::Unavailable("session metadata".into()),
+        })?
         .ok_or(Error::Denied)?;
     let access = authorize(&meta, actor.clone(), key.to_key_string())?;
     // Keep the deletion permit across the witness read and the entire store operation.
@@ -899,7 +908,7 @@ async fn execute(
                             return Err(Error::Denied);
                         }
                         let Some(delay) = backoff_ms.next() else {
-                            return Err(unavailable(ShellEffectDenied::Busy));
+                            return Err(Error::AuthorityBusy);
                         };
                         std::thread::sleep(std::time::Duration::from_millis(delay));
                     }

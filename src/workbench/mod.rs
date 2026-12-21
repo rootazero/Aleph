@@ -46,6 +46,8 @@ impl Commit {
 pub enum WorkbenchError {
     #[error("workbench unavailable: {0}")]
     Unavailable(String),
+    #[error("workbench authority busy")]
+    AuthorityBusy,
     #[error("workbench access denied")]
     Denied,
     #[error("invalid workbench request")]

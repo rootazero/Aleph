@@ -56,7 +56,8 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
   const dispatched = new Promise<void>(resolve => { start = resolve; });
   const response = new Promise(resolve => { finish = () => resolve({ error: { code: -32090, message: "connection lost" } }); });
   const calls: string[] = [];
-  const state = { revision: "1", instance: "one", editable: !readOnly, receipt: false, limited: "", subject, endpoint };
+  const state = { revision: "1", instance: "one", editable: !readOnly, receipt: false, absent: false, busy: false, limited: "", subject, endpoint };
+  const submitted: unknown[] = [];
   const requests: { request_id: string; key: typeof key }[] = [], queries: unknown[] = [];
   const connection = () => ({ state: "connected", endpoint: state.endpoint, subject: state.subject, pairing: false, workspace_v1: true });
   const body = { source: "sample", cursor: 3, playing: false, initial_cash: "100", cash: { total: "100", frozen: "0" },
@@ -80,11 +81,14 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
           case "workbench.get": return ok({ session_instance: state.instance, document: { key, body, revision: state.revision }, can_edit: state.editable });
           case "workbench.receipt":
             queries.push(params);
+            if (state.absent) return ok(null);
             if (state.limited === "receipt") return { error: { code: -32002, message: "rate limited" } };
             return state.receipt ? ok({ ...params, revision: "2" }) : { error: { code: -32090, message: "offline" } };
           case "workbench.trade": {
             const type = params.command.type;
             calls.push(type);
+            if (params.request_id) submitted.push(params);
+            if (state.busy) return { error: { code: -32099, message: "busy", data: { outcome: "not_executed" } } };
             if (params.request_id) requests.push({ request_id: params.request_id, key: params.key });
             if (state.limited === type) return { error: { code: -32002, message: "rate limited" } };
             if (type === "place" && failure === "delayed") { start(); return response; }
@@ -112,7 +116,7 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
     await directory();
   }
   await directory();
-  return { app, body, state, calls, requests, queries, reconnect, dispatched, finish, connection, directory };
+  return { app, body, state, calls, requests, submitted, queries, reconnect, dispatched, finish, connection, directory };
 }
 
 test("switching symbols clears the cursor even at the same timestamp", async () => {
@@ -454,4 +458,40 @@ test("rate limiting only the receipt keeps the original trade pending", async ()
   await app.waitFor("已查到原操作回执");
   expect(queries).toEqual([requests[0], requests[0], requests[0]]);
   expect(requests).toHaveLength(1);
+});
+
+for (const action of ["place", "create"] as const) test(`trade retries a missing ${action} only on explicit confirmation with the frozen request`, async () => {
+  const { app, state, submitted, reconnect } = await tradeApp(1300, false, action);
+  state.absent = true;
+  if (action === "place") {
+    await app.press("a");
+    await app.press("限价 ⇄");
+    await app.press("核对委托");
+    await app.press("确认模拟委托");
+  } else await app.press("创建示例");
+  await app.waitFor("核对原回执");
+  await reconnect();
+  if (action === "place") await app.press("a");
+  expect(submitted).toHaveLength(1);
+  expect(app.shows("确认重试原操作")).toBe(true);
+  await app.press("确认重试原操作");
+  expect(submitted).toEqual([submitted[0], submitted[0]]);
+  expect(app.shows("核对原回执")).toBe(false);
+});
+
+test("trade clears only a known pre-execution busy outcome", async () => {
+  const { app, state, queries } = await tradeApp(1300);
+  state.busy = true;
+  await app.press("创建示例");
+  expect(queries).toEqual([]);
+  expect(app.enabled("创建示例")).toBe(true);
+  const request = { ...base, request_id: "req", command: { type: "advance" } };
+  const memory = { pending: undefined };
+  try {
+    await sendTrade(async method => {
+      if (method === "workbench.trade") throw { code: -32099 };
+      return null;
+    }, request, memory);
+  } catch { /* No receipt yet. */ }
+  expect(memory.pending).toEqual(request);
 });

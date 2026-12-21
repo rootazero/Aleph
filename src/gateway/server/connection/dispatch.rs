@@ -551,6 +551,18 @@ async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied()
         )
     };
     assert!(list().await.result.is_some());
+    let path = crate::gateway::session_store::file_backend::session_dir_for(
+        temp.path(),
+        &key.to_key_string(),
+    )
+    .join("metadata.json");
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    let fault = list().await.error.unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(list().await.error.unwrap().code, -32009);
+    std::fs::write(&path, saved).unwrap();
+    assert!(list().await.result.is_some());
     let writer = table.write().await;
     assert!(matches!(
         origin.try_effect_guard(),
@@ -565,6 +577,23 @@ async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied()
     let instance = sessions.workbench_instance(&key).await.unwrap();
     let resource = json!({"session":key.to_key_string(),"kind":"simulation","id":"a"});
     let mut create = json!({"session_instance":instance,"key":resource,"base_revision":"0","cursor":0,"request_id":"create","dataset_id":"example","command":{"type":"create","csv":include_str!("../../../../qa/workbench/market.csv"),"initial_cash":"100"}});
+    let writer = table.write().await;
+    let busy = call("workbench.trade", create.clone()).await.error.unwrap();
+    drop(writer);
+    assert_eq!(busy.code, SERVICE_UNAVAILABLE);
+    assert_eq!(
+        call(
+            "workbench.receipt",
+            json!({"key":resource,"request_id":"create"})
+        )
+        .await
+        .result,
+        Some(json!(null))
+    );
+    assert_eq!(
+        (fault.code, busy.data),
+        (SERVICE_UNAVAILABLE, Some(json!({"outcome":"not_executed"})))
+    );
     assert!(call("workbench.trade", create.clone())
         .await
         .result

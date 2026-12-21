@@ -54,7 +54,7 @@ export function confirm(card: Card, live: Base, submit: (request: Request) => vo
   submit({ ...card.base, request_id: newIdempotencyKey(), command: { type: "place", symbol, quantity, kind } });
   return true;
 }
-type Pending = Pick<Request, "key" | "request_id">;
+type Pending = Request;
 type Recovery = { pending?: Pending };
 type ChartState = { viewport: Viewport; lines: Line[] };
 type RecordMemory = Recovery & {
@@ -65,7 +65,7 @@ export type TradeMemory = Recovery & {
 };
 
 async function receipt(invoke: Invoke, pending: Pending) {
-  const result = await invoke("workbench.receipt", pending) as (Pending & { revision: string }) | null;
+  const result = await invoke("workbench.receipt", { key: pending.key, request_id: pending.request_id }) as (Pick<Request, "key" | "request_id"> & { revision: string }) | null;
   if (!result || result.request_id !== pending.request_id || result.key?.session !== pending.key.session ||
       result.key.kind !== pending.key.kind || result.key.id !== pending.key.id || !/^[1-9]\d*$/.test(result.revision)) {
     throw Error("尚未查到匹配的操作回执");
@@ -75,13 +75,14 @@ async function receipt(invoke: Invoke, pending: Pending) {
 
 export async function sendTrade(invoke: Invoke, request: Request, memory: Recovery = {}) {
   if (memory.pending) throw Error("请先核对原操作");
-  const pending = { key: request.key, request_id: request.request_id };
+  const pending: Request = JSON.parse(JSON.stringify(request));
   memory.pending = pending;
   let result: unknown;
-  try { result = await invoke("workbench.trade", request); }
+  try { result = await invoke("workbench.trade", pending); }
   catch (error) {
-    // Gateway rate limiting rejects the command before execution. A receipt failure stays ambiguous.
-    if ([-32002, -32031, -32008, -32009, -32601, -32602].includes((error as { code?: number })?.code ?? 0)) {
+    const { code, data } = error as { code?: number; data?: { outcome?: string } };
+    if ([-32002, -32031, -32008, -32009, -32601, -32602].includes(code ?? 0) ||
+        (code === -32099 && data?.outcome === "not_executed")) {
       if (memory.pending === pending) memory.pending = undefined;
       throw error;
     }
@@ -91,7 +92,7 @@ export async function sendTrade(invoke: Invoke, request: Request, memory: Recove
   return result;
 }
 
-// Recovery is read-only. Never turn an ambiguous result into a second command.
+// Reopening only checks receipts. Explicit retries keep the original instance, payload and ID.
 function recovery(invoke: Invoke, active: () => boolean, reload: () => Promise<void>) {
   const pending = signal<Pending | null>(null), checking = signal(false), found = signal(false);
   const message = signal("");
@@ -101,12 +102,13 @@ function recovery(invoke: Invoke, active: () => boolean, reload: () => Promise<v
     pending.set(next.pending ?? null);
     found.set(false); message.set("");
   }
-  async function check() {
+  async function check(retry = false) {
     const owner = memory, original = pending();
     if (!owner || !original || !active() || checking()) return;
     checking.set(true);
     try {
-      await receipt(invoke, original);
+      if (retry) await invoke("workbench.trade", original);
+      else await receipt(invoke, original);
       if (!active() || owner !== memory || original !== pending()) return;
       if (owner.pending === original) owner.pending = undefined;
       pending.set(null); found.set(true);
@@ -121,6 +123,7 @@ function recovery(invoke: Invoke, active: () => boolean, reload: () => Promise<v
         <Text class="text-foreground">结果待核实 · {item().request_id}</Text>
         <If when={message()}>{text => <Text class="text-xs text-foreground">{text()}</Text>}</If>
         <PanelAction label="核对原回执" disabled={checking()} onPress={() => void check()} />
+        <PanelAction label="确认重试原操作" disabled={checking()} onPress={() => void check(true)} />
       </View>}</If>
       <If when={found()}><Text class="text-foreground">已查到原操作回执</Text></If>
     </If>;
