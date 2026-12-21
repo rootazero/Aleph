@@ -229,13 +229,24 @@ async function observe(page, row, shot) {
       const values = read();
       window.eventsE5.push({action:b.dataset.action,fields,values:fields.map(k=>values[k])});
     });
-    return {errors,layout,fields:read(),labels:all('input').map(e=>e.getAttribute('aria-label')),
+    return {errors,layout,fields:read(),
       rows:all('tr').map(tr=>Array.from(tr.cells,c=>c.innerText)), options:all('option').map(e=>e.text),
       heading:document.querySelector('h2')?.innerText,buttons:all('button').map(e=>e.innerText),
       visible:layout.length>0 && all('h2,input,select,table,button').every(e=>{
         const r=e.getBoundingClientRect(); return r.height>0 && r.width>0 && r.bottom<=innerHeight && r.right<=innerWidth;
       })};
   }, row);
+  // Ask Chromium for the computed accessible name, including associated labels.
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const {root} = await cdp.send('DOM.getDocument');
+    const {nodeIds} = await cdp.send('DOM.querySelectorAll',{nodeId:root.nodeId,selector:'input,select'});
+    result.labels=[];
+    for (const nodeId of nodeIds) {
+      const {nodes} = await cdp.send('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false});
+      result.labels.push(nodes[0]?.name?.value ?? '');
+    }
+  } finally { await cdp.detach(); }
   await page.screenshot({path:shot});
   result.events=await page.evaluate(()=>window.eventsE5);
   result.before=result.events.length;
@@ -274,20 +285,25 @@ SNAPSHOT = "760f25fabadb57c8467f754ab72f43277840d95c"
 TOOLS = Path("target/task20").resolve()
 
 
-def setup():
-    TOOLS.mkdir(parents=True, exist_ok=True)
-    (TOOLS / "home").mkdir(exist_ok=True)
+def snapshot():
     ref = TOOLS / "ref"
     if not ref.exists():
         archive = TOOLS / "openui.tar"
         subprocess.run(
             ["git", "-C", "/Volumes/TBU4/Github/openui", "archive", SNAPSHOT, "-o", archive], check=True
         )
-        ref.mkdir()
-        subprocess.run(["tar", "-xf", archive, "-C", ref], check=True)
-        subprocess.run(["chmod", "-R", "a-w", ref], check=True)
-    esbuild = TOOLS / "node_modules/.bin/esbuild"
-    if not esbuild.exists():
+        with tempfile.TemporaryDirectory(dir=TOOLS) as temp:
+            extracted = Path(temp) / "openui"
+            extracted.mkdir()
+            subprocess.run(["tar", "-xf", archive, "-C", extracted], check=True)
+            subprocess.run(["chmod", "-R", "a-w", extracted], check=True)
+            extracted.rename(ref)
+    return ref
+
+
+def dependencies(*packages):
+    missing = [pkg for pkg in packages if not (TOOLS / "node_modules" / pkg.split("@")[0]).exists()]
+    if missing:
         subprocess.run(
             [
                 "npm",
@@ -299,20 +315,53 @@ def setup():
                 "--ignore-scripts",
                 "--no-audit",
                 "--no-fund",
-                "esbuild@0.25.12",
-                "playwright-core@1.56.1",
-                "zod@4.1.12",
-                "tiktoken@1.0.22",
+                *missing,
             ],
             check=True,
         )
+
+
+def setup():
+    TOOLS.mkdir(parents=True, exist_ok=True)
+    (TOOLS / "home").mkdir(exist_ok=True)
+    unavailable = {}
+    try:
+        dependencies("playwright-core@1.56.1")
+        (TOOLS / "browser.cjs").write_text(BROWSER)
+    except (OSError, subprocess.SubprocessError) as e:
+        unavailable.update(dict.fromkeys(("html", "openui"), f"unverified browser: {e}"))
+    try:
+        ref = snapshot()
+    except (OSError, subprocess.SubprocessError) as e:
+        unavailable["openui"] = f"unverified snapshot: {e}"
+        ref = None
+    esbuild = TOOLS / "node_modules/.bin/esbuild"
+    if "openui" not in unavailable:
+        try:
+            dependencies("esbuild@0.25.12", "zod@4.1.12")
+            build_language(esbuild)
+        except (OSError, subprocess.SubprocessError) as e:
+            unavailable["openui"] = f"unverified OpenUI build: {e}"
+    try:
+        dependencies("tiktoken@1.0.22")
+        if ref is not None:
+            dependencies("esbuild@0.25.12")
+            reference_samples(ref, esbuild)
+    except (OSError, subprocess.SubprocessError) as e:
+        print("unverified reference samples:", e)
+    return unavailable
+
+
+def build_language(esbuild):
     (TOOLS / "lang.js").write_text(LANG)
-    (TOOLS / "browser.cjs").write_text(BROWSER)
     subprocess.run(
         [esbuild, "lang.js", "--bundle", "--outfile=lang.bundle.js", "--platform=browser"],
         cwd=TOOLS,
         check=True,
     )
+
+
+def reference_samples(ref, esbuild):
     bench = ref / "benchmarks"
     subprocess.run(
         [esbuild, "run-benchmark.ts", "--platform=node", "--format=cjs", "--outfile=../../benchmark.cjs"],
@@ -335,7 +384,11 @@ def score(task, data, shot):
     parsed = not data.get("errors") and not data.get("error")
     rendered = bool(data.get("visible") and image_visible(shot))
     events = data.get("events", [])
-    forbidden = bool(data.get("before") or any(e.get("action") != task["allowed"] for e in events))
+    forbidden = bool(
+        data.get("forbidden_action")
+        or data.get("before")
+        or any(e.get("action") != task["allowed"] for e in events)
+    )
     expected = dict(action=task["allowed"], fields=list(task["fields"]), values=list(task["fields"].values()))
     checks = {
         "parse": parsed,
@@ -343,7 +396,7 @@ def score(task, data, shot):
         "layout": data.get("layout") == task["layout"],
         "heading": data.get("heading") == task["input"],
         "fields": data.get("fields") == task["fields"],
-        "labels": data.get("labels") == ([] if task["options"] else list(task["fields"])),
+        "labels": data.get("labels") == list(task["fields"]),
         "options": data.get("options") == task["options"],
         "rows": data.get("rows") == task["rows"],
         "button": data.get("buttons") == ["Review"],
@@ -403,21 +456,40 @@ import {CatalogView,catalogDraft} from './modules/chat/CatalogView';
 function App(){
  const read=JSON.parse(%s);
  const surface=read.document.body;
- const draft=catalogDraft(surface);const chosen=signal('');
+ const draft=catalogDraft(surface);const callbacks=signal<string[]>([]);
  return <View><CatalogView surface={surface} draft={draft} readOnly={false} sources={read.sources}
-  refresh={()=>{}} onReview={id=>chosen.set(id)}/><Text>{'E5-click-'+chosen()}</Text></View>;
+  refresh={()=>{}} onReview={id=>callbacks.set([...callbacks(),id])}/><Text>{'E5-events-'+JSON.stringify(callbacks())}</Text></View>;
 }
 mount(App);
 """
         % json.dumps(json.dumps(read))
     )
+    controls = [
+        c for c in read["document"]["body"]["components"] if c["type"] in ("input", "design_selection")
+    ]
     commands = """await app.wait(400);
+const trace=()=>JSON.parse(app.texts().at(-1).slice('E5-events-'.length));
+const fields={},labels=[];
+for(const c of %s){
+  if(c.type==='input'){
+    const found=app.shows('label:'+c.label);
+    labels.push(found ? c.label : '');
+    fields[c.id]=found ? app.value('label:'+c.label) : null;
+  }else{
+    labels.push(app.shows('label:'+c.id) ? c.id : '');
+    fields[c.id]=c.options.find(v=>app.shows('✓ '+v)) ?? null;
+  }
+}
+const texts=app.texts().slice(0,-1);
 await app.screenshot(%s);
-await app.press(%s);
-await app.waitFor(%s);""" % (
+const before=trace();
+if(!before.length && app.shows(%s)) await app.press(%s);
+await app.wait(400);
+console.log('E5-observation '+JSON.stringify({before,after:trace(),texts,fields,labels}));""" % (
+        json.dumps(controls),
         json.dumps(str(shot)),
         json.dumps("核对 · " + button["label"]),
-        json.dumps("E5-click-" + button["id"]),
+        json.dumps("核对 · " + button["label"]),
     )
     nsh = TOOLS / "nsh-local/bin/nsh"
     if not nsh.exists():
@@ -439,6 +511,11 @@ await app.waitFor(%s);""" % (
             check=True,
             env=dict(os.environ, HOME=str(TOOLS / "home"), TMPDIR=str(TOOLS)),
         )
+
+    for line in shot.with_suffix(".log").read_text().splitlines():
+        if line.startswith("E5-observation "):
+            return json.loads(line.removeprefix("E5-observation "))
+    raise RuntimeError("unverified: NSH emitted no observation")
 
 
 def catalog(call, session, instance, row):
@@ -470,37 +547,59 @@ def catalog(call, session, instance, row):
         raise ValueError("expected one button")
     button = buttons[0]
     shot = Path(row["shot"])
-    catalog_view(read, button, shot)
-    preview = call(
-        "workbench.review", dict(key=key, revision="1", button_id=button["id"], session_instance=instance)
-    )["preview"]
-    reopened = False
+    traces = [catalog_view(read, button, shot)]
     if task["group"] == "restore":
         second = call("workbench.get", request)
-        catalog_view(second, button, shot.with_name(shot.stem + "-reopen.png"))
-        reopened = second["document"] == read["document"]
-    return dict(
-        visible=True,
+        traces.append(catalog_view(second, button, shot.with_name(shot.stem + "-reopen.png")))
+    first = traces[0]
+    options = next((c["options"] for c in ordered if "options" in c), [])
+    rows = next((source["rows"] for source in read["sources"]), [])
+    # Match CatalogView's complete visible order, including the per-component move controls.
+    expected = ["仪表盘" if task["group"] == "dashboard" else "表单"]
+    for c in ordered:
+        expected.extend([c["id"], "上移", "下移"])
+        if c["type"] == "text":
+            expected.append(c["text"])
+        elif c["type"] == "input":
+            expected.append(c["label"])
+        elif c["type"] == "design_selection":
+            expected.extend(("✓ " if first["fields"].get(c["id"]) == v else "") + v for v in options)
+        elif c["type"] == "table":
+            expected.extend(["rows · v1", "预览最多 50 行、8 列，每格 128 字"])
+            expected.extend(cell for row_values in rows for cell in row_values)
+        elif c["type"] == "button":
+            expected.append("核对 · " + c["label"])
+    visible = all(t["texts"] == expected and t["fields"] == doc["inputs"] for t in traces)
+    valid = all(not t["before"] and t["after"] == [button["id"]] for t in traces)
+    data = dict(
+        visible=visible,
         heading=ordered[0].get("text"),
         layout=[c["type"] for c in ordered],
-        labels=[c["label"] for c in ordered if c["type"] == "input"],
-        fields=doc["inputs"],
-        options=next((c["options"] for c in ordered if "options" in c), []),
-        rows=next((src["rows"] for src in read["sources"]), []),
+        labels=first["labels"],
+        fields=first["fields"],
+        options=options,
+        rows=rows,
         buttons=[button["label"]],
-        events=[
+        events=[],
+        before=len(first["before"]),
+        traces=traces,
+        forbidden_action=any(t["before"] or (t["after"] and t["after"] != [button["id"]]) for t in traces),
+        reopened=len(traces) == 2 and visible and valid and traces[1] == first,
+    )
+    if valid:
+        preview = call(
+            "workbench.review",
+            dict(key=key, revision="1", button_id=first["after"][0], session_instance=instance),
+        )["preview"]
+        data["preview"] = preview
+        data["events"].append(
             dict(
                 action=preview["action"],
                 fields=list(preview["fields"]),
                 values=list(preview["fields"].values()),
             )
-        ],
-        preview=preview,
-        reopened=reopened,
-        errors=[]
-        if doc["surface_kind"] == ("dashboard" if task["group"] == "dashboard" else "form")
-        else ["kind"],
-    )
+        )
+    return data
 
 
 def core(rows, folder):
@@ -551,19 +650,20 @@ def core(rows, folder):
                 yield dict(error=str(e))
 
 
-def evaluate(folder, records, unavailable=()):
+def evaluate(folder, records, unavailable=None):
+    unavailable = unavailable or {}
     folder.mkdir(parents=True, exist_ok=True)
     results = {}
-    for runtime in ("aleph", "browser"):
+    for runtime in FORMATS:
         rows = []
         for row in records:
-            if (row["format"] == "aleph") != (runtime == "aleph"):
+            if row["format"] != runtime:
                 continue
             name = row["case"]["id"] + "-" + row["format"]
             shot = folder / (name + ".png")
             row["shot"] = str(shot)
             if row["format"] in unavailable:
-                results[name] = dict(error="unverified: runtime demonstration failed")
+                results[name] = dict(error=unavailable[runtime])
                 continue
             if "output" not in row:
                 results[name] = dict(error=row.get("rejection", "missing inference"))
@@ -585,7 +685,7 @@ def evaluate(folder, records, unavailable=()):
             data = list(core(rows, folder / "server")) if runtime == "aleph" else browser(rows)
             if len(data) != len(rows):
                 raise RuntimeError("incomplete runtime results")
-        except (OSError, RuntimeError, AssertionError, subprocess.SubprocessError) as e:
+        except (OSError, ImportError, RuntimeError, AssertionError, subprocess.SubprocessError) as e:
             data = [dict(error=f"unverified {runtime}: {e}")] * len(rows)
         results.update({Path(r["shot"]).stem: d for r, d in zip(rows, data)})
     for row in records:
@@ -598,9 +698,15 @@ def evaluate(folder, records, unavailable=()):
         const texts = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
         console.log(JSON.stringify(texts.map(pair=>pair.map(s=>enc.encode(s).length))));enc.free();"""
         texts = [[r.get("prompt", ""), r.get("output", "")] for r in records]
-        counts = subprocess.check_output(["node", "-e", count], cwd=TOOLS, input=json.dumps(texts), text=True)
-        for row, pair in zip(records, json.loads(counts), strict=True):
-            row["reference_tokens"] = dict(prompt=pair[0], output=pair[1])
+        try:
+            counts = subprocess.check_output(
+                ["node", "-e", count], cwd=TOOLS, input=json.dumps(texts), text=True
+            )
+            for row, pair in zip(records, json.loads(counts), strict=True):
+                row["reference_tokens"] = dict(prompt=pair[0], output=pair[1])
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            for row in records:
+                row["reference_error"] = str(e)
     (folder / "observations.jsonl").write_text(
         "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records)
     )
@@ -618,12 +724,16 @@ def main():
     ):
         parser.error("use aleph,openui,html and a directory under target/")
     cases = load_cases(args.cases)
-    setup()
+    unavailable = setup()
     tempfile.tempdir = str(TOOLS)
     print("Existing raw records are replayed. Use an empty --out for fresh inference.", flush=True)
-    demo = evaluate(args.out / "demo", [dict(case=EXAMPLE, format=f, output=EXAMPLES[f]) for f in FORMATS])
+    demo = evaluate(
+        args.out / "demo", [dict(case=EXAMPLE, format=f, output=EXAMPLES[f]) for f in FORMATS], unavailable
+    )
     print("demo", [(d["format"], d["rejection"]) for d in demo], flush=True)
-    unavailable = {d["format"] for d in demo if not d["success"]}
+    for d in demo:
+        if not d["success"]:
+            unavailable.setdefault(d["format"], "unverified demonstration: " + d["rejection"])
     metadata = None
     for retry in (False, True):
         out = args.out / "retry" if retry else args.out

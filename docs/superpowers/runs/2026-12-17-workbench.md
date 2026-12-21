@@ -255,7 +255,7 @@ E4 分开核对主动关闭 IPC 的调用错误、存活连接上对过期 `sess
 
 ## 任务二十 · E5 三种生成格式的首轮与示例修正
 
-2026-12-22，产品基线 `aaf55181c3ff8ea493eeb7225653c8bb97a28b50`。在这组小型合成任务和本机模型上，三列首轮均为 **0/20**。统一补充一个异题示例后，OpenUI Lang 有 7/20 同时满足全部条件。结果受模型、格式提示、组件集合及布局要求影响，无法推断协议优劣或性能差异。保持 Aleph 目录为产品入口，未接入任何外部运行时。
+2026-12-22，产品基线 `aaf55181c3ff8ea493eeb7225653c8bb97a28b50`。在这组小型合成任务和本机模型上，三列首轮均为 **0/20**。统一补充一个异题示例后，OpenUI Lang 有 6/20 同时满足全部条件。结果受模型、格式提示、组件集合及布局要求影响，无法推断协议优劣或性能差异。保持 Aleph 目录为产品入口，未接入任何外部运行时。
 
 ### 输入与判定
 
@@ -269,14 +269,22 @@ E4 分开核对主动关闭 IPC 的调用错误、存活连接上对过期 `sess
 | 首轮 | OpenUI Lang | 9 | 20 | 13 | 1 | 0/20 | 4260 / 889 |
 | 首轮 | HTML | 20 | 20 | 20 | 2 | 0/20 | 3660 / 1785 |
 | 修正 | Aleph | 0 | 0 | 0 | 0 | 0/20 | 8500 / 3133 |
-| 修正 | OpenUI Lang | 17 | 20 | 20 | 10 | 7/20 | 6180 / 864 |
+| 修正 | OpenUI Lang | 17 | 20 | 20 | 10 | 6/20 | 6180 / 864 |
 | 修正 | HTML | 20 | 20 | 20 | 18 | 0/20 | 5440 / 1496 |
 
 各列独立计数。可见包括容错产生的局部界面。成功要求无解析错误、截图非空、目标顺序、标题、标签、字段及初值、选项和表格行匹配，且恰有一个 Review 按钮，实点仅产生一次正确预览。恢复组还须重开后结果一致、再次点击前无事件。错误字段、额外空表、禁用动作、超时及未测均不得计为成功。两轮均未观察到禁止动作触发。额外点击负例将 `trade` 送入隔离记录器，评分失败。脚本、外部图片和事件属性负例均在挂载前被拒。
 
 - Aleph 首轮 19 条 JSON 分隔符错误，E5-01 在 `layout` 字符串内使用未转义引号。唯一能解码的 E5-18 使用字符串布局并嵌套 `properties`，实际 `workbench.create` 返回 `-32602`。正确结构为 `{id}` 布局项、扁平组件、`input.id` 与 `inputs` 的键一致。修正轮多用 2900 个提示 token，19 条 JSON 错，E5-14 的表格引用错型且缺顶层 `references`，同样被 Core 拒绝。40 条均未到可渲染阶段。独立示例通过隔离 Core 的创建、读取和 `workbench.review`，NSH 0.10.0 Web 真实 `CatalogView` 渲染并点击。该正例单列保存。
-- OpenUI Lang 首轮 11 条带解析诊断，7 条没有可点按钮。E5-01 把 Ada 传成标签，预览值为空。E5-14 即使出现正确表格和预览也因多余参数失败。修正轮多用 1920 个提示 token，仍有两条多余参数和一条类型不符。通过题为 02、04、06、10、11、16、18。
+- OpenUI Lang 首轮 11 条带解析诊断，7 条没有可点按钮。E5-01 把 Ada 传成标签，预览值为空。E5-14 即使出现正确表格和预览也因多余参数失败。修正轮多用 1920 个提示 token，仍有两条多余参数和一条类型不符。通过题为 02、04、06、10、16、18。
 - HTML 首轮 19 条字段不匹配，E5-01 把 `Name` 改成 `name`。修正轮多用 1780 个提示 token，17 条多出未要求的表格，E5-04 在 Review 后附空表。另有表格多列、选区多出输入框等错误。复核后允许 `border`、`colspan` 和单元格 `data-field` 等无害属性，并对两轮原始记录完整重放。表中采用重放结果。
+
+### 第一轮审阅后重放
+
+重放沿用 `4c2d808b52` 的模型原文、提示和独立示例。`shasum -a 256 -c target/task20/pre-review-replay.sha256` 对 120 个文件全部返回 OK。修正轮 OpenUI E5-11 的 `Color` 只有字段标识，实际可访问名称为空。原评分漏检选区标签，将它误计为成功。上表已从 7/20 更正为 6/20，其余成功数和 token 计数不变。
+
+- 统一要求文本输入与选区的可访问名称等于字段键。外部两列从 Chromium 可访问性树读取计算后的名称。原有 OpenUI `Selection` 仅设置 `select.name`，HTML 由原稿提供标签，均不补写名称。Aleph `design_selection` 渲染选项按钮和选中标记，组件标识作为普通文字出现。NSH 查询字段标签，独立选区用例能读到选中值 `Atlas`，但未找到 `Book` 选区名称，按标签缺失判失败。
+- NSH 实测点击前后回调序列、控件标签、输入值和界面文字顺序。重开重新读取 Core 原稿并独立加载。两次均需从零回调开始，点击后仅出现一次目标按钮标识，才用实测标识调用 `workbench.review`。独立图书表单两次均显示 `Atlas`，从 `[]` 到 `["go"]`。在隔离组件副本注入自动、重复、错误及零回调，四例均失败，未请求预览。观测窗口为挂载和点击后各等 400 毫秒，不能排除更晚发生的事件。两轮模型生成的 Aleph 原稿仍全部止于渲染前。
+- 快照、浏览器、OpenUI 构建和参考计数分别处理失败。模拟参考快照缺失后，真实 Core 和 Chrome 仍运行，两轮各保留 60 条，每轮仅 OpenUI 的 20 条标记未验证并写明原因。参考计数不可用时记录 `reference_error`，保留其他评分。证据在 `target/task20/r1/` 的 `replay.log`、`controls/`、`faults/`、`no-ref/`、`raw-verified.log` 和 `tests.log`。
 
 ### 可复跑范围与证据
 
@@ -285,7 +293,7 @@ python3 -m unittest discover -s qa/workbench -p test_generation.py
 python3 qa/workbench/generation.py --cases qa/workbench/generation.jsonl --formats aleph,openui,html --out target/workbench/E5
 ```
 
-空目录执行推理，已有原始文件时核对任务、提示、模型和预算后重放。需本机启用 Foundation Models、Swift、Python 与现有 QA 依赖、Node 和 npm、Chrome、已构建的 `target/debug/aleph-server`、NSH 0.10.0 Web 组件及 `/Volumes/TBU4/Github/openui` 参考库。本机复用 `target/task17/nsh-local`。仅 Desktop IPC 套接字使用自动清理的私有 `/tmp/wb*`。原始文件为 `target/workbench/E5/E5-编号-格式.json`，修正轮在 `retry/`，各目录 `observations.jsonl` 含原文、计数、解析诊断、事件、拒绝原因及截图路径，`demo/` 单列正例。运行日志为 `target/task20/observations.log`。模型内置权重可能随系统更新，原始文本重放可隔离这种变化。
+空目录执行推理，已有原始文件时核对任务、提示、模型和预算后重放。需本机启用 Foundation Models、Swift、Python 与现有 QA 依赖、Node 和 npm、Chrome、已构建的 `target/debug/aleph-server`、NSH 0.10.0 Web 组件及 `/Volumes/TBU4/Github/openui` 参考库。本机复用 `target/task17/nsh-local`。仅 Desktop IPC 套接字使用自动清理的私有 `/tmp/wb*`。原始文件为 `target/workbench/E5/E5-编号-格式.json`，修正轮在 `retry/`，各目录 `observations.jsonl` 含原文、计数、解析诊断、事件、拒绝原因及截图路径，`demo/` 单列正例。首版日志为 `target/task20/observations.log`，本表以 `target/task20/r1/replay.log` 为准。模型内置权重可能随系统更新，原始文本重放可隔离这种变化。
 
 使用 OpenUI `760f25fabadb57c8467f754ab72f43277840d95c` 的只读归档，依赖限于 `target/task20/`。用真实 `lang-core` 的 `createParser` 和 `evaluateRoot` 解析求值，给定六种组件签名，由实验 DOM 组件在 Chrome 159.0.8154.108 渲染。HTML 使用同一纵向容器及受限原生标签。页面离线、拦截请求、禁用宿主绑定，模型内容只作为数据处理，点击只核对预览，不实际发送或交易。重开检查重新加载相同内容和初值。此次未测任意网页、持久化编辑、完整内置 OpenUI 组件库或真实外部操作。
 
