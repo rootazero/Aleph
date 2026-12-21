@@ -36,6 +36,20 @@
 ## 验证分片
 
 - `cargo test --locked -p aleph-protocol --lib system_hello`
-- `cargo test --locked -p alephcore --lib -- first_ai_ desktop_defers_default_write system_hello`
+- `cargo test --locked -p alephcore --lib -- first_ai_ desktop_defers_default_write only_not_found_starts_setup system_hello`
+- `cargo test --locked -p aleph-client --lib -- local_ipc_tests`
 - `nsh test interfaces/panel --filter firstAI`
+
+### Windows 验证记录
+
+| 验证范围 | 结果 | 证据边界 |
+| --- | --- | --- |
+| NSH 首次接入 | 5 项通过 | 无窗口运行，模拟宿主和平台。覆盖已有配置跳过、发现与重试、密钥清除、仅聊天确认和用户主动发送首句。 |
+| 本机 IPC | 2 项通过 | 真实 Windows 命名管道，检查首次握手状态和清除后的客户端状态。 |
+| 模型发现和回复 | 3 项通过 | 独立编译生产逻辑，回环 HTTP 服务模拟模型列表，使用真实 `ProviderResponse` 检查工具调用、文本与无效回复。 |
+| 配置分流和防覆盖 | 3 项通过 | 独立编译 `read_optional`、`load_effective`、`save_first_ai` 与对应测试。使用简化的配置类型和默认值依赖，文件操作与 TOML 解析使用真实实现。 |
+| Core 测试程序 | 未能生成 | 关闭增量编译后仍出现 `rustc-LLVM ERROR: out of memory`。Cargo 的用例过滤发生在测试程序生成之后，上述分片无法验证完整服务启动和保存事务。 |
+
+### 待实机验证
+
 - 在 Windows、macOS、Linux 分别用本机 NSH 宿主验证退出重进、手动删除、损坏配置、接通并重启。用已有配置比较基线和改动版本从启动到 Panel 可操作的时间。记录预热次数、样本数、中位数和异常值。配置读取微基准单独报告。
