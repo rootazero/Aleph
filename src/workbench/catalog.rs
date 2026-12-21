@@ -12,12 +12,17 @@ fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
-fn plain(text: &str) -> bool {
-    let compact: String = text
-        .chars()
+fn normalized(text: &str) -> String {
+    text.chars()
         .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
         .map(|c| c.to_ascii_lowercase())
-        .collect();
+        .collect()
+}
+
+fn plain(text: &str) -> bool {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let compact = normalized(text);
     if compact.contains("<script") {
         return false;
     }
@@ -28,6 +33,16 @@ fn plain(text: &str) -> bool {
     if script(&compact) {
         return false;
     }
+    // Resolve reference definitions and character entities before checking destinations.
+    for event in Parser::new(text) {
+        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
+            let target = normalized(&dest_url);
+            if script(&target) || target.starts_with("data:") {
+                return false;
+            }
+        }
+    }
+    // Also reject malformed inline targets that Markdown treats as literal text.
     for marker in ["](", "<", "href="] {
         for target in compact.split(marker).skip(1) {
             let target = target.trim_start_matches(['"', '\'']);
@@ -625,6 +640,35 @@ mod tests {
         assert_eq!(saved.revision, Revision(3));
         assert_eq!(surface(&mut saved).references[0].revision, Revision(2));
         assert_eq!(surface(&mut saved).enabled_actions().count(), 0);
+    }
+
+    #[test]
+    fn markdown_reference_targets_are_checked_after_resolution() {
+        let mut doc = draft();
+        let s = surface(&mut doc);
+        s.layout.push(Placement {
+            id: "summary".into(),
+            parent: None,
+        });
+        for (destination, allowed) in [
+            ("https://example.org/report", true),
+            ("javascript:alert(1)", false),
+            ("JaVaScRiPt:alert(1)", false),
+            ("javascript&#58;alert(1)", false),
+            ("vbscript:msgbox(1)", false),
+            ("data:text/html,evil", false),
+        ] {
+            s.components.push(Component::Text {
+                id: "summary".into(),
+                text: format!("[查看报告][report]\n\n[report]:{destination}"),
+            });
+            assert_eq!(
+                validate_surface(s, &access()).is_ok(),
+                allowed,
+                "{destination}"
+            );
+            s.components.pop();
+        }
     }
 
     #[test]
