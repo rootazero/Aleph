@@ -15,10 +15,12 @@ use crate::{
     sync_primitives::Arc,
     workbench::{Access, Action, Command, DocumentCall, Store, WorkbenchError as Error},
 };
-use aleph_protocol::workbench::{Body, Document, Presentation, PresentedDocument};
+use aleph_protocol::workbench::{
+    Block, Body, Document, Grid, Presentation, PresentedDocument, ResourceKind,
+};
 use serde_json::{json, Value};
 
-tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool); }
+tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool,bool); }
 
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     let action = method.strip_prefix("workbench.").ok_or(Error::Invalid)?;
@@ -77,37 +79,100 @@ fn parse_panel(
 }
 
 fn preview(document: &Document) -> Result<String, Error> {
-    let Body::Sheet(grid) = &document.body;
-    const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
-    let mut html = String::from("<table>");
-    for row in &grid.rows {
-        html.push_str("<tr>");
-        for column in &grid.columns {
-            html.push_str("<td>");
-            if let Some(text) = grid.cells.get(row).and_then(|cells| cells.get(column)) {
-                for ch in text.chars() {
-                    if html.len() >= MAX_PREVIEW_BYTES {
-                        return Err(Error::TooLarge);
-                    }
-                    match ch {
-                        '&' => html.push_str("&amp;"),
-                        '<' => html.push_str("&lt;"),
-                        '>' => html.push_str("&gt;"),
-                        _ => html.push(ch),
-                    }
+    const MAX: usize = 1024 * 1024;
+    fn text(html: &mut String, value: &str) -> Result<(), Error> {
+        for ch in value.chars() {
+            if html.len() >= MAX {
+                return Err(Error::TooLarge);
+            }
+            match ch {
+                '&' => html.push_str("&amp;"),
+                '<' => html.push_str("&lt;"),
+                '>' => html.push_str("&gt;"),
+                _ => html.push(ch),
+            }
+        }
+        Ok(())
+    }
+    fn table(html: &mut String, grid: &Grid) -> Result<(), Error> {
+        html.push_str("<table>");
+        for row in &grid.rows {
+            html.push_str("<tr>");
+            for column in &grid.columns {
+                html.push_str("<td>");
+                let style = grid
+                    .styles
+                    .get(row)
+                    .and_then(|line| line.get(column))
+                    .copied()
+                    .unwrap_or_default();
+                if style.bold {
+                    html.push_str("<strong>")
+                }
+                if style.italic {
+                    html.push_str("<em>")
+                }
+                if let Some(value) = grid.cells.get(row).and_then(|line| line.get(column)) {
+                    text(html, value)?;
+                }
+                if style.italic {
+                    html.push_str("</em>")
+                }
+                if style.bold {
+                    html.push_str("</strong>")
+                }
+                html.push_str("</td>");
+                if html.len() > MAX {
+                    return Err(Error::TooLarge);
                 }
             }
-            html.push_str("</td>");
-            if html.len() > MAX_PREVIEW_BYTES - 13 {
+            html.push_str("</tr>");
+            if html.len() > MAX {
                 return Err(Error::TooLarge);
             }
         }
-        html.push_str("</tr>");
-        if html.len() > MAX_PREVIEW_BYTES - 8 {
-            return Err(Error::TooLarge);
+        html.push_str("</table>");
+        Ok(())
+    }
+    let mut html = String::new();
+    match &document.body {
+        Body::Sheet(grid) => table(&mut html, grid)?,
+        Body::Document(blocks) => {
+            for block in blocks {
+                match block {
+                    Block::Grid { grid, .. } => table(&mut html, grid)?,
+                    Block::Title { text: value, .. } => {
+                        html.push_str("<h1>");
+                        text(&mut html, value)?;
+                        html.push_str("</h1>");
+                    }
+                    Block::Paragraph { text: value, .. } => {
+                        html.push_str("<p>");
+                        text(&mut html, value)?;
+                        html.push_str("</p>");
+                    }
+                    Block::List { items, .. } => {
+                        html.push_str("<ul>");
+                        for item in items {
+                            html.push_str("<li>");
+                            text(&mut html, item)?;
+                            html.push_str("</li>");
+                            if html.len() > MAX {
+                                return Err(Error::TooLarge);
+                            }
+                        }
+                        html.push_str("</ul>");
+                    }
+                }
+                if html.len() > MAX {
+                    return Err(Error::TooLarge);
+                }
+            }
         }
     }
-    html.push_str("</table>");
+    if html.len() > MAX {
+        return Err(Error::TooLarge);
+    }
     Ok(html)
 }
 
@@ -122,7 +187,8 @@ pub async fn handle_directory(
 ) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
-        let (origin, sheets, design) = PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
+        let (origin, sheets, design, documents) =
+            PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
         if current_caller_user().as_deref() != Some(origin.user_id())
             || !matches!(
                 current_caller_role().as_deref(),
@@ -160,9 +226,25 @@ pub async fn handle_directory(
                 Some(PanelRequest::Design { canvases, link }),
             )
         } else {
-            parse_panel(&request.method, params, sheets)?
+            let (command, presentation) =
+                parse_panel(&request.method, params, sheets || documents)?;
+            let kind = match &command {
+                Command::Get { key } | Command::Receipt { key, .. } => Some(key.kind),
+                Command::Apply { edit } => Some(edit.key.kind),
+                Command::Create { document, .. } => Some(document.key.kind),
+                Command::List { .. } => None,
+            };
+            if kind == Some(ResourceKind::Document) && !documents
+                || kind == Some(ResourceKind::Sheet)
+                    && !sheets
+                    && documents
+                    && matches!(command, Command::Apply { .. } | Command::Create { .. })
+            {
+                return Err(Error::Denied);
+            }
+            (command, presentation)
         };
-        execute(
+        let mut result = execute(
             store,
             command,
             origin.user_id().to_owned(),
@@ -170,7 +252,18 @@ pub async fn handle_directory(
             None,
             presentation,
         )
-        .await
+        .await?;
+        if !documents && request.method == "workbench.list" {
+            let keys = if result.is_array() {
+                Some(&mut result)
+            } else {
+                result.get_mut("keys")
+            };
+            if let Some(keys) = keys.and_then(Value::as_array_mut) {
+                keys.retain(|key| key["kind"] != "document");
+            }
+        }
+        Ok(result)
     }
     .await;
     match result {
@@ -506,7 +599,7 @@ fn authorize(
         subject: actor,
         session,
         project,
-        actions: [Action::Read, Action::Edit, Action::Create].into(),
+        actions: [Action::Copy, Action::Read, Action::Edit, Action::Create].into(),
     })
 }
 
@@ -846,7 +939,9 @@ fn workbench_presentation_is_panel_only_and_inert() {
         "<table><tr><td>&lt;script&gt;&amp;</td></tr></table>"
     );
     let mut oversized = doc.clone();
-    let Body::Sheet(grid) = &mut oversized.body;
+    let Body::Sheet(grid) = &mut oversized.body else {
+        panic!()
+    };
     grid.cells
         .get_mut("r")
         .unwrap()

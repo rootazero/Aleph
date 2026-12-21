@@ -19,6 +19,7 @@ pub(crate) struct PanelCallerContext {
     workspace_v1: bool,
     pub(crate) workspace_sheet_v1: bool,
     pub(crate) workspace_design_v1: bool,
+    pub(crate) workspace_document_v1: bool,
     pub(crate) workspace_tray: bool,
     pub(crate) desktop_ipc: bool,
 }
@@ -32,6 +33,7 @@ impl PanelCallerContext {
         self.workspace_v1 = granted.contains(&Feature::WorkspaceV1);
         self.workspace_sheet_v1 = granted.contains(&Feature::WorkspaceSheetV1);
         self.workspace_design_v1 = granted.contains(&Feature::WorkspaceDesignV1);
+        self.workspace_document_v1 = granted.contains(&Feature::WorkspaceDocumentV1);
         self.workspace_tray = granted.contains(&Feature::WorkspaceTray);
         self
     }

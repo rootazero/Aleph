@@ -159,8 +159,11 @@ pub(crate) fn project_workspace(
     let Some(rows) = result["declarations"].as_array_mut() else {
         return;
     };
-    let mut workspace =
-        negotiated_workspace_declarations(caller.workspace_sheet_v1, caller.workspace_design_v1);
+    let mut workspace = negotiated_workspace_declarations(
+        caller.workspace_sheet_v1,
+        caller.workspace_design_v1,
+        caller.workspace_document_v1,
+    );
     for row in &mut workspace {
         row.source_revision = revision;
         let descriptor = &mut row.descriptor;
@@ -177,7 +180,7 @@ pub(crate) fn project_workspace(
                     mounted("canvas.get") && mounted("canvas.list"),
                 )
             }
-            ViewId::Sheet => {
+            ViewId::Sheet | ViewId::Document => {
                 if mounted("workbench.receipt") {
                     for method in ["workbench.apply", "workbench.create"] {
                         if mounted(method) {

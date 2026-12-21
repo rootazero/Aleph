@@ -18,10 +18,10 @@ impl WorkbenchModel {
 
     /// Dispatches a workspace event and returns the shared model effect.
     pub fn dispatch(&mut self, mut event: JsonValue) -> JsonValue {
-        // Research and Sheet send decimal strings so revisions never round through a JS number.
+        // Research and office resources send decimal strings so revisions never round through a JS number.
         let decimal = matches!(
             event.pointer("/key/kind").and_then(JsonValue::as_str),
-            Some("research" | "sheet")
+            Some("research" | "sheet" | "document")
         );
         if decimal {
             for path in ["/result/revision", "/revision"] {

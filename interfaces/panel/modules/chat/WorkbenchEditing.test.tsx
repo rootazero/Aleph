@@ -65,7 +65,8 @@ test("render never saves", async () => {
   await draft.flush();
   expect(calls).toEqual(["workbench.get"]);
   expect(offlineTable("<table><tr><td>&lt;script&gt;</td></tr></table>")).toContain("&lt;script&gt;");
-  for (const html of ["<script>1</script>", "<table onclick='x'></table>", "<img src='https://example.org'>"]) {
+  expect(offlineTable("<h1>Title</h1><p>Text</p><ul><li>A</li></ul><table><tr><td><strong><em>10</em></strong></td></tr></table>")).toContain("<em>10</em>");
+  for (const html of ["<p onclick='x'>x</p>", "<h1>Title</p>", "<p><script>1</script></p>", "<script>1</script>", "<table onclick='x'></table>", "<img src='https://example.org'>"]) {
     expect(offlineTable(html)).toBe("");
   }
 });
@@ -101,7 +102,7 @@ test("conflict keeps local input until explicit reapply, external edits expire u
   await draft.flush();
   expect(draft.status()).toBe("conflict");
   expect(draft.text("r", "c")).toBe("mine");
-  expect(draft.document()?.body.cells.r.c).toBe("theirs");
+  expect((draft.document()?.body as Grid).cells.r.c).toBe("theirs");
   expect(ids.length).toBe(1);
   draft.resolve(true);
   await draft.flush();
@@ -780,8 +781,8 @@ for (const row of [true, false]) test(`sheet structural edits for Core replay ap
   await draft.flush(); expect(writes.length).toBe(1); await draft.undo();
   expect(writes[1]).toEqual([{ op: row ? "delete_row" : "delete_column", id: "x" }]);
   const reopened = createDraft(sdk, key); await reopened.recover();
-  expect(reopened.document()?.body.rows.length).toBe(63);
-  expect(reopened.document()?.body.columns.length).toBe(columns.length);
+  expect((reopened.document()?.body as Grid).rows.length).toBe(63);
+  expect((reopened.document()?.body as Grid).columns.length).toBe(columns.length);
   console.log("SHEET_REPLAY", JSON.stringify({ axis: row ? "append_row" : "append_column", writes }));
 });
 
@@ -804,4 +805,146 @@ test("discarding a blocked structure edit preserves confirmed undo history", asy
   expect(draft.writable()).toBe(false);
   draft.resolve(false); expect(draft.canUndo()).toBe(true); expect(draft.blocked()).toBe(undefined);
   await draft.undo(); expect(writes[1]).toEqual([op("")]);
+});
+
+const reportKey = { ...key, kind: "document" as const };
+function reportSdk(apply: (ops: any[]) => Promise<void>) {
+  let version = 1;
+  const blocks = [ { kind: "paragraph", id: "p", text: "before" }, ...["g", "h"].map(id => ({ kind: "grid", id, grid: { rows: ["r"], columns: ["c"], cells: {} } })) ];
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.apply") {
+      await apply(params.edit.ops);
+      return { key: reportKey, request_id: params.edit.request_id, revision: String(++version) };
+    }
+    return { session_instance: "one", can_edit: true, document: { key: reportKey, revision: String(version), body: { kind: "document", blocks } } };
+  });
+  const view = sdk.workspaceViews()[0];
+  sdk.workspaceViews = () => [{ ...view, id: "document" }];
+  return sdk;
+}
+const paragraph = (text: string) => ({ op: "put_block" as const, block: { kind: "paragraph" as const, id: "p", text } });
+test("report saves prose and two grids in one revision and undoes together", async () => {
+  const batches: any[][] = [];
+  const draft = createDraft(reportSdk(async ops => { batches.push(ops); }), reportKey);
+  await draft.recover();
+  draft.stage([paragraph("after")]);
+  draft.grid("g").stage([op("first")]);
+  draft.grid("h").stage([op("second")]);
+  draft.grid("g").select("r", "c");
+  expect(draft.grid("h").selected()).toBe(undefined);
+  expect(draft.grid("g").text("r", "c")).toBe("first");
+  expect(draft.grid("h").text("r", "c")).toBe("second");
+  await draft.flush();
+  expect(batches).toEqual([[paragraph("after"), { op:"edit_grid",block_id:"g",edits:[op("first")] }, { op:"edit_grid",block_id:"h",edits:[op("second")] }]]);
+  await draft.undo();
+  expect(batches[1]).toEqual([{ op:"edit_grid",block_id:"h",edits:[op("")] }, { op:"edit_grid",block_id:"g",edits:[op("")] }, paragraph("before")]);
+  expect(draft.document()?.revision).toBe("3");
+});
+
+
+test("native report from chat edits paragraph and embedded table in one save", async () => {
+  const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
+  const reportDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "document"));
+  const writes: any[] = [];
+  let doc: any;
+  const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
+    storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
+    host: { handlers: {
+      "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true }),
+      "aleph.rpc": ({ method, params }: { method: string; params: any }) => {
+        const ok = (result: unknown) => ({ result });
+        switch (method) {
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [reportDeclaration], project_context: { project_id: null, generation: 0 } });
+          case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
+          case "sessions.directory": return ok({ state: "default", revision: 0 });
+          case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
+          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "workbench.list": return ok({ session_instance: "one", keys: [] });
+          case "workbench.create":
+            doc = { ...params.document, revision: "1" };
+            return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
+          case "workbench.get": return ok({ session_instance: "one", document: doc, can_edit: true });
+          case "workbench.apply": {
+            writes.push(params.edit);
+            for (const op of params.edit.ops) {
+              if (op.op === "put_block") {
+                const i = doc.body.blocks.findIndex((b: any) => b.id === op.block.id);
+                if (i < 0) doc.body.blocks.push(op.block); else doc.body.blocks[i] = op.block;
+              } else if (op.op === "edit_grid") doc.body.blocks[2].grid.cells = { "1": { A: op.edits[0].text } };
+            }
+            doc.revision = String(Number(doc.revision) + 1);
+            return ok({ key: doc.key, revision: doc.revision, request_id: params.edit.request_id });
+          }
+          default: return { error: { code: -32601, message: "Fixture unavailable" } };
+        }
+      },
+    } },
+  });
+  await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions"));
+  if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
+  await app.press("label:Open sessions");
+  await app.press("label:Open chat Sheet room");
+  await app.waitFor("Sheet ready");
+  await app.press("label:Open workspace");
+  await app.press("New report");
+  await app.waitFor("label:Paragraph");
+  await app.press("New table");
+  await app.waitFor("label:A 1");
+  await app.type("label:Paragraph", "Progress");
+  await app.type("label:A 1", "Done");
+  expect(writes.length).toBe(1);
+  await app.press("Save report");
+  await app.waitFor("Saved v3");
+  expect(writes[1].ops.map((op: any) => op.op)).toEqual(["put_block", "edit_grid"]);
+  expect(app.value("label:Paragraph")).toBe("Progress");
+  expect(app.value("label:A 1")).toBe("Done");
+});
+
+test("report keeps delayed prose and grid edits across size rejection and remount", async () => {
+  const memory: SheetMemory = { staged: [] };
+  const batches: any[][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const sdk = reportSdk(async ops => { batches.push(ops); if (batches.length === 1) await gate; });
+  sdk.sheetMemory = () => memory;
+  let draft = createDraft(sdk, reportKey);
+  await draft.recover();
+  draft.stage([paragraph("first")]);
+  const pending = draft.flush();
+  draft.grid("g").stage([op("keep")]);
+  draft.stage([paragraph("second")]);
+  draft.grid("h").stage([op("字".repeat(360000))]);
+  release(); await pending;
+  expect(draft.status()).toBe("rejected");
+  expect(memory.base).toBe("2");
+  draft = createDraft(sdk, reportKey); await draft.recover();
+  expect(draft.blocked()).toBe("size");
+  expect(draft.grid("g").text("r", "c")).toBe("keep");
+  expect(draft.local().length).toBe(3);
+  draft.grid("h").stage([op("fixed")]); await draft.flush();
+  expect(batches[1]).toEqual([{ op: "edit_grid", block_id: "g", edits: [op("keep")] }, paragraph("second"), { op: "edit_grid", block_id: "h", edits: [op("fixed")] }]);
+  expect(draft.status()).toBe("saved");
+});
+
+test("redo restores the confirmed copy without another source read", async () => {
+  const writes: any[][] = [];
+  const sdk = reportSdk(async ops => { writes.push(ops); });
+  const draft = createDraft(sdk, reportKey);
+  await draft.recover();
+  const copy = { op: "copy_grid" as const, source: key, revision: "7", block_id: "g" };
+  draft.stage([copy]); await draft.flush(); await draft.undo(); await draft.redo();
+  expect(writes[0]).toEqual([copy]);
+  expect(writes[1]).toEqual([{ op: "remove_block", block_id: "g" }]);
+  expect(writes[2]).toEqual([{ op: "put_block", block: { kind: "grid", id: "g", grid: { rows: ["r"], columns: ["c"], cells: {} } } }]);
+});
+
+test("embedded grid sends only the final typed formula in a mixed batch", async () => {
+  const batches: any[][] = [];
+  const draft = createDraft(reportSdk(async ops => { batches.push(ops); }), reportKey);
+  await draft.recover();
+  draft.stage([paragraph("keep")]);
+  const formula = (text: string) => ({ op: "paste" as const, row_id: "r", column_id: "c", values: [[{ formula: text }]] });
+  for (const value of ["=", "=2", "=2+", "=2+2"]) draft.grid("g").stage([formula(value)]);
+  await draft.flush();
+  expect(batches[0]).toEqual([paragraph("keep"), { op: "edit_grid", block_id: "g", edits: [formula("=2+2")] }]);
 });

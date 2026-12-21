@@ -2,12 +2,18 @@ import { signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 
-export type ResourceKey = { session: string; kind: "sheet"; id: string };
+export type ResourceKey = { session: string; kind: "sheet" | "document"; id: string };
 type Cells<T> = Record<string, Record<string, T>>;
 export type CellValue = string | { number: string } | { formula: string };
 type Style = { bold: boolean; italic: boolean };
 export type Grid = { kind: "sheet"; rows: string[]; columns: string[]; cells: Cells<string>; sources?: Cells<CellValue>; styles?: Cells<Style> };
-export type Document = { key: ResourceKey; revision: string; body: Grid };
+export type Block = { kind: "title" | "paragraph"; id: string; text: string }
+  | { kind: "list"; id: string; items: string[] }
+  | { kind: "grid"; id: string; grid: Omit<Grid, "kind"> };
+export type Document = { key: ResourceKey; revision: string; body: Grid | { kind: "document"; blocks: Block[] } };
+export type Mutation = Op | { op: "put_block"; block: Block } | { op: "remove_block"; block_id: string }
+  | { op: "copy_grid"; source: ResourceKey; revision: string; block_id: string }
+  | { op: "edit_grid"; block_id: string; edits: Op[] };
 type Cell = { row_id: string; column_id: string };
 export type Op = Cell & ({ op: "set_cell"; text: string } | { op: "paste"; values: CellValue[][] } | { op: "set_style"; style: Style })
   | { op: "insert_row" | "insert_column"; index: number; id: string }
@@ -62,7 +68,7 @@ function axisInverse(grid: Grid, op: AxisOp, updated?: Grid): Op[] {
   return restore;
 }
 
-function fits(ops: Op[], key: ResourceKey, session_instance: string, limit: number) {
+function fits(ops: Mutation[], key: ResourceKey, session_instance: string, limit: number) {
   if (ops.length > 16384) return false;
   // Bound RPC framing using full-width IDs, including a future undo revision.
   const edit = { key, request_id: "0".repeat(36), base_revision: "0".repeat(20), ops };
@@ -124,41 +130,41 @@ function inverse(grid: Grid, op: Op): Op[] {
 }
 export type Receipt = { key: ResourceKey; request_id: string; revision: string };
 type Presentation = { session_instance?: string; document: Document; can_edit: boolean; preview_html?: string };
-type Change = { forward: Op[]; inverse: Op[] };
-type Pending = { edit: { key: ResourceKey; request_id: string; base_revision: string; ops: Op[] };
+type Change = { forward: Mutation[]; inverse: Mutation[] };
+type Pending = { edit: { key: ResourceKey; request_id: string; base_revision: string; ops: Mutation[] };
   change: Change; direction: "edit" | "undo" | "redo" };
 // Only confirmed local input survives a remount. Authority always comes from a new read.
 export type SheetMemory = {
   creation?: { session_instance: string; request_id: string; document: Document };
-  instance?: string; rejected?: boolean; pending?: Pending; staged: Op[]; base?: string;
+  instance?: string; rejected?: boolean; pending?: Pending; staged: Mutation[]; selectedBlock?: string; base?: string;
   selected?: [string, string]; selectionRevision?: string; owner?: object;
 };
 export type Draft = ReturnType<typeof createDraft>;
 export function sameKey(a: ResourceKey | undefined, b: ResourceKey) {
   return a?.kind === b.kind && a.id === b.id && a.session === b.session;
 }
-export function sheetAvailable(sdk: PanelSdk, session: string) {
+export function sheetAvailable(sdk: PanelSdk, session: string, kind: ResourceKey["kind"] = "sheet") {
   const state = sdk.connection();
   return sdk.active() && state.state === "connected" && !!state.subject && state.workspace_v1 === true &&
-    sdk.workspaceViews().some(view => view.id === "sheet" && view.status === "enabled" && (!view.room || view.room.sessionKey === session));
+    sdk.workspaceViews().some(view => view.id === kind && view.status === "enabled" && (!view.room || view.room.sessionKey === session));
 }
-export function sheetPermission(sdk: PanelSdk, session: string, method: "workbench.apply" | "workbench.create") {
-  return sheetAvailable(sdk, session) && sdk.workspaceViews().some(view => view.id === "sheet" && view.permissions?.includes(method));
+export function sheetPermission(sdk: PanelSdk, session: string, method: "workbench.apply" | "workbench.create", kind: ResourceKey["kind"] = "sheet") {
+  return sheetAvailable(sdk, session, kind) && sdk.workspaceViews().some(view => view.id === kind && view.permissions?.includes(method));
 }
 export async function readSheet(sdk: PanelSdk, key: ResourceKey, presentation: "editor" | "preview") {
-  if (!sheetAvailable(sdk, key.session)) throw new Error("Sheet unavailable");
+  if (!sheetAvailable(sdk, key.session, key.kind)) throw new Error("Sheet unavailable");
   const result = await sdk.invokeOnConnection("workbench.get", { key, presentation }) as Presentation;
   const doc = result?.document;
-  if (!sameKey(doc?.key, key) || doc.body?.kind !== "sheet" || typeof doc.revision !== "string" || !/^[1-9]\d*$/.test(doc.revision)) throw new Error("Invalid sheet");
+  if (!sameKey(doc?.key, key) || doc.body?.kind !== key.kind || typeof doc.revision !== "string" || !/^[1-9]\d*$/.test(doc.revision)) throw new Error("Invalid sheet");
   return result;
 }
 export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   const { endpoint, subject } = sdk.connection();
   const generation = sdk.workspaceGeneration();
-  const memory: SheetMemory = sdk.sheetMemory?.(key.session, key.id) ?? { staged: [] };
+  const memory: SheetMemory = sdk.sheetMemory?.(key.session, JSON.stringify([key.kind, key.id])) ?? { staged: [] };
   const owner = memory.owner = {};
   const current = () => memory.owner === owner && sdk.connection().endpoint === endpoint && sdk.connection().subject === subject &&
-    sdk.workspaceGeneration() === generation && sheetAvailable(sdk, key.session);
+    sdk.workspaceGeneration() === generation && sheetAvailable(sdk, key.session, key.kind);
   const document = signal<Document | null>(null);
   const editable = signal(false);
   let instance: string | undefined;
@@ -166,45 +172,104 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   const undo = signal<Change[]>([]);
   const redo = signal<Change[]>([]);
   const selected = signal(memory.selected);
+  const selectedBlock = signal(memory.selectedBlock);
+  const changed = signal(0);
+  function local() {
+    changed(); status();
+    return [...(memory.pending?.edit.ops ?? []), ...memory.staged];
+  }
   const discardOnly = () => status() === "rejected" && (memory.pending?.edit.ops ?? memory.staged)
-    .some(op => op.op !== "paste" && op.op !== "set_cell");
-  const writable = () => current() && sheetPermission(sdk, key.session, "workbench.apply") && editable() &&
+    .some(op => op.op === "edit_grid" ? op.edits.some(edit => edit.op !== "paste" && edit.op !== "set_cell") :
+      op.op !== "paste" && op.op !== "set_cell" && !(op.op === "put_block" && op.block.kind !== "grid"));
+  const writable = () => current() && sheetPermission(sdk, key.session, "workbench.apply", key.kind) && editable() &&
     (status() === "saved" || status() === "saving" || (status() === "rejected" && !discardOnly()));
   const blocked = signal<"legacy" | "size" | undefined>(memory.rejected && !memory.pending ? "size" : undefined);
   const limit = () => {
     const state = sdk.connection();
     return Math.min(state.max_message_bytes ?? Infinity, state.endpoint === "desktop-ipc" ? 8388608 : 1048576);
   };
-  function latest(row: string, column: string) {
-    const grid = document()?.body;
-    if (!grid || status() === "replaced") return;
-    for (const op of [...(memory.pending?.edit.ops ?? []), ...memory.staged].reverse()) {
-      const value = inputAt(grid, op, row, column);
-      if (value !== undefined) return value;
+  function findGrid(body: Document["body"], id?: string): Grid | undefined {
+    if (body.kind === "sheet") return body;
+    const block = body.blocks.find(b => b.id === id);
+    return block?.kind === "grid" ? { ...block.grid, kind: "sheet" } : undefined;
+  }
+  function reverse(body: Document["body"], op: Mutation): Mutation[] {
+    if (op.op === "copy_grid") return [{ op: "remove_block", block_id: op.block_id }];
+    if (op.op === "put_block" || op.op === "remove_block") {
+      const id = op.op === "put_block" ? op.block.id : op.block_id;
+      const old = body.kind === "document" && body.blocks.find(b => b.id === id);
+      return old ? [{ op: "put_block", block: old }] : [{ op: "remove_block", block_id: id }];
+    }
+    if (op.op === "edit_grid") {
+      const grid = findGrid(body, op.block_id);
+      if (!grid) return [];
+      return [{ ...op, edits: op.edits.slice().reverse().flatMap(edit => inverse(grid, edit)) }];
+    }
+    return body.kind === "sheet" ? inverse(body, op) : [];
+  }
+  function latest(grid: Grid, row: string, column: string, block?: string) {
+    if (status() === "replaced") return;
+    for (const op of local().reverse()) {
+      const edits = op.op === "edit_grid" && op.block_id === block ? op.edits : op.op === "paste" || op.op === "set_cell" ? [op] : [];
+      for (let i = edits.length - 1; i >= 0; i--) {
+        const value = inputAt(grid, edits[i], row, column);
+        if (value !== undefined) return value;
+      }
     }
   }
-  function text(row: string, column: string) {
-    const local = latest(row, column);
-    return local === undefined ? document()?.body.cells[row]?.[column] ?? "" : typeof local === "string" ? local : "formula" in local ? local.formula : local.number;
+  function text(row: string, column: string, block?: string) {
+    const doc = document();
+    const grid = doc && findGrid(doc.body, block);
+    if (!grid) return "";
+    const value = latest(grid, row, column, block);
+    return value === undefined ? grid.cells[row]?.[column] ?? "" : typeof value === "string" ? value : "formula" in value ? value.formula : value.number;
   }
-  function stage(ops: Op[], base = document()?.revision) {
+  function stage(ops: Mutation[], base = document()?.revision) {
     if (!writable()) return;
-    const grid = document()!.body;
-    if (ops.some(op => op.op !== "set_cell") && legacyGrid(grid)) { blocked.set("legacy"); return; }
+    const body = document()!.body;
+    if (body.kind === "sheet" && ops.some(op => op.op !== "set_cell") && legacyGrid(body)) { blocked.set("legacy"); return; }
     for (const op of ops) {
+      const grid = findGrid(body, op.op === "edit_grid" ? op.block_id : undefined);
+      const input = op.op === "edit_grid" ? op.edits[0] : op;
       if (memory.rejected) {
-        if (op.op !== "set_cell" && op.op !== "paste") return;
         const rejected = memory.pending?.edit.ops ?? memory.staged;
-        const remaining = correct(grid, rejected, op);
-        if (!remaining) { memory.staged.push(op); continue; }
+        let remaining: Mutation[] | undefined;
+        if (op.op === "put_block") {
+          if (rejected.some(old => old.op === "put_block" && old.block.id === op.block.id))
+            remaining = rejected.filter(old => old.op !== "put_block" || old.block.id !== op.block.id);
+        } else if (grid && (input.op === "set_cell" || input.op === "paste")) {
+          if (op.op === "edit_grid") {
+            let overlap = false;
+            const rest = rejected.flatMap((old): Mutation[] => {
+              if (old.op !== "edit_grid" || old.block_id !== op.block_id) return [old];
+              const edits = correct(grid, old.edits, input);
+              if (!edits) return [old];
+              overlap = true;
+              return edits.length ? [{ ...old, edits }] : [];
+            });
+            if (overlap) remaining = rest;
+          } else remaining = correct(grid, rejected as Op[], input);
+        } else return;
+        if (!remaining) { memory.staged.push(op); changed.set(changed() + 1); continue; }
         memory.staged = memory.pending ? [...remaining, ...memory.staged] : remaining;
         memory.pending = undefined;
         memory.rejected = false;
-      } else if (op.op === "set_cell" && op.text === (latest(op.row_id, op.column_id) ?? source(grid, op.row_id, op.column_id))) continue;
+      } else if (op.op === "set_cell" && grid && op.text === (latest(grid, op.row_id, op.column_id) ?? source(grid, op.row_id, op.column_id))) continue;
       blocked.set(undefined);
       memory.base ??= base;
-      if (op.op === "set_cell") memory.staged = memory.staged.filter(o => o.op !== "set_cell" || o.row_id !== op.row_id || o.column_id !== op.column_id);
+      if (op.op === "put_block") memory.staged = memory.staged.filter(old => old.op !== "put_block" || old.block.id !== op.block.id);
+      if (op.op === "set_cell") memory.staged = memory.staged.filter(old => old.op !== "set_cell" || old.row_id !== op.row_id || old.column_id !== op.column_id);
+      // Inline typing stages partial numbers and formulas before the report is saved.
+      if (op.op === "edit_grid" && op.edits.length === 1 && (input.op === "set_cell" || input.op === "paste")) {
+        memory.staged = memory.staged.filter(old => {
+          if (old.op !== "edit_grid" || old.block_id !== op.block_id || old.edits.length !== 1) return true;
+          const prior = old.edits[0];
+          if (prior.op !== "set_cell" && !(prior.op === "paste" && prior.values.length === 1 && prior.values[0].length === 1)) return true;
+          return prior.row_id !== input.row_id || prior.column_id !== input.column_id;
+        });
+      }
       memory.staged.push({ ...op });
+      changed.set(changed() + 1);
       status.set("saving");
     }
   }
@@ -227,7 +292,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     const revision = next.document.revision;
     instance = typeof next.session_instance === "string" && next.session_instance.trim() ? next.session_instance : undefined;
     const dirty = !!memory.pending || !!memory.staged.length;
-    const allowed = next.can_edit === true && sheetPermission(sdk, key.session, "workbench.apply");
+    const allowed = next.can_edit === true && sheetPermission(sdk, key.session, "workbench.apply", key.kind);
     if (!allowed) clearLocal();
     if (!instance || memory.instance !== instance) {
       forgetHistory();
@@ -238,16 +303,26 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
       }
       memory.instance = instance;
     }
-    if (memory.selected && (!next.document.body.rows.includes(memory.selected[0]) || !next.document.body.columns.includes(memory.selected[1]))) {
+    const selectionGrid = findGrid(next.document.body, memory.selectedBlock);
+    if (memory.selected && (!selectionGrid?.rows.includes(memory.selected[0]) || !selectionGrid.columns.includes(memory.selected[1]))) {
       memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
     }
     if (receipt && revision === receipt.revision && memory.pending) {
       const { change, direction } = memory.pending;
       const axis = change.forward[0];
       if (direction === "edit" && change.forward.length === 1 && "id" in axis && document()?.revision === memory.pending.edit.base_revision) {
-        const compact = axisInverse(document()!.body, axis, next.document.body);
+        const before = document()!.body;
+        const compact = before.kind === "sheet" && next.document.body.kind === "sheet" ? axisInverse(before, axis, next.document.body) : change.inverse;
         if (fits(compact, key, instance!, limit())) change.inverse = compact;
       }
+      const savedBody = next.document.body;
+      // Redo owns the confirmed snapshot, even if the source changes or disappears.
+      if (savedBody.kind === "document") change.forward = change.forward.map(op => {
+        if (op.op !== "copy_grid") return op;
+        const block = savedBody.blocks.find(b => b.id === op.block_id);
+        if (!block || block.kind !== "grid") throw new Error("Missing snapshot");
+        return { op: "put_block", block };
+      });
       if (direction === "undo") {
         undo.set(undo().slice(0, -1)); redo.set([...redo(), change]);
       } else {
@@ -278,7 +353,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
       if (!memory.pending) {
         const ops = history ? direction === "undo" ? history.inverse : history.forward : memory.staged;
         const change = fits(ops, key, instance, limit())
-          ? history ?? { forward: ops, inverse: ops.slice().reverse().flatMap(op => inverse(document()!.body, op)) }
+          ? history ?? { forward: ops, inverse: ops.slice().reverse().flatMap(op => reverse(document()!.body, op)) }
           : undefined;
         if (!change || (!history && !fits(change.inverse, key, instance, limit()))) {
           blocked.set("size");
@@ -321,7 +396,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
   async function recover(retry = true): Promise<void> {
     while (running) await running;
     if (!current()) return;
-    if (!sheetPermission(sdk, key.session, "workbench.apply")) clearLocal();
+    if (!sheetPermission(sdk, key.session, "workbench.apply", key.kind)) clearLocal();
     running = (async () => {
       try {
         const pending = memory.pending;
@@ -332,14 +407,17 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
         // A passive read must drain fresh input, but never replay an uncertain request.
         if (!retry && pending && memory.pending === pending && !receipt) return null;
         if (status() === "unknown" && !receipt && pending && editable()) status.set("saving");
+        if (key.kind === "document" && !pending) return null;
         return await send("edit");
       } catch (error) { failure(error); return null; }
     })().finally(() => { running = null; });
     await running;
   }
+  const canReapply = () => status() === "conflict" && editable() && instance === memory.instance &&
+    (!memory.pending || memory.pending.direction === "edit");
   function resolve(reapply: boolean) {
     if (!current() || !["conflict", "unknown", "rejected", "replaced"].includes(status())) return;
-    if (reapply && (status() !== "conflict" || !editable() || instance !== memory.instance)) return;
+    if (reapply && !canReapply()) return;
     const ops = [...(memory.pending?.edit.ops ?? []), ...memory.staged];
     memory.pending = undefined; memory.staged = []; memory.base = undefined; memory.rejected = false;
     if (status() === "replaced" || status() === "unknown") {
@@ -349,12 +427,22 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey) {
     blocked.set(undefined); status.set("saved");
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
   }
-  return { key, document, selected, blocked, discardOnly, current, editable, writable, status, stage, flush, recover, resolve, text,
+  return { key, document, selected, blocked, discardOnly, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     select(row: string, column: string) {
       memory.selected = [row, column]; memory.selectionRevision = document()?.revision; selected.set(memory.selected);
     },
-    local: () => [...(memory.pending?.edit.ops ?? []), ...memory.staged],
+    local,
+    grid(block_id: string) {
+      return { document, status, blocked, writable, selected: () => selectedBlock() === block_id ? selected() : undefined,
+        select(row: string, column: string) {
+          memory.selectedBlock = block_id; selectedBlock.set(block_id);
+          memory.selected = [row, column]; selected.set(memory.selected);
+        },
+        text: (row: string, column: string) => text(row, column, block_id),
+        stage: (edits: Op[], base?: string) => stage([{ op: "edit_grid", block_id, edits }], base),
+      };
+    },
     canUndo: () => undo().length > 0 && status() === "saved" && writable(), canRedo: () => redo().length > 0 && status() === "saved" && writable(),
     undo: () => undo().length && flush("undo", undo().at(-1)), redo: () => redo().length && flush("redo", redo().at(-1)) };
 }

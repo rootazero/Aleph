@@ -19,6 +19,7 @@ pub enum ResourceKind {
     Approval,
     Sheet,
     DesignDraft,
+    Document,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -65,6 +66,53 @@ pub struct Document {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Body {
     Sheet(Grid),
+    #[serde(with = "blocks_wire")]
+    #[schemars(with = "blocks_wire::Blocks")]
+    Document(Vec<Block>),
+}
+
+// Internally tagged bodies use an object for both sheets and documents.
+mod blocks_wire {
+    use super::*;
+    #[derive(Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Blocks {
+        blocks: Vec<Block>,
+    }
+    pub(super) fn serialize<S: serde::Serializer>(
+        blocks: &[Block],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Borrowed<'a> {
+            blocks: &'a [Block],
+        }
+        Borrowed { blocks }.serialize(serializer)
+    }
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Block>, D::Error> {
+        Ok(Blocks::deserialize(deserializer)?.blocks)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Block {
+    Title { id: String, text: String },
+    Paragraph { id: String, text: String },
+    List { id: String, items: Vec<String> },
+    Grid { id: String, grid: Grid },
+}
+impl Block {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Title { id, .. }
+            | Self::Paragraph { id, .. }
+            | Self::List { id, .. }
+            | Self::Grid { id, .. } => id,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -113,6 +161,21 @@ pub struct Edit {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
+    PutBlock {
+        block: Block,
+    },
+    RemoveBlock {
+        block_id: String,
+    },
+    CopyGrid {
+        source: ResourceKey,
+        revision: Revision,
+        block_id: String,
+    },
+    EditGrid {
+        block_id: String,
+        edits: Vec<Op>,
+    },
     Paste {
         row_id: String,
         column_id: String,
@@ -200,6 +263,7 @@ pub enum ViewId {
     Approvals,
     Sheet,
     DesignDraft,
+    Document,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -266,6 +330,7 @@ impl ViewId {
             Self::Activity => "activity",
             Self::Approvals => "approvals",
             Self::Sheet => "sheet",
+            Self::Document => "document",
             Self::DesignDraft => "design_draft",
         }
     }
@@ -321,6 +386,12 @@ impl ViewId {
                 Availability::Session,
                 vec![Session, Project],
             ),
+            Self::Document => (
+                "document",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Project],
+            ),
             Self::Sheet => (
                 "sheet",
                 Renderer::Native,
@@ -350,7 +421,7 @@ pub fn is_workspace_key(key: &PanelTabKey) -> bool {
     key.plugin_id == PANEL_BUILTIN_NAMESPACE
         && ViewId::LEGACY
             .iter()
-            .chain([&ViewId::Sheet, &ViewId::DesignDraft])
+            .chain([&ViewId::Sheet, &ViewId::DesignDraft, &ViewId::Document])
             .any(|view| view.as_str() == key.tab_id)
 }
 
@@ -378,12 +449,14 @@ pub fn workspace_declarations() -> Vec<PanelUiCapabilityDeclaration> {
 pub fn negotiated_workspace_declarations(
     sheet: bool,
     design: bool,
+    document: bool,
 ) -> Vec<PanelUiCapabilityDeclaration> {
     declarations(
         ViewId::LEGACY
             .into_iter()
             .chain(sheet.then_some(ViewId::Sheet))
-            .chain(design.then_some(ViewId::DesignDraft)),
+            .chain(design.then_some(ViewId::DesignDraft))
+            .chain(document.then_some(ViewId::Document)),
     )
 }
 

@@ -284,3 +284,46 @@ fn restructure_preserves_unmoved_reference_spelling() {
     );
     assert_eq!(g.cells["s"]["b"], "#REF!");
 }
+
+#[test]
+fn copied_formula_and_style_follow_only_new_axes() {
+    let mut source = grid();
+    apply(
+        &mut source,
+        vec![
+            paste(json!([[{"number":"2"},{"formula":"=SUM(A1:A2)*2"}],[{"number":"3"}]])),
+            operation(json!({"op":"set_style","row_id":"r","column_id":"b","style":{"bold":true}})),
+        ],
+    )
+    .unwrap();
+    let mut copy = copy_grid(&source).unwrap();
+    let row = copy.rows[0].clone();
+    let column = copy.columns[1].clone();
+    assert!(copy.styles[&row][&column].bold);
+    assert_eq!(copy.cells[&row][&column], "10");
+    let cell = Op::Paste {
+        row_id: row.clone(),
+        column_id: copy.columns[0].clone(),
+        values: vec![vec![CellValue::Number { number: "7".into() }]],
+    };
+    apply(
+        &mut copy,
+        vec![
+            cell,
+            Op::InsertRow {
+                index: 0,
+                id: "extra".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(copy.cells[&row][&column], "20");
+    assert_eq!(source.cells["r"]["b"], "10");
+    source.sources.get_mut("r").unwrap().insert(
+        "b".into(),
+        CellValue::Formula {
+            formula: "=Other!A1".into(),
+        },
+    );
+    assert!(copy_grid(&source).is_err());
+}

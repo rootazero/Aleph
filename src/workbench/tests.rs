@@ -8,7 +8,7 @@ fn access() -> Access {
         subject: "owner".into(),
         session: "session".into(),
         project: Some("project".into()),
-        actions: [Action::Read, Action::Create, Action::Edit].into(),
+        actions: [Action::Copy, Action::Read, Action::Create, Action::Edit].into(),
     }
 }
 
@@ -279,7 +279,9 @@ fn sheet_constraints() {
     doc.key.kind = ResourceKind::Canvas;
     assert!(store.create(&a, doc.clone(), "new").is_err());
     doc.key.kind = ResourceKind::Sheet;
-    let Body::Sheet(grid) = &mut doc.body;
+    let Body::Sheet(grid) = &mut doc.body else {
+        panic!()
+    };
     grid.rows.push("r".into());
     assert!(store.create(&a, doc, "new").is_err());
     assert!(store
@@ -287,10 +289,14 @@ fn sheet_constraints() {
         .is_err());
     assert!(store.receipt(&a, &key(), "big").unwrap().is_none());
     store.apply(&a, edit("set", 1, "value")).unwrap();
-    let Body::Sheet(grid) = store.get(&a, &key()).unwrap().body;
+    let Body::Sheet(grid) = store.get(&a, &key()).unwrap().body else {
+        panic!()
+    };
     assert_eq!(grid.cells["r"]["c"], "value");
     store.apply(&a, edit("clear", 2, "")).unwrap();
-    let Body::Sheet(grid) = store.get(&a, &key()).unwrap().body;
+    let Body::Sheet(grid) = store.get(&a, &key()).unwrap().body else {
+        panic!()
+    };
     assert!(grid.cells.is_empty());
 }
 
@@ -332,7 +338,9 @@ fn request_ids_are_scoped_to_full_key() {
         store.get(&a, &second.key).unwrap().body
     );
     let mut changed = document();
-    let Body::Sheet(grid) = &mut changed.body;
+    let Body::Sheet(grid) = &mut changed.body else {
+        panic!()
+    };
     grid.columns.push("other".into());
     assert!(matches!(
         store.create(&a, changed, "new"),
@@ -653,7 +661,9 @@ fn legacy_sheet_edit_shrink_and_reopen() {
     for long in [true, false] {
         let (dir, mut db) = setup();
         let mut old = db.get(&access(), &key()).unwrap();
-        let Body::Sheet(grid) = &mut old.body;
+        let Body::Sheet(grid) = &mut old.body else {
+            panic!()
+        };
         let last = if long { "x".repeat(129) } else { "4096".into() };
         if long {
             grid.rows.push(last.clone());
@@ -677,7 +687,9 @@ fn legacy_sheet_edit_shrink_and_reopen() {
         db.apply(&access(), update).unwrap();
         drop(db);
         let mut db = Store::open(dir.path().join("workbench.db")).unwrap();
-        let Body::Sheet(read) = db.get(&access(), &key()).unwrap().body;
+        let Body::Sheet(read) = db.get(&access(), &key()).unwrap().body else {
+            panic!()
+        };
         assert_eq!(read.cells[&last]["c"], "=old");
         let mut update = edit("grow", 2, "");
         update.ops = vec![Op::InsertRow {
@@ -690,4 +702,133 @@ fn legacy_sheet_edit_shrink_and_reopen() {
         db.apply(&access(), update).unwrap();
         assert_eq!(db.get(&access(), &key()).unwrap().revision, Revision(3));
     }
+}
+
+fn report(store: &mut Store) -> ResourceKey {
+    let key = ResourceKey {
+        kind: ResourceKind::Document,
+        id: "weekly".into(),
+        ..key()
+    };
+    store
+        .create(
+            &access(),
+            Document {
+                key: key.clone(),
+                revision: Revision(0),
+                body: Body::Document(vec![]),
+            },
+            "report",
+        )
+        .unwrap();
+    key
+}
+fn insert_copy(key_report: ResourceKey) -> Edit {
+    Edit {
+        key: key_report,
+        request_id: "snapshot".into(),
+        base_revision: Revision(1),
+        ops: vec![
+            Op::PutBlock {
+                block: Block::Paragraph {
+                    id: "p".into(),
+                    text: "progress".into(),
+                },
+            },
+            Op::CopyGrid {
+                source: key(),
+                revision: Revision(1),
+                block_id: "g".into(),
+            },
+        ],
+    }
+}
+#[test]
+fn report_snapshot_is_independent() {
+    let (_dir, mut db) = setup();
+    let k = report(&mut db);
+    let request = insert_copy(k.clone());
+    let receipt = db.apply(&access(), request.clone()).unwrap();
+    let snapshot = db.get(&access(), &k).unwrap();
+    let Body::Document(blocks) = &snapshot.body else {
+        panic!()
+    };
+    let Block::Grid { grid, .. } = &blocks[1] else {
+        panic!()
+    };
+    assert_ne!(grid.rows[0], "r");
+    assert_ne!(grid.columns[0], "c");
+    db.apply(&access(), edit("later", 1, "new")).unwrap();
+    assert_eq!(db.apply(&access(), request).unwrap(), receipt);
+    assert_eq!(db.get(&access(), &k).unwrap(), snapshot);
+}
+#[test]
+fn revoked_copy_rolls_back_text() {
+    let (_dir, mut db) = setup();
+    let k = report(&mut db);
+    let request = insert_copy(k.clone());
+    for action in [Action::Copy, Action::Read] {
+        let mut a = access();
+        a.actions.remove(&action);
+        assert!(matches!(
+            db.apply(&a, request.clone()),
+            Err(WorkbenchError::Denied)
+        ));
+    }
+    db.apply(&access(), edit("later", 1, "new")).unwrap();
+    assert!(db.apply(&access(), request).is_err());
+    assert_eq!(db.get(&access(), &k).unwrap().body, Body::Document(vec![]));
+    assert!(db.receipt(&access(), &k, "snapshot").unwrap().is_none());
+}
+#[test]
+fn mixed_undo_is_one_revision() {
+    let (_dir, mut db) = setup();
+    let k = report(&mut db);
+    let before_undo = db.apply(&access(), insert_copy(k.clone())).unwrap();
+    let after_undo = db
+        .apply(
+            &access(),
+            Edit {
+                key: k.clone(),
+                request_id: "undo".into(),
+                base_revision: before_undo.revision,
+                ops: ["g", "p"]
+                    .map(|id| Op::RemoveBlock {
+                        block_id: id.into(),
+                    })
+                    .into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(after_undo.revision.0, before_undo.revision.0 + 1);
+    assert_eq!(db.get(&access(), &k).unwrap().body, Body::Document(vec![]));
+}
+
+#[test]
+fn report_rejects_wrong_kind_duplicate_blocks_and_foreign_copy() {
+    let (_dir, mut db) = setup();
+    let k = report(&mut db);
+    let mut bad = document();
+    bad.key = k.clone();
+    bad.key.id = "wrong".into();
+    assert!(matches!(
+        db.create(&access(), bad, "wrong"),
+        Err(WorkbenchError::Invalid)
+    ));
+    let mut edit = insert_copy(k.clone());
+    edit.ops.push(edit.ops[1].clone());
+    assert!(matches!(
+        db.apply(&access(), edit.clone()),
+        Err(WorkbenchError::Invalid)
+    ));
+    edit.ops.pop();
+    let Op::CopyGrid { source, .. } = &mut edit.ops[1] else {
+        panic!()
+    };
+    source.session = "other".into();
+    assert!(matches!(
+        db.apply(&access(), edit),
+        Err(WorkbenchError::Denied)
+    ));
+    assert_eq!(db.get(&access(), &k).unwrap().revision, Revision(1));
 }

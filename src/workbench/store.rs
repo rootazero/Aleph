@@ -38,7 +38,9 @@ impl Access {
         if self.session != key.session {
             return Err(WorkbenchError::Denied);
         }
-        if key.kind != ResourceKind::Sheet || key.id.trim().is_empty() {
+        if !matches!(key.kind, ResourceKind::Sheet | ResourceKind::Document)
+            || key.id.trim().is_empty()
+        {
             return Err(WorkbenchError::Invalid);
         }
         Ok(scope)
@@ -178,8 +180,27 @@ impl Store {
                 (doc, edit.ops)
             }
         };
-        match &mut doc.body {
-            Body::Sheet(grid) => office::apply(grid, ops)?,
+        match (&doc.key.kind, &mut doc.body) {
+            (ResourceKind::Sheet, Body::Sheet(grid)) => office::apply(grid, ops)?,
+            (ResourceKind::Document, Body::Document(blocks)) => {
+                office::apply_blocks(blocks, ops, |source, revision| {
+                    if source.kind != ResourceKind::Sheet {
+                        return Err(WorkbenchError::Invalid);
+                    }
+                    access.authorize(Action::Read, source)?;
+                    let source_scope = access.authorize(Action::Copy, source)?;
+                    let doc = load(&tx, &source_scope, source, &serde_json::to_string(source)?)?
+                        .ok_or(WorkbenchError::NotFound)?;
+                    if doc.revision != revision {
+                        return Err(WorkbenchError::Invalid);
+                    }
+                    let Body::Sheet(grid) = doc.body else {
+                        return Err(WorkbenchError::Invalid);
+                    };
+                    office::copy_grid(&grid)
+                })?;
+            }
+            _ => return Err(WorkbenchError::Invalid),
         }
         doc.revision = Revision(
             doc.revision

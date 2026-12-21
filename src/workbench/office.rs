@@ -1,5 +1,5 @@
 use super::{formula, WorkbenchError};
-use aleph_protocol::workbench::{CellMap, CellValue, Grid, Op};
+use aleph_protocol::workbench::{Block, CellMap, CellValue, Grid, Op, ResourceKey, Revision};
 use std::collections::HashSet;
 use WorkbenchError::{Invalid, TooLarge};
 
@@ -218,6 +218,137 @@ pub(super) fn apply(grid: &mut Grid, ops: Vec<Op>) -> Result<(), WorkbenchError>
         }
     }
     formula::recalculate(grid)
+}
+fn remap<T: Clone>(
+    map: &CellMap<T>,
+    rows: &std::collections::HashMap<&str, String>,
+    cols: &std::collections::HashMap<&str, String>,
+) -> CellMap<T> {
+    map.iter()
+        .map(|(r, line)| {
+            (
+                rows[r.as_str()].clone(),
+                line.iter()
+                    .map(|(c, v)| (cols[c.as_str()].clone(), v.clone()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn copy_grid(source: &Grid) -> Result<Grid, WorkbenchError> {
+    bounds(source)?;
+    let mut validated = source.clone();
+    apply(&mut validated, vec![])?;
+    let rows: std::collections::HashMap<_, _> = source
+        .rows
+        .iter()
+        .map(|id| (id.as_str(), uuid::Uuid::new_v4().to_string()))
+        .collect();
+    let cols: std::collections::HashMap<_, _> = source
+        .columns
+        .iter()
+        .map(|id| (id.as_str(), uuid::Uuid::new_v4().to_string()))
+        .collect();
+    // Formula sources use coordinates. Rebinding against the new axes preserves only local references.
+    let mut grid = Grid {
+        rows: source
+            .rows
+            .iter()
+            .map(|id| rows[id.as_str()].clone())
+            .collect(),
+        columns: source
+            .columns
+            .iter()
+            .map(|id| cols[id.as_str()].clone())
+            .collect(),
+        cells: remap(&validated.cells, &rows, &cols),
+        sources: remap(&validated.sources, &rows, &cols),
+        styles: remap(&validated.styles, &rows, &cols),
+    };
+    apply(&mut grid, vec![])?;
+    Ok(grid)
+}
+
+pub(super) fn apply_blocks(
+    blocks: &mut Vec<Block>,
+    ops: Vec<Op>,
+    mut copy: impl FnMut(&ResourceKey, Revision) -> Result<Grid, WorkbenchError>,
+) -> Result<(), WorkbenchError> {
+    fn validate_block(block: &mut Block) -> Result<(), WorkbenchError> {
+        if block.id().trim().is_empty() || block.id().len() > 128 {
+            return Err(Invalid);
+        }
+        if let Block::Grid { grid, .. } = block {
+            apply(grid, vec![])?;
+        }
+        Ok(())
+    }
+    if blocks.len() > 4096 || ops.len() > 4096 {
+        return Err(TooLarge);
+    }
+    if ops.is_empty() {
+        let mut ids = HashSet::new();
+        for block in blocks {
+            validate_block(block)?;
+            if !ids.insert(block.id()) {
+                return Err(Invalid);
+            }
+        }
+        return Ok(());
+    }
+    let mut remaining = 8 * 1024 * 1024usize;
+    for op in ops {
+        match op {
+            Op::PutBlock { mut block } => {
+                validate_block(&mut block)?;
+                if let Some(old) = blocks.iter_mut().find(|b| b.id() == block.id()) {
+                    *old = block;
+                } else {
+                    blocks.push(block);
+                }
+            }
+            Op::RemoveBlock { block_id } => {
+                let index = blocks
+                    .iter()
+                    .position(|b| b.id() == block_id)
+                    .ok_or(Invalid)?;
+                blocks.remove(index);
+            }
+            Op::CopyGrid {
+                source,
+                revision,
+                block_id,
+            } => {
+                if block_id.trim().is_empty()
+                    || block_id.len() > 128
+                    || blocks.iter().any(|b| b.id() == block_id)
+                {
+                    return Err(Invalid);
+                }
+                let grid = copy(&source, revision)?;
+                remaining = remaining
+                    .checked_sub(serde_json::to_vec(&grid)?.len())
+                    .ok_or(TooLarge)?;
+                blocks.push(Block::Grid { id: block_id, grid });
+            }
+            Op::EditGrid { block_id, edits } => {
+                let Some(Block::Grid { grid, .. }) = blocks.iter_mut().find(|b| b.id() == block_id)
+                else {
+                    return Err(Invalid);
+                };
+                if edits.is_empty() {
+                    return Err(Invalid);
+                }
+                apply(grid, edits)?;
+            }
+            _ => return Err(Invalid),
+        }
+        if blocks.len() > 4096 {
+            return Err(TooLarge);
+        }
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests;

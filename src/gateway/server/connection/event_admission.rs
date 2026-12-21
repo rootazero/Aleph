@@ -60,6 +60,7 @@ pub(super) async fn admit_event(
         false,
         false,
         false,
+        false,
     )
     .await
 }
@@ -72,6 +73,7 @@ async fn admit_with_presentation(
     chat_transcript: bool,
     desktop_ipc: bool,
     workspace_v1: bool,
+    documents: bool,
 ) -> EventVerdict {
     // Shared-token rotation closes remote network sessions. Desktop IPC
     // continues to derive its identity from the OS and the local owner.
@@ -133,7 +135,14 @@ async fn admit_with_presentation(
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
-        if topic == crate::gateway::event_emitter::workbench::TOPIC && !workspace_v1 {
+        if topic == crate::gateway::event_emitter::workbench::TOPIC
+            && (!workspace_v1
+                || (!documents
+                    && event_data
+                        .and_then(|data| data.get("kind"))
+                        .and_then(|v| v.as_str())
+                        == Some("document")))
+        {
             return EventVerdict::Skip;
         }
         let receipt = topic == "stream.session_receipt_changed";
@@ -446,6 +455,7 @@ pub(super) enum V1Event {
 /// admission awaits, and a cancelled admission would drop a frame silently.
 pub(super) struct V1EventFeed {
     workspace: bool,
+    documents: bool,
     pub(super) receiver: broadcast::Receiver<String>,
     conn_id: String,
     device_id: Option<String>,
@@ -465,6 +475,7 @@ impl V1EventFeed {
     ) -> Self {
         Self {
             workspace: features.contains(&Feature::WorkspaceV1),
+            documents: features.contains(&Feature::WorkspaceDocumentV1),
             receiver: ctx.event_bus.subscribe(),
             conn_id,
             device_id,
@@ -502,6 +513,7 @@ impl V1EventFeed {
             self.chat_transcript,
             self.desktop_ipc,
             self.workspace,
+            self.documents,
         )
         .await;
         let (wire, tool_presentation) = match verdict {
@@ -874,6 +886,7 @@ mod tests {
                 frame.to_string(),
                 false,
                 true,
+                false,
                 false
             )
             .await,

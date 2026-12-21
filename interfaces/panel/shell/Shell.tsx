@@ -310,7 +310,7 @@ export function Shell() {
   const workspacePending = signal(false);
   effect(() => {
     const current = view();
-    if (current && !workspacePending() && !current.workspace.some(row => row.id === "sheet" && row.status === "enabled")) clearSheets();
+    if (current && !workspacePending() && !current.workspace.some(row => (row.id === "sheet" || row.id === "document") && row.status === "enabled")) clearSheets();
   });
   let snapshotRequest = 0;
   let projectGeneration = 0;

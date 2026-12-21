@@ -78,14 +78,17 @@ def exercise_conflict(calls, run, gate, editing=False):
     try:
         assert gate.started.wait(10), 'Provider did not receive the held request'
         if editing:
-            sheet_key = dict(session=key, kind='sheet', id='cancel')
+            report = run.get('report_client')
+            sheet_key = dict(session=key, kind='document' if report else 'sheet', id='cancel')
             directory = calls[second]('workbench.list', dict(session=key, presentation='editor'))
             sheet = dict(key=sheet_key, revision='0', body=dict(kind='sheet', rows=['r'], columns=['c'], cells={}))
+            if report:
+                sheet['body'] = dict(kind='document', blocks=[dict(kind='paragraph', id='p', text='Unchanged')])
             calls[second]('workbench.create', dict(document=sheet, request_id=str(uuid4()),
                                                   session_instance=directory['session_instance']))
             sheet = calls[first]('workbench.get', dict(key=sheet_key))
             assert sheet['revision'] == '1'
-            evidence['sheet'] = dict(key=sheet_key, revision=sheet['revision'])
+            evidence[sheet_key['kind']] = dict(key=sheet_key, revision=sheet['revision'])
         other = calls[second]('chat.send', {'session_key': key, 'message': gate.draft, 'mode': 'chat'})
         queued = other['run_id']
         assert other['session_key'] == key and queued and queued != active
@@ -120,7 +123,7 @@ def exercise_conflict(calls, run, gate, editing=False):
     assert not gate.dispatched.is_set(), 'Queued request reached the provider'
     run['assertions'].append('both_peers_idle_without_queued_execution')
     if editing:
-        run['assertions'].append('chat_abort_preserved_sheet')
+        run['assertions'].append('chat_abort_preserved_report' if report else 'chat_abort_preserved_sheet')
 
 
 def verify_negotiation(calls, run):
@@ -129,6 +132,8 @@ def verify_negotiation(calls, run):
     sheet = run['sheet_client'] and negotiated
     if sheet:
         views.add('sheet')
+    if run.get('report_client') and negotiated:
+        views.add('document')
     if run.get('design_client') and negotiated:
         views.add('design_draft')
     for peer in run['peers']:
@@ -136,6 +141,7 @@ def verify_negotiation(calls, run):
         assert ('workspace_v1' in hello['features']) == negotiated, hello
         assert 'workspace_tray' in hello['features'], hello
         assert ('workspace_sheet_v1' in hello['features']) == sheet, hello
+        assert ('workspace_document_v1' in hello['features']) == bool(run.get('report_client') and negotiated)
         peer['features'] = hello['features']
 
     def check(side):
@@ -303,6 +309,68 @@ def verify_sheet(calls, run, connect, key, instance):
     run['assertions'].append('sheet_atomic_paste_recalculate_undo_preview_reopen')
 
 
+def verify_report(calls, run, connect, source, instance):
+    first, second = run['order']
+    writer, reader = calls[first], calls[second]
+    key = dict(source, kind='document')
+    assert all(run[side]['document'] == 'enabled' for side in run['order'])
+    initial = dict(kind='document', blocks=[dict(kind='title', id='title', text='Weekly report'),
+                                            dict(kind='paragraph', id='p', text='Before')])
+    writer('workbench.create', dict(document=dict(key=key, revision='0', body=initial),
+                                    request_id=str(uuid4()), session_instance=instance))
+    source = dict(source, id='sales')
+    body = dict(kind='sheet', rows=['r'], columns=['a', 'b'], cells={},
+                sources={'r': {'a': {'number': '2'}, 'b': {'formula': '=A1*3'}}}, styles={'r': {'b': {'bold': True}}})
+    reader('workbench.create', dict(document=dict(key=source, revision='0', body=body),
+                                    request_id=str(uuid4()), session_instance=instance))
+
+    def batch(target, base, *ops):
+        return dict(edit=dict(key=target, request_id=str(uuid4()), base_revision=str(base), ops=list(ops)),
+                    session_instance=instance)
+
+    def paragraph(text):
+        return dict(op='put_block', block=dict(kind='paragraph', id='p', text=text))
+
+    def number(row, col, value):
+        return dict(op='paste', row_id=row, column_id=col, values=[[{'number': str(value)}]])
+
+    copy = dict(op='copy_grid', source=source, revision='1', block_id='table')
+    incoming = batch(key, 1, copy)
+    receipt = writer('workbench.apply', incoming)
+    snapshot = reader('workbench.get', dict(key=key))
+    grid = snapshot['body']['blocks'][2]['grid']
+    row, (col, result) = grid['rows'][0], grid['columns']
+    assert row != 'r' and not {'a', 'b'}.intersection(grid['columns'])
+    assert grid['cells'][row][result] == '6' and grid['styles'][row][result]['bold']
+    reader('workbench.apply', batch(source, 1, number('r', 'a', 4)))
+    changed = writer('workbench.get', dict(key=source))
+    assert changed['body']['cells']['r']['b'] == '12'
+    assert writer('workbench.apply', incoming) == receipt
+    assert writer('workbench.get', dict(key=key)) == snapshot
+    stale = batch(key, 2, paragraph('reject'), dict(copy, block_id='extra'))
+    denied(reader, 'workbench.apply', stale)
+    assert writer('workbench.get', dict(key=key)) == snapshot
+    assert not writer('workbench.receipt', dict(key=key, request_id=stale['edit']['request_id']))
+    mixed = batch(key, 2, paragraph('After <text>'), dict(op='edit_grid', block_id='table', edits=[number(row, col, 5)]))
+    assert reader('workbench.apply', mixed)['revision'] == '3'
+    assert '-32031' in denied(writer, 'workbench.apply', batch(key, 2, paragraph('obsolete')))
+    preview = writer('workbench.get', dict(key=key, presentation='preview'))
+    report = preview['document']
+    assert report['revision'] == '3' and report['body']['blocks'][2]['grid']['cells'][row][result] == '15'
+    assert '<p>After &lt;text&gt;</p>' in preview['preview_html'] and '<strong>15</strong>' in preview['preview_html']
+    assert writer('workbench.get', dict(key=source)) == changed
+    with connect('desktop_ipc') as reopened:
+        assert reopened('workbench.get', dict(key=key)) == report
+    undo = batch(key, 3, paragraph('Before'), dict(op='edit_grid', block_id='table', edits=[number(row, col, 2)]))
+    assert writer('workbench.apply', undo)['revision'] == '4'
+    for side in run['order']:
+        assert calls[side]('workbench.get', dict(key=key)) == dict(snapshot, revision='4')
+        assert [e['revision'] for e in run['report_events'][side] if e['id'] == key['id']] == ['1', '2', '3', '4']
+    run['report'] = dict(snapshot=snapshot, source=changed, mixed=mixed, report=report, undo=undo, preview=preview['preview_html'])
+    run['assertions'].extend(['report_independent', 'stale_copy_atomic', 'mixed_revision_and_undo', 'report_reopened'])
+    return batch(key, 4, paragraph('revoked'), dict(copy, revision='2', block_id='forbidden')), dict(snapshot, revision='4')
+
+
 def verify_editing(calls, run, sessions, connect, home, traces=None):
     first, second = run['order']
     writer, reader = calls[first], calls[second]
@@ -351,6 +419,13 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
         assert reopened('workbench.get', dict(key=key)) == default
         run['reconnect'] = [original.hello['connection_id'], reopened.hello['connection_id']]
 
+    if run.get('report_client'):
+        rejected, unchanged = verify_report(calls, run, connect, key, instance)
+        for previous in sessions:
+            if previous != key['session']:
+                prior = reader('workbench.get', dict(key=dict(unchanged['key'], session=previous)))
+                assert prior['revision'] == '4' and prior['body'] != unchanged['body']
+                run['assertions'].append('separate_report_unchanged')
     if traces:
         verify_sheet(calls, run, connect, key, instance)
         replay_sheet_structure(calls, run, connect, key, instance, traces)
@@ -392,6 +467,10 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
         device, = devices() - before
         assert revoked('workbench.get', dict(key=key)) == default
         attempt = sheet_edit(key, 2, 'revoked')
+        if run.get('report_client'):
+            attempt = rejected['edit']
+            selected = revoked('workbench.get', dict(key=attempt['ops'][1]['source']))
+            assert selected['revision'] == attempt['ops'][1]['revision']
         assert calls['desktop_ipc']('gateway.devices.revoke', dict(device_id=device))['revoked']
         try:
             revoked('workbench.apply', dict(edit=attempt, session_instance=instance))
@@ -399,7 +478,10 @@ def verify_editing(calls, run, sessions, connect, home, traces=None):
             pass
         else:
             raise AssertionError('Revoked device could still edit')
-        assert reader('workbench.receipt', dict(key=key, request_id=attempt['request_id'])) is None
+        assert reader('workbench.receipt', dict(key=attempt['key'], request_id=attempt['request_id'])) is None
+        if run.get('report_client'):
+            assert writer('workbench.get', dict(key=attempt['key'])) == unchanged
+            run['assertions'].append('revoked_copy_rolls_back_text')
         assert writer('workbench.get', dict(key=key)) == default
     run['assertions'].extend(['revoked_write_denied', 'sheet_reconnect', 'editor_permission', 'preview_escaped_same_revision', 'preview_zero_revision_change'])
     run['channel_test'] = 'Panel protocol clients, no GUI'
@@ -554,7 +636,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         if design:
             with config.open('a') as fixture:
                 fixture.write('\n[tools]\ncore = ["canvas"]\n')
-        if receipt['case'] in ('editing', 'sheet', 'design'):
+        if receipt['case'] in ('editing', 'sheet', 'report', 'design'):
             # Both connection orders and the reconnect probes share a single rate window.
             with config.open('a') as fixture:
                 fixture.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 500\n'
@@ -563,12 +645,14 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
               start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
             features = None
-            if receipt['case'] in ('legacy', 'editing', 'sheet', 'design'):
+            if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'design'):
                 receipt['server_id'] = process.pid
                 endpoint = native_endpoint(binary, home, process)
                 features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1', 'workspace_sheet_v1']
                 if design:
                     features.append('workspace_design_v1')
+                if receipt['case'] == 'report':
+                    features.append('workspace_document_v1')
             elif new_core is None:
                 receipt['server_id'] = process.pid
             else:
@@ -588,16 +672,22 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 with ExitStack() as stack:
                     calls = {}
                     for side in order:
+                        def observe(frame, side=side):
+                            params = frame.get('params', {})
+                            if params.get('topic') == 'workbench.changed' and params['data']['kind'] == 'document':
+                                run.setdefault('report_events', {}).setdefault(side, []).append(params['data'])
+                        observer = observe if receipt['case'] == 'report' else None
                         if side == 'desktop_ipc':
-                            calls[side] = control if features is None else stack.enter_context(desktop_rpc(endpoint, features=features))
+                            calls[side] = control if features is None else stack.enter_context(
+                                desktop_rpc(endpoint, features=features, observe_event=observer))
                         else:
                             calls[side] = stack.enter_context(paired_web_rpc(
-                                binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features))
+                                binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features, observe_event=observer))
                     ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
-                    if receipt['case'] in ('legacy', 'editing', 'sheet', 'design'):
-                        run.update(new_client=True, new_core=True, sheet_client='workspace_sheet_v1' in features, design_client=bool(design))
+                    if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'design'):
+                        run.update(new_client=True, new_core=True, sheet_client='workspace_sheet_v1' in features, design_client=bool(design), report_client=receipt['case'] == 'report')
                         verify_negotiation(calls, run)
                     elif features is not None:
                         run.update(new_client=client['modern'], new_core=new_core, sheet_client='workspace_sheet_v1' in features, design_client='workspace_design_v1' in features)
@@ -623,13 +713,24 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     sessions[key] = markers
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
-                    if receipt['case'] in ('editing', 'sheet', 'design'):
+                    if receipt['case'] in ('editing', 'sheet', 'report', 'design'):
                         def connect(side):
                             if side == 'desktop_ipc':
                                 return desktop_rpc(endpoint, features=features)
                             return paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features)
 
-                        if design:
+                        if run.get('report_client'):
+                            old_events = []
+                            old_features = [name for name in features if name != 'workspace_document_v1']
+                            with desktop_rpc(endpoint, features=old_features, observe_event=old_events.append) as legacy:
+                                verify_editing(calls, run, sessions, connect, home, traces)
+                                listing = legacy('workbench.list', dict(session=key, presentation='editor'))
+                                assert listing['keys'] and all(k['kind'] == 'sheet' for k in listing['keys'])
+                                denied(legacy, 'workbench.get', dict(key=run['report']['report']['key']))
+                                assert not any(e.get('params', {}).get('data', {}).get('kind') == 'document'
+                                               for e in old_events if e.get('params', {}).get('topic') == 'workbench.changed')
+                                run['assertions'].append('legacy_document_hidden')
+                        elif design:
                             verify_design(calls, run, sessions, connect, home, design)
                         else:
                             verify_editing(calls, run, sessions, connect, home, traces)
@@ -646,7 +747,7 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                                 assert (doc['id'], doc['revision']) == (canvas['id'], canvas['revision'])
                         require_live_peers(run['peers'], reopen)
                         run['assertions'].extend(['research_history', 'files_scope', 'canvas_reopen'])
-                    exercise_conflict(calls, run, gates[order[0]], editing=receipt['case'] in ('editing', 'sheet'))
+                    exercise_conflict(calls, run, gates[order[0]], editing=receipt['case'] in ('editing', 'sheet', 'report'))
                     toggle(binary, home, process.pid, port, ipc, False)
                     try:
                         web('chat.history', {'session_key': key})
@@ -979,7 +1080,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'design'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'design'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -990,7 +1091,7 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case in ('editing', 'sheet', 'resources', 'negotiation', 'design'):
+        if args.case in ('editing', 'sheet', 'report', 'resources', 'negotiation', 'design'):
             tempfile.tempdir = str(output)
         if args.case == 'resources':
             resources(args.binary.resolve(), output, receipt)

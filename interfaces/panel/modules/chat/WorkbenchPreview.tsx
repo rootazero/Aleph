@@ -1,23 +1,25 @@
 import { Text, View, WebView } from "nsh";
 
-// Accept only the exact grammar emitted by the Core table formatter. Never forward source markup.
+// Only allow Core's fixed, attribute-free tags and escaped text.
 export function offlineTable(html: string): string {
-  if (!html || html.length > 1024 * 1024 || !html.startsWith("<table>") || !html.endsWith("</table>")) return "";
-  const rows = html.slice(7, -8).split("</tr><tr>");
-  if (!rows[0].startsWith("<tr>") || !rows[rows.length - 1].endsWith("</tr>")) return "";
-  rows[0] = rows[0].slice(4);
-  rows[rows.length - 1] = rows[rows.length - 1].slice(0, -5);
-  let body = "";
-  for (const row of rows) {
-    if (!row.startsWith("<td>") || !row.endsWith("</td>")) return "";
-    body += "<tr>";
-    for (const cell of row.slice(4, -5).split("</td><td>")) {
-      if (/[<>]|&(?!(?:amp|lt|gt);)/.test(cell)) return "";
-      body += `<td>${cell}</td>`;
-    }
-    body += "</tr>";
+  if (!html || html.length > 1024 * 1024) return "";
+  const allowed: Record<string, string[]> = {
+    root: ["table", "h1", "p", "ul"], table: ["tr"], tr: ["td"], ul: ["li"], td: ["strong", "em"], strong: ["em"],
+  };
+  const stack = ["root"];
+  for (const token of html.split(/(<\/?(?:table|tr|td|strong|em|h1|p|ul|li)>)/)) {
+    if (!token) continue;
+    const parent = stack[stack.length - 1];
+    if (/^<\/(?:table|tr|td|strong|em|h1|p|ul|li)>$/.test(token)) {
+      if (stack.pop() !== token.slice(2, -1)) return "";
+    } else if (token.startsWith("<")) {
+      const tag = token.slice(1, -1);
+      if (!token.endsWith(">") || !allowed[parent]?.includes(tag)) return "";
+      stack.push(tag);
+    } else if (!["td", "strong", "em", "h1", "p", "li"].includes(parent) || /[<>]|&(?!(?:amp|lt|gt);)/.test(token)) return "";
   }
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'"><style>body{font:16px system-ui;color:#222;background:white}table{border-collapse:collapse}td{border:1px solid #aaa;min-width:6em;padding:8px;white-space:pre-wrap}</style><table>${body}</table>`;
+  if (stack.length !== 1) return "";
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'"><style>body{font:16px system-ui;color:#222;background:white}p,li{white-space:pre-wrap}table{border-collapse:collapse}td{border:1px solid #aaa;min-width:6em;padding:8px;white-space:pre-wrap}</style>${html}`;
 }
 
 export function WorkbenchPreview(props: { html: string; revision: string }) {

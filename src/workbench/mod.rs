@@ -14,6 +14,7 @@ pub enum Action {
     Read,
     Create,
     Edit,
+    Copy,
 }
 
 pub struct Access {

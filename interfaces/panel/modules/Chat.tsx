@@ -2550,12 +2550,12 @@ export function Chat(props: {
   };
   effect(() => { void discoverResearch(); });
   effect(() => {
-    if (!workbench.available("sheet") || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
+    if ((!workbench.available("sheet") && !workbench.available("document")) || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
       const event = data as { session_key: string; run_id?: string; kind: string; id: string };
-      if (topic !== "workbench.changed" || event?.kind !== "sheet" || event.session_key !== sessionKey() ||
-          !event.run_id || event.run_id !== activeRun() || !event.id || workbench.loaded()?.sheet?.key.id === event.id) return;
-      workbench.offerResource({ session: event.session_key, kind: "sheet", id: event.id }, event.run_id);
+      if (topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document") || event.session_key !== sessionKey() ||
+          !event.run_id || event.run_id !== activeRun() || !event.id || (workbench.loaded()?.sheet?.key.kind === event.kind && workbench.loaded()?.sheet?.key.id === event.id)) return;
+      workbench.offerResource({ session: event.session_key, kind: event.kind, id: event.id }, event.run_id);
     });
   });
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
@@ -2919,6 +2919,8 @@ export function Chat(props: {
           </If>
         </View>
       </View>} render={{
+        document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
+          open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
         sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
           feedback={text => {

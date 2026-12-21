@@ -19,6 +19,7 @@ export const labels = {
   approvals: ["Approvals", "审批", "Execution approvals", "执行审批"],
   design_draft: ["Design drafts", "设计稿", "Design drafts", "设计稿", "Close design draft", "关闭设计稿"],
   sheet: ["Sheets", "表格", "Sheets", "表格", "Close sheet", "关闭表格"],
+  document: ["Documents", "文档", "Documents", "文档", "Close document", "关闭文档"],
 } satisfies Record<ViewId, string[]>;
 
 export function visibleViewer(id: ViewId | null, views: readonly WorkspaceViewSpec[], visible: boolean) {
@@ -30,7 +31,7 @@ export function restoreOpener(visible: boolean, focus: (() => void) | undefined,
   else composer();
 }
 
-export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft"; id: string };
+export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft" | "document"; id: string };
 type Resource = { key: ResourceKey; view: ViewId; revision: number | string };
 export type Viewport = { scroll: number; zoom: number; draft?: string; selection?: string; base_revision?: number | string };
 type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
@@ -62,8 +63,9 @@ type Context = {
 
 async function read(sdk: PanelSdk, key: ResourceKey, run?: string): Promise<Read | null> {
   switch (key.kind) {
+    case "document":
     case "sheet": {
-      const sheet = createDraft(sdk, { ...key, kind: "sheet" });
+      const sheet = createDraft(sdk, { ...key, kind: key.kind });
       await sheet.recover(!run);
       const doc = sheet.document();
       if (!doc && sheet.status() === "unknown") throw new Error("Cannot read sheet");
@@ -201,7 +203,7 @@ export function createWorkbench(ctx: Context) {
     let status = "denied";
     try {
       data = listed ?? await read(sdk, key, run);
-      if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
+      if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" || key.kind === "document" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
