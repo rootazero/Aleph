@@ -10,7 +10,7 @@ use crate::session::{
     RawSnapshot, SessionError, SessionId, SessionService,
 };
 use anyhow::{ensure, Context};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub(crate) struct ModelPrefix {
     pub(crate) first_live_seq: u64,
@@ -208,12 +208,27 @@ pub(crate) fn live_boundary(
     Ok(first)
 }
 
-fn proven_authors<'a>(
+fn proven_segments<'a>(
     turn: &AdmittedTurn,
     events: &'a [SessionEventRecord],
     originals: &[SessionEventRecord],
-) -> HashMap<u64, &'a RunHandoff> {
-    let mut authors = HashMap::new();
+) -> anyhow::Result<history::Segments<'a>> {
+    #[cfg(feature = "handoff-bench")]
+    let mut projection = Some(super::bench::projection());
+    let mut segments = history::Segments::default();
+    let mut record = |seq, proof: &'a RunHandoff| -> anyhow::Result<()> {
+        #[cfg(feature = "handoff-bench")]
+        drop(projection.take());
+        #[cfg(feature = "handoff-bench")]
+        let storage = super::bench::storage();
+        segments.push(seq, proof)?;
+        #[cfg(feature = "handoff-bench")]
+        {
+            drop(storage);
+            projection = Some(super::bench::projection());
+        }
+        Ok(())
+    };
     let mut seed: Option<Seed<'_>> = None;
     let mut parent = None;
     let mut closed = false;
@@ -232,7 +247,7 @@ fn proven_authors<'a>(
                         || !steering.is_empty()
                         || origin.proof.input != HandoffInput::FastCommand
                     {
-                        authors.insert(next.seq, next.proof);
+                        record(next.seq, next.proof)?;
                         steering.push(next);
                     }
                 } else {
@@ -252,7 +267,7 @@ fn proven_authors<'a>(
                         && (proof.revision != 0 || proof.agent_id == turn.chat_key.agent_id())
                 });
                 if let Some(s) = seed.filter(|s| s.proof.input == HandoffInput::Human) {
-                    authors.insert(s.seq, s.proof);
+                    record(s.seq, s.proof)?;
                 }
             }
             SessionEvent::RunStarted {
@@ -282,13 +297,13 @@ fn proven_authors<'a>(
             }
             SessionEvent::AssistantMessage { .. } => {
                 if let Some(proof) = active {
-                    authors.insert(row.seq, proof);
+                    record(row.seq, proof)?;
                 }
             }
             _ => {}
         }
     }
-    authors
+    Ok(segments)
 }
 
 fn plain_row(row: TransferRow, source: &SessionEventRecord) -> anyhow::Result<SessionEventRecord> {
@@ -351,19 +366,17 @@ pub(crate) async fn model_prefix(
     let originals = &snapshot.events[..snapshot
         .events
         .partition_point(|row| row.seq < first_live_seq)];
-    let authors = proven_authors(
-        &turn,
-        &events[..events.partition_point(|row| row.seq < first_live_seq)],
-        originals,
-    );
+    let past = &events[..events.partition_point(|row| row.seq < first_live_seq)];
     #[cfg(feature = "handoff-bench")]
     drop(proof);
+    let segments = proven_segments(&turn, past, originals)?;
+    #[cfg(feature = "handoff-bench")]
+    let storage = super::bench::storage();
+    let source_agents = segments.agents();
+    #[cfg(feature = "handoff-bench")]
+    drop(storage);
     let mut allowed = HashSet::new();
-    for agent in authors
-        .values()
-        .map(|proof| proof.agent_id.as_str())
-        .collect::<HashSet<_>>()
-    {
+    for agent in source_agents {
         if agents.get_allowed_users(agent).await.is_some_and(|users| {
             crate::config::types::agent_admits_user(users.as_deref(), Some(&turn.owner_user_id))
         }) {
@@ -385,42 +398,40 @@ pub(crate) async fn model_prefix(
     }
     #[cfg(feature = "handoff-bench")]
     drop(storage);
-    #[cfg(feature = "handoff-bench")]
-    let _projection = super::bench::projection();
-    let source = |_: &str, seq| {
-        originals
-            .binary_search_by_key(&seq, |row| row.seq)
-            .ok()
-            .map(|i| &originals[i])
-    };
-    let access = TransferAccess {
-        session_key: &key,
-        target_agent: &turn.binding.agent_id,
-        source: &source,
-        decide: &|_, row| {
-            let Some(proof) = authors.get(&row.seq) else {
-                return TransferDecision::Omit;
-            };
-            match &row.event {
+    let mut rows = Vec::new();
+    let mut pages = segments.pages(originals);
+    loop {
+        #[cfg(feature = "handoff-bench")]
+        let storage = super::bench::storage();
+        let Some((agent, page)) = pages.next() else {
+            break;
+        };
+        #[cfg(feature = "handoff-bench")]
+        drop(storage);
+        #[cfg(feature = "handoff-bench")]
+        let _projection = super::bench::projection();
+        let source = |_: &str, seq| {
+            page.binary_search_by_key(&seq, |row| row.seq)
+                .ok()
+                .map(|i| page[i])
+        };
+        let access = TransferAccess {
+            session_key: &key,
+            target_agent: &turn.binding.agent_id,
+            source: &source,
+            decide: &|_, row| match &row.event {
                 SessionEvent::UserMessage { content, .. } if !content.blocks.is_empty() => {
-                    TransferDecision::Restricted(&proof.owner_user_id)
+                    TransferDecision::Restricted(&turn.owner_user_id)
                 }
-                SessionEvent::UserMessage { .. } => TransferDecision::Share(&proof.owner_user_id),
-                SessionEvent::AssistantMessage { .. }
-                    if allowed.contains(proof.agent_id.as_str()) =>
-                {
-                    TransferDecision::Share(&proof.agent_id)
+                SessionEvent::UserMessage { .. } => TransferDecision::Share(&turn.owner_user_id),
+                SessionEvent::AssistantMessage { .. } if allowed.contains(agent) => {
+                    TransferDecision::Share(agent)
                 }
-                SessionEvent::AssistantMessage { .. } => {
-                    TransferDecision::Restricted(&proof.agent_id)
-                }
+                SessionEvent::AssistantMessage { .. } => TransferDecision::Restricted(agent),
                 _ => TransferDecision::Omit,
-            }
-        },
-    };
-    let rows = history::prepare_history(originals, &access)
-        .into_iter()
-        .map(|row| {
+            },
+        };
+        for row in history::prepare_history(&page, &access) {
             let original = parse_source_seq(&row.id, &key)
                 .and_then(|seq| source(&key, seq))
                 .context("missing handoff source")?;
@@ -431,9 +442,9 @@ pub(crate) async fn model_prefix(
                     .then_some(row.author.as_str()),
                 &row.text,
             );
-            plain_row(row, original)
-        })
-        .collect::<anyhow::Result<_>>()?;
+            rows.push(plain_row(row, original)?);
+        }
+    }
     Ok(Some(ModelPrefix {
         first_live_seq,
         rows,

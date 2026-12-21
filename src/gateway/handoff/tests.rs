@@ -319,14 +319,29 @@ mod handoff_admission {
         }
 
         async fn new() -> Self {
+            Self::with_backend(false).await
+        }
+
+        async fn with_backend(sqlite: bool) -> Self {
+            use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
             let root = tempfile::tempdir().unwrap();
-            let sessions: Arc<dyn SessionStore> = Arc::new(
-                FileSessionStore::new(FileSessionStoreConfig {
-                    base_dir: root.path().join("sessions"),
-                    ..Default::default()
-                })
-                .unwrap(),
-            );
+            let sessions: Arc<dyn SessionStore> = if sqlite {
+                Arc::new(
+                    SessionManager::new(SessionManagerConfig {
+                        db_path: root.path().join("sessions.db"),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+            } else {
+                Arc::new(
+                    FileSessionStore::new(FileSessionStoreConfig {
+                        base_dir: root.path().join("sessions"),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+            };
             let agents = Arc::new(AgentRegistry::new());
             for agent in ["main", "second", "private"] {
                 agents
@@ -445,6 +460,194 @@ mod handoff_admission {
                 run_id: run.into(),
                 outcome: RunOutcome::Completed,
                 at: 0,
+            }
+        }
+
+        #[test]
+        fn segment_pages_borrow_only_proven_rows_and_stop_at_each_revision() {
+            let origin = proof(TurnId::new_v4(), HandoffInput::Human);
+            let returned = RunHandoff {
+                revision: 3,
+                ..origin.clone()
+            };
+            let originals: Vec<_> = (1..=132)
+                .map(|seq| message(seq, "user", "repeat"))
+                .collect();
+            let mut segments = history::Segments::default();
+            for seq in (2..=130).step_by(2) {
+                segments.push(seq, &origin).unwrap();
+            }
+            segments.push(132, &returned).unwrap();
+            let pages: Vec<_> = segments.pages(&originals).map(|(_, page)| page).collect();
+            assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [64, 1, 1]);
+            for (row, original) in pages
+                .into_iter()
+                .flatten()
+                .zip(originals.iter().skip(1).step_by(2))
+            {
+                assert!(std::ptr::eq(row, original));
+            }
+        }
+
+        #[tokio::test]
+        async fn model_prefix_rejects_a_return_to_a_closed_revision() {
+            let _home = IsolatedAlephHome::new();
+            let (f, turn) = Fixture::switched().await;
+            let service =
+                InProcessActorSessionService::new(CountingStore::in_memory().inner.clone());
+            let [second, late, live] = std::array::from_fn(|_| TurnId::new_v4());
+            let old = RunHandoff {
+                revision: 0,
+                agent_id: "main".into(),
+                ..proof(late, HandoffInput::Human)
+            };
+            service
+                .emit_batch(
+                    &f.key,
+                    vec![
+                        seed("second", second, &proof(second, HandoffInput::Human)),
+                        user(second),
+                        seed("late", late, &old),
+                        user(late),
+                        seed("live", live, &proof(live, HandoffInput::Human)),
+                        user(live),
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+            let snapshot = service.raw_snapshot(&f.key).await.unwrap();
+            let events = service.get_events(&f.key, None, None).await.unwrap();
+            let result = AdmittedTurn::scope(
+                Some(turn),
+                "live".into(),
+                model_prefix(&service, &f.key, &snapshot, &events),
+            )
+            .await;
+            assert!(result.is_err());
+        }
+
+        #[tokio::test]
+        async fn model_prefix_rechecks_and_clears_segments_on_both_backends() {
+            use crate::session::SessionEventStore;
+            let _home = IsolatedAlephHome::new();
+            for sqlite in [false, true] {
+                let (f, turn) = as_user("alice", async {
+                    let f = Fixture::with_backend(sqlite).await;
+                    for revision in 0..100 {
+                        let change = SwitchAgent {
+                            expected_revision: revision,
+                            request_id: format!("switch-{revision}"),
+                            agent_id: if revision % 2 == 0 { "second" } else { "main" }.into(),
+                            ..f.change()
+                        };
+                        f.service().switch_agent(change).await.unwrap();
+                    }
+                    let turn = f.service().admit_turn(&f.key, Some(100)).await.unwrap();
+                    (f, turn)
+                })
+                .await;
+                let store = CountingStore::in_memory();
+                let service = InProcessActorSessionService::new(store.inner.clone());
+                let mut batch = Vec::new();
+                let mut expected = Vec::new();
+                for revision in 0..=100 {
+                    if revision == 2 {
+                        continue;
+                    }
+                    let id = TurnId::new_v4();
+                    let agent = if revision % 2 == 0 { "main" } else { "second" };
+                    let origin = RunHandoff {
+                        revision,
+                        agent_id: agent.into(),
+                        ..proof(id, HandoffInput::Human)
+                    };
+                    let run = format!("run-{revision}");
+                    batch.push(seed(&run, id, &origin));
+                    expected.push(batch.len());
+                    batch.push(user(id));
+                    batch.push(started(&run, &origin, Some(id)));
+                    let replies = match revision {
+                        0 => 63,
+                        1 => 64,
+                        _ => 1,
+                    };
+                    for _ in 0..replies {
+                        expected.push(batch.len());
+                        batch.push(message(0, "assistant", agent).event);
+                    }
+                    batch.push(finished(&run));
+                }
+                let live = TurnId::new_v4();
+                let current = RunHandoff {
+                    revision: 100,
+                    agent_id: "main".into(),
+                    ..proof(live, HandoffInput::Human)
+                };
+                batch.extend([seed("live", live, &current), user(live)]);
+                let seqs = service.emit_batch(&f.key, batch, None).await.unwrap();
+                let snapshot = service.raw_snapshot(&f.key).await.unwrap();
+                let events = service.get_events(&f.key, None, None).await.unwrap();
+                let read = || {
+                    AdmittedTurn::scope(
+                        Some(turn.clone()),
+                        "live".into(),
+                        model_prefix(&service, &f.key, &snapshot, &events),
+                    )
+                };
+                for restricted in [false, true] {
+                    if restricted {
+                        f.agents.remove("second").await.unwrap();
+                    }
+                    let prefix = read().await.unwrap().unwrap();
+                    assert_eq!(prefix.first_live_seq, *seqs.last().unwrap());
+                    assert_eq!(
+                        prefix.rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
+                        expected.iter().map(|&i| seqs[i]).collect::<Vec<_>>()
+                    );
+                    for (row, &i) in prefix.rows.iter().zip(&expected) {
+                        if let SessionEvent::AssistantMessage {
+                            content: original, ..
+                        } = &events[i].event
+                        {
+                            let text = if restricted && original.text == "second" {
+                                "[内容受限]"
+                            } else {
+                                &original.text
+                            };
+                            assert!(
+                                matches!(&row.event, SessionEvent::AssistantMessage {content, ..} if content.text == text)
+                            );
+                        }
+                    }
+                }
+                store.inner.retire_from(&f.key, 1).await.unwrap();
+                assert!(read().await.is_err());
+                let next = TurnId::new_v4();
+                let after_clear = RunHandoff {
+                    seed_turn_id: Some(next),
+                    ..current
+                };
+                service
+                    .emit_batch(
+                        &f.key,
+                        vec![seed("next", next, &after_clear), user(next)],
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                let fresh = service.raw_snapshot(&f.key).await.unwrap();
+                assert_ne!(fresh.revision.generation, snapshot.revision.generation);
+                let events = service.get_events(&f.key, None, None).await.unwrap();
+                let prefix = AdmittedTurn::scope(
+                    Some(turn),
+                    "next".into(),
+                    model_prefix(&service, &f.key, &fresh, &events),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert!(prefix.rows.is_empty());
             }
         }
 
