@@ -142,3 +142,14 @@ class ReplayEvidence(unittest.TestCase):
         self.assertFalse(e6_passes(receipt, receipt, 'other'))
         runs[0]['tool_result'] = None
         self.assertFalse(e6_passes(receipt, receipt, 'candidate'))
+
+
+class SourceTests(unittest.TestCase):
+    def test_environment_names_commit_fixture_and_runtime(self):
+        from pathlib import Path
+        import runpy
+        source = runpy.run_path(str(Path(__file__).with_name('run.py')))['experiment_sources']()
+        self.assertRegex(source['commit'], '^[0-9a-f]{40}$')
+        self.assertIn('fixture.tsx', source['fixtures'])
+        self.assertIn('fixture.html', source['fixtures'])
+        self.assertTrue(source['python'])

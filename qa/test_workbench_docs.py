@@ -42,3 +42,16 @@ class WorkbenchDocs(unittest.TestCase):
             self.assertIn(path, links)
         for path in links:
             self.assertTrue((REFERENCE / path).is_file(), path)
+
+
+class TriggerTests(unittest.TestCase):
+    def test_single_workbench_change_matches_both_branches(self):
+        from fnmatch import fnmatchcase
+        workflow = (ROOT / '.github/workflows/aleph-core-ci.yml').read_text()
+        for event in ('push', 'pull_request'):
+            paths = re.search(
+                rf'  {event}:\n    paths:\n((?:      - .*\n)+)', workflow)[1]
+            patterns = re.findall(r"- '([^']+)'", paths)
+            for filename in ('qa/workbench_dual.py', 'qa/workbench/run.py', 'docs/reference/FEATURE_LOCATOR.md',
+                             'docs/superpowers/runs/2026-12-17-workbench.md'):
+                self.assertTrue(any(fnmatchcase(filename, rule) for rule in patterns), (event, filename))

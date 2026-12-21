@@ -389,6 +389,14 @@ def connected(out, variants, binary):
     return run_connected(out / 'connected', variants, binary)
 
 
+def experiment_sources():
+    fixtures = {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
+                for name in ('fixture.tsx', 'fixture.html', 'macos.swift', 'run.py', 'metrics.py')}
+    return dict(commit=sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+                fixtures=fixtures, python=platform.python_version(), node=sp.getoutput('node --version'),
+                nsh=sp.getoutput('nsh --version'))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--suite', choices=['E1,E2,E3,E4', 'E6'], default='E1,E2,E3,E4')
@@ -407,11 +415,14 @@ def main():
     if args.suite == 'E6':
         if args.connected_only or args.replay:
             parser.error('E6 requires a live release server')
+        commit = sp.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         release = ROOT / 'target/workbench/after'
+        versioned = release.with_name(f'after-{commit}')
+        if versioned.exists():
+            release = versioned
         server = release / 'source/target/release/aleph-server'
         if args.binary and args.binary.resolve() != server:
             parser.error('E6 requires the candidate release binary')
-        commit = sp.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         marker = release / 'archive.commit'
         if not server.is_file() or not marker.is_file() or marker.read_text().strip() != commit:
             parser.error('candidate archive and script revisions differ')
@@ -431,13 +442,12 @@ def main():
     if args.replay:
         return report(out)
     out.mkdir(parents=True, exist_ok=True)
-    env = dict(platform=platform.platform(), build='nsh run fixture', suite=args.suite, rounds=args.rounds, drags=args.drags,
+    env = dict(**experiment_sources(), platform=platform.platform(), build='nsh run fixture', suite=args.suite, rounds=args.rounds, drags=args.drags,
                timing='post-after-ownership-checks' if sys.platform == 'darwin' else 'continuous-desktop')
     if sys.platform == 'darwin':
         env['ime'] = sp.getoutput('defaults read com.apple.HIToolbox AppleEnabledInputSources')
         env['ios_simulators'] = sp.getoutput('xcrun simctl list devices available | grep -c iPhone')
         env['ios_devices_listed_including_disconnected'] = sp.getoutput('xcrun devicectl list devices | grep -c iPhone')
-        env['nsh'] = sp.getoutput('nsh --version')
         env['chrome'] = sp.getoutput('/usr/libexec/PlistBuddy -c \"Print :CFBundleShortVersionString\" \"/Applications/Google Chrome.app/Contents/Info.plist\"')
         env['obscura'] = pinned_obscura_tag()
         program = out / ('macos-connected' if args.connected_only else 'macos')

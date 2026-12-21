@@ -1,6 +1,7 @@
 """E5 first-attempt evaluation. Keep untrusted outputs separate from executable code."""
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -285,20 +286,63 @@ SNAPSHOT = "760f25fabadb57c8467f754ab72f43277840d95c"
 TOOLS = Path("target/task20").resolve()
 
 
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def tree_digest(root):
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            value = ["link", os.readlink(path)]
+        elif path.is_file():
+            value = ["file", digest(path)]
+        else:
+            continue
+        files[str(path.relative_to(root))] = value
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def check_reference(source, ref):
+    if ref.is_symlink() or tree_digest(source) != tree_digest(ref):
+        raise ValueError("OpenUI reference differs from the pinned snapshot")
+
+
 def snapshot():
     ref = TOOLS / "ref"
-    if not ref.exists():
-        archive = TOOLS / "openui.tar"
+    with tempfile.TemporaryDirectory(dir=TOOLS) as temp:
+        archive = Path(temp) / "openui.tar"
         subprocess.run(
             ["git", "-C", "/Volumes/TBU4/Github/openui", "archive", SNAPSHOT, "-o", archive], check=True
         )
-        with tempfile.TemporaryDirectory(dir=TOOLS) as temp:
-            extracted = Path(temp) / "openui"
-            extracted.mkdir()
-            subprocess.run(["tar", "-xf", archive, "-C", extracted], check=True)
+        extracted = Path(temp) / "openui"
+        extracted.mkdir()
+        subprocess.run(["tar", "-xf", archive, "-C", extracted], check=True)
+        if ref.exists():
+            check_reference(extracted, ref)
+        else:
             subprocess.run(["chmod", "-R", "a-w", extracted], check=True)
             extracted.rename(ref)
     return ref
+
+
+def sample_digests(out):
+    return {path.name: digest(path) for path in sorted(out.glob("E5-*.json"))}
+
+
+def record_sources(out, commit, reference):
+    data = dict(commit=commit, snapshot=SNAPSHOT, reference=reference, driver=digest(Path(__file__)),
+                python=platform.python_version(), samples=sample_digests(out))
+    with (out / "inference-sources.json").open("x") as manifest:
+        json.dump(data, manifest, sort_keys=True, indent=2)
+
+
+def verify_sources(out, reference):
+    data = json.loads((out / "inference-sources.json").read_text())
+    if (data["snapshot"] != SNAPSHOT or data["reference"] != reference or
+            data["samples"] != sample_digests(out)):
+        raise ValueError(f"inference provenance mismatch: {out}")
 
 
 def dependencies(*packages):
@@ -734,12 +778,21 @@ def main():
     for d in demo:
         if not d["success"]:
             unavailable.setdefault(d["format"], "unverified demonstration: " + d["rejection"])
+    reference = tree_digest(TOOLS / "ref") if (TOOLS / "ref").is_dir() and "openui" not in unavailable else None
     metadata = None
     for retry in (False, True):
         out = args.out / "retry" if retry else args.out
-        if not any(out.glob("E5-*.json")):
+        manifest = out / "inference-sources.json"
+        if manifest.exists():
+            verify_sources(out, reference)
+        elif any(out.glob("E5-*.json")):
+            raise ValueError(f"historical samples have no original inference manifest: {out}")
+        else:
             try:
                 generate(out, cases, FORMATS, retry)
+                commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+                record_sources(out, commit, reference)
+                verify_sources(out, reference)
             except (OSError, subprocess.CalledProcessError) as e:
                 print("unverified model:", e)
         records = []

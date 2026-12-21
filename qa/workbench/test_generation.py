@@ -294,3 +294,41 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual(g.setup(), {})
             packages.side_effect = FileNotFoundError("missing npm")
             self.assertEqual(set(g.setup()), {"html", "openui"})
+
+
+class ProvenanceTests(unittest.TestCase):
+    def test_replay_rejects_modified_output_and_uniform_model_changes(self):
+        import tempfile
+        from generation import record_sources, verify_sources
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            samples = [out / f'E5-01-{name}.json' for name in FORMATS]
+            for row in samples:
+                row.write_text('{"output":"ok","model":"m"}')
+            record_sources(out, 'commit', 'reference')
+            verify_sources(out, 'reference')
+            with self.assertRaises(ValueError):
+                verify_sources(out, 'different')
+            samples[0].write_text('{"output":"new","model":"m"}')
+            with self.assertRaises(ValueError):
+                verify_sources(out, 'reference')
+            for row in samples:
+                row.write_text('{"output":"ok","model":"replaced"}')
+            with self.assertRaises(ValueError):
+                verify_sources(out, 'reference')
+            with self.assertRaises(FileExistsError):
+                record_sources(out, 'commit', 'reference')
+
+    def test_existing_reference_must_match_archive_contents(self):
+        import tempfile
+        from generation import check_reference
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            copy = Path(directory) / 'ref'
+            for path in (source, copy):
+                path.mkdir()
+                (path / 'demo').write_text('example')
+            check_reference(source, copy)
+            (copy / 'demo').write_text('changed')
+            with self.assertRaises(ValueError):
+                check_reference(source, copy)
