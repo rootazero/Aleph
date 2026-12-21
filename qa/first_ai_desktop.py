@@ -66,7 +66,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 def launch(server, root):
-    endpoint = rf'\\.\pipe\aleph-first-ai-{uuid.uuid4()}' if os.name == 'nt' else root / 'gw.sock'
+    endpoint = rf'\\.\pipe\aleph-first-ai-{uuid.uuid4()}' if os.name == 'nt' else root / f'gw-{uuid.uuid4().hex[:12]}.sock'
     env = {key: os.environ[key] for key in ('PATH', 'SystemRoot', 'WINDIR') if key in os.environ}
     env.update(HOME=str(root), USERPROFILE=str(root), ALEPH_HOME=str(root / '.aleph'),
                TEMP=str(root), TMP=str(root), NO_PROXY='127.0.0.1,localhost', RUST_LOG='info')

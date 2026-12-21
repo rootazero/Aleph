@@ -50,7 +50,7 @@
 | 配置分流和防覆盖 | 3 项通过 | 独立编译 `read_optional`、`load_effective`、`save_first_ai` 与对应测试。使用简化的配置类型和默认值依赖，文件操作与 TOML 解析使用真实实现。 |
 | 运行进度 | 26 项通过 | `nsh test interfaces/panel --filter TeamsRunActivity`。首次对话期间，宿主可能拒绝超过 4 个普通请求的并发查询。仅对明确未派发的进度查询重试两次，切换会话或连接后停止。 |
 | Windows 原生闭环 | 通过 | 真实 `aleph-server`、命名管道、NSH 原生窗口和临时用户目录。模型端使用回环流式测试服务。 |
-| Core 测试程序 | 未能生成 | 关闭增量编译后仍出现 `rustc-LLVM ERROR: out of memory`。测试程序与下述成功构建的服务程序分开记录。 |
+| Core 测试程序 | Debian-test 12 项通过 | Windows 编译测试程序曾耗尽内存。Debian-test 成功生成完整测试程序，按上面的过滤条件运行 12 项，另有 22952 项未运行。 |
 
 ### Windows 原生复验
 
@@ -60,6 +60,15 @@
 
 另外在 Windows 原生窗口中点击发现的模型，看到「AI 已接通」后点击「帮我设置 Aleph」，对话出现用户首句和测试服务回复 `OK`。重启直接进入 Panel。该检查验证消息收发，未验证真实模型的配置能力、在线密钥或浏览器登录。
 
-### 待实机验证
+### Linux 与 macOS 原生复验
 
-- 在 macOS、Linux 分别用本机 NSH 宿主验证退出重进、手动删除、损坏配置、接通并重启。三平台用已有配置比较基线和改动版本从启动到 Panel 可操作的时间。记录预热次数、样本数、中位数和异常值。配置读取微基准单独报告。
+两台主机均使用提交 `a95eb68437` 的产品代码、Rust 1.99.1 和 NSH 0.10.0。Unix 测试每次启动生成独立套接字路径，防止上次退出遗留的路径被当成就绪信号。两端 `nsh test interfaces/panel --filter firstAI` 各通过 6 项，`python3 qa/first_ai_desktop.py target/debug/aleph-server --host target/debug/aleph-nsh-shell` 均通过。模型端继续使用流式回环服务。
+
+| 环境 | 原生窗口与交互 | 五次 IPC 就绪耗时（ms，按场景顺序） |
+| --- | --- | --- |
+| Debian-test，Linux x86_64 | 独立 Xvfb 和 D-Bus，1180 × 800。点击本机模型后进入接通页，点击引导首句收到 `OK` | 1080、568、616、638、657 |
+| Mac-Mini-M4，macOS arm64 | CoreGraphics 按宿主进程确认 1180 × 800 的可见窗口，未接通时保持无配置。保存和重启通过 IPC 验证，未执行窗口点击 | 462、361、394、513、362 |
+
+### 剩余性能验证
+
+- 三平台用已有配置比较基线和改动版本从启动到 Panel 可操作的时间。记录预热次数、样本数、中位数和异常值。配置读取微基准单独报告。
