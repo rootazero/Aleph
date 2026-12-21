@@ -78,7 +78,7 @@ impl TradeViews {
     fn prune(&mut self, record: &Record, lease: &workbench::Lease) {
         if let Some(v) = self.0.get_mut(record) {
             v.views
-                .retain(|_, (origin, _)| !origin.disconnected.is_cancelled());
+                .retain(|_, (origin, _)| !origin.trade_viewer_cancelled());
             if v.views.is_empty() || v.lease != lease.lease {
                 self.0.remove(record);
             }
@@ -998,18 +998,39 @@ mod tests {
     #[tokio::test]
     async fn workbench_trade_wait_tick_uses_surviving_viewer() {
         if crate::utils::test_process::in_fresh_test_process().await {
-            trade_wait(true).await;
+            trade_wait(TradeWait::Survivor).await;
         }
     }
     #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn workbench_trade_wait_play_requires_last_viewer() {
         if crate::utils::test_process::in_fresh_test_process().await {
-            trade_wait(false).await;
+            trade_wait(TradeWait::Disconnect).await;
         }
     }
     #[cfg(any(unix, windows))]
-    async fn trade_wait(tick: bool) {
+    #[tokio::test]
+    async fn workbench_trade_wait_tick_rechecks_remote_grant_after_sqlite_wait() {
+        if crate::utils::test_process::in_fresh_test_process().await {
+            trade_wait(TradeWait::Renegotiate).await;
+        }
+    }
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn workbench_trade_wait_play_excludes_revoked_device_before_disconnect() {
+        if crate::utils::test_process::in_fresh_test_process().await {
+            trade_wait(TradeWait::Revoke).await;
+        }
+    }
+    #[cfg(any(unix, windows))]
+    enum TradeWait {
+        Survivor,
+        Disconnect,
+        Renegotiate,
+        Revoke,
+    }
+    #[cfg(any(unix, windows))]
+    async fn trade_wait(scenario: TradeWait) {
         use crate::capability::{
             ownership::OwnershipTree,
             projection_host::{set_projection_host, ProjectionHost},
@@ -1088,11 +1109,13 @@ mod tests {
             db.trade(&access, req, || true, || Ok(())).unwrap();
         }
         let before = db.get(&access, &key).unwrap();
-        let a = workbench_test_origin("a").await;
+        let (a, remote) =
+            crate::gateway::server::connection::dispatch::remote_trade_test_origin("a").await;
+        let survivor = matches!(scenario, TradeWait::Survivor);
         let b = workbench_test_origin("b").await;
         let (playback, selected) = {
             let mut views = host.trade_views.lock().unwrap();
-            for origin in if tick { vec![&a, &b] } else { vec![&a] } {
+            for origin in if survivor { vec![&a, &b] } else { vec![&a] } {
                 views
                     .update(
                         record.clone(),
@@ -1143,18 +1166,48 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_secs(5), wait.notified())
                 .await
                 .unwrap();
-            // This is the first candidate in the same unchanged map used by the tick.
-            selected.disconnected.cancel();
-            let mut views = host.trade_views.lock().unwrap();
-            views.disconnect(selected.connection_id());
-            assert_eq!(
-                views.0.get(&record).map_or(0, |v| v.views.len()),
-                usize::from(tick)
-            );
-            drop(views);
+            match scenario {
+                TradeWait::Renegotiate => {
+                    let mut table = remote.write().await;
+                    let state = table.get_mut("a").unwrap();
+                    let granted = vec![
+                        aleph_protocol::system_hello::Feature::WorkspaceV1,
+                        aleph_protocol::system_hello::Feature::WorkspaceTradeV1,
+                    ];
+                    state.replace_remote_workspace(Vec::new());
+                    state.replace_remote_workspace(granted);
+                    assert!(!state.disconnected.is_cancelled());
+                }
+                TradeWait::Revoke => {
+                    let mut table = remote.write().await;
+                    assert_eq!(
+                        crate::gateway::server::invalidate_device_sessions_locked(&mut table, "a"),
+                        1
+                    );
+                    assert!(!table["a"].disconnected.is_cancelled());
+                }
+                _ => {
+                    // Remove the first candidate selected for the queued tick.
+                    selected.disconnected.cancel();
+                    let mut views = host.trade_views.lock().unwrap();
+                    views.disconnect(selected.connection_id());
+                    assert_eq!(
+                        views.0.get(&record).map_or(0, |v| v.views.len()),
+                        usize::from(survivor)
+                    );
+                }
+            }
             lock.rollback().unwrap();
         };
-        if tick {
+        if matches!(scenario, TradeWait::Renegotiate) {
+            let clock = playback.start(&key, 2).unwrap();
+            let (result, ()) = tokio::join!(ticker.tick(&key, clock.generation, 2), disconnect);
+            assert!(
+                result.is_err(),
+                "tick committed with a stale Remote grant: {result:?}"
+            );
+            assert_eq!(db.get(&access, &key).unwrap(), before);
+        } else if survivor {
             let clock = playback.start(&key, 2).unwrap();
             let (result, ()) = tokio::join!(ticker.tick(&key, clock.generation, 2), disconnect);
             assert_eq!(result.unwrap().revision, Revision(4));

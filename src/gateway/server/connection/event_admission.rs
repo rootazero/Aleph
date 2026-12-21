@@ -140,7 +140,7 @@ async fn admit_with_presentation(
         let workspace = topic == crate::gateway::event_emitter::workbench::TOPIC;
         let admits_workspace = |state: &super::ConnectionState| {
             use aleph_protocol::system_hello::Feature;
-            let remote = &state.remote_workspace;
+            let remote = &state.remote_workspace.features;
             let kind = event_data
                 .and_then(|data| data.get("kind"))
                 .and_then(Value::as_str);
@@ -1053,7 +1053,7 @@ mod tests {
         {
             let mut table = fixture.ctx.connections.write().await;
             let remote = table.get_mut("alice").unwrap();
-            remote.remote_workspace = vec![Feature::WorkspaceV1, Feature::WorkspaceSheetV1];
+            remote.replace_remote_workspace(vec![Feature::WorkspaceV1, Feature::WorkspaceSheetV1]);
         }
         assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
         {

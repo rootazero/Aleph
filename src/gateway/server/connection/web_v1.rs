@@ -109,14 +109,14 @@ impl WebAuthority {
                 user: Some(binding.user.clone()),
                 verified_user: Some(binding.user.clone()),
                 device_id: Some(binding.device_id.clone()),
-                remote_workspace: Vec::new(),
+                remote_workspace: Default::default(),
             },
             Self::Loopback(_) => CallerSnapshot {
                 role: Some(role.to_owned()),
                 user: Some(OWNER_USER_ID.to_owned()),
                 verified_user: Some(OWNER_USER_ID.to_owned()),
                 device_id: None,
-                remote_workspace: Vec::new(),
+                remote_workspace: Default::default(),
             },
         }
     }

@@ -16,7 +16,69 @@ import workbench_dual as dual
 from model_usage_gateway import pairing_ticket
 
 
-def verify_legacy(url, credential, session, shared, certificate):
+def verify_trade_renegotiation(request, credential, hello, session, ipc):
+    key = dict(session=session, kind='simulation', id='renegotiate')
+    instance = ipc('workbench.list', dict(session=session, presentation='editor'))['session_instance']
+    features = ['workspace_v1', 'workspace_trade_v1']
+    trade = dict(credential, workspace_hello=dict(hello, features=features))
+    attach = dict(key=key, session_instance=instance, command=dict(type='attach', view_id='remote'))
+
+    def read():
+        return ipc('workbench.get', dict(key=key))
+
+    def command(name, doc, **fields):
+        return dict(key=key, session_instance=instance, request_id=str(uuid4()), dataset_id='example',
+                    base_revision=doc['revision'], cursor=doc['body']['cursor'], command=dict(type=name, **fields))
+
+    def negotiate():
+        assert request('connect', trade)['result']['workspace_hello']['features'] == features
+
+    market = Path(__file__).with_name('market.csv').read_text()
+    market += ''.join(f'AAA,{1700000000 + i * 60},9,12,8,10,20\n' for i in range(3, 40))
+    ipc('workbench.trade', command('create', dict(revision='0', body=dict(cursor=0)), csv=market, initial_cash='100'))
+    negotiate()
+    for survivor in (False, True):
+        assert 'result' in request('workbench.trade', attach)
+        if survivor:
+            ipc('workbench.trade', attach)
+        ipc('workbench.trade', command('play', read()))
+        playing = read()
+        assert playing['body']['playing']
+        reduced = dict(credential, workspace_hello=dict(hello, features=['workspace_v1'])) if survivor else credential
+        assert request('connect', reduced)['result']['authorized']
+        assert 'error' in request('workbench.trade', attach)
+        time.sleep(2.2)
+        current = read()
+        print('renegotiation', dict(ipc_viewer=survivor, before=playing['body']['cursor'],
+                                    after=current['body']['cursor'], playing=current['body']['playing']), flush=True)
+        if survivor:
+            assert current['body']['playing'] and current['body']['cursor'] > playing['body']['cursor']
+            ipc('workbench.trade', dict(attach, command=dict(type='detach', view_id='remote')))
+            assert not read()['body']['playing']
+        else:
+            assert not current['body']['playing'] and current['revision'] == playing['revision']
+            negotiate()
+            assert 'error' in request('workbench.trade', command('play', current))
+            assert read() == current
+    # Reacquiring the same grant before the next tick must not revive the old attachment.
+    negotiate()
+    assert 'result' in request('workbench.trade', attach)
+    ipc('workbench.trade', command('play', read()))
+    before = read()
+    assert request('connect', credential)['result']['authorized']
+    negotiate()
+    assert 'result' in request('workbench.trade', attach)
+    time.sleep(1.2)
+    after = read()
+    assert after['revision'] == before['revision'] and not after['body']['playing']
+    assert 'result' in request('workbench.trade', command('play', after))
+    assert read()['body']['playing']
+    negotiate()
+    assert not read()['body']['playing']
+    print('reattachment requires explicit play and an identical handshake retires it', flush=True)
+
+
+def verify_legacy(url, credential, session, shared, certificate, ipc):
     # Re-run connect on one socket to catch a grant left behind by an older identity.
     with connect(url, proxy=None, ssl=ssl.create_default_context(cafile=certificate)) as socket:
         def request(method, params):
@@ -49,6 +111,7 @@ def verify_legacy(url, credential, session, shared, certificate):
             assert ('sheet' in views) == permitted and not {'document', 'trade', 'design_draft'} & views
             reply = request('workbench.list', dict(session=session, presentation='editor'))
             assert ('result' in reply) == permitted
+        verify_trade_renegotiation(request, credential, hello, session, ipc)
     print('legacy, subset, renegotiation and unverified connections passed')
 
 
@@ -89,7 +152,7 @@ def verify(args, home, port, ipc, probe):
     assert {'research', 'trade', 'sheet', 'document', 'design_draft'} <= views
     session = ipc('chat.send', dict(message='Remote ' + str(uuid4()), mode='chat'))['session_key']
     shared = ipc('gateway.token.current', {})['token']
-    verify_legacy(state['endpoint'], credential, session, shared, home / 'data/tls/cert.pem')
+    verify_legacy(state['endpoint'], credential, session, shared, home / 'data/tls/cert.pem', ipc)
     assert rpc('research.list', dict(session_key=session))['items'] == []
     instance = rpc('workbench.list', dict(session=session, presentation='editor'))['session_instance']
     key = dict(kind='sheet', session=session, id='remote')
@@ -152,7 +215,8 @@ def main():
             dual.toggle(args.server, home, proc.pid, port, control, True)
             endpoint = dual.native_endpoint(args.server, home, proc)
             env = dict(dual.fixture_env(home), REMOTE_WORKBENCH_URL=f'wss://127.0.0.1:{port}/ws')
-            with (dual.desktop_rpc(endpoint, features=['workspace_v1', 'workspace_sheet_v1']) as ipc,
+            features = ['workspace_v1', 'workspace_sheet_v1', 'workspace_trade_v1']
+            with (dual.desktop_rpc(endpoint, features=features) as ipc,
                   subprocess.Popen([args.probe, 'remote_workbench_host', '--ignored', '--nocapture'],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as probe):
                 try:

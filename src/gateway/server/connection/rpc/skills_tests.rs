@@ -62,7 +62,7 @@ async fn skills_status_and_refresh_respect_live_authority_and_mutation_replay() 
         user: Some(user.into()),
         verified_user: Some(user.into()),
         device_id: Some(binding.device_id.clone()),
-        remote_workspace: Vec::new(),
+        remote_workspace: Default::default(),
     };
     let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
     state.first_message = false;

@@ -1905,7 +1905,7 @@ pub async fn handle_connection(
                                                             state.caller_user = resolved_user;
                                                             state.verified_user = verified_user;
                                                             state.verified_device_token_id = token_id;
-                                                            state.remote_workspace = granted;
+                                                            state.replace_remote_workspace(granted);
                                                             // Device binding for the per-device revoke.
                                                             // Same value as the connection-local latch
                                                             // above, written under this one lock: the

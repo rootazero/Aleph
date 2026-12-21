@@ -51,7 +51,7 @@ pub async fn dispatch_with_caller_context(
             user: caller_user,
             verified_user: caller_verified_user,
             device_id: None,
-            remote_workspace: Vec::new(),
+            remote_workspace: Default::default(),
         },
         caller_is_loopback,
         caller_conn_id,
@@ -105,7 +105,7 @@ pub struct CallerSnapshot {
     pub user: Option<String>,
     pub verified_user: Option<String>,
     pub device_id: Option<String>,
-    pub(crate) remote_workspace: Vec<aleph_protocol::system_hello::Feature>,
+    pub(crate) remote_workspace: crate::gateway::server::RemoteWorkspace,
 }
 
 impl CallerSnapshot {
@@ -113,7 +113,7 @@ impl CallerSnapshot {
         &'a self,
         bound: Option<&'a BoundPeer>,
     ) -> &'a [aleph_protocol::system_hello::Feature] {
-        bound.map_or(&self.remote_workspace, |peer| &peer.granted)
+        bound.map_or(&self.remote_workspace.features, |peer| &peer.granted)
     }
 
     fn from_state(state: &ConnectionState) -> Self {
@@ -144,7 +144,7 @@ impl CallerSnapshot {
                     .then(|| crate::gateway::security::store::OWNER_USER_ID.to_string()),
                 verified_user: None,
                 device_id: None,
-                remote_workspace: Vec::new(),
+                remote_workspace: Default::default(),
             },
         }
     }
@@ -168,6 +168,7 @@ enum PanelProof {
 #[derive(Clone)]
 pub(crate) struct PanelShellOrigin {
     pub(crate) disconnected: CancellationToken,
+    remote_trade: Option<CancellationToken>,
     connections: Arc<ConnectionTable>,
     conn_id: String,
     store: Arc<crate::gateway::security::SecurityStore>,
@@ -238,8 +239,20 @@ impl PanelShellOrigin {
         }
     }
 
+    pub(crate) fn trade_viewer_cancelled(&self) -> bool {
+        self.disconnected.is_cancelled()
+            || self
+                .remote_trade
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+    }
+
     fn matches_live_connection(&self, state: &ConnectionState) -> bool {
-        if self.disconnected.is_cancelled()
+        if self.trade_viewer_cancelled()
+            || self
+                .remote_trade
+                .as_ref()
+                .is_some_and(|grant| state.remote_workspace.trade.as_ref() != Some(grant))
             || state.disconnected.is_cancelled()
             || state.first_message
             || state.caller_role != self.user.role.wire_role()
@@ -380,6 +393,41 @@ pub(super) fn active_local_owner(
     use crate::gateway::security::store::{UserStatus, OWNER_USER_ID};
     let owner = store.get_user(OWNER_USER_ID).ok()??;
     (owner.status == UserStatus::Active).then(|| owner.role.wire_role())
+}
+
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) async fn remote_trade_test_origin(id: &str) -> (PanelShellOrigin, Arc<ConnectionTable>) {
+    use crate::gateway::security::{store::OWNER_USER_ID, DeviceTokenManager, SecurityStore};
+    use aleph_protocol::system_hello::Feature;
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let manager = DeviceTokenManager::new(store.clone());
+    let ticket = manager
+        .create_bootstrap_ticket(None, Some(OWNER_USER_ID))
+        .unwrap();
+    let paired = manager
+        .exchange_bootstrap_ticket(&ticket, Some(id.into()), None, None)
+        .unwrap();
+    let verified = manager
+        .validate_device_token(&paired.device_token)
+        .unwrap()
+        .unwrap();
+    let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    state.first_message = false;
+    state.caller_user = Some(OWNER_USER_ID.into());
+    state.verified_user = state.caller_user.clone();
+    state.caller_role = active_local_owner(&store).unwrap().into();
+    state.device_id = Some(verified.device_id);
+    state.verified_device_token_id = Some(verified.token_id);
+    state.replace_remote_workspace(vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1]);
+    let start = CallerSnapshot::from_state(&state);
+    let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
+    let peer = DispatchPeer::panel(table.clone(), id.into(), false, Some(store));
+    let origin = peer
+        .workbench_origin(&start, "workbench.trade")
+        .await
+        .unwrap();
+    assert!(origin.try_effect_guard().is_ok());
+    (origin, table)
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -640,6 +688,18 @@ impl DispatchPeer {
         }
     }
 
+    async fn workbench_origin(
+        &self,
+        start: &CallerSnapshot,
+        method: &str,
+    ) -> Option<PanelShellOrigin> {
+        let mut origin = self.panel_shell_origin(start).await?;
+        if method == "workbench.trade" && self.bound.is_none() {
+            origin.remote_trade = Some(start.remote_workspace.trade.clone()?);
+        }
+        Some(origin)
+    }
+
     async fn panel_shell_origin(&self, start: &CallerSnapshot) -> Option<PanelShellOrigin> {
         use super::web_v1::WebAuthority;
         use crate::gateway::security::store::OWNER_USER_ID;
@@ -686,6 +746,7 @@ impl DispatchPeer {
         let user = store.capture_active_user(&user_id)?;
         let origin = PanelShellOrigin {
             disconnected,
+            remote_trade: None,
             connections: self.connections.clone(),
             conn_id: self.conn_id.clone(),
             store,
@@ -734,7 +795,7 @@ impl DispatchPeer {
                     user: Some(crate::gateway::security::store::OWNER_USER_ID.to_owned()),
                     verified_user: None,
                     device_id: None,
-                    remote_workspace: Vec::new(),
+                    remote_workspace: Default::default(),
                 },
                 authority: BoundAuthority::Desktop(owner_store),
                 cancellation,
@@ -1150,7 +1211,7 @@ pub(super) async fn dispatch_for_peer(
         if !features.contains(&Feature::WorkspaceV1) {
             return viewer_denied_response(req.id.clone());
         }
-        let Some(origin) = peer.panel_shell_origin(start).await else {
+        let Some(origin) = peer.workbench_origin(start, &req.method).await else {
             return viewer_denied_response(req.id.clone());
         };
         let sheets = features.contains(&Feature::WorkspaceSheetV1);
