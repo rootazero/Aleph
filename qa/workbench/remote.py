@@ -108,7 +108,7 @@ def verify_legacy(url, credential, session, shared, certificate, ipc):
                 assert 'workspace_hello' not in response
             rows = request('panel.capabilities.snapshot', {})['result']['declarations']
             views = {r['descriptor']['view_id'] for r in rows if r['descriptor'].get('slot') == 'workspace'}
-            assert ('sheet' in views) == permitted and not {'document', 'trade', 'design_draft'} & views
+            assert ('sheet' in views) == permitted and not {'document', 'trade', 'design_draft', 'catalog'} & views
             reply = request('workbench.list', dict(session=session, presentation='editor'))
             assert ('result' in reply) == permitted
         verify_trade_renegotiation(request, credential, hello, session, ipc)
@@ -149,7 +149,7 @@ def verify(args, home, port, ipc, probe):
     if args.old:
         assert not views
         return
-    assert {'research', 'trade', 'sheet', 'document', 'design_draft'} <= views
+    assert {'research', 'trade', 'sheet', 'document', 'design_draft', 'catalog'} <= views
     session = ipc('chat.send', dict(message='Remote ' + str(uuid4()), mode='chat'))['session_key']
     shared = ipc('gateway.token.current', {})['token']
     verify_legacy(state['endpoint'], credential, session, shared, home / 'data/tls/cert.pem', ipc)
@@ -173,6 +173,19 @@ def verify(args, home, port, ipc, probe):
     else:
         raise AssertionError(changes)
     assert rpc('workbench.get', read)['document']['body']['cells']['r']['c'] == 'Desktop'
+    form = dict(key, kind='surface', id='remote-form')
+    body = dict(kind='surface', catalog_version=1, surface_kind='form', complete=True,
+                components=[dict(type='input', id='name', label='Name'),
+                            dict(type='button', id='go', label='Go', action=dict(type='send_to_chat', fields=['name']))],
+                layout=[dict(id='name'), dict(id='go')], inputs={}, references=[])
+    ipc('workbench.create', dict(document=dict(key=form, revision='0', body=body),
+                                 request_id=str(uuid4()), session_instance=instance))
+    edit = dict(key=form, request_id=str(uuid4()), base_revision='1', ops=[dict(op='set_input', id='name', value='Remote')])
+    assert rpc('workbench.apply', dict(edit=edit, session_instance=instance))['revision'] == '2'
+    review = dict(key=form, revision='2', button_id='go', session_instance=instance)
+    preview = rpc('workbench.review', review)['preview']
+    assert preview['recipient'] == session and preview['fields'] == {'name': 'Remote'}
+    assert ipc('workbench.review', review)['preview'] == preview
     print('Remote and Desktop IPC edits, events', len(changes), flush=True)
     call('disconnect')
     assert 'result' in call('connect', dict(token=shared))
@@ -189,6 +202,7 @@ def verify(args, home, port, ipc, probe):
     assert 'error' in call('rpc', dict(method='workbench.apply', params=dict(
         edit=dual.sheet_edit(key, 3, 'revoked'), session_instance=instance)))
     assert ipc('workbench.get', read)['document']['revision'] == '3'
+    assert 'error' in call('rpc', dict(method='workbench.review', params=review))
     assert 'error' in call('connect', credential)
     assert not call('connection').get('workspace_v1')
     print('original token, bound reconnect, revoke and denied reconnect passed')
@@ -215,7 +229,7 @@ def main():
             dual.toggle(args.server, home, proc.pid, port, control, True)
             endpoint = dual.native_endpoint(args.server, home, proc)
             env = dict(dual.fixture_env(home), REMOTE_WORKBENCH_URL=f'wss://127.0.0.1:{port}/ws')
-            features = ['workspace_v1', 'workspace_sheet_v1', 'workspace_trade_v1']
+            features = ['workspace_v1', 'workspace_sheet_v1', 'workspace_trade_v1', 'workspace_catalog_v1']
             with (dual.desktop_rpc(endpoint, features=features) as ipc,
                   subprocess.Popen([args.probe, 'remote_workbench_host', '--ignored', '--nocapture'],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as probe):

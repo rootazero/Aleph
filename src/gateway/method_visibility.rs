@@ -594,6 +594,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("graph.query", Treatment::PartitionChecked),
     ("workbench.list", Treatment::KeyChecked),
     ("workbench.get", Treatment::KeyChecked),
+    ("workbench.review", Treatment::KeyChecked),
     ("workbench.create", Treatment::KeyChecked),
     ("workbench.import", Treatment::KeyChecked),
     ("workbench.export", Treatment::KeyChecked),
@@ -1003,6 +1004,7 @@ mod tests {
         for m in [
             "workbench.list",
             "workbench.get",
+            "workbench.review",
             "workbench.create",
             "workbench.import",
             "workbench.export",

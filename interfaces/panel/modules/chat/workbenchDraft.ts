@@ -140,8 +140,12 @@ export function endExportRecovery(memory: SheetMemory, request: ExportRequest) {
   memory.exporting = undefined;
   return true;
 }
+export type CatalogOp = { op: "set_input"; id: string; value: string } | { op: "move_component"; id: string; parent?: string; index: number }
+  | { op: "refresh_reference"; id: string; revision: string };
+
 // Pending requests survive a remount. Authority always comes from a new read.
 export type SheetMemory = {
+  catalog?: { revision: string; ops: CatalogOp[]; pending?: string; unknownSend?: string };
   importing?: { key: ResourceKey; request_id: string; session_instance: string };
   exporting?: ExportRequest;
   creation?: { session_instance: string; request_id: string; document: Document };

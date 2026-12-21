@@ -3,8 +3,61 @@ use super::{
     Access, Action as Permission,
     WorkbenchError::{self, Invalid},
 };
-use aleph_protocol::workbench::{catalog::*, Op};
+use aleph_protocol::workbench::{catalog::*, Body, Op, ResourceKey, Revision};
 use std::collections::{HashMap, HashSet};
+
+impl super::Store {
+    pub fn review_action(
+        &self,
+        key: &ResourceKey,
+        revision: Revision,
+        button_id: &str,
+        access: &Access,
+    ) -> Result<ActionPreview, WorkbenchError> {
+        access.authorize(Permission::Edit, key)?;
+        let document = self.get(access, key)?;
+        if document.revision != revision {
+            return Err(WorkbenchError::Conflict {
+                current: document.revision,
+            });
+        }
+        let Body::Surface(surface) = document.body else {
+            return Err(Invalid);
+        };
+        if surface.enabled_actions().next().is_none() {
+            return Err(WorkbenchError::Denied);
+        }
+        let Some(Component::Button { action, .. }) =
+            surface.components.iter().find(|c| c.id() == button_id)
+        else {
+            return Err(Invalid);
+        };
+        let (action, recipient, ids) = match action {
+            Action::SaveInputs { fields } => (PreviewAction::SaveInputs, key.id.clone(), fields),
+            Action::SendToChat { fields } => {
+                (PreviewAction::SendToChat, access.session.clone(), fields)
+            }
+        };
+        let fields = ids
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    surface.inputs.get(id).cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
+        Ok(ActionPreview {
+            button_id: button_id.into(),
+            revision,
+            action,
+            recipient,
+            fields,
+            subject: access.subject.clone(),
+            project: access.project.clone(),
+        })
+    }
+}
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -260,6 +313,36 @@ mod tests {
         };
         s
     }
+    #[test]
+    fn review_action_checks_fields_revision_and_permissions() {
+        let (_dir, mut store) = setup();
+        let mut a = access();
+        let mut doc = draft();
+        surface(&mut doc).complete = true;
+        surface(&mut doc)
+            .inputs
+            .insert("name".into(), "/approve".into());
+        store.create(&a, doc.clone(), "first").unwrap();
+        let review = |a: &Access, revision, button: &str| {
+            store.review_action(&doc.key, Revision(revision), button, a)
+        };
+        let preview = review(&a, 1, "send").unwrap();
+        assert_eq!(preview.recipient, "session");
+        assert_eq!(preview.fields["name"], "/approve");
+        assert!(review(&a, 0, "send").is_err());
+        assert!(review(&a, 1, "name").is_err());
+        a.actions.remove(&Permission::Edit);
+        assert!(review(&a, 1, "send").is_err());
+    }
+
+    #[test]
+    fn review_action_refuses_stale_sources() {
+        let (_dir, store, doc) = changed_sources();
+        assert!(store
+            .review_action(&doc.key, Revision(1), "send", &access())
+            .is_err());
+    }
+
     #[test]
     fn late_duplicate_never_enables() {
         let (_dir, mut store) = setup();

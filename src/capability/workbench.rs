@@ -22,7 +22,7 @@ pub(crate) fn registration() -> OwnedResource {
     let mut contract = ResourceContract::operator(
         &serde_json::json!({
             "contract_version": 1, "scope": "session_owner",
-            "read": ["workbench.list", "workbench.get", "workbench.receipt"],
+            "read": ["workbench.list", "workbench.get", "workbench.review", "workbench.receipt"],
             "write": ["workbench.create", "workbench.apply", "workbench.import", "workbench.export", "workbench.trade"],
             "tool":"workspace_document", "topic":crate::gateway::event_emitter::workbench::TOPIC,
             "revision":"decimal_string", "kinds":["sheet","document","simulation"]

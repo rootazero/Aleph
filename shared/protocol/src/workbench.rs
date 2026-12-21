@@ -317,6 +317,7 @@ pub enum ViewId {
     DesignDraft,
     Document,
     Trade,
+    Catalog,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -385,6 +386,7 @@ impl ViewId {
             Self::Sheet => "sheet",
             Self::Document => "document",
             Self::Trade => "trade",
+            Self::Catalog => "catalog",
             Self::DesignDraft => "design_draft",
         }
     }
@@ -440,6 +442,12 @@ impl ViewId {
                 Availability::Session,
                 vec![Session, Project],
             ),
+            Self::Catalog => (
+                "surface",
+                Renderer::Native,
+                Availability::Session,
+                vec![Session, Project, Subject],
+            ),
             Self::Trade => (
                 "simulation",
                 Renderer::Native,
@@ -486,6 +494,7 @@ pub fn is_workspace_key(key: &PanelTabKey) -> bool {
                 &ViewId::DesignDraft,
                 &ViewId::Document,
                 &ViewId::Trade,
+                &ViewId::Catalog,
             ])
             .any(|view| view.as_str() == key.tab_id)
 }
@@ -516,6 +525,7 @@ pub fn negotiated_workspace_declarations(
     design: bool,
     document: bool,
     trade: bool,
+    catalog: bool,
 ) -> Vec<PanelUiCapabilityDeclaration> {
     declarations(
         ViewId::LEGACY
@@ -523,7 +533,8 @@ pub fn negotiated_workspace_declarations(
             .chain(sheet.then_some(ViewId::Sheet))
             .chain(design.then_some(ViewId::DesignDraft))
             .chain(document.then_some(ViewId::Document))
-            .chain(trade.then_some(ViewId::Trade)),
+            .chain(trade.then_some(ViewId::Trade))
+            .chain(catalog.then_some(ViewId::Catalog)),
     )
 }
 

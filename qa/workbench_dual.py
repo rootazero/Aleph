@@ -1392,6 +1392,154 @@ def resources(binary, output, receipt):
                 run['deleted'] = True
 
 
+def catalog(binary, output, receipt):
+    features = ['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1', 'workspace_catalog_v1']
+    for index, order in enumerate([('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]):
+        folder = output / str(index)
+        folder.mkdir(exist_ok=True)
+        run = dict(order=order, assertions=[], channel_test='Panel protocol clients, no GUI')
+        receipt['runs'].append(run)
+        with (desktop_profile(folder, lambda _: 'Fixture answer', web=True) as (home, port),
+              tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime):
+            config = home / 'config.toml'
+            config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
+            env = fixture_env(home)
+            security = home / 'data' / 'security.db'
+
+            def connect(side, subject='u-owner', negotiated=features, observe=None):
+                if side == 'desktop_ipc':
+                    return desktop_rpc(endpoint, features=negotiated, observe_event=observe)
+                return paired_web_rpc(binary, home.parent, env, home, port, subject, features=negotiated, observe_event=observe)
+
+            with (start_desktop(binary, home, folder, name='catalog', tmpdir=runtime) as (control, process),
+                  ExitStack() as stack):
+                endpoint = native_endpoint(binary, home, process)
+                pid = toggle(binary, home, process.pid, port, control, True)
+                events = {side: [] for side in order}
+
+                def observe(frame, side):
+                    params = frame.get('params', {})
+                    if params.get('topic') == 'workbench.changed':
+                        events[side].append(params['data'])
+
+                peers = {side: stack.enter_context(connect(side, observe=lambda frame, side=side: observe(frame, side)))
+                         for side in order}
+                run['peers'] = [dict(channel=side, server_id=pid, connection_id=call.hello['connection_id'],
+                                     subject=call.hello['subject']) for side, call in peers.items()]
+                require_live_peers(run['peers'], lambda side: peers[side]('workspace.list', {}))
+                ipc, web = peers['desktop_ipc'], peers['gateway:network']
+                with closing(sqlite3.connect(security)) as conn, conn:
+                    conn.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                 "VALUES ('u-other', 'Catalog QA', 'member', 'active', 1700000000)")
+                outsider = stack.enter_context(connect('gateway:network', 'u-other'))
+                old_events = []
+                old = stack.enter_context(connect('desktop_ipc', negotiated=features[:-1], observe=old_events.append))
+                marker = str(uuid4())
+                session = ipc('chat.send', dict(message=marker, mode='work'))['session_key']
+                history(web, session, [marker])
+                writer, reader = (peers[side] for side in order)
+                for call in (writer, reader):
+                    assert 'workspace_catalog_v1' in call.hello['features']
+                instance = reader('workbench.list', dict(session=session, presentation='editor'))['session_instance']
+                form = dict(session=session, kind='surface', id='survey')
+                dashboard = dict(form, id='dashboard')
+                sheet = dict(form, id='data', kind='sheet')
+
+                def create(key, body, call=writer):
+                    request = dict(document=dict(key=key, revision='0', body=body),
+                                   request_id=str(uuid4()), session_instance=instance)
+                    assert call('workbench.create', request)['revision'] == '1'
+
+                def change(key, rev, *ops):
+                    return dict(edit=dict(key=key, base_revision=str(rev), request_id=str(uuid4()), ops=list(ops)),
+                                session_instance=instance)
+
+                def read(call, key):
+                    return call('workbench.get', dict(key=key, presentation='editor'))
+
+                field = dict(id='name', type='input', label='Name')
+                button = dict(id='go', type='button', label='Send', action=dict(type='send_to_chat', fields=['name']))
+                body = dict(kind='surface', surface_kind='form', catalog_version=1, components=[field],
+                            layout=[dict(id='name')], inputs={}, references=[], complete=False)
+                with connect(order[0]) as partial:
+                    create(form, body, partial)
+                review = dict(key=form, revision='1', button_id='go', session_instance=instance)
+                denied(reader, 'workbench.review', review)
+                assert not read(reader, form)['document']['body']['complete']
+                denied(old, 'workbench.get', dict(key=form))
+                assert form not in old('workbench.list', dict(session=session))
+                denied(old, 'workbench.review', review)
+                with connect('gateway:network', negotiated=['live_events', 'workspace_catalog_v1']) as incomplete:
+                    denied(incomplete, 'workbench.get', dict(key=form))
+                    denied(incomplete, 'workbench.review', review)
+                for call, expected in [(old, False), (writer, True), (reader, True)]:
+                    rows = call('panel.capabilities.snapshot', {})['declarations']
+                    views = [row for row in rows if row['descriptor'].get('view_id') == 'catalog']
+                    assert len(views) == int(expected)
+                    if views:
+                        assert set(views[0]['descriptor']['permissions']) == {'workbench.apply', 'workbench.review'}
+                denied(outsider, 'workbench.get', dict(key=form))
+                for action in ['rpc', 'trade', 'approve']:
+                    bad = dict(button, action=dict(type=action, fields=['name']))
+                    denied(reader, 'workbench.apply', change(form, 1, dict(op='append_components',
+                           components=[bad], layout=[dict(id='go')])))
+                finish = change(form, 1, dict(op='append_components', components=[button], layout=[dict(id='go')]),
+                                dict(op='finish_surface'))
+                with connect(order[0]) as temporary:
+                    done = temporary('workbench.apply', finish)
+                assert reader('workbench.apply', finish) == done
+                assert reader('workbench.receipt', dict(key=form, request_id=done['request_id'])) == done
+                edit = change(form, 2, dict(op='set_input', id='name', value='/approve'),
+                              dict(op='move_component', id='go', index=0))
+                assert reader('workbench.apply', edit)['revision'] == '3'
+                denied(writer, 'workbench.apply', change(form, 2, dict(op='set_input', id='name', value='late')))
+                with connect(order[1]) as again:
+                    saved = read(again, form)
+                    assert saved['document']['body']['layout'][0]['id'] == 'go'
+                    assert saved['document']['body']['inputs'] == {'name': '/approve'}
+                    run['form'] = saved
+                denied(writer, 'workbench.review', review)
+                review.update(revision='3')
+                denied(outsider, 'workbench.review', review)
+                denied(reader, 'workbench.review', dict(review, session_instance='old'))
+                denied(reader, 'workbench.review', dict(review, recipient='outside'))
+                denied(reader, 'workbench.review', dict(review, key=dict(form, session='outside')))
+                preview = reader('workbench.review', review)['preview']
+                assert preview['recipient'] == session and preview['fields'] == {'name': '/approve'}
+                assert writer('workbench.review', review)['preview'] == preview
+                history(writer, session, [marker])
+                message = '表单数据\n' + json.dumps(preview['fields'], separators=(',', ':'))
+                send = dict(session_key=session, message=message, channel='gui:chat', idempotency_key=str(uuid4()))
+                assert writer('chat.send', send)['session_key'] == session
+                history(reader, session, [marker, message])
+                values = dict(r='42', feb='56', mar='31', apr='28', may='44', jun='61')
+                create(sheet, dict(kind='sheet', rows=list(values), columns=['a'],
+                                   cells={row: {'a': value} for row, value in values.items()}))
+                chart = dict(id='chart', type='chart', reference='ref')
+                table = dict(id='table', type='table', reference='ref')
+                components = [field, button, chart, table]
+                create(dashboard, dict(body, surface_kind='dashboard', complete=True, components=components,
+                                      layout=[dict(id=c['id']) for c in components],
+                                      references=[dict(id='ref', key=sheet, revision='1')]))
+                run['dashboard'] = read(reader, dashboard)
+                assert run['dashboard']['sources'][0]['rows'] == [[v] for v in values.values()]
+                assert reader('workbench.review', dict(review, key=dashboard, revision='1'))['preview']['recipient'] == session
+                writer('workbench.apply', change(sheet, 1, dict(op='set_cell', row_id='r', column_id='a', text='7')))
+                stale = read(reader, dashboard)
+                assert stale['sources'] == [] and not stale['document']['body']['references'][0]['available']
+                denied(reader, 'workbench.review', dict(review, key=dashboard, revision='1'))
+                reader('workbench.apply', change(dashboard, 1, dict(op='set_input', id='name', value='kept')))
+                writer('workbench.apply', change(dashboard, 2, dict(op='refresh_reference', id='ref', revision='2')))
+                fresh = read(reader, dashboard)
+                assert fresh['sources'][0]['rows'][0] == ['7'] and fresh['document']['body']['inputs']['name'] == 'kept'
+                assert all(any(e['kind'] == 'surface' for e in entries) for entries in events.values())
+                old('workbench.list', dict(session=session))
+                assert not any(f.get('params', {}).get('data', {}).get('kind') == 'surface' for f in old_events)
+                history(reader, session, [marker, message])
+                run['assertions'] += ['partial/reconnect/replay', 'legacy/other subject denied', 'review then explicit chat',
+                                      'closed actions', 'stale reference hidden, independent save and explicit refresh']
+
+
 def ledger(binary, output, receipt):
     features = ['live_events', 'chat_transcript', 'workspace_v1', 'workspace_trade_v1']
     method = 'workbench.trade'
@@ -1639,7 +1787,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'export', 'design', 'ledger', 'trade-mode', 'trade'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation', 'legacy', 'resources', 'editing', 'sheet', 'report', 'export', 'design', 'catalog', 'ledger', 'trade-mode', 'trade'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -1650,9 +1798,11 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        if args.case in ('editing', 'sheet', 'report', 'export', 'resources', 'negotiation', 'design', 'ledger', 'trade-mode', 'trade'):
+        if args.case in ('editing', 'sheet', 'report', 'export', 'resources', 'negotiation', 'design', 'catalog', 'ledger', 'trade-mode', 'trade'):
             tempfile.tempdir = str(output)
-        if args.case == 'ledger':
+        if args.case == 'catalog':
+            catalog(args.binary.resolve(), output, receipt)
+        elif args.case == 'ledger':
             ledger(args.binary.resolve(), output, receipt)
         elif args.case == 'resources':
             resources(args.binary.resolve(), output, receipt)

@@ -21,6 +21,7 @@ export const labels = {
   sheet: ["Sheets", "表格", "Sheets", "表格", "Close sheet", "关闭表格"],
   document: ["Documents", "文档", "Documents", "文档", "Close document", "关闭文档"],
   trade: ["Simulated trading", "模拟交易", "Simulated trading", "模拟交易", "Close simulation", "关闭模拟交易"],
+  catalog: ["Forms", "表单与仪表盘", "Forms and dashboards", "表单与仪表盘", "Close forms", "关闭表单"],
 } satisfies Record<ViewId, string[]>;
 
 export function visibleViewer(id: ViewId | null, views: readonly WorkspaceViewSpec[], visible: boolean) {
@@ -32,7 +33,7 @@ export function restoreOpener(visible: boolean, focus: (() => void) | undefined,
   else composer();
 }
 
-export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft" | "document"; id: string };
+export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft" | "document" | "surface"; id: string };
 type Resource = { key: ResourceKey; view: ViewId; revision: number | string };
 export type Viewport = { scroll: number; zoom: number; draft?: string; selection?: string; base_revision?: number | string };
 type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
@@ -64,6 +65,11 @@ type Context = {
 
 async function read(sdk: PanelSdk, key: ResourceKey, run?: string): Promise<Read | null> {
   switch (key.kind) {
+    case "surface": {
+      const doc = await sdk.invokeOnConnection("workbench.get", { key }) as { key: ResourceKey; revision: string };
+      return doc?.key?.kind === "surface" && doc.key.session === key.session && doc.key.id === key.id && /^[1-9]\d*$/.test(doc.revision)
+        ? { revision: doc.revision } : null;
+    }
     case "document":
     case "sheet": {
       const sheet = createDraft(sdk, { ...key, kind: key.kind });
@@ -196,7 +202,7 @@ export function createWorkbench(ctx: Context) {
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read) {
     const origin = scope;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
-    const view = key.kind === "webpage" ? "browser" : key.kind;
+    const view = key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
     if (!available(view)) return;
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key });
     if (begin.effect !== "keep" || !begin.request) return;
@@ -204,7 +210,7 @@ export function createWorkbench(ctx: Context) {
     let status = "denied";
     try {
       data = listed ?? await read(sdk, key, run);
-      if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" || key.kind === "document" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
+      if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
@@ -212,7 +218,7 @@ export function createWorkbench(ctx: Context) {
     save();
     const result = dispatch({ type: "resolve", scope: origin, key, request: begin.request,
       result: status === "granted" ? { status, revision: data?.revision } : { status },
-      activity: { editing: ctx.editing(), composing: ctx.composing(), dirty: ctx.dirty() || !!loaded()?.sheet || resource()?.key.kind === "design_draft", opening: false,
+      activity: { editing: ctx.editing(), composing: ctx.composing(), dirty: ctx.dirty() || current() === "catalog" || !!loaded()?.sheet || resource()?.key.kind === "design_draft", opening: false,
         fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
     if (result.effect === "hint") hint.set(result.resource);
     if (result.effect === "close" || result.effect === "explain") {

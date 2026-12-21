@@ -1,4 +1,5 @@
 import { TradePanel } from "./chat/TradePanel";
+import { CatalogPanel } from "./chat/CatalogView";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
@@ -1471,7 +1472,7 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string }): Promise<CanvasSendResult> => {
+  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string; catalogRequest?: string }): Promise<CanvasSendResult> => {
     const preserveDraft = retry !== undefined;
     const sendingCanvas = canvasAttachments && !sessionKey() ? workbench.resource() : null;
     const key = sessionKey();
@@ -1479,7 +1480,7 @@ export function Chat(props: {
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
-    const message = canvasAttachments ? text : withDesignFeedback(text, submittedFiles);
+    const message = canvasAttachments || retry?.catalogRequest ? text : withDesignFeedback(text, submittedFiles);
     if (!message && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
     if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
       notice.set(ATTACHMENT_LIMIT_ERROR);
@@ -1488,12 +1489,12 @@ export function Chat(props: {
     const submittedText = draft();
     const submittedRevision = draftRevision;
     const submittedEpoch = conversationEpoch;
-    const lease = sdk.acquireChatSend(key, { text: canvasAttachments ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
+    const lease = sdk.acquireChatSend(key, { text: canvasAttachments || retry?.catalogRequest ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
     if (!lease) return "refused";
     closeVoice();
     const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
     const params: Record<string, unknown> = {
-      ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
+      ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: retry?.catalogRequest ?? newIdempotencyKey(),
     };
     if (key) params.session_key = key;
     else if (newChatAgent()) params.agent_id = newChatAgent();
@@ -1531,7 +1532,7 @@ export function Chat(props: {
     if (submittedFiles.length && !canvasAttachments) {
       attachments.replace(attachments.files().filter((file) => !submittedFiles.some((submitted) => submitted.id === file.id)));
     }
-    lease.clearSubmittedText();
+    if (!retry?.catalogRequest) lease.clearSubmittedText();
     if (!queueMode) {
       outcome.set(null);
       apply(model.beginSend(message, Date.now()) as Patch);
@@ -2551,11 +2552,11 @@ export function Chat(props: {
   };
   effect(() => { void discoverResearch(); });
   effect(() => {
-    if ((!workbench.available("sheet") && !workbench.available("document")) || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
+    if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
       const event = data as { session_key: string; run_id?: string; kind: string; id: string };
-      if (topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document") || event.session_key !== sessionKey() ||
-          !event.run_id || event.run_id !== activeRun() || !event.id || (workbench.loaded()?.sheet?.key.kind === event.kind && workbench.loaded()?.sheet?.key.id === event.id)) return;
+      if (topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
+          !event.run_id || event.run_id !== activeRun() || !event.id || (event.kind === "surface" && workbench.resource()?.key.kind === "surface" && workbench.resource()?.key.id === event.id) || (workbench.loaded()?.sheet?.key.kind === event.kind && workbench.loaded()?.sheet?.key.id === event.id)) return;
       workbench.offerResource({ session: event.session_key, kind: event.kind, id: event.id }, event.run_id);
     });
   });
@@ -2920,6 +2921,10 @@ export function Chat(props: {
           </If>
         </View>
       </View>} render={{
+        catalog: () => <CatalogPanel sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+          open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
+          send={(recipient, text, request) => recipient === sessionKey() && visibleWorkspace() === "catalog" && !team() && canSend()
+            ? sendMessageInternal(text, undefined, undefined, { catalogRequest: request }) : Promise.resolve("refused")} />,
         trade: () => <TradePanel sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,

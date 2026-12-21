@@ -8,7 +8,7 @@ const workspace = projectPanelView({ revision: 4, declarations: [], project_cont
 }, 3).workspace;
 
 test("workspace dispatch covers Rust view keys", () => {
-  expect(Object.keys(labels)).toEqual([...workspace.map(row => row.id), "design_draft", "sheet", "document", "trade"]);
+  expect(Object.keys(labels)).toEqual([...workspace.map(row => row.id), "design_draft", "sheet", "document", "trade", "catalog"]);
 });
 for (const view of workspace) {
   test(`workspace mounts ${view.id} only while enabled`, () => {

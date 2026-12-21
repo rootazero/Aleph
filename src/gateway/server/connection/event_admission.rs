@@ -62,6 +62,7 @@ pub(super) async fn admit_event(
         false,
         false,
         false,
+        false,
     )
     .await
 }
@@ -76,6 +77,7 @@ async fn admit_with_presentation(
     workspace_v1: bool,
     documents: bool,
     trade: bool,
+    catalog: bool,
 ) -> EventVerdict {
     // Shared-token rotation closes remote network sessions. Desktop IPC
     // continues to derive its identity from the OS and the local owner.
@@ -151,7 +153,7 @@ async fn admit_with_presentation(
                     && state.verified_user.is_some()
                     && state.verified_user == state.caller_user))
                 && match kind {
-                    Some("surface") => false,
+                    Some("surface") => catalog || remote.contains(&Feature::WorkspaceCatalogV1),
                     Some("simulation") => trade || remote.contains(&Feature::WorkspaceTradeV1),
                     Some("document") => documents || remote.contains(&Feature::WorkspaceDocumentV1),
                     _ => true,
@@ -471,6 +473,7 @@ pub(super) struct V1EventFeed {
     workspace: bool,
     documents: bool,
     trade: bool,
+    catalog: bool,
     pub(super) receiver: broadcast::Receiver<String>,
     conn_id: String,
     device_id: Option<String>,
@@ -491,6 +494,7 @@ impl V1EventFeed {
         Self {
             workspace: features.contains(&Feature::WorkspaceV1),
             trade: features.contains(&Feature::WorkspaceTradeV1),
+            catalog: features.contains(&Feature::WorkspaceCatalogV1),
             documents: features.contains(&Feature::WorkspaceDocumentV1),
             receiver: ctx.event_bus.subscribe(),
             conn_id,
@@ -531,6 +535,7 @@ impl V1EventFeed {
             self.workspace,
             self.documents,
             self.trade,
+            self.catalog,
         )
         .await;
         let (wire, tool_presentation) = match verdict {
@@ -903,6 +908,7 @@ mod tests {
                 frame.to_string(),
                 false,
                 true,
+                false,
                 false,
                 false,
                 false

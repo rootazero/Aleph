@@ -18,9 +18,9 @@ use crate::{
 use aleph_protocol::workbench::{Document, Presentation, PresentedDocument, ResourceKind};
 use serde_json::{json, Value};
 
-tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool, bool, bool, bool); }
+tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool, bool, bool, bool, bool); }
 
-fn filter_panel_list(result: &mut Value, documents: bool, trade: bool) {
+fn filter_panel_list(result: &mut Value, documents: bool, trade: bool, catalog: bool) {
     let keys = if result.is_array() {
         Some(&mut *result)
     } else {
@@ -28,7 +28,7 @@ fn filter_panel_list(result: &mut Value, documents: bool, trade: bool) {
     };
     if let Some(keys) = keys.and_then(Value::as_array_mut) {
         keys.retain(|key| {
-            key["kind"] != "surface"
+            (catalog || key["kind"] != "surface")
                 && (documents || key["kind"] != "document")
                 && (trade || key["kind"] != "simulation")
         });
@@ -46,7 +46,7 @@ fn workbench_legacy_lists_hide_surfaces() {
         json!([{"kind":"sheet"},{"kind":"surface"}]),
         json!({"keys":[{"kind":"sheet"},{"kind":"surface"}]}),
     ] {
-        filter_panel_list(&mut result, true, true);
+        filter_panel_list(&mut result, true, true, false);
         assert_eq!(
             result.get("keys").unwrap_or(&result),
             &json!([{"kind":"sheet"}])
@@ -369,7 +369,17 @@ impl Ticker {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewRequest {
+    key: ResourceKey,
+    revision: aleph_protocol::workbench::Revision,
+    button_id: String,
+    session_instance: String,
+}
+
 enum PanelRequest {
+    Review(ReviewRequest),
     Trade {
         instance: String,
         request: TradeRequest,
@@ -428,6 +438,67 @@ fn parse_panel(
     Ok((parse(method, params)?, request))
 }
 
+// Only renderable values leave the read permit. Never attach sources to a stored document.
+fn catalog_sources(
+    store: &Store,
+    document: &mut Document,
+    access: &Access,
+) -> Result<Vec<Value>, Error> {
+    let mut sources = Vec::new();
+    let Body::Surface(surface) = &mut document.body else {
+        return Ok(sources);
+    };
+    for reference in &mut surface.references {
+        if reference.available != Some(true) {
+            continue;
+        }
+        let key = reference.key.resource();
+        let source = match store.get(access, &key) {
+            Ok(source) if source.revision == reference.revision && source.key == key => source,
+            Ok(_) | Err(Error::NotFound | Error::Denied | Error::Invalid) => {
+                reference.available = Some(false);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let rows: Vec<Vec<String>> = match source.body {
+            Body::Sheet(grid) => grid
+                .rows
+                .iter()
+                .take(50)
+                .map(|row| {
+                    grid.columns
+                        .iter()
+                        .take(8)
+                        .map(|column| {
+                            grid.cells
+                                .get(row)
+                                .and_then(|r| r.get(column))
+                                .map(|s| s.chars().take(128).collect())
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                })
+                .collect(),
+            Body::Simulation(sim) => sim
+                .bars
+                .iter()
+                .skip(sim.bars.len().saturating_sub(50))
+                .map(|bar| {
+                    vec![
+                        bar.symbol.clone(),
+                        bar.timestamp.to_string(),
+                        json!(bar.close).as_str().unwrap_or_default().to_owned(),
+                    ]
+                })
+                .collect(),
+            _ => return Err(Error::Invalid),
+        };
+        sources.push(json!({"id":reference.id,"key":key,"revision":source.revision,"rows":rows}));
+    }
+    Ok(sources)
+}
+
 fn preview(document: &Document) -> Result<String, Error> {
     crate::workbench::formats::render_body(document, 1024 * 1024)
 }
@@ -443,7 +514,7 @@ pub async fn handle_directory(
 ) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
-        let (origin, sheets, design, documents, trade, trade_time) =
+        let (origin, sheets, design, documents, trade, trade_time, catalog) =
             PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
         if current_caller_user().as_deref() != Some(origin.user_id())
             || !matches!(
@@ -455,7 +526,22 @@ pub async fn handle_directory(
             return Err(Error::Denied);
         }
         let mut params = request.params.unwrap_or_default();
-        let (command, presentation) = if request.method == "workbench.trade" {
+        let (command, presentation) = if request.method == "workbench.review" {
+            if !catalog {
+                return Err(Error::Denied);
+            }
+            let review: ReviewRequest =
+                serde_json::from_value(params).map_err(|_| Error::Invalid)?;
+            if review.key.kind != ResourceKind::Surface {
+                return Err(Error::Invalid);
+            }
+            (
+                Command::Get {
+                    key: review.key.clone(),
+                },
+                Some(PanelRequest::Review(review)),
+            )
+        } else if request.method == "workbench.trade" {
             if !trade {
                 return Err(Error::Denied);
             }
@@ -509,10 +595,18 @@ pub async fn handle_directory(
                 Some(PanelRequest::Design { canvases, link }),
             )
         } else {
+            let surface = params
+                .pointer("/edit/key/kind")
+                .or_else(|| params.pointer("/document/key/kind"))
+                .and_then(Value::as_str)
+                == Some("surface");
             let (command, presentation) = parse_panel(
                 &request.method,
                 params,
-                sheets || documents || (trade && request.method == "workbench.list"),
+                sheets
+                    || documents
+                    || (catalog && (surface || request.method == "workbench.list"))
+                    || (trade && request.method == "workbench.list"),
             )?;
             let kind = match &command {
                 Command::Import { key, .. }
@@ -523,7 +617,16 @@ pub async fn handle_directory(
                 Command::Create { document, .. } => Some(document.key.kind),
                 Command::List { .. } => None,
             };
-            if kind == Some(ResourceKind::Surface) {
+            if kind == Some(ResourceKind::Surface)
+                && (!catalog
+                    || !matches!(
+                        command,
+                        Command::Get { .. }
+                            | Command::Receipt { .. }
+                            | Command::Apply { .. }
+                            | Command::Create { .. }
+                    ))
+            {
                 return Err(Error::Denied);
             }
             if matches!(command, Command::Import { .. } | Command::Export { .. })
@@ -576,7 +679,7 @@ pub async fn handle_directory(
             }
         }
         if request.method == "workbench.list" {
-            filter_panel_list(&mut result, documents, trade);
+            filter_panel_list(&mut result, documents, trade, catalog);
         }
         Ok(result)
     }
@@ -691,7 +794,11 @@ async fn execute(
         None
     };
     if let Some(
-        PanelRequest::Write(expected)
+        PanelRequest::Review(ReviewRequest {
+            session_instance: expected,
+            ..
+        })
+        | PanelRequest::Write(expected)
         | PanelRequest::View {
             instance: expected, ..
         }
@@ -824,6 +931,19 @@ async fn execute(
                     return Ok(json!({"keys":keys, "session_instance":instance}));
                 }
                 if let Command::Get { key } = &command {
+                    if let Some(PanelRequest::Review(request)) = &presentation {
+                        documents.retry_deletion(&access.session, instance.as_deref())?;
+                        let _authority = current()?;
+                        let preview = documents.review_action(key, request.revision, &request.button_id, &access)?;
+                        return Ok(json!({"preview":preview,"session_instance":instance,"generation":lease.lease.owner_generation.0.to_string()}));
+                    }
+                    if key.kind == ResourceKind::Surface && matches!(presentation, Some(PanelRequest::Document(Presentation::Editor))) {
+                        documents.retry_deletion(&access.session, instance.as_deref())?;
+                        let _authority = current()?;
+                        let mut document = documents.get(&access, key)?;
+                        let sources = catalog_sources(&documents, &mut document, &access)?;
+                        return Ok(json!({"document":document, "session_instance":instance,"can_edit":access.actions.contains(&Action::Edit),"sources":sources}));
+                    }
                     if key.kind == ResourceKind::Simulation {
                         return TradeCall {
                             lease: &lease,

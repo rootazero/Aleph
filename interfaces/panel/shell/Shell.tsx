@@ -313,7 +313,15 @@ export function Shell() {
   const workspacePending = signal(false);
   effect(() => {
     const current = view();
-    if (current && !workspacePending() && !current.workspace.some(row => (row.id === "sheet" || row.id === "document") && row.status === "enabled")) clearSheets();
+    if (!current || workspacePending()) return;
+    const office = current.workspace.some(row => (row.id === "sheet" || row.id === "document") && row.status === "enabled");
+    const catalog = current.workspace.some(row => row.id === "catalog" && row.status === "enabled");
+    if (!office || !catalog) for (const documents of sheets.values()) {
+      for (const [id, memory] of documents) if (memory.catalog ? !catalog : !office) {
+        memory.owner = undefined;
+        documents.delete(id);
+      }
+    }
   });
   let snapshotRequest = 0;
   let projectGeneration = 0;

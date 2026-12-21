@@ -17,11 +17,11 @@ export function pan(length: number, viewport: Viewport, offset: number): Viewpor
   const end = Math.min(length, Math.max(1, (viewport.end ?? length) + offset));
   return { ...viewport, end: end === length ? null : end };
 }
-function range(bars: Bar[]) {
-  let low = Infinity, high = 0;
+function range(bars: Bar[], series = false) {
+  let low = Infinity, high = -Infinity;
   for (const b of bars) { low = Math.min(low, Number(b.low)); high = Math.max(high, Number(b.high)); }
-  const pad = Math.max(1e-8, (high - low || high) / 8);
-  return { low: Math.max(0, low - pad), high: high + pad };
+  const pad = Math.max(1e-8, (high - low || Math.abs(high)) / 8);
+  return { low: series ? low - pad : Math.max(0, low - pad), high: high + pad };
 }
 function at(y: number, scale: Range) {
   return scale.low + (scale.high - scale.low) * (1 - clamp(y / height, 0, 1));
@@ -32,7 +32,7 @@ export function previewPrice(y: number, scale: Range, preview: (price: string) =
 }
 
 export function TradeChart(props: {
-  bars: Bar[]; viewport: Viewport; lines: Line[]; limit: string; readOnly: boolean;
+  bars: Bar[]; viewport: Viewport; lines: Line[]; limit: string; readOnly: boolean; series?: boolean;
   onViewport(next: Viewport): void; onLines(lines: Line[]): void; onPricePreview(price: string): void;
 }) {
   const width = signal(320);
@@ -64,17 +64,17 @@ export function TradeChart(props: {
       <PanelAction label="放大" disabled={props.viewport.count <= 2} onPress={() => zoom(0.5)} /><PanelAction label="缩小" onPress={() => zoom(2)} />
       <PanelAction label="平移" onPress={() => tool.set("pan")} />
       <PanelAction label="十字光标" onPress={() => tool.set("inspect")} />
-      <PanelAction label="画线" onPress={() => tool.set("line")} />
+      <If when={!props.series}><PanelAction label="画线" onPress={() => tool.set("line")} />
       <PanelAction label="清线" disabled={!props.lines.length} onPress={() => props.onLines([])} />
-      <PanelAction label="拖限价" disabled={props.readOnly} onPress={() => tool.set("limit")} />
+      <PanelAction label="拖限价" disabled={props.readOnly} onPress={() => tool.set("limit")} /></If>
     </View>
     <Text class="text-xs text-muted-foreground">{props.viewport.end === null ? "跟随进度" : "历史视口"} · {{ pan: "平移", inspect: "十字光标", line: "画线", limit: "拖限价" }[tool()]}</Text>
-    <Canvas accessibilityLabel="模拟行情图" style={{ height, width: "100%" }}
+    <Canvas accessibilityLabel={props.series ? "数值图" : "模拟行情图"} style={{ height, width: "100%" }}
       onLayout={({ bounds }) => width.set(Math.max(1, bounds.size.width))}
       onStartShouldSetResponder={() => true} onResponderGrant={({ locationX: x, locationY: y }) => {
         const bars = visible();
         if (!bars.length) return false;
-        const scale = range(bars);
+        const scale = range(bars, props.series);
         start = { x, y, bars, point: point(x, y, bars, scale), scale, viewport: props.viewport, length: props.bars.length };
         // A grab must not reprice an existing order draft through rounded screen coordinates.
         if (tool() !== "limit" || !props.limit) move(x, y);
@@ -90,12 +90,20 @@ export function TradeChart(props: {
         const bars = visible(), w = width();
         cx.fillStyle = "#122238"; cx.fillRect(0, 0, w, height);
         if (!bars.length) return;
-        const scale = range(bars), step = w / bars.length;
+        const scale = range(bars, props.series), step = w / bars.length;
         const y = (price: number) => height * (scale.high - price) / (scale.high - scale.low);
         const x = (p: Point) => (bars.findIndex(b => String(b.timestamp) === p.time) + 0.5) * step;
         cx.fillStyle = "#263d55";
         for (let row = 1; row < 6; row++) cx.fillRect(0, row * 40, w, 1);
-        bars.forEach((b, index) => {
+        if (props.series) {
+          cx.strokeStyle = "#47daba"; cx.fillStyle = "#47daba"; cx.lineWidth = 2; cx.beginPath();
+          bars.forEach((bar, i) => {
+            const x = (i + 0.5) * step, value = y(Number(bar.close));
+            if (i === 0) cx.moveTo(x, value); else cx.lineTo(x, value);
+            cx.fillRect(x - 2, value - 2, 4, 4);
+          });
+          cx.stroke();
+        } else bars.forEach((b, index) => {
           const center = (index + 0.5) * step, size = Math.min(32, step * 0.65);
           const open = y(Number(b.open)), close = y(Number(b.close));
           cx.fillStyle = close <= open ? "#47daba" : "#ff896b";
@@ -113,7 +121,7 @@ export function TradeChart(props: {
         const limit = Number(props.limit);
         if (limit > 0 && Number.isFinite(limit)) { cx.fillStyle = "#ff00ff"; cx.fillRect(0, Math.round(y(limit)) - 3, w, 6); }
       }} />
-    <If when={cursor()}>{p => <Text class="text-xs text-muted-foreground">光标参考价 ≈ {p().price.toFixed(8)}</Text>}</If>
-    <If when={focused()}>{bar => <Text class="text-xs text-foreground">{bar().timestamp} · 开 {bar().open} 高 {bar().high} 低 {bar().low} 收 {bar().close} 量 {bar().volume}</Text>}</If>
+    <If when={cursor()}>{p => <Text class="text-xs text-muted-foreground">{props.series ? "光标数值" : "光标参考价"} ≈ {p().price.toFixed(8)}</Text>}</If>
+    <If when={focused()}>{bar => <Text class="text-xs text-foreground">{bar().timestamp} · {props.series ? bar().close : `开 ${bar().open} 高 ${bar().high} 低 ${bar().low} 收 ${bar().close} 量 ${bar().volume}`}</Text>}</If>
   </View>;
 }

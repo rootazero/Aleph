@@ -387,6 +387,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "chat.abort",
     "workbench.list",
     "workbench.get",
+    "workbench.review",
     "workbench.create",
     "workbench.import",
     "workbench.export",
@@ -597,6 +598,7 @@ fn workbench_v1_keeps_admin_workspace_separate() {
     for (method, lane) in [
         ("workbench.list", Lane::Query),
         ("workbench.get", Lane::Query),
+        ("workbench.review", Lane::Query),
         ("workbench.receipt", Lane::Query),
         ("workbench.create", Lane::Mutate),
         ("workbench.import", Lane::Mutate),
@@ -878,6 +880,7 @@ fn remote_workspace_hello(
             Feature::WorkspaceSheetV1,
             Feature::WorkspaceDesignV1,
             Feature::WorkspaceDocumentV1,
+            Feature::WorkspaceCatalogV1,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -900,6 +903,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::WorkspaceSheetV1,
     aleph_protocol::system_hello::Feature::WorkspaceDesignV1,
     aleph_protocol::system_hello::Feature::WorkspaceDocumentV1,
+    aleph_protocol::system_hello::Feature::WorkspaceCatalogV1,
     aleph_protocol::system_hello::Feature::WorkspaceTradeV1,
     aleph_protocol::system_hello::Feature::WorkspaceTradeTimeV1,
 ];

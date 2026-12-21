@@ -21,7 +21,7 @@ impl WorkbenchModel {
         // Research and office resources send decimal strings so revisions never round through a JS number.
         let decimal = matches!(
             event.pointer("/key/kind").and_then(JsonValue::as_str),
-            Some("research" | "sheet" | "document")
+            Some("research" | "sheet" | "document" | "surface")
         );
         if decimal {
             for path in ["/result/revision", "/revision"] {

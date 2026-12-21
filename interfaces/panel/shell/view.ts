@@ -3,7 +3,7 @@
 import { PanelModel } from "aleph/panel";
 import type { ConnectionState } from "./sdk";
 
-export type ViewId = "files" | "canvas" | "research" | "browser" | "design" | "tray" | "activity" | "approvals" | "sheet" | "design_draft" | "document" | "trade";
+export type ViewId = "files" | "canvas" | "research" | "browser" | "design" | "tray" | "activity" | "approvals" | "sheet" | "design_draft" | "document" | "trade" | "catalog";
 export type WorkspaceViewSpec = Readonly<{
   id: ViewId;
   room?: Readonly<{ projectId: string; sessionKey: string; roomGeneration: number; connectionGeneration: number }>;

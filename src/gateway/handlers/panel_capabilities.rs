@@ -164,6 +164,7 @@ pub(crate) fn project_workspace(
         caller.workspace_design_v1,
         caller.workspace_document_v1,
         caller.workspace_trade_v1,
+        caller.workspace_catalog_v1,
     );
     for row in &mut workspace {
         row.source_revision = revision;
@@ -180,6 +181,16 @@ pub(crate) fn project_workspace(
                     "workbench.list",
                     mounted("canvas.get") && mounted("canvas.list"),
                 )
+            }
+            ViewId::Catalog => {
+                if mounted("workbench.apply")
+                    && mounted("workbench.receipt")
+                    && mounted("workbench.review")
+                {
+                    descriptor.permissions.push("workbench.apply".into());
+                    descriptor.permissions.push("workbench.review".into());
+                }
+                ("workbench.list", mounted("workbench.get"))
             }
             ViewId::Trade => {
                 if mounted("workbench.trade") && mounted("workbench.receipt") {
@@ -680,12 +691,13 @@ fn workbench_read_only_projection_does_not_offer_mutations() {
         Feature::WorkspaceV1,
         Feature::WorkspaceSheetV1,
         Feature::WorkspaceTradeV1,
+        Feature::WorkspaceCatalogV1,
     ]);
     let mut snapshot = serde_json::json!({"revision": 1, "declarations": []});
     project_workspace(&mut snapshot, &caller, |method| {
         matches!(method, "workbench.get" | "workbench.list")
     });
-    for id in ["sheet", "trade"] {
+    for id in ["sheet", "trade", "catalog"] {
         let view = snapshot["declarations"]
             .as_array()
             .unwrap()

@@ -4,6 +4,24 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[derive(Debug, Serialize)]
+pub struct ActionPreview {
+    pub button_id: String,
+    pub revision: Revision,
+    pub action: PreviewAction,
+    pub recipient: String,
+    pub fields: BTreeMap<String, String>,
+    pub subject: String,
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewAction {
+    SaveInputs,
+    SendToChat,
+}
+
 pub const CATALOG_VERSION: u32 = 1;
 pub const MAX_COMPONENTS: usize = 256;
 pub const MAX_DEPTH: usize = 8;

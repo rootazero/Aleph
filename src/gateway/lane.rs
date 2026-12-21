@@ -170,6 +170,7 @@ impl Lane {
             // These team reads use historical method names outside the suffix heuristic.
             "teams.chat.thread"
             | "workbench.receipt"
+            | "workbench.review"
             | "teams.list_tasks"
             | "teams.list_templates"
             | "teams.list_task_comments"

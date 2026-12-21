@@ -1,0 +1,190 @@
+import { expect, open, test } from "nsh/test";
+import { catalogDraft, visibleRows, type Surface } from "./CatalogView";
+
+const surface: Surface = {
+  kind: "surface", surface_kind: "form", catalog_version: 1, complete: true,
+  layout: [{ id: "name" }, { id: "go" }], inputs: { name: "Ada" }, references: [],
+  components: [{ type: "input", id: "name", label: "Name" },
+    { type: "button", id: "go", label: "Go", action: { type: "send_to_chat", fields: ["name"] } }],
+};
+const preview = { button_id: "go", revision: "1", recipient: "s", subject: "me", action: "send_to_chat" as const, fields: { name: "Ada" } };
+
+test("restore never dispatches", async () => {
+  const draft = catalogDraft(surface);
+  let sendCountAfterReplay = 0;
+  draft.review(preview);
+  draft.restore(surface);
+  draft.restore(surface);
+  await draft.confirm(async () => preview, async () => { sendCountAfterReplay++; });
+  expect(sendCountAfterReplay).toBe(0);
+});
+
+test("editing invalidates review", () => {
+  const draft = catalogDraft(surface);
+  draft.review(preview);
+  expect(draft.canConfirm()).toBe(true);
+  draft.input("name", "Grace");
+  const canConfirmAfterEdit = draft.canConfirm();
+  expect(canConfirmAfterEdit).toBe(false);
+});
+
+test("revoked chart drops values", () => {
+  const ref = { id: "r", key: { session: "s", kind: "sheet" as const, id: "a" }, revision: "1", available: true };
+  const source = { key: ref.key, revision: "1", rows: [["private"]] };
+  expect(visibleRows(ref, source)).toEqual([["private"]]);
+  const visibleSourceValues = visibleRows({ ...ref, available: false }, source);
+  expect(visibleSourceValues).toEqual([]);
+});
+const declaration = {
+  descriptor: { key: { plugin_id: "aleph", tab_id: "catalog" }, icon: "catalog", label: "catalog", order: 8, entry: "./workspace/catalog",
+    api_major: 1, trust: "verified", permissions: ["workbench.apply", "workbench.review"], status: "enabled", status_detail: null, slot: "workspace", view_id: "catalog",
+    renderer: "native", document_kind: "surface", accepts: ["surface"], capability: "catalog", availability: "session", context: ["session", "project", "subject"] },
+  origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
+};
+
+for (const width of [1320, 540]) test(`open, save, review and confirm from chat at ${width}`, async () => {
+  const view = declaration;
+  const key = { session: "s", kind: "surface", id: "survey" };
+  const state = { revision: "1", instance: "one", unsupported: true, editable: false };
+  const requests: string[] = [];
+  const receipts: string[] = [];
+  const ref = { id: "r", key: { kind: "sheet" as const, session: "s", id: "data" }, revision: "1", available: true };
+  let body: Surface = { ...surface, complete: false, inputs: { name: "" } };
+  const change = (kind = "surface", id = "survey") => app.host.send("aleph.event", {
+    topic: "workbench.changed", data: { session_key: "s", kind, id, revision: state.revision },
+  });
+  const sent: string[] = [];
+  const endpoint = "https://aleph.test";
+  const subject = "0123456789abcdef0123456789abcdef";
+  const connection = () => ({ state: "connected", endpoint: endpoint, subject: subject, pairing: false, workspace_v1: true });
+  const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
+    storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
+    host: { handlers: {
+      "aleph.connection": connection,
+      "aleph.rpc": ({ method, params }: { method: string; params: any }) => {
+        const ok = (result: unknown) => ({ result });
+        switch (method) {
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [view], project_context: { project_id: null, generation: 0 } });
+          case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
+          case "sessions.directory": return ok({ state: "default", revision: 0 });
+          case "sessions.list": return ok({ sessions: [{ key: "s", label: "Catalog room", message_count: 1 }], count: 1 });
+          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Catalog ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "workbench.list": return ok({ session_instance: state.instance, keys: [key] });
+          case "workbench.get": {
+            const document = { key, revision: state.revision, body: state.unsupported
+              ? { kind: "unsupported_surface", catalog_version: 9, original_document: "{}" } : body };
+            return ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, sources: ref.available ? [{ ...ref, rows: [["42"]] }] : [] } : document);
+          }
+          case "workbench.receipt":
+            receipts.push(params.request_id);
+            return ok({ key, request_id: params.request_id, revision: "2" });
+          case "workbench.apply":
+            requests.push(params.edit.request_id);
+            state.revision = String(Number(state.revision) + 1);
+            body = { ...body, inputs: { name: params.edit.ops[0].value } };
+            if (width === 540 && requests.length === 1) return { error: { code: -32090, message: "response lost" } };
+            return ok({ key, request_id: params.edit.request_id, revision: state.revision });
+          case "workbench.review": return ok({ session_instance: state.instance, generation: "1",
+            preview: { ...preview, revision: state.revision, fields: body.inputs, ...(params.button_id === "save"
+              ? { action: "save_inputs", recipient: key.id, button_id: "save" } : {}) } });
+          case "chat.send":
+            sent.push(params.message);
+            if (width === 540) return { error: { code: -32090, message: "lost chat response" } };
+            return ok({ session_key: "s", run_id: "run" });
+          default: return { error: { code: -32601, message: "Unavailable" } };
+        }
+      },
+    } } });
+  async function directory() {
+    await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("label:Open chat Catalog room") || app.shows("Catalog ready"));
+    if (!app.shows("Catalog ready")) {
+      if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
+      if (!app.shows("label:Open chat Catalog room")) await app.press("label:Open sessions");
+      await app.press("label:Open chat Catalog room");
+      await app.waitFor("Catalog ready");
+    }
+    await app.type("label:Message", "untouched draft");
+    await app.press("label:Open workspace");
+    await app.waitFor("survey");
+    await app.press("survey");
+    await app.waitFor("复制原稿");
+    expect(app.shows("核对 · Go")).toBe(false);
+    state.unsupported = false;
+    await change();
+    await app.waitFor("只读");
+    await app.waitFor("表单 · 生成中，暂不可操作");
+    expect(app.shows("确认发送")).toBe(false);
+    state.editable = true;
+    body = { ...body, complete: true, surface_kind: "dashboard", references: [ref], layout: [...surface.layout, { id: "chart" }],
+      components: [...surface.components, { type: "chart", id: "chart", reference: "r" }] };
+    await change();
+    await app.waitFor("label:数值图");
+    await app.press("核对 · Go");
+    await app.waitFor("确认发送");
+    ref.available = false;
+    await change("sheet", "data");
+    await app.waitFor("来源权限或版本已变化，数据已隐藏");
+    expect(app.shows("确认发送")).toBe(false);
+    expect(app.shows("label:数值图")).toBe(false);
+    await app.type("label:Name", "/approve");
+    await app.press("保存输入和布局");
+    if (width === 540) {
+      await app.waitFor("按原请求重试保存");
+      await app.press("重新读取");
+    }
+    await app.waitFor("survey · v2");
+    expect(requests.length).toBe(1);
+    expect(receipts).toEqual(width === 540 ? requests : []);
+    body = { ...surface, inputs: body.inputs, layout: [...surface.layout, { id: "save" }], components: [...surface.components,
+      { type: "button", label: "Save", id: "save", action: { type: "save_inputs", fields: ["name"] } }] };
+    await app.press("返回目录");
+    await app.waitFor("survey");
+    await app.press("survey");
+    await app.waitFor("label:Name");
+    expect(app.value("label:Name")).toBe("/approve");
+    await app.press("核对 · Save");
+    await app.waitFor("确认保存");
+    expect(requests.length).toBe(1);
+    await app.press("确认保存");
+    await app.waitFor("survey · v3");
+    expect(requests.length).toBe(2);
+    await app.press("核对 · Go");
+    await app.waitFor("确认发送");
+    expect(sent).toEqual([]);
+    await app.press("确认发送");
+    await app.waitUntil(() => sent.length > 0);
+    if (width === 540) {
+      await app.waitFor("已核对记录，允许新提交");
+      await app.press("重新读取");
+      await app.waitFor("已核对记录，允许新提交");
+    }
+    if (app.shows("label:Message")) expect(app.value("label:Message")).toBe("untouched draft");
+    expect(sent).toEqual(['表单数据\n{"name":"/approve"}']);
+  }
+  await directory();
+});
+
+test("a changed recipient, source event or actor cancels even an in-flight confirmation", async () => {
+  const draft = catalogDraft(surface);
+  let sent = 0;
+  for (const change of [{ subject: "other" }, { recipient: "other" }, { revision: "2" }, { fields: { name: "other" } }, {}]) {
+    draft.review(preview);
+    try {
+      await draft.confirm(async () => {
+        if (!Object.keys(change).length) draft.invalidate();
+        return { ...preview, ...change };
+      }, async () => { sent++; });
+    } catch { /* Expected invalidation. */ }
+    expect(draft.canConfirm()).toBe(false);
+  }
+  expect(sent).toBe(0);
+});
+
+test("duplicate confirmation only dispatches once", async () => {
+  const draft = catalogDraft(surface);
+  let sent = 0;
+  draft.review(preview);
+  const confirm = () => draft.confirm(async () => preview, async () => { sent++; });
+  await Promise.all([confirm(), confirm()]);
+  expect(sent).toBe(1);
+});
