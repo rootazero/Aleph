@@ -61,6 +61,8 @@ pub enum Feature {
     WorkspaceDesignV1,
     WorkspaceDocumentV1,
     WorkspaceTradeV1,
+    /// Simulation reads encode bar and fill timestamps as decimal u64 strings.
+    WorkspaceTradeTimeV1,
     /// An unrecognized feature string from a newer version.
     Unknown(String),
 }
@@ -78,6 +80,7 @@ impl Serialize for Feature {
             Feature::WorkspaceDesignV1 => s.serialize_str("workspace_design_v1"),
             Feature::WorkspaceDocumentV1 => s.serialize_str("workspace_document_v1"),
             Feature::WorkspaceTradeV1 => s.serialize_str("workspace_trade_v1"),
+            Feature::WorkspaceTradeTimeV1 => s.serialize_str("workspace_trade_time_v1"),
             Feature::WorkspaceTray => s.serialize_str("workspace_tray"),
             Feature::Unknown(name) => s.serialize_str(name),
         }
@@ -98,6 +101,7 @@ impl<'de> Deserialize<'de> for Feature {
             "workspace_design_v1" => Feature::WorkspaceDesignV1,
             "workspace_document_v1" => Feature::WorkspaceDocumentV1,
             "workspace_trade_v1" => Feature::WorkspaceTradeV1,
+            "workspace_trade_time_v1" => Feature::WorkspaceTradeTimeV1,
             "workspace_tray" => Feature::WorkspaceTray,
             _ => Feature::Unknown(s),
         })
@@ -120,6 +124,7 @@ impl Feature {
                 | Feature::WorkspaceDesignV1
                 | Feature::WorkspaceDocumentV1
                 | Feature::WorkspaceTradeV1
+                | Feature::WorkspaceTradeTimeV1
         )
     }
 }

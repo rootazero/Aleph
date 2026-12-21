@@ -1,9 +1,9 @@
-import { Canvas, signal, Text, View } from "nsh";
+import { Canvas, cleanup, signal, Text, View } from "nsh";
 import { PanelAction } from "../../ui";
 
-export type Bar = { symbol: string; timestamp: number; open: string; high: string; low: string; close: string; volume: string };
+export type Bar = { symbol: string; timestamp: string | number; open: string; high: string; low: string; close: string; volume: string };
 export type Viewport = { end: number | null; count: number };
-type Point = { time: number; price: number };
+type Point = { time: string; price: number };
 export type Line = { from: Point; to: Point };
 type Range = { low: number; high: number };
 const height = 240;
@@ -40,10 +40,12 @@ export function TradeChart(props: {
   const cursor = signal<Point | null>(null);
   const drawing = signal<Line | null>(null);
   const visible = () => chartWindow(props.bars, props.viewport);
-  const focused = () => visible().find(bar => bar.timestamp === cursor()?.time) ?? visible().at(-1);
+  const focused = () => visible().find(bar => String(bar.timestamp) === cursor()?.time) ?? visible().at(-1);
   let start: { x: number; y: number; point: Point; viewport: Viewport; bars: Bar[]; scale: Range; length: number } | undefined;
+  function cancelGesture() { start = undefined; drawing.set(null); }
+  cleanup(cancelGesture);
   function point(x: number, y: number, bars: Bar[], scale: Range): Point {
-    return { time: bars[clamp(Math.floor(x * bars.length / width()), 0, bars.length - 1)].timestamp, price: at(y, scale) };
+    return { time: String(bars[clamp(Math.floor(x * bars.length / width()), 0, bars.length - 1)].timestamp), price: at(y, scale) };
   }
   function move(x: number, y: number) {
     if (!start) return;
@@ -82,15 +84,15 @@ export function TradeChart(props: {
         if (tool() !== "limit" || start?.y !== e.locationY) move(e.locationX, e.locationY);
         const line = drawing();
         if (line) props.onLines([...props.lines, line]);
-        drawing.set(null); start = undefined;
-      }} onResponderTerminate={() => { start = undefined; drawing.set(null); }}
+        cancelGesture();
+      }} onResponderTerminate={cancelGesture}
       draw={cx => {
         const bars = visible(), w = width();
         cx.fillStyle = "#122238"; cx.fillRect(0, 0, w, height);
         if (!bars.length) return;
         const scale = range(bars), step = w / bars.length;
         const y = (price: number) => height * (scale.high - price) / (scale.high - scale.low);
-        const x = (p: Point) => (bars.findIndex(b => b.timestamp === p.time) + 0.5) * step;
+        const x = (p: Point) => (bars.findIndex(b => String(b.timestamp) === p.time) + 0.5) * step;
         cx.fillStyle = "#263d55";
         for (let row = 1; row < 6; row++) cx.fillRect(0, row * 40, w, 1);
         bars.forEach((b, index) => {

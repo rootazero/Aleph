@@ -1,19 +1,10 @@
 import { expect, open, test } from "nsh/test";
-import { chartWindow, pan, previewPrice } from "./TradeChart";
+import type { Bar } from "./TradeChart";
 import { budgetFor, prepare, confirm, sendTrade, type TradeProposal } from "./TradePanel";
 
 const key = { session: "s", kind: "simulation" as const, id: "a" };
 const base = { key, session_instance: "one", dataset_id: "sample", base_revision: "2", cursor: 3 };
 const proposal: TradeProposal = { symbol: "AAA", side: "buy", type: "limit", quantity: "2", limit: "10" };
-
-test("history is local", () => {
-  const playhead = base.cursor;
-  const bars = [1, 2, 3];
-  const history = pan(bars.length, { end: null, count: 2 }, -1);
-  expect(chartWindow([...bars, 4], history)).toEqual([1, 2]);
-  const playheadAfterPan = base.cursor;
-  expect(playheadAfterPan).toBe(playhead);
-});
 
 test("stale confirmation refuses", () => {
   const orders: unknown[] = [];
@@ -28,14 +19,6 @@ test("stale confirmation refuses", () => {
   expect(ordersAfterStaleConfirm).toHaveLength(0);
   confirm(card, base, request => orders.push(request.command));
   expect(orders).toEqual([{ type: "place", symbol: "AAA", quantity: "2", kind: { kind: "limit_buy", limit: "10" } }]);
-});
-
-test("drag never submits", () => {
-  const commandsDuringDrag: unknown[] = [];
-  let limit = "";
-  previewPrice(120, { low: 1, high: 3 }, price => { limit = price; });
-  expect(limit).toBe("2");
-  expect(commandsDuringDrag).toEqual([]);
 });
 
 test("exact market budget and invalid precision", () => {
@@ -77,9 +60,10 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
   const requests: { request_id: string; key: typeof key }[] = [], queries: unknown[] = [];
   const connection = () => ({ state: "connected", endpoint: state.endpoint, subject: state.subject, pairing: false, workspace_v1: true });
   const body = { source: "sample", cursor: 3, playing: false, initial_cash: "100", cash: { total: "100", frozen: "0" },
-    positions: { AAA: { total: "0", frozen: "0" }, BBB: { total: "0", frozen: "0" } }, orders: [], fills: [],
+    positions: { AAA: { total: "0", frozen: "0" }, BBB: { total: "0", frozen: "0" } }, orders: [],
+    fills: [] as { order_id: number; price: string; timestamp: Bar["timestamp"] }[],
     bars: [{ symbol: "AAA", timestamp: 0, open: "8", close: "8", high: "9", low: "7", volume: "1" }, { symbol: "AAA", timestamp: 1, open: "8", close: "9", high: "11", low: "6", volume: "1" },
-      { symbol: "BBB", timestamp: 1, open: "7", close: "8", high: "10", low: "6", volume: "1" }] };
+      { symbol: "BBB", timestamp: 1, open: "7", close: "8", high: "10", low: "6", volume: "1" }] as Bar[] };
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
@@ -128,8 +112,88 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
     await directory();
   }
   await directory();
-  return { app, state, calls, requests, queries, reconnect, dispatched, finish, connection, directory };
+  return { app, body, state, calls, requests, queries, reconnect, dispatched, finish, connection, directory };
 }
+
+test("switching symbols clears the cursor even at the same timestamp", async () => {
+  const { app, calls } = await tradeApp(1300);
+  await app.press("a");
+  const cursor = () => app.texts().some(t => t.includes("光标参考价"));
+  await app.drag("label:模拟行情图", { x: 40 });
+  expect(cursor()).toBe(true);
+  await app.press("BBB");
+  expect(app.shows("1 · 开 7 高 10 低 6 收 8 量 1")).toBe(true);
+  expect(cursor()).toBe(false);
+  await app.press("AAA");
+  expect(cursor()).toBe(false);
+  expect(calls).toEqual(["attach"]);
+});
+
+test("a legacy numeric timestamp outside safe precision cannot misidentify a candle", async () => {
+  const { app, body, calls } = await tradeApp(1300);
+  body.bars[1].timestamp = 2 ** 53;
+  await app.press("a");
+  await app.waitUntil(() => app.shows("label:模拟行情图") || app.texts().some(t => t.includes("请升级 Core")));
+  expect(app.shows("label:模拟行情图")).toBe(false);
+  expect(calls).toEqual([]);
+});
+
+test("adjacent decimal timestamps select distinct candles and retain their line", async () => {
+  const { app, body, calls } = await tradeApp(1300);
+  body.bars = body.bars.slice(0, 2).map((bar, i) => ({ ...bar, timestamp: String(9007199254740992n + BigInt(i)) }));
+  body.cursor = 2;
+  body.fills.push({ order_id: 1, price: "9", timestamp: "9007199254740993" });
+  await app.press("a");
+  expect(app.shows("来源 sample · 进度 2 · 时间 9007199254740993")).toBe(true);
+  expect(app.shows("成交 #1 · 价格 9 · 时间 9007199254740993")).toBe(true);
+  await app.drag("label:模拟行情图", { x: -80 });
+  expect(app.shows("9007199254740992 · 开 8 高 9 低 7 收 8 量 1")).toBe(true);
+  await app.drag("label:模拟行情图", { x: 80 });
+  expect(app.shows("9007199254740993 · 开 8 高 11 低 6 收 9 量 1")).toBe(true);
+  await app.press("画线");
+  await app.drag("label:模拟行情图", { x: -80, y: 20 });
+  expect(app.enabled("清线")).toBe(true);
+  await app.press("BBB");
+  expect(app.shows("跟随进度 · 十字光标")).toBe(true);
+  expect(app.enabled("清线")).toBe(false);
+  await app.press("AAA");
+  expect(app.enabled("清线")).toBe(true);
+  expect(calls).toEqual(["attach"]);
+});
+
+test("history is local through pan, zoom, drag and two market updates", async () => {
+  const { app, body, state, calls } = await tradeApp(1300);
+  const bar = body.bars[0];
+  body.bars = Array.from({ length: 8 }, (_, timestamp) => ({ ...bar, timestamp }));
+  body.cursor = 8;
+  await app.press("a");
+  await app.press("平移");
+  await app.drag("label:模拟行情图", { x: 100 });
+  expect(app.shows("历史视口 · 平移")).toBe(true);
+  for (let i = 0; i < 4; i++) await app.press("放大");
+  expect(app.enabled("放大")).toBe(false);
+  const candle = () => app.texts().find(t => t.includes(" · 开 "));
+  const history = candle();
+  expect(!!history && !history.startsWith("7 ·")).toBe(true);
+  await app.press("拖限价");
+  await app.drag("label:模拟行情图", { y: 30 });
+  expect(Number(app.value("label:限价")) > 0).toBe(true);
+  expect(app.shows("来源 sample · 进度 8 · 时间 7")).toBe(true);
+  for (const timestamp of [8, 9]) {
+    body.bars.push({ ...bar, timestamp });
+    body.cursor++;
+    state.revision = String(timestamp);
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s", kind: "simulation", id: key.id, revision: state.revision } });
+    await app.waitFor(`来源 sample · 进度 ${timestamp + 1} · 时间 ${timestamp}`);
+    expect(candle()).toBe(history);
+    expect(app.enabled("放大")).toBe(false);
+  }
+  await app.press("缩小");
+  expect(app.enabled("放大")).toBe(true);
+  await app.press("最新");
+  expect(candle()).toBe("9 · 开 8 高 9 低 7 收 8 量 1");
+  expect(calls).toEqual(["attach"]);
+});
 
 for (const { width, readOnly } of [{ width: 1300, readOnly: false }, { width: 540, readOnly: false }, { width: 540, readOnly: true }])
 test(`native trade from chat at ${width}, readOnly=${readOnly}`, async () => {

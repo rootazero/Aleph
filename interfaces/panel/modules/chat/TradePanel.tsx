@@ -13,7 +13,7 @@ type Simulation = {
   source: string; bars: Bar[]; cursor: number; playing: boolean; initial_cash: string; cash: Balance;
   positions: Record<string, Balance>;
   orders: { id: number; symbol: string; quantity: string; kind: { kind: string; limit?: string; budget?: string }; status: string }[];
-  fills: { order_id: number; timestamp: number; price: string }[];
+  fills: { order_id: number; timestamp: Bar["timestamp"]; price: string }[];
 };
 type Editor = { document: { key: Key; revision: string; body: Simulation }; session_instance: string; can_edit: boolean; waiting_for_data: boolean };
 export type TradeProposal = { symbol: string; quantity: string; side: "buy" | "sell"; type: "market" | "limit"; limit?: string; budget?: string };
@@ -242,6 +242,9 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
         throw Error("会话或记录已变化，请重新打开记录");
       }
       const sim = next.document.body;
+      // Older cores send JSON numbers. A rounded timestamp cannot identify a candle.
+      const unsafe = ({ timestamp }: Pick<Bar, "timestamp">) => typeof timestamp === "number" && !Number.isSafeInteger(timestamp);
+      if (sim.bars.some(unsafe) || sim.fills.some(unsafe)) throw Error("行情时间超出安全精度，请升级 Core");
       const allowed = next.can_edit && !props.readOnly;
       if (!record || allowed !== !!editableRecord) {
         if (record) save();
@@ -329,8 +332,8 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
         <Each of={Object.keys(body().positions)} key={s => s}>{s => <PanelAction label={s()} onPress={() => choose(s())} />}</Each>
       </View>
       <Text class="text-foreground">{symbol()} · 最近收盘 {bars().at(-1)?.close} · 限价 {limit() || "—"}</Text>
-      <TradeChart bars={bars()} viewport={viewport()} lines={lines()} limit={type() === "limit" ? limit() : ""} readOnly={disabled()}
-        onViewport={next => viewport.set(next)} onLines={next => lines.set(next)} onPricePreview={preview} />
+      <Each of={[symbol()]} key={s => s}>{() => <TradeChart bars={bars()} viewport={viewport()} lines={lines()} limit={type() === "limit" ? limit() : ""} readOnly={disabled()}
+        onViewport={next => viewport.set(next)} onLines={next => lines.set(next)} onPricePreview={preview} />}</Each>
       <If when={!readOnly()}>
         <View class="flex-row flex-wrap gap-1">
           <PanelAction label="预填剪贴板建议" onPress={() => void prefill()} />

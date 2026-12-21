@@ -1179,6 +1179,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceDesignV1,
             Feature::WorkspaceDocumentV1,
             Feature::WorkspaceTradeV1,
+            Feature::WorkspaceTradeTimeV1,
         ],
     }
 }
@@ -1447,6 +1448,7 @@ mod tests {
         );
         assert!(hello().features.contains(&Feature::LiveEvents));
         assert!(hello().features.contains(&Feature::WorkspaceTradeV1));
+        assert!(hello().features.contains(&Feature::WorkspaceTradeTimeV1));
     }
 
     #[test]

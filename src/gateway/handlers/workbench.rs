@@ -18,7 +18,7 @@ use crate::{
 use aleph_protocol::workbench::{Document, Presentation, PresentedDocument, ResourceKind};
 use serde_json::{json, Value};
 
-tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool,bool,bool); }
+tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool, bool, bool, bool); }
 
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     let action = method.strip_prefix("workbench.").ok_or(Error::Invalid)?;
@@ -409,7 +409,7 @@ pub async fn handle_directory(
 ) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
-        let (origin, sheets, design, documents, trade) =
+        let (origin, sheets, design, documents, trade, trade_time) =
             PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
         if current_caller_user().as_deref() != Some(origin.user_id())
             || !matches!(
@@ -510,6 +510,10 @@ pub async fn handle_directory(
             }
             (command, presentation)
         };
+        // Trade mutations also use Command::Get internally but return receipts.
+        let exact_time = trade_time
+            && request.method == "workbench.get"
+            && matches!(&command, Command::Get { key } if key.kind == ResourceKind::Simulation);
         let mut result = execute(
             store,
             command,
@@ -519,6 +523,21 @@ pub async fn handle_directory(
             presentation,
         )
         .await?;
+        // Keep the stored document and unnegotiated V1 reads numeric.
+        if exact_time {
+            let path = if result.get("document").is_some() {
+                "/document/body"
+            } else {
+                "/body"
+            };
+            let body = result.pointer_mut(path).ok_or(Error::Invalid)?;
+            for field in ["bars", "fills"] {
+                for row in body[field].as_array_mut().ok_or(Error::Invalid)? {
+                    let timestamp = row["timestamp"].as_u64().ok_or(Error::Invalid)?;
+                    row["timestamp"] = Value::String(timestamp.to_string());
+                }
+            }
+        }
         if (!documents || !trade) && request.method == "workbench.list" {
             let keys = if result.is_array() {
                 Some(&mut result)

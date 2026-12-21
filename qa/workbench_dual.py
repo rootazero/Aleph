@@ -761,12 +761,14 @@ def verify_design(calls, run, sessions, connect, home, turn):
     run['channel_test'] = 'Panel protocol clients and registered Canvas tool. GUI exports checked separately.'
 
 
-def verify_trade(calls, run, connect, session, old):
+def verify_trade(calls, run, connect, session, old, numeric):
     ipc, web = calls['desktop_ipc'], calls['gateway:network']
     method = 'workbench.trade'
     key = dict(session=session, kind='simulation', id='sample')
     instance = ipc('workbench.list', dict(session=session, presentation='editor'))['session_instance']
     evidence = run['trade'] = {}
+    assert all('workspace_trade_time_v1' in call.hello['features'] for call in calls.values())
+    assert 'workspace_trade_time_v1' not in numeric.hello['features']
     assert all(row['descriptor'].get('view_id') != 'trade'
                for row in old('panel.capabilities.snapshot', {})['declarations'])
 
@@ -837,6 +839,25 @@ def verify_trade(calls, run, connect, session, old):
     assert check('waiting') == doc
     for side in run['order']:
         view(side, 'detach')
+
+    key = dict(session=session, kind='simulation', id='precision')
+    times = [2**53, 2**53 + 1, 2**64 - 1]
+    csv = 'symbol,timestamp,open,high,low,close,volume\n' + ''.join(
+        f'AAA,{stamp},9,12,8,{9+i},20\n' for i, stamp in enumerate(times))
+    ipc(method, request(dict(revision='0', body=dict(cursor=0)), 'create', csv=csv, initial_cash='100'))
+    doc = check('precision_initial')
+    web(method, request(doc, 'place', symbol='AAA', quantity='1', kind=dict(kind='market_buy', budget='12')))
+    doc = check('precision_pending')
+    for stage in ('adjacent', 'maximum'):
+        ipc(method, request(doc, 'advance'))
+        doc = check(stage)
+    assert [b['timestamp'] for b in doc['body']['bars']] == list(map(str, times))
+    assert doc['body']['fills'][0]['timestamp'] == str(times[1])
+    legacy = numeric('workbench.get', dict(key=key, presentation='editor'))['document']['body']
+    assert [b['timestamp'] for b in legacy['bars']] == times
+    assert legacy['fills'][0]['timestamp'] == times[1]
+    evidence['numeric'] = legacy
+    run['assertions'].append('exact_trade_time_and_numeric_v1')
     run['assertions'].extend(['legacy_trade_hidden', 'shared_play_pause', 'stale_refused', 'receipt',
                               'frozen_cash_reopen', 'cancel_releases', 'market_fill', 'waiting_for_data'])
 
@@ -931,6 +952,8 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                 features = ['live_events', 'chat_transcript', 'workspace_tray', 'workspace_v1', 'workspace_sheet_v1']
                 if receipt['case'] in ('trade-mode', 'trade'):
                     features.append('workspace_trade_v1')
+                if receipt['case'] == 'trade':
+                    features.append('workspace_trade_time_v1')
                 if design:
                     features.append('workspace_design_v1')
                 if receipt['case'] in ('report', 'export'):
@@ -1004,8 +1027,11 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                         if receipt['case'] == 'trade-mode':
                             verify_trade_mode(calls, run, connect, key)
                         elif receipt['case'] == 'trade':
-                            with desktop_rpc(endpoint, features=[f for f in features if f != 'workspace_trade_v1']) as old:
-                                verify_trade(calls, run, connect, key, old)
+                            numeric_features = [f for f in features if f != 'workspace_trade_time_v1']
+                            old_features = [f for f in numeric_features if f != 'workspace_trade_v1']
+                            with (desktop_rpc(endpoint, features=old_features) as old,
+                                  desktop_rpc(endpoint, features=numeric_features) as numeric):
+                                verify_trade(calls, run, connect, key, old, numeric)
                         elif run.get('report_client'):
                             old_events = []
                             old_features = [name for name in features if name != 'workspace_document_v1']
