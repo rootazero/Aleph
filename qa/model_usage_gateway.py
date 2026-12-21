@@ -32,7 +32,7 @@ class Refused(Exception):
 
 
 @contextmanager
-def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None):
+def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None, transport=connect):
     origin = f'https://127.0.0.1:{port}'
     certificate = aleph / 'data' / 'tls' / 'cert.pem'
     tls = ssl.create_default_context(cafile=str(certificate))
@@ -44,7 +44,7 @@ def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None):
         assert response.status == 204
         cookies = SimpleCookie(response.headers['Set-Cookie'])
         cookie = '; '.join(f'{name}={item.coded_value}' for name, item in cookies.items())
-    with connect(f'wss://127.0.0.1:{port}/v1/ws', origin=origin, ssl=tls,
+    with transport(f'wss://127.0.0.1:{port}/v1/ws', origin=origin, ssl=tls,
                  subprotocols=['aleph.protocol.v1'], additional_headers={'Cookie': cookie},
                  proxy=None, open_timeout=10) as connection:
         next_id = 0

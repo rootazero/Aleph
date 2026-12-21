@@ -253,10 +253,10 @@ session_store_backend = "{backend}"
             model.check_transfers()
 
 
-def connect(gateway, observe=None):
+def connect(gateway, observe=None, **options):
     from model_usage_gateway import paired_web_rpc
     return paired_web_rpc(gateway.server, gateway.root, gateway.env, gateway.root / 'aleph',
-                          gateway.port, 'u-owner', observe_event=observe)
+                          gateway.port, 'u-owner', observe_event=observe, **options)
 
 
 @unittest.skipUnless(SERVER, 'set ALEPH_TEST_SERVER to a real aleph-server binary')

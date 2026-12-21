@@ -10,6 +10,7 @@ import sys
 import statistics
 import tempfile
 import time
+import traceback
 
 from handoff_bench import BASE, COUNT_METHOD, exclusive, machine
 from handoff_sampling import CASES, HISTORY_WINDOW, MODEL_WINDOW, SEED, B, answer, build_snapshot, digest, sample
@@ -57,11 +58,16 @@ def collect_round(server, variant, path, snapshots, scratch):
             backend, name, cache, _ = slot
             key = variant, backend, name
             try:
+                stage = 'snapshot'
                 if key not in snapshots:
                     snapshots[key] = build_snapshot(server, backend, CASES[name], scratch / '-'.join(key))
+                stage = 'sample'
                 result = sample(server, snapshots[key], cache)
             except Exception as error:
-                print(json.dumps(dict(slot=slot, failure=failure_reason(error))), file=log, flush=True)
+                stack = [f'{Path(frame.filename).name}:{frame.name}:{frame.lineno}'
+                         for frame in traceback.extract_tb(error.__traceback__)]
+                print(json.dumps(dict(slot=slot, failure=failure_reason(error), stage=stage, stack=stack)),
+                      file=log, flush=True)
                 return failure_reason(error)
             print(json.dumps(dict(slot=slot, **result), separators=(',', ':')), file=log, flush=True)
     return None

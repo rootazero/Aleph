@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field
+import asyncio
 import hashlib
 import json
 import multiprocessing
@@ -24,6 +25,30 @@ from test_handoff_live import B, Provider, Turn, check_history, connect, convers
 
 
 DEFAULT_MAX_MESSAGES = 100
+
+
+@contextmanager
+def sampling_transport(uri, **options):
+    # Keep TLS handshake, reads and writes on one event loop per connection.
+    from websockets.asyncio.client import connect as open_socket
+
+    async def open_once():
+        return await open_socket(uri, **options)
+
+    with asyncio.Runner() as runner:
+        socket = runner.run(open_once())
+
+        class Transport:
+            def send(self, payload):
+                runner.run(socket.send(payload))
+
+            def recv(self, timeout):
+                return runner.run(asyncio.wait_for(socket.recv(), timeout))
+
+        try:
+            yield Transport()
+        finally:
+            runner.run(socket.close())
 
 
 @dataclass(frozen=True)
@@ -137,7 +162,7 @@ max_requests = 1000
                 del env['ALEPH_HANDOFF_TRACE']  # Pairing subprocesses must not write Core events.
                 env.pop('ALEPH_HANDOFF_MAX_MESSAGES', None)
                 session = Session(gateway, parent, stream)
-                with connect(gateway, session.observe) as call:
+                with connect(gateway, session.observe, transport=sampling_transport) as call:
                     session.call = call
                     yield session
             finally:
@@ -393,7 +418,7 @@ def sample(server, snapshot, cache):
                 if case.switches:
                     session.turn(warm, 'warmup switch', switch=True)
                 session.history(chat)
-            with connect(session.gateway) if case.race else nullcontext() as other:
+            with connect(session.gateway, transport=sampling_transport) if case.race else nullcontext() as other:
                 before = process_usage(session.pid)
                 turns = [session.turn(chat, f'm{SEED}-{case.depth + index}',
                                       switch=bool(case.switches), other=other)

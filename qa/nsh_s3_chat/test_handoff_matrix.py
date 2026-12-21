@@ -48,6 +48,29 @@ def synthetic_sample(case, elapsed):
                 max_messages=case.max_messages, gateway_exit=0, provider_exit=0)
 
 
+class FailureEvidenceTests(unittest.TestCase):
+    def test_timeout_records_stage_and_call_site_without_rpc_data_or_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'sample.jsonl'
+            for stage in ('snapshot', 'sample'):
+                def fail(*args):
+                    raise TimeoutError('private request body')
+
+                with patch.object(matrix, 'build_snapshot', side_effect=fail if stage == 'snapshot' else None) as build, \
+                     patch.object(matrix, 'sample', side_effect=fail) as sample:
+                    error = matrix.collect_round(None, 'A', path, {}, root)
+                    self.assertEqual(error, 'TimeoutError')
+                    build.assert_called_once()
+                    self.assertEqual(sample.call_count, int(stage == 'sample'))
+                record = json.loads(path.read_text())
+                self.assertEqual(record['stage'], stage)
+                self.assertEqual(record['failure'], error)
+                self.assertIn('test_handoff_matrix.py:fail:', record['stack'][-1])
+                self.assertNotIn('private request body', path.read_text())
+                path.unlink()
+
+
 class StorageWindowTests(unittest.TestCase):
     def test_only_large_cases_raise_the_storage_limit(self):
         self.assertEqual({name: case.max_messages for name, case in CASES.items()},
