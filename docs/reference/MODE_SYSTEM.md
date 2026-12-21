@@ -6,6 +6,8 @@
 
 ## 1. 是什么 (What)
 
+当前有六个固定模式 Chat、Work、Code、Design、Research、Trade，另有 Auto。五个固定模式的统计只适用于加入 Trade 之前。用 `/mode` 查看设置。切换模式不会把已有文档变成其他类型，右栏按资源、连接和授权提供可用视图。见[工作台定位](FEATURE_LOCATOR.md#对话右栏工作台)。
+
 `ModeChoice` 区分 Auto 和固定选择。未配置时默认 Auto，已保存的 Work 保持不变。Auto 在符合条件的新用户轮次选出一个 `SessionMode`。Chat 是基础对话模式。选择影响工具呈现和提示语，执行权限由 `ExecTier`、`tool_permissions` 和沙箱裁决。
 
 `ModeChoice` defaults to Auto when unset and preserves a saved Work selection. Auto selects one executable `SessionMode` per eligible new human turn. Chat handles general conversation. Mode shapes tool presentation and the prompt. `ExecTier`, `tool_permissions`, and the sandbox govern execution authority.

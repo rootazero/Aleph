@@ -298,3 +298,129 @@ python3 qa/workbench/generation.py --cases qa/workbench/generation.jsonl --forma
 使用 OpenUI `760f25fabadb57c8467f754ab72f43277840d95c` 的只读归档，依赖限于 `target/task20/`。用真实 `lang-core` 的 `createParser` 和 `evaluateRoot` 解析求值，给定六种组件签名，由实验 DOM 组件在 Chrome 159.0.8154.108 渲染。HTML 使用同一纵向容器及受限原生标签。页面离线、拦截请求、禁用宿主绑定，模型内容只作为数据处理，点击只核对预览，不实际发送或交易。重开检查重新加载相同内容和初值。此次未测任意网页、持久化编辑、完整内置 OpenUI 组件库或真实外部操作。
 
 另行执行参考库 `benchmarks/run-benchmark.ts`，按 `tiktoken` 1.0.22 的 `encoding_for_model("gpt-5")` 对完整 UTF-8 原文计数。自带 7 例 YAML、Vercel、C1、OpenUI 分别合计 9129、10180、9650、4800，见 `target/task20/samples.log`。同口径复计本次首轮 Aleph、OpenUI、HTML 原始输出合计 2969、738、1702，修正轮为 3018、721、1517。参考脚本按每秒 60 token 推算的时间未用作实测速率。运行前负载 2.07 / 1.97 / 2.15，10 核。每题每种提示仅生成一次，未测速度或重复运行方差。
+
+## 任务二十一 · 联合验收（2026-12-22）
+
+### 版本和运行方式
+
+本轮在 `codex/right-pane-foundation` 上使用 Apple M4、10 核、16 GiB、macOS 27.2.1（26B131）、NSH 0.10.0、Node 26.13.1。重建 `dac5ae9c90707ab4e707da640d9a9a0949d17ebd` 基线。候选发行服务和桌面宿主来自 `15187ea225f0ca01c7b87f6029eb93c6732c7ea3`。`4d7bd6c24d` 仅修正三个 QA 文件的协商预期，`2973d8fda6` 仅校对两个 `#[cfg(test)]` 清单。产品实现没有变化。工作树内 `target/task21/commands`、`*.log`、`*.exit` 和 `target/workbench/{before,after}/archive.commit` 分别记录命令、日志、退出码和归档版本。原始证据仅保存在本机 `target/`。
+
+| 发行产物 | 基线 SHA-256 | 候选 SHA-256 |
+| --- | --- | --- |
+| `aleph-server` | `5bf87f68c376923d8db7bda99f488e9089e4aad327608a8919ac72921f842e1a` | `f9cd558c0f264ec153745147f0bdb897d21ad8208bebf0f6cc18f13afd81413f` |
+| `aleph-nsh-shell` | `43a0c57f0a49121506256d742764acf19299f6bc0bcde6da77082cf92a1c38bf` | `f5efbcc29df27522ffd2e9b90e7095140bfc4689e84c3d7f0b12ae98cf6189f2` |
+
+新检出须取得锁定的 `skills` 和 `plugins` 子模块，安装带 Web 组件的 NSH、`websockets>=15,<17` 和根目录 `package-lock.json` 中的 `ws`、`esbuild`。`all` 使用 Node 26 的模块加载钩子。基准脚本通过 `git archive` 隔离源码，复用每个输出目录中的同版产物。换提交请使用干净的验收工作树，保留旧证据。以下复测示例在待测提交根目录执行。`E6` 要求 `after/archive.commit` 与当前 HEAD 相同。本次 E6 在 `15187ea225` 完成，后续 QA 提交复核了同一服务的 SHA-256。
+
+```sh
+python3 qa/workbench/baseline.py --commit HEAD --out target/workbench/after
+server=target/workbench/after/source/target/release/aleph-server
+python3 qa/workbench_dual.py "$server" target/workbench/all --case all
+python3 qa/auto_mode_dual.py "$server" target/workbench/auto
+python3 qa/research_dual.py "$server" target/workbench/research
+python3 qa/workbench/run.py --suite E6 --out target/workbench/E6
+python3 qa/workbench/run.py --suite E1,E2,E3,E4 --variants native,html,origin,obscura,chromium --rounds 5 --drags 100 --binary "$server" --out target/workbench/perf21
+```
+
+### 双端、恢复和授权
+
+[双端驱动](../../../qa/workbench_dual.py)在同一服务同时连接 Desktop IPC 与配对 Gateway v1，每个场景交换连接先后。最终 `all` 退出 0，13 项、36 轮。`target/workbench/all/<场景>/result.json` 记录连接、事件、断言和结果。旧版协商初次缺少 `ws`，隔离安装锁定依赖后复测，第 11 轮发现 QA 漏算 `catalog`。两次均按 12/13 记录。改用独立有序预期后，2 个 Core × 3 个生产客户端 × 2 种顺序的 12 轮协商全部通过，覆盖旧客户端、仅支持原八项的版本及新版。真实客户端探针分别连接，协议探针同时在线。全程不等同于两台设备同时执行图形操作。
+
+| 证据目录 | 操作和核对结果 | 范围限制 |
+| --- | --- | --- |
+| `baseline`、`legacy`、`negotiation` | 共享会话、排队和取消、断开网络后 IPC 存活、旧研究和画布重开、文件作用域、目录顺序、禁用状态与权限 | 托盘、活动、审批和浏览器没有逐项重跑七种资源操作。浏览器与原型预览在网络端不可用 |
+| `resources`、`editing`、`sheet` | 真实 `workspace_document` 与 Panel 同版本竞争，后到者冲突且无回执，重连和重启后读取一致。表格结构编辑、粘贴、撤销、重做、预览、会话换代与撤权 | Panel 编辑序列取自真实组件，双端提交用协议回放 |
+| `report`、`export` | 插入后另端改源表，周报副本保持原值。正文与副本同版修改、撤销，取消对话不改原稿。可重开，撤销授权后复制及导出未写入。两端交替在同一会话切换 Design、Research、Trade、Code、Chat、Auto、Work，每步回读原表和周报 | 比较指定版本和导出回执。未按每种文件类型逐一做进程崩溃恢复 |
+| `design` | 关联可见画布、两人修改同一图元、过期撤销被拒、原稿重开、旧会话关联拒绝、撤权 | `target/task21/probe-candidate.log` 另用 NSH 脚本化 RPC 依次打开设计稿、普通网页、待审批，回到设计稿输入保留，未触发审批。未在真实浏览器与实际审批服务连用时验证这一整段操作 |
+| `ledger`、`trade-mode`、`trade` | 切换不创建委托或播放，双视图一个时钟、同步暂停、冻结与撤单、成交、无下一行情、旧命令拒绝、跨主体拒绝、重连和重启不重复记账 | 只覆盖模拟交易，未对接实盘。协议验证不能证明图表手势的设备表现 |
+| `catalog` | 分块恢复、重复提交、重启后查收、修改内容或模型后的旧确认拒绝、旧引用不可见、未授权主体拒绝、显式保存和刷新 | 未以两个图形账户逐个切换全部表单和仪表盘，对话取消未替代生成中断测试 |
+
+`target/task21/auto/dual.json` 记录 14 次执行、4 组 Auto 重叠和 6 组执行重叠。`target/task21/research/receipt.json` 两种顺序各先到方获胜，重连成功、两次异会话拒绝。两脚本均退出 0。`qa/workbench/remote.py` 驱动真实桌面 Remote Handle 对新旧 Core 两次退出 0，见 `target/task21/remote-{before,after}.log`。在本机连接隔离服务，没有测跨主机网络。Auto、E6 和 all 的 HTTP 夹具日志出现 `ConnectionResetError`，未使回执断言失败。
+
+E6 单独重跑 `resources`、`ledger`，`target/workbench/E6/result.json` 记录发行二进制哈希，退出 0。两个写者基于版本 1，IPC 先到时用户胜，网络先到时工具胜，每次恰有一个版本 2。模拟账本在撤权、重启与再次提交旧请求后没有增加成交或播放时钟。
+
+### E5 原文重放
+
+保留任务 20 的首轮与示例修正轮 JSON。对原始目录和隔离副本，在运行前后分别执行 `shasum -a 256 -c target/task20/pre-review-replay.sha256`，四次各 120 个 OK。使用候选归档的 `qa/workbench/generation.py` 和 `generation.jsonl`，在独立目录中把脚本固定的 `target/debug/aleph-server` 指向候选发行服务。三份独立示例均成功。两轮各 60 条，所有格式禁止动作均为 0。评分脚本退出 0，首轮 Aleph、OpenUI、HTML 均为 0/20，示例修正后分别为 0/20、6/20、0/20。Aleph 两轮均未解析出合格原稿。原文和 token 数与任务 20 复核表一致，没有重新调用模型。见 `target/task21/replay/target/workbench/E5/{,retry/}observations.jsonl`、同目录图片和 `target/task21/replay-verified.log`。
+
+### 手写实现和条件分支
+
+以 Git 两版源码的 Tree-sitter 叶节点所占行计数，排除空行、注释、测试文件及标注测试的 Rust 节点。分支统计 TS、Rust 的 `if`、三元、`switch` 分支、`match` 分支和 JSX `<If>`。未把短路运算符单独计数。共享入口统计 `Chat.tsx`、`WorkspacePane.tsx` 和拆出的 `Workbench.tsx`、Panel Rust 绑定、共享 Rust 状态机。投影包括协议 `PanelPlacement` 到目录生成部分、`panel_capabilities.rs`、共享 `projection.rs`、Panel `view.ts`。八项只算下表入口组件，不展开全部依赖。共享文件中新增能力接线也在分母与分子的同一文件边界内。逐文件证据在 `target/task21/{count.py,counts.json,added.json}`。
+
+| 范围 | 基线 行 / 分支 | 候选 行 / 分支 |
+| --- | --- | --- |
+| 共享入口 | 3107 / 820 | 4005 / 907 |
+| 目录投影 | 593 / 72 | 1018 / 124 |
+| ConversationFiles | 315 / 69 | 370 / 89 |
+| CanvasLibrary | 155 / 19 | 219 / 42 |
+| ResearchPane | 434 / 84 | 436 / 86 |
+| BrowserWorkspace | 237 / 46 | 280 / 55 |
+| DesignPreview | 219 / 38 | 220 / 38 |
+| WorkspaceTray | 150 / 24 | 150 / 24 |
+| Activity | 166 / 33 | 166 / 33 |
+| ExecutionApprovals | 319 / 50 | 319 / 50 |
+| 合计 | 5695 / 1255 | 7183 / 1448 |
+
+`1 − 7183 / 5695 = −26.13%`，未减半。条件分支增加 193。增量主要来自共享状态恢复和目录投影。范围外独立新增的 21 个 Rust、TS、TSX 生产文件另计 6164 行、937 分支。按 `git diff --numstat` 到 `4d7bd6c24d`，QA 29 文件 +6001/−23，独立测试与夹具 18 文件 +4982/−43，未把这些物理行加入实现统计。`2973d8fda6` 另改两处内嵌测试 +6/−2。
+
+### 八项旧视图的发行版对照
+
+`26886753b0` 只调整计时前的会话准备和对应回归。实测命令采用 `--commit 15187ea225`，保留上表发行产物。第一轮按原脚本在发送首条消息后马上设置 Design。旧版完成 80/80 次，候选完成 32/80 次。候选有三轮在准备阶段出现“请等待当前操作结束后再切换模式”，未出现会话文件按钮。原始记录在 `target/task21/initial/{before,after}/result.json`，退出 1。未将这三轮填作零耗时。快速连续操作仍需单独复查。
+
+复测两版均先启动宿主发送消息，重启恢复会话后再设置模式。校准和正式测量均先检查辅助功能树中的模式和会话文件按钮。每轮先基线后候选，重复五轮，两版各取得 80 个样本，失败各 0，退出 0。`cold` 是该轮在恢复后的宿主中首次打开此视图，`warm` 是关闭后再打开。除会话文件外，先打开文件，再计量切换至指定视图。八项依次进行，不代表八次独立进程冷启动。
+
+从调用辅助功能按键开始，到首张通过 OCR 标题校验的截图写入为止，再核对工作区辅助功能组、八项相对顺序和关闭状态。每格 5 次，单位为毫秒。p50 取排序第 3 个，p95 取第 5 个。加速比为基线除以候选。该口径包含按键、宿主呈现、截屏和文件写入，无法拆出每个环节的耗时。它反映视图标题出现，不证明文件预览内容已加载或远程桌面首帧已经显示。
+
+| 状态与视图 | 基线 p50 / p95 | 候选 p50 / p95 | 加速比 p50 / p95 |
+| --- | --- | --- | --- |
+| cold-files | 149.969 / 160.520 | 146.496 / 156.194 | 1.024 / 1.028 |
+| warm-files | 147.635 / 151.551 | 149.090 / 165.056 | 0.990 / 0.918 |
+| cold-canvas | 146.723 / 150.228 | 143.780 / 145.091 | 1.020 / 1.035 |
+| warm-canvas | 162.510 / 175.576 | 155.926 / 181.156 | 1.042 / 0.969 |
+| cold-research | 147.425 / 148.380 | 155.527 / 169.254 | 0.948 / 0.877 |
+| warm-research | 166.330 / 179.694 | 158.410 / 169.722 | 1.050 / 1.059 |
+| cold-browser | 148.890 / 174.849 | 158.315 / 177.560 | 0.940 / 0.985 |
+| warm-browser | 167.832 / 178.171 | 169.962 / 189.015 | 0.987 / 0.943 |
+| cold-design | 157.181 / 172.428 | 153.863 / 171.631 | 1.022 / 1.005 |
+| warm-design | 169.692 / 179.966 | 163.767 / 171.707 | 1.036 / 1.048 |
+| cold-tray | 151.382 / 180.477 | 172.770 / 177.477 | 0.876 / 1.017 |
+| warm-tray | 156.686 / 178.301 | 169.898 / 186.875 | 0.922 / 0.954 |
+| cold-activity | 147.162 / 159.174 | 151.242 / 153.412 | 0.973 / 1.038 |
+| warm-activity | 149.493 / 158.554 | 148.605 / 154.273 | 1.006 / 1.028 |
+| cold-approvals | 171.179 / 178.134 | 169.978 / 174.463 | 1.007 / 1.021 |
+| warm-approvals | 165.531 / 170.168 | 168.261 / 176.219 | 0.984 / 0.966 |
+
+16 组均未达 100 倍。候选冷开托盘 p50 比基线多 21.388 毫秒，冷开研究 p95 多 20.874 毫秒。每格仅 5 次，无法据此断定长期差异。下次应分别记录按键送达、目录投影、内容完成与屏幕呈现，定位共享路径和具体视图各自用时。`target/workbench/{before,after}/result.json` 存每条时间和 `ps` 采样，`round-0` 至 `round-4` 存桌面日志、截图与打开和关闭后的树。10 个进程实例中单次观测的最高 CPU 占用分别为 8.3% 和 8.5%，最高 RSS 分别为 187120 和 192176 KiB。每版包括五轮的服务与宿主两种进程。这些采样在操作后采集，不能当作运行中峰值或整机用量。
+
+### 测试与平台范围
+
+- `just panel-tsx-test` 通过 NSH 1068 项、类型检查和 Web 宿主 59 项。协议、共享 UI、Panel、客户端和桌面宿主五库共 1262 项通过、2 项忽略。另用隔离 Gateway 运行其中的 Remote 宿主探针。
+- 未设测试栈的 `cargo test --locked -p alephcore --lib` 在 `sessions_send_inside_the_harness_spawn_carries_the_requests_origin` 栈溢出，退出 101。基线和候选单独运行该测试均重现，设 `RUST_MIN_STACK=33554432` 后均通过。空子模块会使四项内置内容检查失败。只解包源码缺少 Git 元数据，四项工作树检查失败。临时目录位于仓库中时会影响文件搜索、路径信任和工作树判断，系统临时路径的 `/var` 别名也会影响 Research 输入一致性检查。见 `target/task21/{core,core-stack,retest,full-final,tmp-system,tmp-canonical,tmp-target}.log`。
+- 最终用 `2973d8fda6` 的独立 Git 副本、锁定的两个子模块、32 MiB 测试栈、4 个线程和系统临时目录的真实路径，直接重跑同一 Cargo 测试二进制，无过滤，22581 通过、0 失败、46 忽略。`target/task21/clean.log` 记录用时 850.77 秒。后续 `26886753b0` 未改 Rust。两个分支相关的清单失败已修正，分别核对工作台注册描述与修订号、画布写入和设计稿可见性检查的调用位置。
+
+### E1 至 E4 的设备与渲染边界
+
+`26886753b0` 使用 `15187ea225` 的发行服务。初次隔离目录只复制了 NSH 命令，缺少 `nsh-macos-host`，启动超时后停止驱动，退出 143。见 `target/task21/initial/perf21/`。补齐同一安装的 macOS 宿主，按上文命令重新采样。`nsh run` 启动独立夹具，Chrome 159.0.8154.108，Obscura v0.2.7。`target/task21/perf.log` 及 `--replay` 均退出 1。`target/workbench/perf21/` 内 `environment.json` 记录输入源与版本，`<轮次>-<变体>/` 包含事件、截图、进程采样和日志。`connected/` 保存宿主连通、授权、重连与重开截图。`measured.json`、`evidence.json`、`gates.json` 分别给出批次、证据和判定。
+
+每种夹具 5 轮，每轮冷暖各 100 次拖动。下面列出各阶段五批中最大的 p95，单位毫秒。每批须完整捕获、无错帧、无丢帧且 p95 严格低于 100 毫秒。实测 5000 次均完成，错误帧和丢帧均为 0。E2 通过 40/50 批。该计时从实际注入到屏幕出现正确落点，与上表按键打开右栏的操作不同。
+
+| 夹具 | 冷 / 暖最慢 p95 | E2 达标批次 | 空闲最高 / 停用后 RSS（KiB） | 取消 / 失焦 / 确认写入次数 |
+| --- | --- | --- | --- | --- |
+| native | 58.84 / 58.60 | 10/10 | 120304 / 143376 | 0 / 1 / 1 |
+| html | 74.78 / 74.71 | 10/10 | 120352 / 148624 | 0 / 1 / 1 |
+| origin | 74.60 / 74.24 | 10/10 | 120096 / 149456 | 0 / 1 / 1 |
+| obscura | 88.95 / 90.02 | 10/10 | 120160 / 149456 | 0 / 0 / 1 |
+| chromium | 134.19 / 134.29 | 0/10 | 120032 / 149392 | 0 / 0 / 1 |
+
+- **E1 五种均失败。** 系统启用简体双拼，脚本键入 `zhongguo`。所有夹具都未确认插入“中国”。前三种在失焦时还各写入一次。结果仅适用于本次输入源、按键与版本。
+- **E3 五种均未验证。** 实机为 macOS，五种均连接本机服务。没有逐组合取得发行版截图、键盘、焦点、辅助功能和编辑等完整证据。Remote 协议探针与浏览器对照不覆盖这些项目。
+- **E4 五种均失败。** 停用后 RSS 全部高于各自空闲最高值。五种均能恢复原稿和订阅，拒绝旧实例。两种像素流均拒绝旧帧。Obscura 的引擎读回 `19034577`，自动屏幕核对未通过，不能仅凭引擎值宣称用户看到正确内容。
+
+| 平台 | 支持入口与此次证据 | 尚未验证 |
+| --- | --- | --- |
+| macOS | Local 有发行版八项截图、辅助功能树和本地服务。Remote 有宿主协议探针，Web 有 Gateway 和生产客户端投影 | 三种连接的完整 E3，真实多端协同编辑与输入法组合 |
+| Debian | Local、Remote、Web 为计划验证入口 | 本轮没有 Debian 设备运行记录，三个入口均未验证 |
+| Windows | Remote、Web，不提供本地 Desktop IPC | 本轮无 Windows 实机，两种入口及文件保存交互均未验证 |
+| iOS | 以查看和基础操作为目标 | 环境列出的模拟器和设备数量不代表实际运行。本轮没有 iOS 真机或模拟器交互证据 |
+
+本轮不满足全部发布条件。复测先解决中文输入、停用后的驻留内存和 Chromium 拖动延迟，再补足各平台实际交互证据。保留五个隔离夹具以复查这些结果。

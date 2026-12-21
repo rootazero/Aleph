@@ -1,5 +1,7 @@
 # NSH Panel 第二轮复核 / Second-round NSH Panel review
 
+> 本文保留第二轮 NSH 0.8.0 等历史环境的测量。当前工作台使用 NSH 0.10.0。只测到 JPEG 就绪的延迟不能说明首个正确画面已显示。[工作台运行记录](../superpowers/runs/2026-12-17-workbench.md)以实际截图核对落点，并分列设备、失败和未验证项。
+
 ## Dashboard 诊断恢复 / Dashboard diagnostics recovery
 
 本轮从 Capability 重构前的 `4cc118298` 追溯 Dashboard 的导航、Server Logs 和 Runtimes，以 `9790458dbc` 为 NSH 基线。桌面和 Web 复用同一套面板组件。Rust Core 继续负责日志授权、运行时清单、探测和安装。 [设计 / Design](../superpowers/specs/2026-12-08-nsh-dashboard-logs-runtimes-design.md) · [计划 / Plan](../superpowers/plans/2026-12-08-nsh-dashboard-logs-runtimes.md)

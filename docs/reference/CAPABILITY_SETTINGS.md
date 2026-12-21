@@ -12,6 +12,8 @@ Shared NSH Settings → Network uses `gateway:network`, backed by Runtime Resour
 
 ## NSH extension settings / NSH 扩展设置
 
+[会话工作台](../../src/capability/workbench.rs)的稳定标识是 `aleph/chat/workbench`。右栏只接受内置声明。已有社区页面继续走页面导航。`workspace_v1` 和各视图协商标志用于判断客户端能否解释内容。Core 每次按会话、代次和具体操作检查权限。只读时仍可打开获准的内容。表单按钮由 `workbench.review` 核对，不能代替审批或交易确认。见[投影](../../src/gateway/handlers/panel_capabilities.rs)和[目录校验](../../src/workbench/catalog.rs)。
+
 Capability 框架提供发现、准入与启停契约。共享 Panel 按扩展类型显示启停设置。插件和提供完整 Panel 页面的插件归「设置 → 插件」，MCP 服务归「设置 → MCP」，Skills 归「设置 → 技能」。页面插件通过显式声明把完整页面加入导航。
 
 The Capability framework supplies discovery, admission and activation contracts. Shared Panel settings organize switches by extension type. Settings → Plugins manages plugins, including those that supply complete Panel pages. Settings → MCP manages MCP servers, and Settings → Skills manages skills. Page plugins explicitly declare their pages for navigation. [插件启停 / Plugin activation](../../interfaces/panel/shell/GatewayPlugins.tsx) · [MCP](../../interfaces/panel/shell/GatewayMcp.tsx) · [Skills](../../interfaces/panel/shell/GatewaySkills.tsx) · [页面声明 / Page declarations](PLUGIN_SYSTEM.md#panel-页面插件--panel-page-plugins)
