@@ -187,3 +187,16 @@ class WorkbenchMatrixTest(unittest.TestCase):
             self.assertFalse(result['complete'])
             self.assertFalse(result['passed'])
             self.assertEqual(result['matrix']['activity']['first']['status'], 'unverified')
+
+
+class LegacyTurnTest(unittest.TestCase):
+    def test_each_connection_order_waits_for_its_own_plan_before_abort(self):
+        from workbench_dual import LegacyTurn
+        turn = LegacyTurn()
+        first = turn.send(lambda method, params: params, 'scratchpad', {})
+        turn.plan.started.set()
+        turn.plan.release.set()
+        second = turn.send(lambda method, params: params, 'scratchpad', {})
+        self.assertNotEqual(first['message'], second['message'])
+        self.assertFalse(turn.plan.started.is_set())
+        self.assertFalse(turn.plan.release.is_set())

@@ -1024,19 +1024,24 @@ def verify_research(binary, output, receipt):
 class LegacyTurn:
     def __init__(self):
         self.pending = {}
-        self.plan = HeldTurn()
+        self.plan = None
 
     def __call__(self, messages, tools):
-        if self.plan.marker in str(messages) and 'tool_result' in str(messages):
-            self.plan.started.set()
-            assert self.plan.release.wait(20), 'Plan cancellation timed out'
+        plan = self.plan
+        if plan and plan.marker in str(messages) and 'tool_result' in str(messages):
+            plan.started.set()
+            assert plan.release.wait(20), 'Plan cancellation timed out'
         for marker in list(self.pending):
             if tools and marker in str(messages):
                 name, args = self.pending.pop(marker)
                 return 'legacy_' + marker, name, args
 
     def send(self, rpc, name, args):
-        marker = self.plan.marker if name == 'scratchpad' else uuid4().hex
+        if name == 'scratchpad':
+            self.plan = HeldTurn()
+            marker = self.plan.marker
+        else:
+            marker = uuid4().hex
         self.pending[marker] = name, args
         return rpc('chat.send', dict(message=marker, mode='code', exec_tier='ask' if name == 'bash' else 'auto'))
 
