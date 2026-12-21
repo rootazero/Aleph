@@ -350,6 +350,7 @@ const ADMIN_PREFIXES: &[&str] = &[
 
 /// Member-safe reads inside otherwise-admin families.
 const MEMBER_CARVE_OUTS: &[&str] = &[
+    "wizard.firstAIStatus", // Members only receive Restricted.
     "users.me",       // a member reading their own principal record.
     "users.list",     // project roster picking needs the member list.
     "agents.list",    // browsing the shared agent-persona roster (read-only).

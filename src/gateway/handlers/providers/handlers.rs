@@ -27,7 +27,7 @@ use crate::providers::probe::probe_provider_bounded;
 /// Refresh configured model IDs after a registry write. Construction in the
 /// thinker registry can narrow availability but cannot certify a named run
 /// transport or re-enable one that a config/credential mutation revoked.
-async fn refresh_selectable_publication(
+pub(in crate::gateway::handlers) async fn refresh_selectable_publication(
     config: &Arc<RwLock<Config>>,
     registry: Option<&Arc<crate::thinker::MultiProviderRegistry>>,
     changed: &str,

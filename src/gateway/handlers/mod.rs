@@ -1289,6 +1289,9 @@ impl HandlerRegistry {
 
         // Wizard — phase-1 stubs; boot path replaces with real handlers via install_wizard_handlers
         for method in [
+            "wizard.firstAIStatus",
+            "wizard.discoverLocal",
+            "wizard.connectFirstAI",
             "wizard.start",
             "wizard.next",
             "wizard.answer",

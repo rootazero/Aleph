@@ -2,8 +2,8 @@
 //!
 //! Handlers for AI provider management: list, get, create, update, delete, test, setDefault.
 
-mod handlers;
-mod helpers;
+pub(super) mod handlers;
+pub(super) mod helpers;
 mod types;
 
 #[cfg(test)]

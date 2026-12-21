@@ -241,6 +241,8 @@ async fn start_server_body(
     >,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::gateway::server::GatewayConfig as ServerConfig;
+    // Config::load materializes defaults on a clean installation.
+    let missing_at_start = !alephcore::Config::effective_path().try_exists()?;
 
     #[cfg(unix)]
     let private_ipc_dir = args
@@ -2381,6 +2383,12 @@ async fn start_server_body(
         }
         Arc::new(tokio::sync::RwLock::new(restored))
     };
+    server.handlers_mut().install_first_ai_handlers(
+        missing_at_start,
+        app_config_for_oauth.clone(),
+        oauth_vault.clone(),
+        agent_result.multi_registry.clone(),
+    );
     register_oauth_handlers(
         &mut server,
         &oauth_state,

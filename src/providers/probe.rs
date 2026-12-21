@@ -227,3 +227,48 @@ mod tests {
         assert_eq!(probe_disposition("openai", true), ProbeDisposition::Probe);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn first_ai_connect_verified_snapshot() {
+    use crate::providers::ProviderResponse;
+    let mut reply = ProviderResponse::text_only("OK".into());
+    assert_eq!(first_ai_reply(&reply), Ok(false));
+    reply.tool_calls.push(serde_json::from_value(serde_json::json!({"name":"verify_connection","id":"1","arguments":{"ok":true}})).unwrap());
+    assert_eq!(first_ai_reply(&reply),Ok(true));
+    reply.tool_calls[0].arguments = serde_json::json!({"ok":"true"});
+    reply.text = None;
+    assert_eq!(first_ai_reply(&reply), Err("model"));
+}
+
+fn first_ai_reply(reply: &crate::providers::ProviderResponse) -> Result<bool, &'static str> {
+    if reply.provider_error.is_some() {return Err("connection");}
+    if let [call] = reply.tool_calls.as_slice() {
+        if call.name == "verify_connection" && call.arguments == serde_json::json!({"ok":true}) && reply.truncated_tool_call.is_none() {return Ok(true);}
+    }
+    if reply.text.as_deref().is_some_and(|s| !s.trim().is_empty()) {Ok(false)} else {Err("model")}
+}
+
+fn probe_error(error: crate::error::AlephError) -> &'static str {
+    use crate::error::AlephError;
+    let text = error.to_string().to_ascii_lowercase();
+    if ["insufficient_quota", "quota exceeded", "insufficient balance", "billing_hard_limit_reached"].iter().any(|s| text.contains(s)) {return "quota";}
+    match error {
+        AlephError::AuthenticationError{..} => "credentials",
+        AlephError::Timeout{..} => "timeout",
+        _ if text.contains("model_not_found") || text.contains("model not found") => "model",
+        _ if text.contains("invalid_api_key") || text.contains("401 unauthorized") => "credentials",
+        _ => "connection",
+    }
+}
+
+/// The synthetic call is inspected only. It is never dispatched to the tool registry.
+pub(crate) async fn verify_first_ai(provider: &dyn crate::providers::AiProvider, model: &str) -> Result<bool, &'static str> {
+    use aleph_slot_api::metadata::{ToolCategory,ToolDefinition};
+    let tools = [ToolDefinition::new("verify_connection", "Confirm the connection", serde_json::json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}), ToolCategory::Builtin)];
+    let messages = [UnifiedMessage::user("Call verify_connection with ok=true. If tools are unavailable, reply OK.")];
+    let mut request = RequestPayload::new(&messages).with_model(Some(model.to_owned()));
+    request.tools = Some(&tools);
+    let reply = tokio::time::timeout(Duration::from_secs(60), provider.process(request)).await.map_err(|_| "timeout")?.map_err(probe_error)?;
+    first_ai_reply(&reply)
+}

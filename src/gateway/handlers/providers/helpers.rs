@@ -71,7 +71,7 @@ pub(super) fn provider_info_row(
 
 /// Vault key for AI provider API keys (`ai:<name>`) — single definition
 /// shared with the diagnostics connectivity check.
-pub(super) fn vault_key(provider_name: &str) -> String {
+pub(in crate::gateway::handlers) fn vault_key(provider_name: &str) -> String {
     crate::providers::probe::provider_vault_key(provider_name)
 }
 
@@ -100,11 +100,11 @@ pub(super) fn resolve_api_key(name: &str, vault: &SharedTokenManager) -> Option<
 
 pub(super) use crate::gateway::handlers::normalize_optional_string;
 
-pub(super) async fn save_config(cfg: &Config, sections: &[&str]) -> Result<(), String> {
+pub(in crate::gateway::handlers) async fn save_config(cfg: &Config, sections: &[&str]) -> Result<(), String> {
     save_config_with_removal(cfg, sections, None).await
 }
 
-pub(super) async fn save_config_with_removal(
+pub(in crate::gateway::handlers) async fn save_config_with_removal(
     cfg: &Config,
     sections: &[&str],
     removed_provider: Option<&str>,
@@ -148,7 +148,7 @@ pub(super) async fn save_config_with_removal(
 /// Starting from `prior` and overwriting only the DTO-expressible fields also
 /// means a field added to `ProviderConfig` later is carried forward by
 /// default, rather than silently reset until someone notices.
-pub(super) fn build_provider_config_for_persistence(
+pub(in crate::gateway::handlers) fn build_provider_config_for_persistence(
     provider_name: &str,
     params: ProviderConfigJson,
     presets_override: &PresetsOverride,
