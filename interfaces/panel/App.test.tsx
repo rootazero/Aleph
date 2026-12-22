@@ -20341,6 +20341,26 @@ test("desktop light messages keep short prompts on the right and replies signed 
   expect(app.shows("text:Retry last prompt")).toBe(true);
 });
 
+test("desktop light pinned prompt yields to restart notices and returns after dismissal", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", messages: [
+      { role: "user", content: "Earlier question", timestamp: "t1" },
+      { role: "assistant", content: "Long answer\n\n".repeat(40), timestamp: "t2" },
+    ] }),
+  });
+  const app = await openPanel({ storage: {}, platform: "macos", width: 1200, height: 680, reducedMotion: true, host: { handlers } });
+  await openModuleTab(app, "Sessions");
+  await app.press("label:Open chat Release notes");
+  const pinned = "id:chat-pinned-prompt";
+  await app.waitFor(`${pinned} >> text:Earlier question`);
+  await app.host.send("aleph.localRestart.changed", { available: false, state: "failed", message: "Port no longer owned" });
+  await app.waitFor("Gateway restart failed.");
+  expect(app.shows(pinned)).toBe(false);
+  await app.host.send("aleph.localRestart.changed", { available: true, state: "idle" });
+  await app.waitFor("Gateway restart failed.", { state: "gone" });
+  await app.waitFor(`${pinned} >> text:Earlier question`);
+});
+
 test("desktop light pinned prompt follows the last user row above the viewport in both directions", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", messages: [

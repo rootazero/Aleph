@@ -243,7 +243,8 @@ export function TranscriptList(props: {
   const firstVisible = signal<string | undefined>(undefined);
   const maskedPrompt = signal<string | undefined>(undefined);
   const pinnedPrompt = () => {
-    if (!props.dockHeight || props.fullscreen() || props.recovering()) return;
+    // Notices move the whole transcript below the title controls, leaving no reserved strip.
+    if (!props.topInset || !props.dockHeight || props.fullscreen() || props.recovering()) return;
     const first = firstVisible();
     if (!first) return;
     const keys = props.keys();
@@ -585,7 +586,8 @@ export function TranscriptList(props: {
   const transcript = () => (
     <View class="flex-1 gap-2" style={props.topInset > 0 ? {
       // Fade the transcript itself so translucent panes do not leak glyphs through the window controls.
-      maskImage: `linear-gradient(180deg, transparent ${Math.max(0, props.topInset - 4)}px, black ${props.topInset}px)`,
+      // Keep a pixel clear below the prompt so antialiasing cannot sample text into its bottom edge.
+      maskImage: `linear-gradient(180deg, transparent ${Math.max(0, props.topInset - 3)}px, black ${props.topInset}px)`,
     } : undefined}>
       <If when={props.fullscreen()}>
         <PanelAction onPress={leaveFullscreen} class="self-start" label={t("Close reader", "关闭阅读器")} />
