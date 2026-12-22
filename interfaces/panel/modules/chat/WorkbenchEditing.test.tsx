@@ -1564,8 +1564,9 @@ for (const change of ["row removed", "revoked", "recreated"] as const) test(`unf
   expect(memory.inputs).toBe(undefined);
 });
 
-test("legacy sheet reassembles all row groups before display and text edits", async () => {
-  const rows = Array.from({ length: 4097 }, (_, i) => `r${i}`);
+for (const count of [4097, 4098]) test(`legacy sheet reassembles ${count} rows before display and text edits`, async () => {
+  const rows = Array.from({ length: count }, (_, i) => `r${i}`);
+  const last = rows[count - 1];
   const writes: Mutation[][] = [];
   const sdk = fake(async (method, params) => {
     if (method === "workbench.apply") {
@@ -1574,15 +1575,15 @@ test("legacy sheet reassembles all row groups before display and text edits", as
     }
     return { ...presentation("1"), document: { key, revision: writes.length ? "2" : "1", body: {
       kind: "grouped_sheet", row_groups: [rows.slice(0, 4096), rows.slice(4096)], columns: ["c"],
-      cells: { r4096: { c: writes.length ? "edited" : "last" } },
+      cells: { [last]: { c: writes.length ? "edited" : "last" } },
     } } };
   });
   const draft = createDraft(sdk, key);
   await draft.recover();
   expect((draft.document()?.body as Grid)?.rows).toEqual(rows);
-  expect(draft.text("r4096", "c")).toBe("last");
-  const edit = { ...op("edited"), row_id: "r4096" };
+  expect(draft.text(last, "c")).toBe("last");
+  const edit = { ...op("edited"), row_id: last };
   draft.stage([edit]); await draft.flush();
   expect(writes).toEqual([[edit]]);
-  expect(draft.text("r4096", "c")).toBe("edited");
+  expect(draft.text(last, "c")).toBe("edited");
 });

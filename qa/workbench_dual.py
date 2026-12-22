@@ -570,9 +570,16 @@ def verify_office_transport(calls, run, connect, home):
         page = reader('workbench.get', dict(key=key, presentation='editor'))['document']
         assert page['revision'] == '2' and len(page['body']['cells']['r']) == 15
     results.append(dict(accepted_text_bytes=15 * 65536, rejected_text_bytes=16 * 65536, revision='2'))
+    run['legacy_rows'] = verify_legacy_rows(calls, run, connect, home, session, generation, 4097)
+    run['legacy_rows_4098'] = verify_legacy_rows(calls, run, connect, home, session, generation, 4098)
+    assert writer('sessions.delete', dict(session_key=session))['deleted']
+
+
+def verify_legacy_rows(calls, run, connect, home, session, generation, count):
+    writer, reader = (calls[side] for side in run['order'])
     # Seed an old database row directly. New writes must still reject this shape.
-    key = dict(session=session, kind='sheet', id='legacy-rows')
-    rows = [f'r{i}' for i in range(4097)]
+    key = dict(session=session, kind='sheet', id=f'legacy-rows-{count}')
+    rows = [f'r{i}' for i in range(count)]
     legacy = dict(kind='sheet', rows=rows, columns=['c'], cells={rows[-1]: {'c': 'last'}})
     request = dict(session_instance=generation, request_id=str(uuid4()),
                    document=dict(key=key, revision='0', body=dict(legacy, rows=['r0'], cells={})))
@@ -594,8 +601,9 @@ def verify_office_transport(calls, run, connect, home):
 
     for peer in (writer, reader):
         assert grouped(peer) == grouped(peer, 'preview') == ('1', 'last')
-    verify_withdrawal(calls['desktop_ipc'], connect, home, run, 'sheet', 'workbench.get',
-                      dict(key=key, presentation='editor'), grouped, ('1', 'last'))
+    if count == 4097:
+        verify_withdrawal(calls['desktop_ipc'], connect, home, run, 'sheet', 'workbench.get',
+                          dict(key=key, presentation='editor'), grouped, ('1', 'last'))
     op = dict(op='set_cell', row_id=rows[-1], column_id='c', text='changed')
     edit = dict(key=key, request_id=str(uuid4()), base_revision='1', ops=[op])
     assert '-32602' in denied(reader, 'workbench.apply', dict(edit=edit, session_instance=str(uuid4())))
@@ -605,15 +613,15 @@ def verify_office_transport(calls, run, connect, home):
     stale = dict(edit, request_id=str(uuid4()))
     assert '-32031' in denied(reader, 'workbench.apply', dict(edit=stale, session_instance=generation))
     assert writer('workbench.receipt', dict(key=key, request_id=stale['request_id'])) is None
-    shrink = dict(edit, base_revision='2', request_id=str(uuid4()), ops=[dict(op='delete_row', id='r0')])
+    shrink = dict(edit, base_revision='2', request_id=str(uuid4()),
+                  ops=[dict(op='delete_row', id=row) for row in rows[:-4096]])
     assert reader('workbench.apply', dict(edit=shrink, session_instance=generation))['revision'] == '3'
     for side in run['order']:
         with connect(side) as reopened:
             document = reopened('workbench.get', dict(key=key))
-            assert document['revision'] == '3' and document['body']['rows'] == rows[1:]
+            assert document['revision'] == '3' and document['body']['rows'] == rows[-4096:]
             assert document['body']['cells'][rows[-1]]['c'] == 'changed'
-    run['legacy_rows'] = dict(group_sizes=[4096, 1], edited_revision='2', reopened_revision='3', remaining=4096)
-    assert writer('sessions.delete', dict(session_key=session))['deleted']
+    return dict(group_sizes=[4096, count - 4096], edited_revision='2', reopened_revision='3', remaining=4096)
 
 
 def verify_editing(calls, run, sessions, connect, home, traces=None):

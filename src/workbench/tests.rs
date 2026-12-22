@@ -666,26 +666,46 @@ fn bad_last_cell_rolls_back() {
 
 #[test]
 fn legacy_sheet_edit_shrink_and_reopen() {
-    for long in [true, false] {
+    for extra_rows in [0, 4096, 4097] {
         let (dir, mut db) = setup();
         let mut old = db.get(&access(), &key()).unwrap();
         let Body::Sheet(grid) = &mut old.body else {
             panic!()
         };
-        let last = if long { "x".repeat(129) } else { "4096".into() };
-        if long {
-            grid.rows.push(last.clone());
+        if extra_rows == 0 {
+            grid.rows.push("x".repeat(129));
         } else {
-            grid.rows.extend((1..=4096).map(|i| i.to_string()));
+            grid.rows.extend((1..=extra_rows).map(|i| i.to_string()));
         }
+        let last = grid.rows.last().unwrap().clone();
         grid.cells
             .insert(last.clone(), [("c".into(), "=literal".into())].into());
+        let mut new = old.clone();
+        new.revision = Revision(0);
+        new.key.id = "new-grid".into();
+        assert!(matches!(
+            db.create(&access(), new.clone(), "create"),
+            Err(WorkbenchError::TooLarge)
+        ));
+        assert!(matches!(
+            db.import(&access(), new.clone(), "import", "csv".into(), || Ok(())),
+            Err(WorkbenchError::TooLarge)
+        ));
+        assert!(db.get(&access(), &new.key).is_err());
+        for request in ["create", "import"] {
+            assert!(db.receipt(&access(), &new.key, request).unwrap().is_none());
+        }
         db.db
             .execute(
                 "UPDATE documents SET document=?",
                 [serde_json::to_string(&old).unwrap()],
             )
             .unwrap();
+        assert!(matches!(
+            db.apply(&access(), edit("oversize", 1, &"x".repeat(65537))),
+            Err(WorkbenchError::TooLarge)
+        ));
+        assert!(db.receipt(&access(), &key(), "oversize").unwrap().is_none());
         let mut update = edit("legacy", 1, "");
         update.ops = vec![Op::SetCell {
             row_id: last.clone(),
