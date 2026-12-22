@@ -3973,7 +3973,7 @@ test("native compact band bell over Settings returns to More", async () => {
 });
 
 test("closing native compact alerts opened from More returns keyboard focus to the bell", async () => {
-  const app = await openPanel({ width: 390, height: 844, host: { handlers: gateway() } });
+  const app = await openPanel({ width: 390, height: 844, clock: {}, host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
   await app.keyboard.press("mod+,");
   await app.waitFor("label:Settings page: Appearance");
@@ -3983,9 +3983,13 @@ test("closing native compact alerts opened from More returns keyboard focus to t
   await app.keyboard.press("enter");
   await app.waitFor("label:Back to more");
 
+  app.clock!.pause();
   await app.press("label:Close alerts");
   expect(app.shows("label:Close alerts")).toBe(false);
   expect(app.shows("text:More modules")).toBe(false);
+  // closeAlerts restores focus on the first frame after dismissing the overlay.
+  await app.clock!.runFor(32);
+  app.clock!.resume();
   await app.keyboard.press("enter");
   await app.waitFor("label:Close alerts");
   await app.press("label:Back to more");
