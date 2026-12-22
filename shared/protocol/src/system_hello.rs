@@ -159,6 +159,9 @@ pub struct HelloResult {
     /// from it. Absent on legacy `/ws` and when the Gateway has no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// Desktop IPC startup snapshot. Omitted for configured and remote clients.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_ai_required: bool,
 }
 
 /// Select the latest version both peers support within the same major.
@@ -273,6 +276,7 @@ mod tests {
                 max_message_bytes: 8_388_608,
                 max_inflight_requests: 128,
             },
+            first_ai_required: true,
             subject: Some("0123456789abcdef0123456789abcdef".to_string()),
         };
         let json = serde_json::to_value(&result).unwrap();
@@ -280,6 +284,7 @@ mod tests {
         assert_eq!(back.server.name, "aleph-server");
         assert_eq!(back.connection_id, "conn-001");
         assert_eq!(back.subject, result.subject);
+        assert!(back.first_ai_required);
     }
 
     #[test]
@@ -293,6 +298,7 @@ mod tests {
         });
         let back: HelloResult = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(back.subject, None);
+        assert!(!back.first_ai_required);
         assert_eq!(serde_json::to_value(&back).unwrap(), wire);
     }
 }

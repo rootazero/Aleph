@@ -281,7 +281,9 @@ impl OnboardingFlow {
         while !confirmed {
             let review_text = Self::render_review(data);
             prompter.note(&review_text, Some("Review")).await?;
-            confirmed = prompter.confirm("Apply this configuration?", true).await?;
+            confirmed = prompter
+                .confirm("Finish this preview without saving?", true)
+                .await?;
         }
         Ok(())
     }
@@ -332,18 +334,8 @@ impl WizardFlow for OnboardingFlow {
         Self::configure_messaging(prompter, &mut data).await?;
         Self::review_and_finalize(prompter, &data).await?;
 
-        // KNOWN GAP (deferred): the answers collected into `OnboardingData` are
-        // dropped when `run()` returns. `WizardFlow::run` yields only
-        // `Result<(), _>`, and neither `WizardSession` nor the gateway's
-        // `WizardSessionManager` exposes a channel for a flow's result, so
-        // nothing persists the provider/model/key selections. Closing this needs
-        // a result seam on the flow contract plus wiring in
-        // `src/gateway/handlers/wizard.rs` and the boot path
-        // (`src/bin/aleph-server/commands/start/mod.rs`) — an API change that is
-        // out of scope for an in-module fix. Until then this wizard is a
-        // preview: the outro below promises more than the flow delivers.
         prompter
-            .outro("Aleph is ready! Run 'aleph chat' to start.")
+            .outro("Preview complete. No changes were saved. Connect an AI in the Panel.")
             .await?;
 
         Ok(())

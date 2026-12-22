@@ -2,6 +2,12 @@
 
 `desktop/nsh-shell`（`aleph-nsh-shell`）使用 NSH 0.10.0。macOS、Linux 和 Windows 的原生宿主支持 Local 与 Remote。Core 决定授权、会话历史、群组和实时运行状态。 / The native NSH host supports Local and Remote on macOS, Linux and Windows. Core owns authorization and business state.
 
+## 首次接入 AI
+
+本机 NSH 桌面从 Core 的 `system.hello` 取得 `first_ai_required`。`Config::load_for_desktop` 复用启动时的读取结果。默认 `~/.aleph/config.toml` 不存在时，`interfaces/panel/App.tsx` 先挂载 `FirstAIWizard`。已有配置直接进入 Panel。读取失败或内容损坏时，修复文件和权限后重启。退出向导不会创建默认配置，删除配置后重启会重新引导。
+
+本机桌面管理员可调用 `wizard.firstAIStatus`、`wizard.discoverLocal` 和 `wizard.connectFirstAI`。发现只访问 `127.0.0.1:11434/api/tags` 和 `127.0.0.1:1234/v1/models`，每个请求最多 1.5 秒、256 KiB，禁用代理和重定向。用户选择模型后才发送验证请求。模型只回复文字时，向导请用户确认是否先聊天。验证和保存成功后才挂载 Panel。普通对话出现模型连接问题时，可从“检查 AI 连接”打开模型提供商设置。
+
 ## 连接与服务 / Connection and service
 
 Windows 的 [Desktop IPC 正式入口](../../src/gateway/server/mod.rs)使用同账户命名管道。[双向跨账户拒绝记录](../superpowers/runs/2026-12-16-shell-accounts.md)说明平台准入依据。双监听模式还需要可用的 TCP 地址。仅 IPC 模式可在 TCP 地址已被占用时独立启动。

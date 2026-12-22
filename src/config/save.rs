@@ -429,6 +429,30 @@ impl Config {
         .map_err(|e| AlephError::invalid_config(format!("Failed to lock config for save: {e}")))
     }
 
+    pub(crate) fn save_first_ai(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
+        #[cfg(test)]
+        reject_real_home_config(path, "save_first_ai");
+        let parent = path
+            .parent()
+            .ok_or_else(|| AlephError::invalid_config("Missing config directory".to_owned()))?;
+        let mut value =
+            toml::Value::try_from(self).map_err(|e| AlephError::invalid_config(e.to_string()))?;
+        preserve_offline_stt(&mut value, None);
+        let contents = toml::to_string_pretty(&value)
+            .map_err(|e| AlephError::invalid_config(e.to_string()))?;
+        let create = || -> std::io::Result<()> {
+            fs::create_dir_all(parent)?;
+            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            file.write_all(contents.as_bytes())?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(path).map_err(|e| e.error)?;
+            Ok(())
+        };
+        create()
+            .map_err(|e| AlephError::invalid_config(format!("Cannot create first AI config: {e}")))
+    }
+
     fn save_to_file_unlocked(&self, path: &Path) -> Result<()> {
         #[cfg(test)]
         reject_real_home_config(path, "save_to_file");
@@ -785,6 +809,20 @@ impl Config {
 
 #[cfg(test)]
 mod external_change_tests {
+    #[test]
+    fn first_ai_save_never_replaces_existing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config = super::Config::default();
+        config.save_first_ai(&path).unwrap();
+        toml::from_str::<toml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for original in ["[general]\n", "[broken"] {
+            std::fs::write(&path, original).unwrap();
+            assert!(config.save_first_ai(&path).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+    }
+
     use super::*;
 
     #[test]

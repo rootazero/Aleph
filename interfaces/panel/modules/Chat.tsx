@@ -163,6 +163,9 @@ type Snapshot = RunState & Scrollback & {
 type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
 export function Chat(props: {
+  welcome?: () => "chat" | "tools" | undefined;
+  dismissWelcome?: () => void;
+  openProviderSettings?: () => void;
   sdk: PanelSdk;
   registerFilterFocus?: import("../shell/ListFilter").FilterFocusRegistration;
   chinese: () => boolean;
@@ -2777,7 +2780,7 @@ export function Chat(props: {
         </If>
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
         <If when={!loading() && historyReady()}>
-          <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
+          <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
@@ -2795,7 +2798,22 @@ export function Chat(props: {
             canLoadOlder={() => !waitingForAdmission()}
             diagram={(source) => model.mermaidView(source) as Diagram}
             diff={diff} />}>
-            <ChatHero chinese={chinese} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />
+            <If when={props.welcome?.() && !draft()} else={<ChatHero chinese={chinese} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
+              <View class="flex-1 items-center justify-center gap-3 px-4">
+                <Text role="header" class="text-xl font-semibold text-foreground">{chinese() ? "AI 已接通" : "AI connected"}</Text>
+                <Text class="text-muted-foreground">{chinese() ? "点击一句话发送，或直接输入你的想法。" : "Choose a message to send or type your own."}</Text>
+                <If when={props.welcome?.() === "tools"}>
+                  <PanelAction label={chinese() ? "帮我设置 Aleph" : "Help me set up Aleph"} onPress={() => {
+                    props.dismissWelcome?.();
+                    void sendMessage(chinese() ? "我第一次使用 Aleph，请先问我想做什么，再帮我设置。" : "I'm new to Aleph. Ask what I want to do, then help me set it up.");
+                  }} />
+                </If>
+                <PanelAction tone="quiet" label={chinese() ? "你能帮我做哪些事？" : "What can you help me with?"} onPress={() => {
+                  props.dismissWelcome?.();
+                  void sendMessage(chinese() ? "你能帮我做哪些事？" : "What can you help me with?");
+                }} />
+              </View>
+            </If>
           </If>
         </If>
         <If when={!fullscreen() && activeRun()}>
@@ -2833,7 +2851,12 @@ export function Chat(props: {
             <PanelAction onPress={() => providers.set(null)}><Text>{chinese() ? "关闭" : "Close"}</Text></PanelAction>
           </View>
         </View>}</If>
-        <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
+        <If when={notice()}>{(text) => <>
+          <PanelStatus error message={text()} />
+          <If when={props.openProviderSettings && /provider|model[_ ]not[_ ]found|api[_ ]key|quota|authentication|模型|密钥|余额/i.test(text())}>
+            <PanelAction tone="quiet" label={chinese() ? "检查 AI 连接" : "Check AI connection"} onPress={() => props.openProviderSettings?.()} />
+          </If>
+        </>}</If>
         <If when={appearanceReceipt()}>{(text) => <PanelStatus message={text()} />}</If>
         <If when={!!appearanceMenu()}>
           <View class="flex-row flex-wrap gap-1">

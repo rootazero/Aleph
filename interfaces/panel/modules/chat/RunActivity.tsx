@@ -38,7 +38,18 @@ export function RunActivity(props: {
     const current = () => !disposed && ticket === read && sdk.active() && scope === sdk.connectionScope();
     if (!sdk.active() || sdk.connection().state !== "connected") return;
     try {
-      const snapshot = await readActivity((method, params) => sdk.invokeOnConnection(method, params),
+      const snapshot = await readActivity(async (method, params) => {
+        for (let attempt = 0; ; attempt++) {
+          if (!current()) throw new Error("activity refresh superseded");
+          try {
+            return await sdk.invokeOnConnection(method, params);
+          } catch (error) {
+            if (attempt >= 2 || !(error instanceof RpcError) || error.code !== HOST_UNAVAILABLE ||
+                error.message !== "the ordinary RPC queue is full") throw error;
+            await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 64 : 256));
+          }
+        }
+      },
         props.session, props.team, current, error => error instanceof RpcError && error.code === -32601
           ? "missing" : transient(error) ? "transient" : "denied");
       if (!snapshot || !current()) return;

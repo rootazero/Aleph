@@ -71,6 +71,7 @@ pub mod gemini;
 pub mod health;
 pub mod http_provider;
 pub mod llm_retry;
+pub(crate) mod local_discovery;
 pub mod message;
 pub mod metadata;
 pub mod metering;

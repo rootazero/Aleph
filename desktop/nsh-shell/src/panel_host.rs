@@ -745,6 +745,13 @@ impl Shared {
             if link
                 .client
                 .as_ref()
+                .is_some_and(|client| client.hello_first_ai_required())
+            {
+                state["first_ai_required"] = json!(true);
+            }
+            if link
+                .client
+                .as_ref()
                 .is_some_and(|client| client.hello_workspace_tray())
             {
                 state["workspace_tray"] = json!(true);
@@ -1070,9 +1077,20 @@ impl Shared {
             };
             client
         };
+        let timeout = match method {
+            "wizard.connectFirstAI" | "providers.oauthLogin" => Duration::from_secs(85),
+            _ => CALL_TIMEOUT,
+        };
         let result = client
-            .call_with_timeout::<_, Value>(method, params, CALL_TIMEOUT)
+            .call_with_timeout::<_, Value>(method, params, timeout)
             .await;
+        if method == "wizard.connectFirstAI"
+            && result
+                .as_ref()
+                .is_ok_and(|reply| reply["status"] == "Connected")
+        {
+            client.finish_first_ai();
+        }
         if !client.is_connected() {
             self.lost(&client);
         }

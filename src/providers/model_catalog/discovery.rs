@@ -620,7 +620,7 @@ fn auth_headers(
 /// trust): one malformed row must not discard a provider's whole inventory, so
 /// entries without a usable id are skipped rather than failing the parse. A
 /// response with neither array is a shape error.
-fn parse_listing(body: &str) -> Option<Vec<DiscoveredModel>> {
+pub(crate) fn parse_listing(body: &str) -> Option<Vec<DiscoveredModel>> {
     let json: serde_json::Value = serde_json::from_str(body).ok()?;
     let rows = json
         .get("data")

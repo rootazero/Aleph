@@ -939,6 +939,7 @@ fn remote_workspace_hello(
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
+        false,
     );
     if granted.contains(&Feature::WorkspaceV1) {
         (reply.result, granted)

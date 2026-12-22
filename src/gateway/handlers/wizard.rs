@@ -6,6 +6,7 @@
 //! - wizard.answer - Answer current step and advance
 //! - wizard.cancel - Cancel the wizard session
 //! - wizard.status - Query session status
+pub(crate) mod first_ai;
 
 use crate::sync_primitives::{Arc, RwLock};
 use std::collections::HashMap;

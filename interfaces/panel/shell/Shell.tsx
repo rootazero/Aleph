@@ -96,7 +96,8 @@ const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
   envelope.voice_binding !== undefined && envelope.method === "voice.turn.capture"
     ? { timeout: VOICE_CAPTURE_HOST_TIMEOUT_MS } : undefined));
 
-export function Shell() {
+export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "tools" }) {
+  const welcome = signal(props.welcome);
   type FilterLocation = "module" | "settings" | "navigation";
   const mountedFilters = new Map<FilterLocation, () => boolean>();
   const registerFilter = (location: FilterLocation): FilterFocusRegistration => (focus) => {
@@ -384,7 +385,7 @@ export function Shell() {
         workspacePending.set(false);
         notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
         const navigated = route !== null && next !== null && !made.projectionError && applyWebRoute(route);
-        if (!navigated && NATIVE_DESKTOP && stored == null && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")) {
+        if (!navigated && (welcome() || (NATIVE_DESKTOP && stored == null)) && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")) {
           access.navigate(CHAT);
         }
       });
@@ -1016,7 +1017,8 @@ export function Shell() {
     cleanup(host.on<unknown>("aleph.connection", applyConnection));
     cleanup(host.on<boolean>("aleph.chat.foreground", (active) => webForeground.set(active === true)));
     cleanup(host.on<PanelEvent>("aleph.event", applyEvent));
-    void host.call("aleph.connection", null).then(
+    if (props.initialConnection) applyInitialConnection(props.initialConnection);
+    else void host.call("aleph.connection", null).then(
       applyInitialConnection,
       () => applyInitialConnection({ ...INITIAL, state: "unavailable" }),
     );
@@ -1266,6 +1268,7 @@ export function Shell() {
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? fontScale()} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
+                          welcome={welcome} dismissWelcome={() => welcome.set(undefined)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
                           chatAvailable={() => {
                             const chat = tabOf("aleph:chat");
@@ -1281,6 +1284,7 @@ export function Shell() {
                           }}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
                           setSidebarContent={NATIVE_DESKTOP || item().slot.key === OVERVIEW || item().slot.key === TERMINAL ? setSidebarContent : undefined}
+                          openProviderSettings={() => selectSettingsSection("providers")}
                           openMemorySettings={() => selectSettingsSection("memory")}
                           localRestart={localRestart} reconnect={reconnect} disconnect={disconnect}
                           canvasIntent={() => {
@@ -1395,6 +1399,8 @@ function ModuleSlot(props: {
   route: () => PanelRoute | null;
   navigateAgent?: (route: AgentRoute) => void;
   setReaderMode: (active: boolean) => void;
+  welcome: () => "chat" | "tools" | undefined;
+  dismissWelcome(): void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
   chatAvailable: () => boolean;
   createRoomSdk: (room: ProjectRoom) => PanelSdk;
@@ -1404,6 +1410,7 @@ function ModuleSlot(props: {
   disconnect: () => Promise<void>;
   setSidebarContent?: SetWorkbenchSidebarContent;
   memoryBatchScopes: ReturnType<typeof createMemoryBatchScopes>;
+  openProviderSettings: () => void;
   openMemorySettings: () => void;
   registerFilterFocus: FilterFocusRegistration;
 }) {
@@ -1430,7 +1437,7 @@ function ModuleSlot(props: {
         setSidebarContent={props.setSidebarContent} registerFilterFocus={props.registerFilterFocus}
         route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:chat":
-      return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
+      return <Chat sdk={sdk} chinese={props.chinese} welcome={props.welcome} dismissWelcome={props.dismissWelcome} openProviderSettings={props.openProviderSettings} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         voiceAvailable={props.voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} canvasRoute={() => {

@@ -1050,6 +1050,7 @@ async fn serve(
                 .as_deref()
                 .and_then(|store| system_hello::subject_for(store, binding.user())),
             super::V1_FEATURES,
+            false,
         )
     } else {
         (

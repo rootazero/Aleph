@@ -172,6 +172,7 @@ async fn serve_peer(
             },
             system_hello::subject_for(&store, OWNER_USER_ID),
             &[super::V1_FEATURES, &[Feature::DesktopLongHistory]].concat(),
+            crate::Config::first_ai_required(),
         )
     } else {
         (
@@ -530,7 +531,12 @@ async fn execute(
     if !super::v1_request_mounted(request)
         && !matches!(
             request.method.as_str(),
-            "capabilities.describe" | "channels.status" | "channel.send"
+            "capabilities.describe"
+                | "channels.status"
+                | "channel.send"
+                | "wizard.firstAIStatus"
+                | "wizard.discoverLocal"
+                | "wizard.connectFirstAI"
         )
         && !is_native_capture_method(&request.method)
         && request.method != aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD
