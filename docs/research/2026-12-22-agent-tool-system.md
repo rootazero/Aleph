@@ -100,12 +100,20 @@
 
 ### 复现
 
-在仓库根目录执行。脚本固定研究基线，以空值替代排序不读取的 JSON Schema，保留原始名称和描述。仅编译临时程序，没有执行 Aleph Gateway、权限检查、Schema 提升或模型请求。
+在仓库根目录用 Bash 执行，确保 `target/` 是可信的本地目录。脚本先定位已安装的系统 `rustc` 或用 `rustup which rustc` 解析代理，再隔离 `HOME` 和 `TMPDIR`。固定研究基线，以空值替代排序不读取的 JSON Schema，保留原始名称和描述。仅编译临时程序，没有执行 Aleph Gateway、权限检查、Schema 提升或模型请求。
 
 ```bash
-set -eu
-scratch=$(mktemp -d)
-trap 'rm -f "$scratch/rank"; rmdir "$scratch"' EXIT
+(
+set -euo pipefail
+compiler=$(command -v rustc)
+if command -v rustup >/dev/null && [[ "$compiler" -ef "$(command -v rustup)" ]]; then
+  compiler=$(rustup which rustc)
+fi
+mkdir -p target
+work=$(mktemp -d "$PWD/target/rank.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export HOME="$work/home" TMPDIR="$work/tmp"
+mkdir -m 700 "$HOME" "$TMPDIR"
 {
   echo 'type Value=(); macro_rules! json {($($t:tt)*)=>{()}}'
   git show 915b6d1386:src/tools/tool_search.rs |
@@ -119,8 +127,9 @@ trap 'rm -f "$scratch/rank"; rmdir "$scratch"' EXIT
       println!("{add} {q} {:?}",s.top_k(q,1).first().map(|(i,_)| &s.docs[*i].name));
     }
   }}'
-} | rustc --edition 2021 - -o "$scratch/rank"
-"$scratch/rank"
+} | "$compiler" --edition 2021 - -o "$work/rank"
+"$work/rank"
+)
 ```
 
 ### 一期复核与实际读取
@@ -144,16 +153,22 @@ trap 'rm -f "$scratch/rank"; rmdir "$scratch"' EXIT
 <details>
 <summary>在 Linux 上用 Bash、Python 3 和 rustc 复跑排序诊断</summary>
 
-在仓库根目录执行。输出键依次为目录大小和是否重建，耗时依次为最小值、中位数、最大值。
+在仓库根目录独立执行，确保 `target/` 可信。先解析已安装的系统或 rustup 工具链，再用私有 `HOME` 和 `TMPDIR` 编译、运行。输出键依次为目录大小和是否重建，耗时依次为最小值、中位数、最大值。
 
 ```bash
 (
-set -eu
-work=$(mktemp -d)
-trap 'rm -f "$work/search.rs" "$work/rank-cost"; rmdir "$work"' EXIT
-export TMPDIR="$work"
+set -euo pipefail
+compiler=$(command -v rustc)
+if command -v rustup >/dev/null && [[ "$compiler" -ef "$(command -v rustup)" ]]; then
+  compiler=$(rustup which rustc)
+fi
+mkdir -p target
+work=$(mktemp -d "$PWD/target/rank-cost.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export HOME="$work/home" TMPDIR="$work/tmp"
+mkdir -m 700 "$HOME" "$TMPDIR"
 git show c12538d864:src/tools/tool_search.rs > "$work/search.rs"
-python3 - "$work" <<'PY'
+python3 -I - "$work" "$compiler" <<'PY'
 from pathlib import Path
 import subprocess, statistics, resource, sys, time
 here = Path(sys.argv[1])
@@ -199,7 +214,7 @@ fn main() {
 }
 '''
 exe = here / 'rank-cost'
-subprocess.run(['rustc', '--edition', '2021', '-C', 'opt-level=3', '-o', exe, '-'],
+subprocess.run([sys.argv[2], '--edition', '2021', '-C', 'opt-level=3', '-o', exe, '-'],
                input=code, text=True, check=True)
 for phase in ('profile', 'measurement'):
     t = time.monotonic()
