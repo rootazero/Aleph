@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from io import StringIO
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sqlite3
 import sys
@@ -86,7 +86,9 @@ def model_agent(body, root):
     if system.count('<cwd>') == 1:
         for agent in ('main', B):
             workspace = root / 'workspaces' / agent
-            if f'<cwd>{workspace}</cwd>' in system:
+            # Compare JSON string contents with identical escaping on both sides.
+            marker = json.dumps(f'<cwd>{workspace}</cwd>')[1:-1]
+            if marker in system:
                 return agent
     return 'unknown'
 
@@ -212,13 +214,21 @@ def live(backend, *, classic=False, long_history=False, server=SERVER):
     from model_usage_gateway import Gateway, fixture_port, write_config
 
     server = Path(server).resolve(strict=True)
-    with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+    # Keep Unix IPC paths short. Windows WebSocket checks use the system temp root.
+    windows_web = os.name == 'nt' and not classic
+    with tempfile.TemporaryDirectory(dir=None if windows_web else '/tmp') as directory:
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
         home.mkdir()
         aleph.mkdir()
         env = dict(PATH=os.environ['PATH'], HOME=str(home), ALEPH_HOME=str(aleph),
                    TMPDIR=str(root), NO_PROXY='127.0.0.1,localhost')
+        if windows_web:
+            for folder in ('local', 'roaming', 'tmp'):
+                (home / folder).mkdir()
+            env.update(SystemRoot=os.environ['SystemRoot'], USERPROFILE=str(home),
+                       LOCALAPPDATA=str(home / 'local'), APPDATA=str(home / 'roaming'),
+                       TMP=str(home / 'tmp'), TEMP=str(home / 'tmp'))
         port = fixture_port()
         write_config(aleph, port, None, tls_enabled=not classic)
         with (aleph / 'config.toml').open('a') as config:
@@ -240,7 +250,7 @@ session_store_backend = "{backend}"
             with open(os.devnull, 'w') as log:
                 gateway = Gateway(server, root, env, port, log)
                 try:
-                    gateway.start('gateway.sock', graceful_shutdown=True,
+                    gateway.start(None if windows_web else 'gateway.sock', graceful_shutdown=True,
                                   certificate=None if classic else aleph / 'data/tls/cert.pem')
                     yield gateway, model
                 finally:
@@ -834,8 +844,19 @@ class OracleTests(unittest.TestCase):
         self.assertFalse(any(marker.lower() in output for marker in
                              (SECRET, 'unexpected-private-value', str(path.parent), invocation)))
 
+    def test_model_identifies_one_exact_workspace_across_platforms(self):
+        for root in (PureWindowsPath(r'C:\测试\isolated'), PurePosixPath('/测试/isolated')):
+            with self.subTest(root=root):
+                def entry(agent):
+                    return {'text': f"<cwd>{root / 'workspaces' / agent}</cwd>"}
+
+                for agent in ('main', B):
+                    self.assertEqual(model_agent({'system': [entry(agent)]}, root), agent)
+                self.assertEqual(model_agent({'system': [entry('main-other')]}, root), 'unknown')
+                self.assertEqual(model_agent({'system': [entry('main'), entry(B)]}, root), 'unknown')
+
     def test_model_rejects_missing_reordered_and_private_rows(self):
-        root = Path('/isolated')
+        root = PurePosixPath('/isolated')
         expected = [('user', REPEAT), ('assistant', 'one'), ('user', REPEAT)]
         messages = [{'role': role, 'content': text} for role, text in expected]
         messages[1]['content'] = [{'type': 'text', 'text': 'one'}]
@@ -866,7 +887,7 @@ class OracleTests(unittest.TestCase):
             chat.agent, chat.key, chat.revision = 'main', 'session', None
             chat.turns, chat.ids, chat.is_long = [], [], False
             chat.accepted, chat.finished = {'r': chat.key}, {'r'}
-            chat.gateway = SimpleNamespace(root=Path('/isolated'))
+            chat.gateway = SimpleNamespace(root=PurePosixPath('/isolated'))
             chat.model = Provider(chat.gateway.root)
             pages = iter(zip((14, reread_at), replies))
 
