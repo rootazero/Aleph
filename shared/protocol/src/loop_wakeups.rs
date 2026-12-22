@@ -172,6 +172,10 @@ pub struct LoopView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Boxing Row.row would break the public Rust API"
+)]
 pub enum LoopOperationResult {
     Row {
         row: Option<LoopView>,

@@ -783,8 +783,7 @@ impl BoundBridgeGeneration {
             .bridge
             .dispatch_bound(
                 BoundTarget::Pinned(&self.generation),
-                method,
-                params,
+                (method, params),
                 rpc_timeout_for(method),
                 cancel,
                 None,
@@ -1352,8 +1351,7 @@ impl SwiftBridge {
         let (reply, _) = self
             .dispatch_bound(
                 BoundTarget::Current,
-                method,
-                params,
+                (method, params),
                 timeout,
                 cancel,
                 None,
@@ -1375,8 +1373,7 @@ impl SwiftBridge {
         let (reply, _) = self
             .dispatch_bound(
                 BoundTarget::Current,
-                METHOD_ACT_ON_REFERENCE_GUARDED,
-                action,
+                (METHOD_ACT_ON_REFERENCE_GUARDED, action),
                 timeout,
                 cancel,
                 Some(authorize),
@@ -1398,8 +1395,7 @@ impl SwiftBridge {
         let (result, generation) = self
             .dispatch_bound(
                 BoundTarget::VoiceCaptureStart,
-                method,
-                params,
+                (method, params),
                 rpc_timeout_for(method),
                 cancel,
                 None,
@@ -1426,8 +1422,7 @@ impl SwiftBridge {
     async fn dispatch_bound<P: serde::Serialize, T>(
         &self,
         target: BoundTarget<'_>,
-        method: &str,
-        params: P,
+        (method, params): (&str, P),
         timeout: Duration,
         cancel: &CancellationToken,
         authorize: Option<AxSubmissionGuard>,
