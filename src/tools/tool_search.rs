@@ -322,10 +322,13 @@ impl LoopTool for ToolSearchTool {
 }
 
 #[cfg(test)]
+mod baseline;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn corpus() -> Vec<ToolDoc> {
+    pub(super) fn corpus() -> Vec<ToolDoc> {
         vec![
             ToolDoc {
                 name: "slack_post_message".into(),
