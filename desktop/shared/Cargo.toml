@@ -14,6 +14,7 @@ readme = "README.md"
 local-shell-auth = ["dep:tempfile"]
 
 [dependencies]
+aleph-i18n = { path = "../../shared/i18n" }
 # Async runtime
 tokio = { workspace = true }
 tokio-util.workspace = true
@@ -119,7 +120,7 @@ clipboard-win = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSData", "NSURL", "NSProcessInfo", "NSBundle"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSData", "NSURL", "NSProcessInfo", "NSBundle", "NSLocale"] }
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSRunningApplication", "NSWorkspace", "NSPasteboard"] }
 core-graphics = "0.25"

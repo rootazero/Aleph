@@ -165,34 +165,26 @@ fn origin(scheme: &str, host: &str, port: u16) -> String {
 ///
 /// The hint rule is mirrored on iOS (`PairingTarget.swift`), because the
 /// two shells promise one onboarding format. Change one, change both.
-pub(crate) fn probe_message(target: &ConnectionTarget, probe: Probe) -> Option<String> {
+pub(crate) fn probe_message(
+    target: &ConnectionTarget,
+    probe: Probe,
+    locale: aleph_i18n::Locale,
+) -> Option<String> {
     let (scheme, host, port) = probe_endpoint(target);
     let origin = origin(&scheme, &host, port);
     match probe {
         Probe::Ready => None,
-        Probe::Untrusted => Some(format!(
-            "无法与 {origin} 建立受信任的 HTTPS 连接。服务器需要本机系统信任的证书\
-             （trusted certificate），不接受自签名证书；也请确认该端口提供的是 HTTPS。"
-        )),
-        Probe::Down => Some(format!(
-            "{origin} 上没有 Aleph 服务器应答。请检查地址，并确认服务器正在运行。{}",
-            unreachable_hint(&scheme, &host, port)
-        )),
-    }
-}
-
-fn unreachable_hint(scheme: &str, host: &str, port: u16) -> String {
-    if scheme == "https" && port != 443 {
-        // A reverse proxy or CDN fronts 443 and does not forward another
-        // port: the fix is to drop the port, not to try a different one.
-        format!("如果它在反向代理或 CDN 之后，请去掉端口，使用默认的 443（https://{host}）。")
-    } else if scheme == "https" {
-        format!("如果服务器监听其他端口，请写明端口（例如 {host}:8443）。")
-    } else {
-        format!(
-            "如果它在 HTTPS 或反向代理之后，请输入完整地址（例如 https://{host}）；\
-             要用其他端口，请写明端口（例如 {host}:18790）。"
-        )
+        Probe::Untrusted => Some(aleph_i18n::native::untrusted(locale, &origin)),
+        Probe::Down => {
+            let hint = if scheme == "https" && port != 443 {
+                aleph_i18n::native::proxy(locale, &host)
+            } else if scheme == "https" {
+                aleph_i18n::native::port(locale, &host)
+            } else {
+                aleph_i18n::native::address(locale, &host)
+            };
+            Some(aleph_i18n::native::down(locale, &hint, &origin))
+        }
     }
 }
 
@@ -271,7 +263,12 @@ mod tests {
 
     #[test]
     fn an_untrusted_server_is_told_it_needs_a_trusted_certificate() {
-        let message = probe_message(&parse("https://gw.example.com"), Probe::Untrusted).unwrap();
+        let message = probe_message(
+            &parse("https://gw.example.com"),
+            Probe::Untrusted,
+            aleph_i18n::Locale::resolve("zh"),
+        )
+        .unwrap();
         assert!(message.contains("https://gw.example.com:443"), "{message}");
         assert!(
             message.contains("受信任") && message.contains("trusted certificate"),
@@ -282,26 +279,44 @@ mod tests {
     #[test]
     fn a_ready_gateway_has_no_message() {
         assert_eq!(
-            probe_message(&parse("https://gw.example.com"), Probe::Ready),
+            probe_message(
+                &parse("https://gw.example.com"),
+                Probe::Ready,
+                aleph_i18n::Locale::resolve("zh")
+            ),
             None
         );
     }
 
     #[test]
     fn the_down_message_names_the_probed_origin_and_hint() {
-        let behind_proxy =
-            probe_message(&parse("https://aleph.example.com:18790"), Probe::Down).unwrap();
+        let behind_proxy = probe_message(
+            &parse("https://aleph.example.com:18790"),
+            Probe::Down,
+            aleph_i18n::Locale::resolve("zh"),
+        )
+        .unwrap();
         assert!(behind_proxy.contains("https://aleph.example.com:18790"));
         assert!(
             behind_proxy.contains("去掉端口")
                 && behind_proxy.contains("https://aleph.example.com）")
         );
-        let default_port = probe_message(&parse("https://aleph.example.com"), Probe::Down).unwrap();
+        let default_port = probe_message(
+            &parse("https://aleph.example.com"),
+            Probe::Down,
+            aleph_i18n::Locale::resolve("zh"),
+        )
+        .unwrap();
         assert!(default_port.contains("https://aleph.example.com:443"));
         assert!(
             !default_port.contains("去掉端口") && default_port.contains("aleph.example.com:8443")
         );
-        let plain = probe_message(&parse("aleph.example.com"), Probe::Down).unwrap();
+        let plain = probe_message(
+            &parse("aleph.example.com"),
+            Probe::Down,
+            aleph_i18n::Locale::resolve("zh"),
+        )
+        .unwrap();
         assert!(plain.contains("http://aleph.example.com:18790"));
         assert!(plain.contains("https://aleph.example.com"));
     }

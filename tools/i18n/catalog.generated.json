@@ -72,6 +72,127 @@
     "errors.terminate.stop_hook_halt": {},
     "errors.terminate.turn_timeout": {},
     "errors.terminate.verifier_veto": {},
+    "native.address": {
+      "host": "string"
+    },
+    "native.archive": {
+      "value": "string"
+    },
+    "native.authority": {},
+    "native.binding_generation": {
+      "value": "string"
+    },
+    "native.browser": {},
+    "native.browser_unavailable": {},
+    "native.busy": {},
+    "native.check_failed": {},
+    "native.connect": {},
+    "native.connect_title": {},
+    "native.connecting": {},
+    "native.credential": {
+      "value": "string"
+    },
+    "native.current": {
+      "generation": "string"
+    },
+    "native.down": {
+      "hint": "string",
+      "origin": "string"
+    },
+    "native.edit": {},
+    "native.enroll": {},
+    "native.enroll_binding": {},
+    "native.enrolled": {
+      "generation": "string"
+    },
+    "native.https_required": {},
+    "native.inspect": {},
+    "native.inspect_binding": {},
+    "native.install": {},
+    "native.install_purpose": {},
+    "native.install_target": {},
+    "native.invalid_address": {},
+    "native.listener_required": {},
+    "native.local": {},
+    "native.login": {},
+    "native.login_purpose": {},
+    "native.native_unavailable": {},
+    "native.notifications": {},
+    "native.ok": {},
+    "native.operator": {
+      "value": "string"
+    },
+    "native.os_account": {
+      "value": "string"
+    },
+    "native.port": {
+      "host": "string"
+    },
+    "native.provider_generation": {
+      "value": "string"
+    },
+    "native.proxy": {
+      "host": "string"
+    },
+    "native.quit": {},
+    "native.quit_stop": {},
+    "native.reload": {},
+    "native.reopen": {},
+    "native.requester": {
+      "value": "string"
+    },
+    "native.restart": {},
+    "native.retry": {},
+    "native.review": {
+      "purpose": "string",
+      "requester": "string",
+      "verb": "string"
+    },
+    "native.revoke": {},
+    "native.revoke_binding": {},
+    "native.revoked": {
+      "generation": "string"
+    },
+    "native.scope": {
+      "value": "string"
+    },
+    "native.server": {},
+    "native.show": {},
+    "native.sign": {},
+    "native.start_failed": {},
+    "native.starting": {},
+    "native.stop_failed": {},
+    "native.switching": {},
+    "native.target": {
+      "account": "string",
+      "host": "string"
+    },
+    "native.unconfirmed": {},
+    "native.unlock": {},
+    "native.unlock_purpose": {},
+    "native.untrusted": {
+      "origin": "string"
+    },
+    "native.up_to_date": {},
+    "native.update_failed": {},
+    "native.update_install": {},
+    "native.update_offer": {
+      "version": "string"
+    },
+    "native.updates": {},
+    "native.updating": {
+      "version": "string"
+    },
+    "native.verify": {},
+    "native.verify_failed": {},
+    "native.version": {
+      "version": "string"
+    },
+    "native.view": {},
+    "native.wait_failed": {
+      "error": "string"
+    },
+    "native.window": {},
     "settings.automatic": {},
     "settings.chinese": {},
     "settings.english": {},
@@ -91,7 +212,64 @@
     "settings.restart": {},
     "settings.saved": {},
     "settings.system": {},
-    "settings.unknown": {}
+    "settings.unknown": {},
+    "startup.authorize": {},
+    "startup.authorize_device": {},
+    "startup.connected": {},
+    "startup.connecting": {},
+    "startup.credential": {},
+    "startup.disconnected": {},
+    "startup.instruction": {},
+    "startup.missing_renderer": {},
+    "startup.missing_source": {},
+    "startup.module_unavailable": {
+      "title": "string"
+    },
+    "startup.open_community": {},
+    "startup.pair": {},
+    "startup.pair_browser": {},
+    "startup.rejected": {},
+    "startup.ticket": {},
+    "startup.token": {},
+    "startup.unavailable": {},
+    "web.agent_id": {},
+    "web.agent_route": {},
+    "web.binding_changed": {},
+    "web.binding_missing": {},
+    "web.cancel_busy": {},
+    "web.cancelled": {},
+    "web.cleanup_busy": {},
+    "web.cleanup_params": {},
+    "web.disconnect_params": {},
+    "web.disconnected": {},
+    "web.download_unavailable": {},
+    "web.export_large": {},
+    "web.export_unavailable": {},
+    "web.file_large": {},
+    "web.file_unavailable": {},
+    "web.hidden": {},
+    "web.invalid_canvas": {},
+    "web.invalid_memory": {},
+    "web.load_failed": {
+      "detail": "string"
+    },
+    "web.offline": {
+      "state": "string"
+    },
+    "web.pair_changed": {},
+    "web.pair_failed": {},
+    "web.pair_params": {},
+    "web.pair_refused": {
+      "status": "string"
+    },
+    "web.queue_full": {},
+    "web.reconnecting": {},
+    "web.request_large": {},
+    "web.rpc_shape": {},
+    "web.section": {},
+    "web.settings_section": {},
+    "web.turn_id": {},
+    "web.user_disconnect": {}
   },
   "rules": [
     "en",

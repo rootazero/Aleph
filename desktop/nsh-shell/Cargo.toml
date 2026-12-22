@@ -29,6 +29,7 @@ tsx-panel = [
 ]
 
 [dependencies]
+aleph-i18n = { path = "../../shared/i18n" }
 nsh-core = "=0.10.0"
 nsh-base = { version = "=0.10.0", default-features = false }
 nsh-engine = { version = "=0.10.0", default-features = false }

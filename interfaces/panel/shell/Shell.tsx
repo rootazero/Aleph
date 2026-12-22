@@ -1244,7 +1244,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             <If
               when={settingsOpen()}
               else={
-                <If when={connection().state === "connected"} else={<Offline connection={connection} chinese={chinese} />}>
+                <If when={connection().state === "connected"} else={<Offline connection={connection} t={i18n.t} />}>
                   <View class="flex-1">
                     <Each of={mounted()} key={(item) => item.key}>
                       {(item) => {
@@ -1418,7 +1418,7 @@ function ModuleSlot(props: {
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
-    if (!tab?.integrity) return <Unavailable title={tab?.label ?? slot.key} detail="The module source is unavailable." />;
+    if (!tab?.integrity) return <Unavailable title={props.t("startup.module_unavailable", { title: tab?.label ?? slot.key })} detail={props.t("startup.missing_source")} />;
     if (platform.os === "web") {
       return <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration}
         appearance={props.appearance} fontFactor={props.fontFactor} />;
@@ -1426,7 +1426,7 @@ function ModuleSlot(props: {
     const path = `/panel/${tab.key.replace(":", "/")}`;
     return <View class="gap-3 p-4">
       <Text class="text-lg font-semibold">{tab.label}</Text>
-      <BrowserPanelButton sdk={sdk} path={path} label="Open community module in browser" />
+      <BrowserPanelButton sdk={sdk} path={path} label={props.t("startup.open_community")} />
     </View>;
   }
   const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
@@ -1474,28 +1474,29 @@ function ModuleSlot(props: {
         canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true}
         canDeleteRaw={() => props.tab?.permissions.includes("memory.delete") === true} />;
     default:
-      return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
+      return <Unavailable title={props.t("startup.module_unavailable", { title: slot.key })} detail={props.t("startup.missing_renderer")} />;
   }
 }
 
 function Unavailable(props: { title: string; detail: string }) {
   return (
     <View class="flex-1 items-center justify-center gap-2 p-6">
-      <Text class="text-foreground">{props.title} is unavailable</Text>
+      <Text class="text-foreground">{props.title}</Text>
       <Text class="text-muted-foreground">{props.detail}</Text>
     </View>
   );
 }
 
-const OFFLINE_LABELS: Record<ConnectionState["state"], readonly [string, string]> = {
-  connecting: ["Connecting to Aleph…", "正在连接 Aleph…"],
-  connected: ["Connected", "已连接"],
-  disconnected: ["Disconnected from Aleph", "已断开 Aleph 连接"],
-  unavailable: ["Aleph is not reachable from here", "无法连接 Aleph"],
-};
-
-function Offline(props: { connection: () => ConnectionState; chinese: () => boolean }) {
-  const { connection } = props;
+function Offline(props: { connection: () => ConnectionState; t: import("../i18n").Translator }) {
+  const { connection, t } = props;
+  const status = () => {
+    switch (connection().state) {
+      case "connecting": return t("startup.connecting");
+      case "connected": return t("startup.connected");
+      case "disconnected": return t("startup.disconnected");
+      case "unavailable": return t("startup.unavailable");
+    }
+  };
   const pairManually = signal(false);
   const reconnecting = signal(false);
   const reconnect = async () => {
@@ -1515,12 +1516,12 @@ function Offline(props: { connection: () => ConnectionState; chinese: () => bool
     }
   };
   return (
-    <If when={!connection().pairing && !pairManually()} else={<PairingForm remote={connection().token_authorization === true} skipStored={pairManually} />}>
+    <If when={!connection().pairing && !pairManually()} else={<PairingForm t={t} remote={connection().token_authorization === true} skipStored={pairManually} />}>
       <View class="flex-1 items-center justify-center gap-3 p-6">
-        <Text class="text-foreground">{OFFLINE_LABELS[connection().state][props.chinese() ? 1 : 0]}</Text>
+        <Text class="text-foreground">{status()}</Text>
         <If when={connection().state === "disconnected" && host.available()}>
-          <Button onPress={() => void reconnect()} disabled={reconnecting()} class="rounded-(--radius) bg-primary px-4 py-2">
-            <Text class="text-primary-foreground">{props.chinese() ? "重新连接" : "Reconnect"}</Text>
+          <Button accessibilityLabel={t("common.reconnect")} onPress={() => void reconnect()} disabled={reconnecting()} class="rounded-(--radius) bg-primary px-4 py-2">
+            <Text class="text-primary-foreground">{t("common.reconnect")}</Text>
           </Button>
         </If>
       </View>

@@ -182,6 +182,7 @@ fn window_content(
         view: signal(connect_form::initial_view(
             &launch.settings.target,
             launch.rejected_address.clone(),
+            crate::host_locale(),
         )),
         request: signal(0),
         operation: signal(false),
@@ -287,8 +288,8 @@ fn window_content(
                 let Some(origin) = crate::panel_host::active_local_browser_origin() else {
                     notify(
                         "aleph.browser-unavailable",
-                        "Browser access unavailable".into(),
-                        "This Local connection requires the Gateway network listener to open the browser Panel.".into(),
+                        aleph_i18n::native::browser_unavailable(crate::host_locale()),
+                        aleph_i18n::native::listener_required(crate::host_locale()),
                     );
                     return;
                 };
@@ -312,6 +313,7 @@ fn window_content(
         move || quit_and_stop(&switch, qa)
     };
     let commands = menu::Commands {
+        locale: crate::host_locale(),
         show: Rc::new(show.clone()),
         open_in_browser: Rc::new(open_in_browser),
         connect: Rc::new(connect),
@@ -404,6 +406,7 @@ fn window_content(
         let group = offers.borrow();
         let owner = authority_window.clone();
         install_menus(crate::shell_operator::menu(
+            crate::host_locale(),
             window_owner,
             &group,
             publish.clone(),
@@ -461,7 +464,7 @@ fn window_content(
         .child(dynamic(move || match shown.get() {
             View::Starting => local(&switch, bridge_window.clone()),
             View::Checking => status_screen()
-                .child(muted("正在连接服务器…"))
+                .child(muted(aleph_i18n::native::connecting(crate::host_locale())))
                 .into_element(),
             View::Connect {
                 address,
@@ -501,7 +504,11 @@ fn quit_and_stop(switch: &Switch, qa: bool) {
         if let Err(error) = stopped {
             switch.operation.set(false);
             eprintln!("cannot quit and stop Aleph: {error}");
-            notify("aleph.local-stop", "本机服务未停止".into(), error);
+            notify(
+                "aleph.local-stop",
+                aleph_i18n::native::stop_failed(crate::host_locale()),
+                error,
+            );
             return;
         }
         let _ = (switch, qa);
@@ -633,17 +640,22 @@ impl Updates {
         match notice {
             Some(Notice::Offer { id, version }) => notify(
                 &id,
-                format!("Aleph {version} 可以更新"),
-                "点按此通知以安装并重新启动 Aleph。".into(),
+                aleph_i18n::native::update_offer(crate::host_locale(), &version.to_string()),
+                aleph_i18n::native::update_install(crate::host_locale()),
             ),
             Some(Notice::Current) => notify(
                 update::NOTIFICATION,
-                "Aleph 已是最新版本".into(),
-                format!("当前版本 {}。", self.updater.version()),
+                aleph_i18n::native::up_to_date(crate::host_locale()),
+                aleph_i18n::native::version(
+                    crate::host_locale(),
+                    &self.updater.version().to_string(),
+                ),
             ),
-            Some(Notice::Error(error)) => {
-                notify(update::NOTIFICATION, "检查更新失败".into(), error)
-            }
+            Some(Notice::Error(error)) => notify(
+                update::NOTIFICATION,
+                aleph_i18n::native::check_failed(crate::host_locale()),
+                error,
+            ),
             None => {}
         }
     }
@@ -659,7 +671,11 @@ impl Updates {
                 updates.offers.borrow_mut().failed();
                 updates.publish();
                 eprintln!("update failed: {error}");
-                notify(update::NOTIFICATION, "更新失败".into(), error);
+                notify(
+                    update::NOTIFICATION,
+                    aleph_i18n::native::update_failed(crate::host_locale()),
+                    error,
+                );
             }
         });
         true
@@ -671,8 +687,8 @@ impl Updates {
     async fn run_install(&self, available: Arc<Available>) -> Result<(), String> {
         notify(
             update::NOTIFICATION,
-            format!("正在更新到 Aleph {}", available.version),
-            "下载并校验完成后，Aleph 会重新启动。".into(),
+            aleph_i18n::native::updating(crate::host_locale(), &available.version.to_string()),
+            aleph_i18n::native::restart(crate::host_locale()),
         );
         let updater = self.updater.clone();
         let mut staged = Some(
@@ -681,7 +697,7 @@ impl Updates {
                 .map_err(|_| "the update download stopped".to_owned())??,
         );
         if !self.switch.begin_operation() {
-            return Err("连接正在切换，请稍后重试更新。".into());
+            return Err(aleph_i18n::native::switching(crate::host_locale()));
         }
         let result = self.install_staged(&mut staged).await;
         self.switch.operation.set(false);
@@ -823,14 +839,19 @@ fn local_status(
         status_screen()
     };
     let ServerPhase::Failed(error) = phase else {
-        return screen.child(muted("正在启动本地服务…")).into_element();
+        return screen
+            .child(muted(aleph_i18n::native::starting(crate::host_locale())))
+            .into_element();
     };
     let retry = service.clone();
     let screen = if panel_mounted {
         screen
     } else {
         screen
-            .child(text("本地服务启动失败").text_color(move || theme().foreground))
+            .child(
+                text(aleph_i18n::native::start_failed(crate::host_locale()))
+                    .text_color(move || theme().foreground),
+            )
             .child(muted(error))
     };
     screen
@@ -845,7 +866,10 @@ fn local_status(
                         retry.start();
                     }
                 })
-                .child(text("重试").text_color(move || theme().primary_foreground)),
+                .child(
+                    text(aleph_i18n::native::retry(crate::host_locale()))
+                        .text_color(move || theme().primary_foreground),
+                ),
         )
         .into_element()
 }
@@ -862,7 +886,7 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
         return crate::panel_surface::render(gateway);
     }
     if launch.qa.is_none() {
-        return muted("Native Panel is unavailable in this build.").into_element();
+        return muted(aleph_i18n::native::native_unavailable(crate::host_locale())).into_element();
     }
     let url = launch.settings.url.clone();
     let bridge_prefix = format!("aleph-shell-v1:{}:", uuid::Uuid::new_v4().simple());

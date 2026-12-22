@@ -281,6 +281,7 @@ dependencies = [
 name = "aleph-desktop"
 version = "26.9.1"
 dependencies = [
+ "aleph-i18n",
  "aleph-protocol",
  "async-trait",
  "base64 0.23.1",
@@ -542,6 +543,7 @@ dependencies = [
  "aleph-client",
  "aleph-desktop",
  "aleph-desktop-host",
+ "aleph-i18n",
  "aleph-panel-ui",
  "aleph-protocol",
  "base64 0.23.1",

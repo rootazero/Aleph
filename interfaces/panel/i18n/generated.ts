@@ -72,6 +72,23 @@ export type Args = {
   "settings.saved": undefined;
   "settings.system": undefined;
   "settings.unknown": undefined;
+  "startup.authorize": undefined;
+  "startup.authorize_device": undefined;
+  "startup.connected": undefined;
+  "startup.connecting": undefined;
+  "startup.credential": undefined;
+  "startup.disconnected": undefined;
+  "startup.instruction": undefined;
+  "startup.missing_renderer": undefined;
+  "startup.missing_source": undefined;
+  "startup.module_unavailable": { "title": string };
+  "startup.open_community": undefined;
+  "startup.pair": undefined;
+  "startup.pair_browser": undefined;
+  "startup.rejected": undefined;
+  "startup.ticket": undefined;
+  "startup.token": undefined;
+  "startup.unavailable": undefined;
 };
 export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
 export type Translator = (...call: { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string;
@@ -602,6 +619,125 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "The outcome is unknown. Refresh before retrying.";
           case "zh-Hans": return "操作结果未知，请先刷新再重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.authorize":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Authorize";
+          case "zh-Hans": return "授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.authorize_device":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Authorize this device";
+          case "zh-Hans": return "授权此设备";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connected";
+          case "zh-Hans": return "已连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.connecting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connecting to Aleph…";
+          case "zh-Hans": return "正在连接 Aleph…";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.credential":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "aleph-bt-… or aleph-…";
+          case "zh-Hans": return "aleph-bt-… 或 aleph-…";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.disconnected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disconnected from Aleph";
+          case "zh-Hans": return "已断开 Aleph 连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.instruction":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a pairing code or Gateway token to connect to this Aleph core. Get a pairing code from the core's Settings → Security, or run `aleph-server pair` on the core machine. Once authorized, this device has the same access as the local app.";
+          case "zh-Hans": return "请输入配对码或 Gateway 令牌以连接到此 Aleph 核心。可在核心的“设置 → 安全”中获取配对码，也可在运行核心的机器上执行 `aleph-server pair`。授权后，此设备将拥有与本机应用相同的访问权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.missing_renderer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This renderer has no module for this tab.";
+          case "zh-Hans": return "当前渲染器没有适用于此标签页的模块。";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.missing_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The module source is unavailable.";
+          case "zh-Hans": return "模块来源不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.module_unavailable":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["title"]) + " is unavailable";
+          case "zh-Hans": return String(args["title"]) + " 不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.open_community":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open community module in browser";
+          case "zh-Hans": return "在浏览器中打开社区模块";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.pair":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pair with ticket";
+          case "zh-Hans": return "使用票据配对";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.pair_browser":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pair this browser with Aleph";
+          case "zh-Hans": return "将此浏览器与 Aleph 配对";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.rejected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This device's credential was revoked, rotated, or has expired. Enter a new pairing code or Gateway token to reconnect.";
+          case "zh-Hans": return "此设备的凭据已被撤销、轮换或已过期。请输入新的配对码或 Gateway 令牌以重新连接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.ticket":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pairing ticket or device token";
+          case "zh-Hans": return "配对票据或设备令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use device token";
+          case "zh-Hans": return "使用设备令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "startup.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph is not reachable from here";
+          case "zh-Hans": return "无法连接 Aleph";
         }
         throw new RangeError("Unknown locale");
       default: throw new RangeError("Unknown translation " + key);

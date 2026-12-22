@@ -19974,3 +19974,20 @@ test("workspace denies downgrade", () => {
   ]) newWrites.push(...view.workspace.map(row => row.id));
   expect(newWrites).toEqual([]);
 });
+
+test("i18n_startup_switch keeps the offline reconnect control accessible", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: {
+    ...gateway(), "aleph.connect": () => null,
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Disconnected from Aleph");
+  expect(app.enabled("label:Reconnect")).toBe(true);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("已断开 Aleph 连接");
+  expect(app.enabled("label:重新连接")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Disconnected from Aleph");
+  await app.press("label:Reconnect");
+  expect(app.host.calls().filter(call => call.name === "aleph.connect").length).toBe(1);
+});

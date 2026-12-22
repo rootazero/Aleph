@@ -1,15 +1,17 @@
-import { cleanup, host, locale, mount, platform, signal, Text, View } from "nsh";
+import { cleanup, host, locale, localeSettings, mount, platform, signal, Text, View } from "nsh";
 import { createPanelI18n } from "./i18n";
 import { PanelAction } from "./ui";
 import { BrowserViewer } from "./modules/BrowserViewer";
 import { FirstAIWizard } from "./shell/FirstAIWizard";
 import { Shell } from "./shell/Shell";
 
+const hostLanguage = () => localeSettings().languages[0] ?? locale();
+
 type StartupConnection = { state: string; pairing?: boolean; first_ai_required?: boolean; native_browser_workspace?: boolean };
 
 function NativeStartup() {
   const stage = signal<"connecting" | "unavailable" | "wizard" | "panel">("connecting");
-  const i18n = createPanelI18n(locale);
+  const i18n = createPanelI18n(hostLanguage);
   const { t } = i18n;
   let initial: StartupConnection | undefined;
   let welcome: "chat" | "tools" | undefined;
@@ -48,7 +50,7 @@ function NativeStartup() {
 
 function App() {
   if (platform.os !== "web" && host.available()) return <NativeStartup />;
-  const i18n = createPanelI18n(locale);
+  const i18n = createPanelI18n(hostLanguage);
   const surface = signal<"panel" | "viewer" | null>(platform.os === "web" && host.available() ? null : "panel");
   if (surface() === null) {
     void host.call<"panel" | "viewer">("aleph.appSurface", null).then(

@@ -10,10 +10,7 @@ import {
   type PairAnswer,
 } from "./auth";
 
-const TOKEN_WALL_INSTRUCTION = "Enter a pairing code or Gateway token to connect to this Aleph core. Get a pairing code from the core's Settings → Security, or run `aleph-server pair` on the core machine. Once authorized, this device has the same access as the local app.";
-const TOKEN_WALL_REJECTED = "This device's credential was revoked, rotated, or has expired. Enter a new pairing code or Gateway token to reconnect.";
-
-function DesktopTokenWall(props: { skipStored?: () => boolean }) {
+function DesktopTokenWall(props: { t: import("../i18n").Translator; skipStored?: () => boolean }) {
   const credential = signal("");
   const error = signal<string | null>(null);
   const rejected = signal(false);
@@ -62,19 +59,19 @@ function DesktopTokenWall(props: { skipStored?: () => boolean }) {
     <Overlay class="inset-0 items-center justify-center bg-background/95 p-6">
       <PanelFloat class="w-[28rem] max-w-full gap-4 p-8">
         <View class="gap-2">
-          <PanelHeading level={1}>Authorize this device</PanelHeading>
-          <Text class="text-sm text-muted-foreground">{rejected() ? TOKEN_WALL_REJECTED : TOKEN_WALL_INSTRUCTION}</Text>
+          <PanelHeading level={1}>{props.t("startup.authorize_device")}</PanelHeading>
+          <Text class="text-sm text-muted-foreground">{rejected() ? props.t("startup.rejected") : props.t("startup.instruction")}</Text>
         </View>
         <PanelInput
           value={credential()}
           onChange={({ value }) => credential.set(value)}
           onSubmit={() => void authorize()}
-          placeholder="aleph-bt-… or aleph-…"
+          placeholder={props.t("startup.credential")}
           masked
           autoFocus
           class="w-full font-mono"
         />
-        <PanelAction tone="primary" class="w-full" label="Authorize"
+        <PanelAction tone="primary" class="w-full" label={props.t("startup.authorize")}
           disabled={busy() || !credential().trim()}
           onPress={() => void authorize()} />
         <If when={error()}>
@@ -85,8 +82,8 @@ function DesktopTokenWall(props: { skipStored?: () => boolean }) {
   );
 }
 
-export function PairingForm(props: { remote: boolean; skipStored?: () => boolean }) {
-  if (props.remote) return <DesktopTokenWall skipStored={props.skipStored} />;
+export function PairingForm(props: { t: import("../i18n").Translator; remote: boolean; skipStored?: () => boolean }) {
+  if (props.remote) return <DesktopTokenWall t={props.t} skipStored={props.skipStored} />;
 
   const credential = signal("");
   const error = signal<string | null>(null);
@@ -111,17 +108,17 @@ export function PairingForm(props: { remote: boolean; skipStored?: () => boolean
   const blank = () => busy() || !credential().trim();
   return (
     <View class="flex-1 items-center justify-center gap-3 p-6">
-      <Text class="text-foreground">Pair this browser with Aleph</Text>
+      <Text class="text-foreground">{props.t("startup.pair_browser")}</Text>
       <PanelInput
         value={credential()}
         onChange={({ value }) => credential.set(value)}
-        placeholder="Pairing ticket or device token"
+        placeholder={props.t("startup.ticket")}
         masked
         class="w-80"
       />
       <View class="flex-row gap-2">
-        <PanelAction tone="primary" label="Pair with ticket" disabled={blank()} onPress={() => void pairBrowser("bootstrap_ticket")} />
-        <PanelAction label="Use device token" disabled={blank()} onPress={() => void pairBrowser("device_token")} />
+        <PanelAction tone="primary" label={props.t("startup.pair")} disabled={blank()} onPress={() => void pairBrowser("bootstrap_ticket")} />
+        <PanelAction label={props.t("startup.token")} disabled={blank()} onPress={() => void pairBrowser("device_token")} />
       </View>
       <If when={error()}>
         <PanelStatus error message={error() ?? ""} />

@@ -381,6 +381,519 @@ pub mod errors {
     }
 }
 
+pub mod native {
+    pub fn address(locale: crate::Locale, arg_host: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("For HTTPS or a reverse proxy, enter the full address (https://{}). Include any non-default port (for example, {}:18790).", arg_host, arg_host),
+            crate::Locale::ZhHans => format!("如果它在 HTTPS 或反向代理之后，请输入完整地址（例如 https://{}）；要用其他端口，请写明端口（例如 {}:18790）。", arg_host, arg_host),
+        }
+    }
+
+    pub fn archive(locale: crate::Locale, arg_value: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Local release SHA-256: {}", arg_value),
+            crate::Locale::ZhHans => format!("本机发行版 SHA-256：{}", arg_value),
+        }
+    }
+
+    pub fn authority(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Shell Authority".to_owned(),
+            crate::Locale::ZhHans => "Shell 授权".to_owned(),
+        }
+    }
+
+    pub fn binding_generation(locale: crate::Locale, arg_value: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Binding generation: {}", arg_value),
+            crate::Locale::ZhHans => format!("绑定代次：{}", arg_value),
+        }
+    }
+
+    pub fn browser(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Open in Browser".to_owned(),
+            crate::Locale::ZhHans => "在浏览器中打开".to_owned(),
+        }
+    }
+
+    pub fn browser_unavailable(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Browser access unavailable".to_owned(),
+            crate::Locale::ZhHans => "浏览器访问不可用".to_owned(),
+        }
+    }
+
+    pub fn busy(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Connecting…".to_owned(),
+            crate::Locale::ZhHans => "正在连接…".to_owned(),
+        }
+    }
+
+    pub fn check_failed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Could not check for updates".to_owned(),
+            crate::Locale::ZhHans => "检查更新失败".to_owned(),
+        }
+    }
+
+    pub fn connect(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Connect".to_owned(),
+            crate::Locale::ZhHans => "连接".to_owned(),
+        }
+    }
+
+    pub fn connect_title(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Connect to an Aleph server".to_owned(),
+            crate::Locale::ZhHans => "连接到 Aleph 服务器".to_owned(),
+        }
+    }
+
+    pub fn connecting(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Connecting to the server…".to_owned(),
+            crate::Locale::ZhHans => "正在连接服务器…".to_owned(),
+        }
+    }
+
+    pub fn credential(locale: crate::Locale, arg_value: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Credential purpose: {}", arg_value),
+            crate::Locale::ZhHans => format!("凭据用途：{}", arg_value),
+        }
+    }
+
+    pub fn current(locale: crate::Locale, arg_generation: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Current binding generation is {}.", arg_generation),
+            crate::Locale::ZhHans => format!("当前为第 {} 代绑定。", arg_generation),
+        }
+    }
+
+    pub fn down(locale: crate::Locale, arg_hint: &str, arg_origin: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("No Aleph server responded at {}. Check the address and make sure the server is running. {}", arg_origin, arg_hint),
+            crate::Locale::ZhHans => format!("{} 上没有 Aleph 服务器应答。请检查地址，并确认服务器正在运行。{}", arg_origin, arg_hint),
+        }
+    }
+
+    pub fn edit(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Edit".to_owned(),
+            crate::Locale::ZhHans => "编辑".to_owned(),
+        }
+    }
+
+    pub fn enroll(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Enroll".to_owned(),
+            crate::Locale::ZhHans => "注册".to_owned(),
+        }
+    }
+
+    pub fn enroll_binding(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Enroll binding".to_owned(),
+            crate::Locale::ZhHans => "注册绑定".to_owned(),
+        }
+    }
+
+    pub fn enrolled(locale: crate::Locale, arg_generation: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Enrolled binding generation {}.", arg_generation),
+            crate::Locale::ZhHans => format!("已注册第 {} 代绑定。", arg_generation),
+        }
+    }
+
+    pub fn https_required(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Remote servers require HTTPS. Enter an HTTPS address with a trusted certificate or use the local service.".to_owned(),
+            crate::Locale::ZhHans => "远程服务器必须使用 HTTPS。请填写带有系统信任证书的 HTTPS 地址，或选择使用本机服务。".to_owned(),
+        }
+    }
+
+    pub fn inspect(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Inspect".to_owned(),
+            crate::Locale::ZhHans => "查看".to_owned(),
+        }
+    }
+
+    pub fn inspect_binding(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Inspect binding".to_owned(),
+            crate::Locale::ZhHans => "查看绑定".to_owned(),
+        }
+    }
+
+    pub fn install(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Software installation".to_owned(),
+            crate::Locale::ZhHans => "安装软件".to_owned(),
+        }
+    }
+
+    pub fn install_purpose(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Purpose: Software installation".to_owned(),
+            crate::Locale::ZhHans => "用途：安装软件".to_owned(),
+        }
+    }
+
+    pub fn install_target(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Target: This desktop installation".to_owned(),
+            crate::Locale::ZhHans => "目标：本机桌面安装".to_owned(),
+        }
+    }
+
+    pub fn invalid_address(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Invalid address. Enter a server address such as https://aleph.example.com.".to_owned(),
+            crate::Locale::ZhHans => "地址无效。请输入服务器地址，例如 https://aleph.example.com。".to_owned(),
+        }
+    }
+
+    pub fn listener_required(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "This Local connection requires the Gateway network listener to open the browser Panel.".to_owned(),
+            crate::Locale::ZhHans => "此本机连接需要 Gateway 网络监听器才能打开浏览器面板。".to_owned(),
+        }
+    }
+
+    pub fn local(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Use local service".to_owned(),
+            crate::Locale::ZhHans => "使用本机服务".to_owned(),
+        }
+    }
+
+    pub fn login(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "GitHub sign-in".to_owned(),
+            crate::Locale::ZhHans => "登录 GitHub".to_owned(),
+        }
+    }
+
+    pub fn login_purpose(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Purpose: Sign in to GitHub".to_owned(),
+            crate::Locale::ZhHans => "用途：登录 GitHub".to_owned(),
+        }
+    }
+
+    pub fn native_unavailable(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Native Panel is unavailable in this build.".to_owned(),
+            crate::Locale::ZhHans => "此版本不支持原生面板。".to_owned(),
+        }
+    }
+
+    pub fn notifications(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Enable Notifications".to_owned(),
+            crate::Locale::ZhHans => "启用通知".to_owned(),
+        }
+    }
+
+    pub fn ok(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "OK".to_owned(),
+            crate::Locale::ZhHans => "确定".to_owned(),
+        }
+    }
+
+    pub fn operator(locale: crate::Locale, arg_value: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Operator: {}", arg_value),
+            crate::Locale::ZhHans => format!("操作员：{}", arg_value),
+        }
+    }
+
+    pub fn os_account(locale: crate::Locale, arg_value: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Local OS account: {}", arg_value),
+            crate::Locale::ZhHans => format!("本机系统账户：{}", arg_value),
+        }
+    }
+
+    pub fn port(locale: crate::Locale, arg_host: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("If the server uses another port, include it (for example, {}:8443).", arg_host),
+            crate::Locale::ZhHans => format!("如果服务器监听其他端口，请写明端口（例如 {}:8443）。", arg_host),
+        }
+    }
+
+    pub fn provider_generation(locale: crate::Locale, arg_value: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Provider generation: {}", arg_value),
+            crate::Locale::ZhHans => format!("提供商代次：{}", arg_value),
+        }
+    }
+
+    pub fn proxy(locale: crate::Locale, arg_host: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Behind a reverse proxy or CDN, omit the port to use the default 443 (https://{}).", arg_host),
+            crate::Locale::ZhHans => format!("如果它在反向代理或 CDN 之后，请去掉端口，使用默认的 443（https://{}）。", arg_host),
+        }
+    }
+
+    pub fn quit(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Quit Aleph".to_owned(),
+            crate::Locale::ZhHans => "退出 Aleph".to_owned(),
+        }
+    }
+
+    pub fn quit_stop(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Quit Aleph and Stop Server".to_owned(),
+            crate::Locale::ZhHans => "退出 Aleph 并停止服务器".to_owned(),
+        }
+    }
+
+    pub fn reload(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reload Panel".to_owned(),
+            crate::Locale::ZhHans => "重新加载面板".to_owned(),
+        }
+    }
+
+    pub fn reopen(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reopen local bindings".to_owned(),
+            crate::Locale::ZhHans => "重新打开本机绑定".to_owned(),
+        }
+    }
+
+    pub fn requester(locale: crate::Locale, arg_value: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Requester: {}", arg_value),
+            crate::Locale::ZhHans => format!("请求方：{}", arg_value),
+        }
+    }
+
+    pub fn restart(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph will restart after the download is verified.".to_owned(),
+            crate::Locale::ZhHans => "下载并校验完成后，Aleph 会重新启动。".to_owned(),
+        }
+    }
+
+    pub fn retry(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Retry".to_owned(),
+            crate::Locale::ZhHans => "重试".to_owned(),
+        }
+    }
+
+    pub fn review(locale: crate::Locale, arg_purpose: &str, arg_requester: &str, arg_verb: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("{} · {} · {}", arg_verb, arg_requester, arg_purpose),
+            crate::Locale::ZhHans => format!("{} · {} · {}", arg_verb, arg_requester, arg_purpose),
+        }
+    }
+
+    pub fn revoke(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Revoke".to_owned(),
+            crate::Locale::ZhHans => "撤销".to_owned(),
+        }
+    }
+
+    pub fn revoke_binding(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Revoke binding".to_owned(),
+            crate::Locale::ZhHans => "撤销绑定".to_owned(),
+        }
+    }
+
+    pub fn revoked(locale: crate::Locale, arg_generation: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Revoked binding generation {}.", arg_generation),
+            crate::Locale::ZhHans => format!("已撤销第 {} 代绑定。", arg_generation),
+        }
+    }
+
+    pub fn scope(locale: crate::Locale, arg_value: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Scope: {}", arg_value),
+            crate::Locale::ZhHans => format!("权限范围：{}", arg_value),
+        }
+    }
+
+    pub fn server(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Connect to Server…".to_owned(),
+            crate::Locale::ZhHans => "连接到服务器…".to_owned(),
+        }
+    }
+
+    pub fn show(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Show Aleph".to_owned(),
+            crate::Locale::ZhHans => "显示 Aleph".to_owned(),
+        }
+    }
+
+    pub fn sign(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph local development verification · Confirm signing this receipt with the temporary key".to_owned(),
+            crate::Locale::ZhHans => "Aleph 本机开发验证 · 确认使用临时密钥签署本次回执".to_owned(),
+        }
+    }
+
+    pub fn start_failed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Could not start the local service".to_owned(),
+            crate::Locale::ZhHans => "本地服务启动失败".to_owned(),
+        }
+    }
+
+    pub fn starting(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Starting the local service…".to_owned(),
+            crate::Locale::ZhHans => "正在启动本地服务…".to_owned(),
+        }
+    }
+
+    pub fn stop_failed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "The local service did not stop".to_owned(),
+            crate::Locale::ZhHans => "本机服务未停止".to_owned(),
+        }
+    }
+
+    pub fn switching(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "The connection is changing. Try updating again later.".to_owned(),
+            crate::Locale::ZhHans => "连接正在切换，请稍后重试更新。".to_owned(),
+        }
+    }
+
+    pub fn target(locale: crate::Locale, arg_account: &str, arg_host: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Target: {} at {}", arg_account, arg_host),
+            crate::Locale::ZhHans => format!("目标：{} 上的 {}", arg_host, arg_account),
+        }
+    }
+
+    pub fn unconfirmed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph could not confirm the binding result.".to_owned(),
+            crate::Locale::ZhHans => "Aleph 无法确认绑定结果。".to_owned(),
+        }
+    }
+
+    pub fn unlock(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Credential unlock".to_owned(),
+            crate::Locale::ZhHans => "解锁凭据".to_owned(),
+        }
+    }
+
+    pub fn unlock_purpose(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Purpose: Unlock protected credentials".to_owned(),
+            crate::Locale::ZhHans => "用途：解锁受保护的凭据".to_owned(),
+        }
+    }
+
+    pub fn untrusted(locale: crate::Locale, arg_origin: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Cannot establish a trusted HTTPS connection to {}. The server needs a trusted certificate from a system authority. Check that the port serves HTTPS and the certificate is not self-signed.", arg_origin),
+            crate::Locale::ZhHans => format!("无法与 {} 建立受信任的 HTTPS 连接。服务器需要本机系统信任的证书（trusted certificate），不接受自签名证书；也请确认该端口提供的是 HTTPS。", arg_origin),
+        }
+    }
+
+    pub fn up_to_date(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph is up to date".to_owned(),
+            crate::Locale::ZhHans => "Aleph 已是最新版本".to_owned(),
+        }
+    }
+
+    pub fn update_failed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Update failed".to_owned(),
+            crate::Locale::ZhHans => "更新失败".to_owned(),
+        }
+    }
+
+    pub fn update_install(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Select this notification to install the update and restart Aleph.".to_owned(),
+            crate::Locale::ZhHans => "点按此通知以安装并重新启动 Aleph。".to_owned(),
+        }
+    }
+
+    pub fn update_offer(locale: crate::Locale, arg_version: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Aleph {} is available", arg_version),
+            crate::Locale::ZhHans => format!("Aleph {} 可以更新", arg_version),
+        }
+    }
+
+    pub fn updates(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Check for Updates…".to_owned(),
+            crate::Locale::ZhHans => "检查更新…".to_owned(),
+        }
+    }
+
+    pub fn updating(locale: crate::Locale, arg_version: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Updating to Aleph {}", arg_version),
+            crate::Locale::ZhHans => format!("正在更新到 Aleph {}", arg_version),
+        }
+    }
+
+    pub fn verify(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph local development verification · Use a temporary hardware key once without accessing existing credentials".to_owned(),
+            crate::Locale::ZhHans => "Aleph 本机开发验证 · 仅使用一次临时硬件密钥，不访问已有凭据".to_owned(),
+        }
+    }
+
+    pub fn verify_failed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Could not verify a fresh local connection. No action was replayed.".to_owned(),
+            crate::Locale::ZhHans => "无法验证新的本机连接。未重复执行任何操作。".to_owned(),
+        }
+    }
+
+    pub fn version(locale: crate::Locale, arg_version: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Current version: {}.", arg_version),
+            crate::Locale::ZhHans => format!("当前版本 {}。", arg_version),
+        }
+    }
+
+    pub fn view(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "View".to_owned(),
+            crate::Locale::ZhHans => "视图".to_owned(),
+        }
+    }
+
+    pub fn wait_failed(locale: crate::Locale, arg_error: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Could not wait for the local service to stop: {}", arg_error),
+            crate::Locale::ZhHans => format!("等待本机服务停止失败：{}", arg_error),
+        }
+    }
+
+    pub fn window(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Window".to_owned(),
+            crate::Locale::ZhHans => "窗口".to_owned(),
+        }
+    }
+}
+
 pub mod settings {
     pub fn automatic(locale: crate::Locale) -> String {
         match locale {

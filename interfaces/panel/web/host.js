@@ -1,3 +1,5 @@
+import { createTranslator, resolveLocale } from "./i18n.generated.js";
+
 // The web host of the TSX Panel (nsh.json `web.host`). The page plays the
 // embedding app: it answers the shell's `host.call(...)` over the Gateway's
 // Protocol v1 WebSocket on the same origin, the way the desktop host answers
@@ -125,7 +127,6 @@ export function helloPayload(id) {
 }
 
 const failure = (code, message, data) => ({ error: { code, message, ...(data === undefined ? {} : { data }) } });
-const cancelledVoiceTurn = () => failure(HOST_UNAVAILABLE, "voice turn cancelled before dispatch");
 
 function voiceTurnKey(id) {
   if (typeof id !== "string") return null;
@@ -254,7 +255,22 @@ function createViewerHost(player, env) {
 }
 
 export async function createHost(player, env = globalThis) {
+  try {
+    return await initializeHost(player, env);
+  } catch (error) {
+    const t = createTranslator(() => resolveLocale(env.navigator?.language ?? "en"));
+    if (env.document?.body) {
+      const detail = error instanceof Error ? error.message : String(error);
+      env.document.body.textContent = t("web.load_failed", { detail });
+    }
+    throw error;
+  }
+}
+
+async function initializeHost(player, env) {
   if (env.location?.pathname === VIEWER_ASSET_PATH) return createViewerHost(player, env);
+  const t = createTranslator(() => resolveLocale(env.navigator?.language ?? "en"));
+  const cancelledVoiceTurn = () => failure(HOST_UNAVAILABLE, t("web.cancelled"));
   // Without a page origin or WebSocket (an embedding runtime that is not a
   // browser) the host loads, reports "unavailable" and never connects.
   const supported = typeof env.WebSocket === "function" && typeof env.location?.origin === "string";
@@ -345,7 +361,7 @@ export async function createHost(player, env = globalThis) {
 
   function saveGeneratedExport(data, kind) {
     if (state.state !== "connected" || !isVisible() || !env.document?.body || typeof data?.content !== "string") {
-      return failure(HOST_UNAVAILABLE, "Panel export unavailable");
+      return failure(HOST_UNAVAILABLE, t("web.export_unavailable"));
     }
     const limit = 8 * 1024 * 1024;
     try {
@@ -364,12 +380,12 @@ export async function createHost(player, env = globalThis) {
         blob = new Blob([bytes], { type: "image/png" });
         filename = "aleph-canvas.png";
       } else {
-        return failure(HOST_UNAVAILABLE, `Invalid ${kind === "canvas" ? "Canvas" : "memory"} export`);
+        return failure(HOST_UNAVAILABLE, kind === "canvas" ? t("web.invalid_canvas") : t("web.invalid_memory"));
       }
-      if (blob.size > limit) return failure(HOST_UNAVAILABLE, "Panel export is too large");
+      if (blob.size > limit) return failure(HOST_UNAVAILABLE, t("web.export_large"));
       return downloadBlob(blob, filename);
     } catch {
-      return failure(HOST_UNAVAILABLE, "Panel export unavailable");
+      return failure(HOST_UNAVAILABLE, t("web.export_unavailable"));
     }
   }
 
@@ -378,12 +394,12 @@ export async function createHost(player, env = globalThis) {
     const current = () => state.state === "connected" && socket === boundSocket && isVisible();
     if (!current() || !data || (data.source !== "tray" && typeof data.session_key !== "string") || typeof data.id !== "string" ||
         !Number.isSafeInteger(data.size) || data.size < 0 || !env.document?.body) {
-      return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+      return failure(HOST_UNAVAILABLE, t("web.download_unavailable"));
     }
     try {
       let blob, filename;
       if (data.source === "archive" || data.source === "tray") {
-        if (data.size > 50 * 1024 * 1024) return failure(HOST_UNAVAILABLE, "file is too large");
+        if (data.size > 50 * 1024 * 1024) return failure(HOST_UNAVAILABLE, t("web.file_large"));
         ({ blob, filename } = await readDownloadChunks(data, current));
       } else {
         const response = await env.fetch("/v1/artifacts/download", {
@@ -395,15 +411,15 @@ export async function createHost(player, env = globalThis) {
         const encodedName = /^attachment;.*; filename\*=UTF-8''([^;]+)$/.exec(disposition ?? "")?.[1];
         if (!current() || !response.ok || !encodedName || response.headers.get("content-length") !== String(data.size)) {
           await response.body?.cancel();
-          return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+          return failure(HOST_UNAVAILABLE, t("web.download_unavailable"));
         }
         filename = decodeURIComponent(encodedName);
         blob = await response.blob();
       }
-      if (!current() || blob.size !== data.size) return failure(HOST_UNAVAILABLE, "file download unavailable");
+      if (!current() || blob.size !== data.size) return failure(HOST_UNAVAILABLE, t("web.file_unavailable"));
       return downloadBlob(blob, filename);
     } catch {
-      return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+      return failure(HOST_UNAVAILABLE, t("web.download_unavailable"));
     }
   }
 
@@ -485,11 +501,11 @@ export async function createHost(player, env = globalThis) {
     });
   }
   const requestFrame = (id, method, params) => encodeFrame(JSON.stringify({ jsonrpc: "2.0", id, method, params }), maxPayload);
-  const oversizedRequest = () => failure(INVALID_REQUEST, "request exceeds the connection's message limit");
+  const oversizedRequest = () => failure(INVALID_REQUEST, t("web.request_large"));
   const send = (call, control = false) => {
     const current = socket;
     if (call.boundSocket && !bindingMatches(call.boundSocket, call.binding)) {
-      call.resolve(failure(HOST_UNAVAILABLE, "voice connection binding is no longer current"));
+      call.resolve(failure(HOST_UNAVAILABLE, t("web.binding_changed")));
       return;
     }
     const id = call.id ?? nextId++;
@@ -597,12 +613,12 @@ export async function createHost(player, env = globalThis) {
 
   const disconnect = () => {
     if (state.state === "disconnected" && !socket) return;
-    retireSocket("Disconnected by this Panel; a dispatched request may still have completed");
+    retireSocket(t("web.user_disconnect"));
     publish({ state: "disconnected", subject: null, pairing: false });
   };
 
   const connect = (allowLegacyHandoff = false) => {
-    retireSocket("reconnecting");
+    retireSocket(t("web.reconnecting"));
     nextId = HELLO_ID + 1;
     if (!supported) {
       publish({ state: "unavailable", subject: null, pairing: false });
@@ -632,7 +648,7 @@ export async function createHost(player, env = globalThis) {
       if (socket !== current) return;
       socket = null;
       voice.close("voice disconnected");
-      failAll("disconnected");
+      failAll(t("web.disconnected"));
       if (state.state === "unavailable") return;
       if (!opened && allowLegacyHandoff) {
         let token;
@@ -651,12 +667,12 @@ export async function createHost(player, env = globalThis) {
     new Promise((resolve) => {
       const method = data?.method;
       if (typeof method !== "string") {
-        resolve(failure(INVALID_PARAMS, "expected { method, params }"));
+        resolve(failure(INVALID_PARAMS, t("web.rpc_shape")));
         return;
       }
       const bound = method.startsWith("voice.turn.") || "voice_binding" in data;
       if (bound && !bindingMatches(socket, data.voice_binding)) {
-        resolve(failure(HOST_UNAVAILABLE, "voice connection binding is missing or stale"));
+        resolve(failure(HOST_UNAVAILABLE, t("web.binding_missing")));
         return;
       }
       const call = { method, params: data.params ?? null, resolve };
@@ -667,14 +683,14 @@ export async function createHost(player, env = globalThis) {
       const media = method === "voice.turn.transcribe" || method === "voice.turn.synthesize";
       const turnKey = media || method === VOICE_CANCEL ? voiceTurnKey(call.params?.turn_id) : null;
       if ((media || method === VOICE_CANCEL) && !turnKey) {
-        resolve(failure(INVALID_PARAMS, "expected a voice turn_id"));
+        resolve(failure(INVALID_PARAMS, t("web.turn_id")));
         return;
       }
       if (method === VOICE_CANCEL) {
         // Revoke unsent local work even if the independent Gateway control slot is busy.
         rememberCancellation(turnKey);
         dropQueuedMedia(turnKey);
-        if (cancelling) resolve(failure(HOST_UNAVAILABLE, "voice cancellation slot is busy"));
+        if (cancelling) resolve(failure(HOST_UNAVAILABLE, t("web.cancel_busy")));
         else send(call, true);
       } else if (bound && method === "chat.abort") {
         const keys = Object.keys(call.params ?? {});
@@ -682,11 +698,11 @@ export async function createHost(player, env = globalThis) {
         if (keys.length !== 2 || !keys.includes("run_id") || !keys.includes("run_only") ||
             call.params.run_only !== true || typeof run_id !== "string" ||
             !run_id.length || run_id.length > VOICE_RUN_CLEANUP_MAX_BYTES) {
-          resolve(failure(INVALID_PARAMS, "expected run_id and run_only: true for voice cleanup"));
+          resolve(failure(INVALID_PARAMS, t("web.cleanup_params")));
           return;
         }
         if (runCleanupReserved) {
-          resolve(failure(HOST_UNAVAILABLE, "voice run cleanup slot is busy"));
+          resolve(failure(HOST_UNAVAILABLE, t("web.cleanup_busy")));
           return;
         }
         const id = nextId;
@@ -711,7 +727,7 @@ export async function createHost(player, env = globalThis) {
         resolve(cancelledVoiceTurn());
       } else if (media && !isVisible()) {
         rememberCancellation(turnKey);
-        resolve(failure(HOST_UNAVAILABLE, "voice turn unavailable while page is hidden"));
+        resolve(failure(HOST_UNAVAILABLE, t("web.hidden")));
       } else if (state.state === "connected" || state.state === "connecting") {
         if (bound) {
           // Reserve the wire id before encoding so the queued bytes are exactly what will be sent.
@@ -720,7 +736,7 @@ export async function createHost(player, env = globalThis) {
           try { bytes = requestFrame(id, call.method, call.params); }
           catch { resolve(oversizedRequest()); return; }
           if (voiceQueuedCount >= VOICE_QUEUE_MAX_REQUESTS || voiceQueuedBytes + bytes.byteLength > VOICE_QUEUE_MAX_BYTES) {
-            resolve(failure(HOST_UNAVAILABLE, "voice request queue limit reached"));
+            resolve(failure(HOST_UNAVAILABLE, t("web.queue_full")));
             return;
           }
           nextId++;
@@ -730,7 +746,7 @@ export async function createHost(player, env = globalThis) {
         } else queued.push(call);
         pump();
       } else {
-        resolve(failure(HOST_UNAVAILABLE, `not connected (${state.state})`));
+        resolve(failure(HOST_UNAVAILABLE, t("web.offline", { state: state.state })));
       }
     });
 
@@ -738,7 +754,7 @@ export async function createHost(player, env = globalThis) {
     const keys = Object.keys(data ?? {});
     const kind = keys.length === 1 ? keys[0] : null;
     if ((kind !== "bootstrap_ticket" && kind !== "device_token") || typeof data[kind] !== "string") {
-      return failure(INVALID_PARAMS, "expected bootstrap_ticket or device_token");
+      return failure(INVALID_PARAMS, t("web.pair_params"));
     }
     const pairingState = state;
     let response;
@@ -750,10 +766,10 @@ export async function createHost(player, env = globalThis) {
         body: JSON.stringify({ [kind]: data[kind] }),
       });
     } catch {
-      return failure(HOST_UNAVAILABLE, "pairing request failed");
+      return failure(HOST_UNAVAILABLE, t("web.pair_failed"));
     }
-    if (response.status !== 204) return failure(AUTH_REQUIRED, `pairing refused (HTTP ${response.status})`);
-    if (state !== pairingState) return failure(HOST_UNAVAILABLE, "the Panel connection changed while pairing");
+    if (response.status !== 204) return failure(AUTH_REQUIRED, t("web.pair_refused", { status: `${response.status}` }));
+    if (state !== pairingState) return failure(HOST_UNAVAILABLE, t("web.pair_changed"));
     connect();
     return { result: null };
   };
@@ -858,7 +874,7 @@ export async function createHost(player, env = globalThis) {
           connect();
           return Promise.resolve(null);
         case "aleph.disconnect":
-          if (data != null) return Promise.resolve(failure(INVALID_PARAMS, "disconnect takes no parameters"));
+          if (data != null) return Promise.resolve(failure(INVALID_PARAMS, t("web.disconnect_params")));
           disconnect();
           return Promise.resolve(null);
         case "aleph.connection":
@@ -875,12 +891,12 @@ export async function createHost(player, env = globalThis) {
             let path = "/v1/panel/#/agents";
             if (data.agent !== undefined || data.tab !== undefined) {
               if (!validAgentId(data.agent) || !AGENT_TABS.has(data.tab)) {
-                return Promise.resolve(failure(INVALID_PARAMS, "invalid Web Panel agent route"));
+                return Promise.resolve(failure(INVALID_PARAMS, t("web.agent_route")));
               }
               try {
                 path += `/${encodeURIComponent(data.agent)}/${data.tab}`;
               } catch {
-                return Promise.resolve(failure(INVALID_PARAMS, "invalid Web Panel agent identifier"));
+                return Promise.resolve(failure(INVALID_PARAMS, t("web.agent_id")));
               }
             }
             env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
@@ -895,7 +911,7 @@ export async function createHost(player, env = globalThis) {
           }
           if (data?.settings !== undefined) {
             const path = SETTINGS_PATHS.get(data.settings) ?? (/^channels\/[a-z0-9_]+$/.test(data.settings) ? `#/settings/${data.settings}` : null);
-            if (!path) return Promise.resolve(failure(INVALID_PARAMS, "unknown Web Panel settings section"));
+            if (!path) return Promise.resolve(failure(INVALID_PARAMS, t("web.settings_section")));
             env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
             player.hostEvent("aleph.route.changed", { settings: data.settings });
             return Promise.resolve({ result: null });
@@ -906,7 +922,7 @@ export async function createHost(player, env = globalThis) {
             return Promise.resolve({ result: null });
           }
           const path = SECTION_ROUTES.get(data?.section);
-          if (!path) return Promise.resolve(failure(INVALID_PARAMS, "unknown Web Panel section"));
+          if (!path) return Promise.resolve(failure(INVALID_PARAMS, t("web.section")));
           env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
           player.hostEvent("aleph.route.changed", { section: data.section });
           return Promise.resolve({ result: null });

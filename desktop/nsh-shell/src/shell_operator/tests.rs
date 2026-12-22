@@ -68,6 +68,7 @@ fn shell_authority_menu_renders_exact_enroll_inspect_and_revoke_scopes() {
     let rendered = format!(
         "{:?}",
         menu(
+            aleph_i18n::Locale::En,
             nsh_core::element::reactive::Owner::detached(),
             &[enroll, inspect, revoke],
             |_| {},
@@ -114,6 +115,7 @@ fn shell_authority_menu_selection_is_shared_once_and_hidden_after_use() {
     let permit = selection.take(true).unwrap();
     assert!(second_menu.take(true).is_none());
     assert!(menu(
+        aleph_i18n::Locale::En,
         nsh_core::element::reactive::Owner::detached(),
         &[selection, second_menu],
         |_| {},
@@ -139,6 +141,7 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
     );
     cancel.cancel();
     assert!(menu(
+        aleph_i18n::Locale::En,
         nsh_core::element::reactive::Owner::detached(),
         &[retired.clone(), expired.clone()],
         |_| {},
