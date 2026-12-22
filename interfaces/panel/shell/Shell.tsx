@@ -1300,7 +1300,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             >
               <Each of={[{ section: settingsSection() ?? "all", generation: generation(), connected: connection().state === "connected" }]}
                 key={(item) => `${item.section}:${item.generation}:${item.connected}`}>
-                {(item) => <Settings
+                {(item) => <Settings t={i18n.t}
                 section={() => item().section}
                 belowHeader={localRestart.status().state !== "idle" || localRestart.completed() || (!readerMode() && !!notice())}
                 chinese={chinese}
@@ -1468,7 +1468,7 @@ function ModuleSlot(props: {
     case TERMINAL:
       return workspace(<Terminal sdk={sdk} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
     case "aleph:memory-nebula":
-      return <MemoryNebula sdk={sdk} route={props.route} chinese={props.chinese}
+      return <MemoryNebula sdk={sdk} route={props.route} t={props.t}
         registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setSidebarContent}
         openMemorySettings={props.openMemorySettings} batchScope={props.memoryBatchScopes}
         canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true}

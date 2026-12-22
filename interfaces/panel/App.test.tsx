@@ -6206,7 +6206,7 @@ test("Gateway memory fields parse and read back all supported settings", () => {
     expect(formatMemoryValue(field, value)).toBe(typeof value === "boolean" ? value :
       Array.isArray(value) ? value.join(", ") : String(value));
   }
-  const { changed, params } = memoryPatch(values!, draft, false);
+  const { changed, params } = memoryPatch(values!, draft);
   expect(Object.keys(changed)).toHaveLength(fields.length);
   const updated: Record<string, unknown> = { ...memory };
   for (const [key, patch] of Object.entries(params)) {
@@ -6216,7 +6216,7 @@ test("Gateway memory fields parse and read back all supported settings", () => {
   const readback = readMemoryValues(updated);
   expect(readback).not.toBeNull();
   expect(matchesMemoryValues(readback!, changed)).toBe(true);
-  expect(memoryPatch(readback!, draft, false).params).toEqual({});
+  expect(memoryPatch(readback!, draft).params).toEqual({});
   expect(updated.embedding).toEqual(memory.embedding);
 });
 
@@ -20079,4 +20079,24 @@ test("i18n_teams_switch keeps the directory error and updates the open template 
   await app.setLocaleSettings({ languages: ["en-US"] });
   expect(app.value("label:New team name")).toBe("Draft {name}");
   expect(rpcCalls(app, "teams.list")).toBe(1);
+});
+
+test("i18n_memory_switch keeps an open curated entry and its draft", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.curated.list": () => ({ entries: [{ text: "Original entry", chars: 14 }], usage_chars: 17, usage_pct: 8, limit: 200, legacy: false }),
+  }) } });
+  await openModuleTab(app, "Memory Nebula");
+  await app.press("Curated memory");
+  await app.waitFor("Original entry");
+  await app.press("Edit entry");
+  await app.type("label:Curated entry text", " {count}");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:精选记忆内容");
+  expect(app.value("label:精选记忆内容")).toBe("Original entry {count}");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Curated entry text");
+  expect(app.value("label:Curated entry text")).toBe("Original entry {count}");
+  expect(rpcCalls(app, "memory.curated.list")).toBe(1);
 });

@@ -1170,6 +1170,293 @@ export type Args = {
   "errors.terminate.stop_hook_halt": undefined;
   "errors.terminate.turn_timeout": undefined;
   "errors.terminate.verifier_veto": undefined;
+  "memory.panel.all_notes": undefined;
+  "memory.panel.available": undefined;
+  "memory.panel.back": undefined;
+  "memory.panel.backend": undefined;
+  "memory.panel.backlink": undefined;
+  "memory.panel.batch_result": { "deleted": string, "failed": string };
+  "memory.panel.center": undefined;
+  "memory.panel.citing": undefined;
+  "memory.panel.close": undefined;
+  "memory.panel.close_curated": undefined;
+  "memory.panel.confirm_batch": undefined;
+  "memory.panel.confirm_delete": undefined;
+  "memory.panel.confirm_notes": { "count": string };
+  "memory.panel.confirm_raw": { "count": string };
+  "memory.panel.confirm_removal": undefined;
+  "memory.panel.curated": undefined;
+  "memory.panel.curated_failed": undefined;
+  "memory.panel.curated_loading": undefined;
+  "memory.panel.curated_update": undefined;
+  "memory.panel.curated_usage": { "limit": string, "percent": string, "used": string };
+  "memory.panel.delete": undefined;
+  "memory.panel.delete_notes": undefined;
+  "memory.panel.delete_raw": undefined;
+  "memory.panel.delete_selected": undefined;
+  "memory.panel.deleted_row": { "item": string };
+  "memory.panel.diagnostics_archived": undefined;
+  "memory.panel.diagnostics_cooldown": undefined;
+  "memory.panel.diagnostics_corpora": undefined;
+  "memory.panel.diagnostics_corpus": undefined;
+  "memory.panel.diagnostics_corrections": undefined;
+  "memory.panel.diagnostics_crashed": undefined;
+  "memory.panel.diagnostics_daemon": undefined;
+  "memory.panel.diagnostics_daily_insights_global": undefined;
+  "memory.panel.diagnostics_details": undefined;
+  "memory.panel.diagnostics_details_for_id": { "id": string };
+  "memory.panel.diagnostics_distilled": undefined;
+  "memory.panel.diagnostics_dream_daemon_disabled": undefined;
+  "memory.panel.diagnostics_dream_daemon_running": undefined;
+  "memory.panel.diagnostics_dream_insights": undefined;
+  "memory.panel.diagnostics_dream_runs": undefined;
+  "memory.panel.diagnostics_enter_a_query_before_running_the_retrieval": undefined;
+  "memory.panel.diagnostics_include_distilled_corrections": undefined;
+  "memory.panel.diagnostics_last_run": undefined;
+  "memory.panel.diagnostics_loading_corrections": undefined;
+  "memory.panel.diagnostics_loading_dream_insights": undefined;
+  "memory.panel.diagnostics_memories": undefined;
+  "memory.panel.diagnostics_memory_retrieval_query": undefined;
+  "memory.panel.diagnostics_merged": undefined;
+  "memory.panel.diagnostics_merges_rejected": undefined;
+  "memory.panel.diagnostics_missing_dependencies": undefined;
+  "memory.panel.diagnostics_no_corrections_recorded": undefined;
+  "memory.panel.diagnostics_no_decision_recorded_for_this_cycle": undefined;
+  "memory.panel.diagnostics_no_dream_activity_recorded": undefined;
+  "memory.panel.diagnostics_no_dream_daemon_status_reported": undefined;
+  "memory.panel.diagnostics_no_memories_matched_this_query": undefined;
+  "memory.panel.diagnostics_outside_window": undefined;
+  "memory.panel.diagnostics_pending": undefined;
+  "memory.panel.diagnostics_query": undefined;
+  "memory.panel.diagnostics_ready": undefined;
+  "memory.panel.diagnostics_retrieval_debug": undefined;
+  "memory.panel.diagnostics_retrieval_matches": undefined;
+  "memory.panel.diagnostics_retry_corrections": undefined;
+  "memory.panel.diagnostics_retry_dream_insights": undefined;
+  "memory.panel.diagnostics_rules": undefined;
+  "memory.panel.diagnostics_run_retrieval_trace": undefined;
+  "memory.panel.diagnostics_running_the_retrieval_trace": undefined;
+  "memory.panel.diagnostics_runs": undefined;
+  "memory.panel.diagnostics_search_the_visible_memories": undefined;
+  "memory.panel.diagnostics_stages": undefined;
+  "memory.panel.diagnostics_state": undefined;
+  "memory.panel.diagnostics_strategy": undefined;
+  "memory.panel.diagnostics_synth": undefined;
+  "memory.panel.diagnostics_synthesis_notes": undefined;
+  "memory.panel.diagnostics_the_gateway_refused_the_request": undefined;
+  "memory.panel.diagnostics_the_gateway_returned_an_unreadable_corrections_report": undefined;
+  "memory.panel.diagnostics_the_gateway_returned_an_unreadable_dream_report": undefined;
+  "memory.panel.diagnostics_the_gateway_returned_an_unreadable_memory_report": undefined;
+  "memory.panel.diagnostics_the_gateway_returned_an_unreadable_retrieval_trace": undefined;
+  "memory.panel.diagnostics_this_memory_report_is_outside_your_gateway": undefined;
+  "memory.panel.diagnostics_user_active": undefined;
+  "memory.panel.diagnostics_validation_failed": undefined;
+  "memory.panel.diagnostics_woven": undefined;
+  "memory.panel.done": undefined;
+  "memory.panel.edit_entry": undefined;
+  "memory.panel.edit_markdown": undefined;
+  "memory.panel.entry_size": { "count": string };
+  "memory.panel.entry_text": undefined;
+  "memory.panel.evidence_unavailable": undefined;
+  "memory.panel.export": undefined;
+  "memory.panel.export_count_memory_facts": { "count": string };
+  "memory.panel.export_count_of_total_available_memory_facts": { "count": string, "total": string };
+  "memory.panel.export_download_started": undefined;
+  "memory.panel.export_export_canceled": undefined;
+  "memory.panel.export_export_memory_facts": undefined;
+  "memory.panel.export_preparing_export": undefined;
+  "memory.panel.export_saved": undefined;
+  "memory.panel.export_summary": { "details": string, "status": string };
+  "memory.panel.export_unable_to_export_memory_facts": undefined;
+  "memory.panel.facts": undefined;
+  "memory.panel.feedback": undefined;
+  "memory.panel.field_bm25_bonus_weight": undefined;
+  "memory.panel.field_compression_background_interval_seconds": undefined;
+  "memory.panel.field_compression_turn_threshold": undefined;
+  "memory.panel.field_curated_legacy_warn_threshold": undefined;
+  "memory.panel.field_curated_memory_char_limit": undefined;
+  "memory.panel.field_curated_open_loops_char_limit": undefined;
+  "memory.panel.field_curated_open_loops_max_age_days": undefined;
+  "memory.panel.field_curated_user_char_limit": undefined;
+  "memory.panel.field_dreaming_enabled": undefined;
+  "memory.panel.field_dreaming_max_duration_seconds": undefined;
+  "memory.panel.field_dreaming_window_end_local": undefined;
+  "memory.panel.field_dreaming_window_start_local": undefined;
+  "memory.panel.field_error": { "hint": string, "name": string };
+  "memory.panel.field_memory_decay_half_life_days": undefined;
+  "memory.panel.field_memory_decay_min_strength": undefined;
+  "memory.panel.field_memory_decay_protected_types": undefined;
+  "memory.panel.field_reflection_cooldown_minutes": undefined;
+  "memory.panel.field_reflection_enabled": undefined;
+  "memory.panel.field_reflection_min_turns": undefined;
+  "memory.panel.field_reflection_min_user_chars": undefined;
+  "memory.panel.field_reflection_open_loop_inject_prompt": undefined;
+  "memory.panel.field_reflection_open_loop_tracking": undefined;
+  "memory.panel.field_retrieval_scoring_mmr_enabled": undefined;
+  "memory.panel.field_retrieval_scoring_mmr_lambda": undefined;
+  "memory.panel.field_retrieval_scoring_recency_enabled": undefined;
+  "memory.panel.field_retrieval_scoring_recency_half_life_days": undefined;
+  "memory.panel.field_retrieval_scoring_recency_weight": undefined;
+  "memory.panel.field_retrieval_scoring_reinforcement_enabled": undefined;
+  "memory.panel.field_retrieval_scoring_reinforcement_weight": undefined;
+  "memory.panel.field_rrf_k": undefined;
+  "memory.panel.fit": undefined;
+  "memory.panel.focus": undefined;
+  "memory.panel.gate": { "cooldown": string, "reason": string, "type": string };
+  "memory.panel.gate_cooldown": { "time": string };
+  "memory.panel.gateway_basic_settings": undefined;
+  "memory.panel.gateway_loading_memory_settings": undefined;
+  "memory.panel.gateway_memory_settings_require_administrator_permission": undefined;
+  "memory.panel.gateway_memory_settings_saved": undefined;
+  "memory.panel.gateway_restart_the_gateway_to_apply_saved_settings": undefined;
+  "memory.panel.gateway_retry_memory_settings": undefined;
+  "memory.panel.gateway_retry_saved_settings_readback": undefined;
+  "memory.panel.gateway_save_memory_settings": undefined;
+  "memory.panel.gateway_saved_values_changed_on_the_gateway_review": undefined;
+  "memory.panel.gateway_storage_backend": undefined;
+  "memory.panel.gateway_the_gateway_accepted_the_save_but_its": undefined;
+  "memory.panel.gateway_the_gateway_did_not_confirm_the_save": undefined;
+  "memory.panel.gateway_the_gateway_returned_unreadable_memory_settings": undefined;
+  "memory.panel.gateway_this_is_the_default_for_conversations_that": undefined;
+  "memory.panel.graph": undefined;
+  "memory.panel.graph_notes_unit": undefined;
+  "memory.panel.graph_summary": { "count": string, "total": string };
+  "memory.panel.hide_diagnostics": undefined;
+  "memory.panel.hide_writes": undefined;
+  "memory.panel.knowledge": undefined;
+  "memory.panel.legacy": undefined;
+  "memory.panel.lessons": undefined;
+  "memory.panel.loading_note": undefined;
+  "memory.panel.loading_notes": undefined;
+  "memory.panel.loading_records": undefined;
+  "memory.panel.markdown": undefined;
+  "memory.panel.matches": undefined;
+  "memory.panel.matches_range": { "end": string, "start": string, "total": string };
+  "memory.panel.nebula_back_to_notes": undefined;
+  "memory.panel.nebula_back_to_overview": undefined;
+  "memory.panel.nebula_browse_notes": undefined;
+  "memory.panel.nebula_choose_agent": undefined;
+  "memory.panel.nebula_close_note": undefined;
+  "memory.panel.nebula_could_not_load_agents": undefined;
+  "memory.panel.nebula_galaxy": undefined;
+  "memory.panel.nebula_graph_notes": undefined;
+  "memory.panel.nebula_limited": undefined;
+  "memory.panel.nebula_link_density": undefined;
+  "memory.panel.nebula_loading_graph": undefined;
+  "memory.panel.nebula_memory_connection_unavailable": undefined;
+  "memory.panel.nebula_memory_menu": undefined;
+  "memory.panel.nebula_memory_navigation": undefined;
+  "memory.panel.nebula_memory_nebula": undefined;
+  "memory.panel.nebula_memory_settings": undefined;
+  "memory.panel.nebula_no_accessible_note_matched_this_wiki_link": undefined;
+  "memory.panel.nebula_no_graph_notes": undefined;
+  "memory.panel.nebula_note_details": undefined;
+  "memory.panel.nebula_notes_in_this_neighborhood": undefined;
+  "memory.panel.nebula_overview_limited": undefined;
+  "memory.panel.nebula_recently_viewed": undefined;
+  "memory.panel.nebula_refresh_graph": undefined;
+  "memory.panel.nebula_retry_agents": undefined;
+  "memory.panel.nebula_retry_graph": undefined;
+  "memory.panel.nebula_search": undefined;
+  "memory.panel.nebula_search_notes": undefined;
+  "memory.panel.nebula_search_raw_records": undefined;
+  "memory.panel.nebula_search_records": undefined;
+  "memory.panel.nebula_search_scoped_to": undefined;
+  "memory.panel.nebula_select_a_note_in_the_graph_to": undefined;
+  "memory.panel.nebula_this_wiki_link_matches_several_notes_select": undefined;
+  "memory.panel.nebula_view_in_list": undefined;
+  "memory.panel.neighborhood": undefined;
+  "memory.panel.new_title": undefined;
+  "memory.panel.no_entries": undefined;
+  "memory.panel.no_links": undefined;
+  "memory.panel.no_matches": undefined;
+  "memory.panel.no_notes": undefined;
+  "memory.panel.no_records": undefined;
+  "memory.panel.no_sources": undefined;
+  "memory.panel.no_writes": undefined;
+  "memory.panel.not_checked": undefined;
+  "memory.panel.notes": undefined;
+  "memory.panel.old_writes": undefined;
+  "memory.panel.outgoing_link": { "relation": string, "status": string, "title": string };
+  "memory.panel.outside_graph": undefined;
+  "memory.panel.period": undefined;
+  "memory.panel.provenance": undefined;
+  "memory.panel.pruned": undefined;
+  "memory.panel.raw": undefined;
+  "memory.panel.read_notes_failed": undefined;
+  "memory.panel.read_raw_failed": undefined;
+  "memory.panel.recent_writes": undefined;
+  "memory.panel.records": undefined;
+  "memory.panel.refresh_notes": undefined;
+  "memory.panel.refresh_records": undefined;
+  "memory.panel.reload": undefined;
+  "memory.panel.reload_affected": undefined;
+  "memory.panel.remove_confirm": undefined;
+  "memory.panel.remove_entry": undefined;
+  "memory.panel.rename": undefined;
+  "memory.panel.reset": undefined;
+  "memory.panel.resume": undefined;
+  "memory.panel.retry_deletes": undefined;
+  "memory.panel.retry_note": undefined;
+  "memory.panel.retry_search": undefined;
+  "memory.panel.run_time": { "time": string, "type": string };
+  "memory.panel.save": undefined;
+  "memory.panel.save_entry": undefined;
+  "memory.panel.saving": undefined;
+  "memory.panel.score": { "score": string };
+  "memory.panel.search_failed": undefined;
+  "memory.panel.searching": undefined;
+  "memory.panel.section_description_balance_recency_recall_reinforcement_and": undefined;
+  "memory.panel.section_description_limit_how_much_curated_memory": undefined;
+  "memory.panel.section_description_schedule_background_consolidation_while_aleph": undefined;
+  "memory.panel.section_description_set_how_facts_lose_strength": undefined;
+  "memory.panel.section_description_set_when_aleph_reflects_on": undefined;
+  "memory.panel.section_description_set_when_older_conversation_turns": undefined;
+  "memory.panel.section_description_tune_the_ranking_of_semantic": undefined;
+  "memory.panel.section_title_compression": undefined;
+  "memory.panel.section_title_curated_context_budget": undefined;
+  "memory.panel.section_title_dreaming": undefined;
+  "memory.panel.section_title_fact_decay": undefined;
+  "memory.panel.section_title_retrieval_pipeline": undefined;
+  "memory.panel.section_title_salience": undefined;
+  "memory.panel.section_title_session_reflection": undefined;
+  "memory.panel.select": undefined;
+  "memory.panel.select_row": { "title": string };
+  "memory.panel.show_diagnostics": undefined;
+  "memory.panel.show_writes": undefined;
+  "memory.panel.sources": undefined;
+  "memory.panel.sources_missing": undefined;
+  "memory.panel.stage": { "input": string, "name": string, "output": string, "time": string };
+  "memory.panel.trace_hide": { "name": string };
+  "memory.panel.trace_limit": undefined;
+  "memory.panel.trace_loading": { "name": string };
+  "memory.panel.trace_read_failed": { "name": string };
+  "memory.panel.trace_show": { "name": string };
+  "memory.panel.unavailable": undefined;
+  "memory.panel.use_revision": undefined;
+  "memory.panel.validation_clock": undefined;
+  "memory.panel.validation_finite": undefined;
+  "memory.panel.validation_fraction": undefined;
+  "memory.panel.validation_range": { "max": string };
+  "memory.panel.vault_export_markdown": undefined;
+  "memory.panel.vault_length_selected": { "length": string };
+  "memory.panel.vault_next": { "name": string };
+  "memory.panel.vault_prepared_prepared_length_unavailable": { "length": string, "prepared": string };
+  "memory.panel.vault_previous": { "name": string };
+  "memory.panel.vault_range": { "end": string, "start": string, "total": string };
+  "memory.panel.vault_refreshing": { "name": string };
+  "memory.panel.vault_retry": { "name": string };
+  "memory.panel.vault_select_markdown_export_max_entries_or_fewer": { "markdown_export_max": string };
+  "memory.panel.vault_select_visible_entries": undefined;
+  "memory.panel.vault_selected_items_are_unavailable_for_export_length": { "length": string };
+  "memory.panel.vault_totals": { "notes": string, "records": string };
+  "memory.panel.vault_unable_to_save_the_selected_memory_export": undefined;
+  "memory.panel.vault_zero": { "name": string };
+  "memory.panel.viewport": undefined;
+  "memory.panel.write_failed": undefined;
+  "memory.panel.write_loading": undefined;
+  "memory.panel.zoom_in": undefined;
+  "memory.panel.zoom_out": undefined;
   "settings.automatic": undefined;
   "settings.chinese": undefined;
   "settings.english": undefined;
@@ -9670,6 +9957,2015 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "verifier blocked";
           case "zh-Hans": return "被验证器否决";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.all_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All notes";
+          case "zh-Hans": return "全部笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Available";
+          case "zh-Hans": return "可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.back":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to records";
+          case "zh-Hans": return "返回记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.backend":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "sqlite-vec";
+          case "zh-Hans": return "sqlite-vec";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.backlink":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inspect backlink source";
+          case "zh-Hans": return "查看反向链接来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.batch_result":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "deleted") || typeof args["deleted"] !== "string" || !Object.hasOwn(args, "failed") || typeof args["failed"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["deleted"]) + " deleted · " + String(args["failed"]) + " failed";
+          case "zh-Hans": return "已删除 " + String(args["deleted"]) + " 条 · 失败 " + String(args["failed"]) + " 条";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.center":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Center note";
+          case "zh-Hans": return "将笔记居中";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.citing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Citing notes";
+          case "zh-Hans": return "引用笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.close":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.close_curated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close curated memory";
+          case "zh-Hans": return "关闭精选记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.confirm_batch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm batch delete";
+          case "zh-Hans": return "确认批量删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.confirm_delete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm delete";
+          case "zh-Hans": return "确认删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.confirm_notes":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Permanently delete " + String(args["count"]) + " selected notes?";
+          case "zh-Hans": return "永久删除选中的 " + String(args["count"]) + " 条笔记？";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.confirm_raw":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Permanently delete " + String(args["count"]) + " selected raw records?";
+          case "zh-Hans": return "永久删除选中的 " + String(args["count"]) + " 条原始记录？";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.confirm_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm removal";
+          case "zh-Hans": return "确认移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.curated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Curated memory";
+          case "zh-Hans": return "精选记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.curated_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read curated memory.";
+          case "zh-Hans": return "无法读取精选记忆。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.curated_loading":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading curated memory…";
+          case "zh-Hans": return "正在加载精选记忆…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.curated_update":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to update curated memory.";
+          case "zh-Hans": return "无法更新精选记忆。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.curated_usage":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "limit") || typeof args["limit"] !== "string" || !Object.hasOwn(args, "percent") || typeof args["percent"] !== "string" || !Object.hasOwn(args, "used") || typeof args["used"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["used"]) + " / " + String(args["limit"]) + " characters · " + String(args["percent"]) + "%";
+          case "zh-Hans": return String(args["used"]) + " / " + String(args["limit"]) + " 个字符 · " + String(args["percent"]) + "%";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.delete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete";
+          case "zh-Hans": return "删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.delete_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete notes";
+          case "zh-Hans": return "删除笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.delete_raw":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete raw records";
+          case "zh-Hans": return "删除原始记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.delete_selected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete selected";
+          case "zh-Hans": return "删除所选条目";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.deleted_row":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "item") || typeof args["item"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["item"]) + " · Deleted";
+          case "zh-Hans": return String(args["item"]) + " · 已删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_archived":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "archived";
+          case "zh-Hans": return "归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_cooldown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cooldown";
+          case "zh-Hans": return "冷却";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_corpora":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Corpora";
+          case "zh-Hans": return "语料库";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_corpus":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "corpus";
+          case "zh-Hans": return "语料库";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_corrections":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Corrections";
+          case "zh-Hans": return "纠正记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_crashed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "crashed";
+          case "zh-Hans": return "已崩溃";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_daemon":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Daemon";
+          case "zh-Hans": return "守护进程";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_daily_insights_global":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Daily insights (global)";
+          case "zh-Hans": return "每日洞察（全局）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Details";
+          case "zh-Hans": return "详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_details_for_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Details for " + String(args["id"]);
+          case "zh-Hans": return String(args["id"]) + " 的详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_distilled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "distilled";
+          case "zh-Hans": return "已蒸馏";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_dream_daemon_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dream daemon disabled";
+          case "zh-Hans": return "梦境守护进程已禁用";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_dream_daemon_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dream daemon running";
+          case "zh-Hans": return "梦境守护进程运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_dream_insights":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dream Insights";
+          case "zh-Hans": return "梦境洞察";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_dream_runs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dream runs";
+          case "zh-Hans": return "梦境运行";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_enter_a_query_before_running_the_retrieval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a query before running the retrieval trace.";
+          case "zh-Hans": return "请先输入查询再运行检索轨迹。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_include_distilled_corrections":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Include distilled corrections";
+          case "zh-Hans": return "包含已蒸馏的纠正记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_last_run":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last run";
+          case "zh-Hans": return "上次运行";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_loading_corrections":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading corrections…";
+          case "zh-Hans": return "正在加载纠正记录…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_loading_dream_insights":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading dream insights…";
+          case "zh-Hans": return "正在加载梦境洞察…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_memories":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "memories";
+          case "zh-Hans": return "条记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_memory_retrieval_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory retrieval query";
+          case "zh-Hans": return "记忆检索查询";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_merged":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "merged";
+          case "zh-Hans": return "合并";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_merges_rejected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "merges rejected";
+          case "zh-Hans": return "次合并被拒";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_missing_dependencies":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Missing dependencies";
+          case "zh-Hans": return "缺少依赖";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_no_corrections_recorded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No corrections recorded.";
+          case "zh-Hans": return "没有纠正记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_no_decision_recorded_for_this_cycle":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No decision recorded for this cycle.";
+          case "zh-Hans": return "该周期没有决策记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_no_dream_activity_recorded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No Dream activity recorded.";
+          case "zh-Hans": return "没有梦境活动记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_no_dream_daemon_status_reported":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No dream daemon status reported.";
+          case "zh-Hans": return "没有梦境守护进程状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_no_memories_matched_this_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No memories matched this query.";
+          case "zh-Hans": return "没有记忆匹配该查询。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_outside_window":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Outside window";
+          case "zh-Hans": return "不在时间窗口";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "pending";
+          case "zh-Hans": return "待处理";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Query";
+          case "zh-Hans": return "查询";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ready";
+          case "zh-Hans": return "就绪";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_retrieval_debug":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retrieval Debug";
+          case "zh-Hans": return "检索调试";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_retrieval_matches":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "retrieval matches";
+          case "zh-Hans": return "条检索匹配";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_retry_corrections":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry corrections";
+          case "zh-Hans": return "重试加载纠正记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_retry_dream_insights":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry dream insights";
+          case "zh-Hans": return "重试加载梦境洞察";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_rules":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "rules";
+          case "zh-Hans": return "规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_run_retrieval_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run retrieval trace";
+          case "zh-Hans": return "运行检索轨迹";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_running_the_retrieval_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running the retrieval trace…";
+          case "zh-Hans": return "正在执行检索轨迹…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_runs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "runs";
+          case "zh-Hans": return "次运行";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_search_the_visible_memories":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search the visible memories";
+          case "zh-Hans": return "搜索可见记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_stages":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stages";
+          case "zh-Hans": return "阶段";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_state":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "State";
+          case "zh-Hans": return "状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_strategy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Strategy";
+          case "zh-Hans": return "策略";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_synth":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "synth";
+          case "zh-Hans": return "综合";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_synthesis_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Synthesis notes";
+          case "zh-Hans": return "综合笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_the_gateway_refused_the_request":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway refused the request.";
+          case "zh-Hans": return "网关拒绝了该请求。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_the_gateway_returned_an_unreadable_corrections_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway returned an unreadable corrections report.";
+          case "zh-Hans": return "网关返回的纠正报告无法读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_the_gateway_returned_an_unreadable_dream_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway returned an unreadable dream report.";
+          case "zh-Hans": return "网关返回的梦境报告无法读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_the_gateway_returned_an_unreadable_memory_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway returned an unreadable memory report.";
+          case "zh-Hans": return "网关返回的记忆报告无法读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_the_gateway_returned_an_unreadable_retrieval_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway returned an unreadable retrieval trace.";
+          case "zh-Hans": return "网关返回的检索轨迹无法读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_this_memory_report_is_outside_your_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This memory report is outside your Gateway permissions.";
+          case "zh-Hans": return "当前网关权限无法查看这份记忆报告。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_user_active":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "User active";
+          case "zh-Hans": return "用户活跃";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_validation_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Validation failed";
+          case "zh-Hans": return "校验未通过";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.diagnostics_woven":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "woven";
+          case "zh-Hans": return "关联";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.done":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Done selecting";
+          case "zh-Hans": return "完成选择";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.edit_entry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit entry";
+          case "zh-Hans": return "编辑条目";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.edit_markdown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit Markdown";
+          case "zh-Hans": return "编辑 Markdown";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.entry_size":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " characters";
+          case "zh-Hans": return String(args["count"]) + " 个字符";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.entry_text":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Curated entry text";
+          case "zh-Hans": return "精选记忆内容";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.evidence_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Evidence is unavailable.";
+          case "zh-Hans": return "证据不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export selected";
+          case "zh-Hans": return "导出所选条目";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_count_memory_facts":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " memory facts";
+          case "zh-Hans": return String(args["count"]) + " 条记忆事实";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_count_of_total_available_memory_facts":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string" || !Object.hasOwn(args, "total") || typeof args["total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " of " + String(args["total"]) + " available memory facts";
+          case "zh-Hans": return String(args["total"]) + " 条可用记忆事实中的 " + String(args["count"]) + " 条";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_download_started":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Download started";
+          case "zh-Hans": return "已发起下载";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_export_canceled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export canceled";
+          case "zh-Hans": return "已取消导出";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_export_memory_facts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export memory facts";
+          case "zh-Hans": return "导出记忆事实";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_preparing_export":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preparing export…";
+          case "zh-Hans": return "正在准备导出…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved";
+          case "zh-Hans": return "已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_summary":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "details") || typeof args["details"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["status"]) + " · " + String(args["details"]);
+          case "zh-Hans": return String(args["status"]) + " · " + String(args["details"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.export_unable_to_export_memory_facts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to export memory facts.";
+          case "zh-Hans": return "无法导出记忆事实。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.facts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Facts";
+          case "zh-Hans": return "事实";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.feedback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Feedback";
+          case "zh-Hans": return "反馈";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_bm25_bonus_weight":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "BM25 bonus weight";
+          case "zh-Hans": return "BM25 加权系数";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_compression_background_interval_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compression interval in seconds";
+          case "zh-Hans": return "后台压缩间隔（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_compression_turn_threshold":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compression turn threshold";
+          case "zh-Hans": return "压缩轮数阈值";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_curated_legacy_warn_threshold":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Legacy context warning threshold";
+          case "zh-Hans": return "旧版上下文警告阈值";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_curated_memory_char_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Curated memory character limit";
+          case "zh-Hans": return "精选记忆字符上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_curated_open_loops_char_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unfinished work character limit";
+          case "zh-Hans": return "未完成事项字符上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_curated_open_loops_max_age_days":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum age of unfinished work (days)";
+          case "zh-Hans": return "未完成事项最长保留时间（天）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_curated_user_char_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Curated user context character limit";
+          case "zh-Hans": return "精选用户上下文字符上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_dreaming_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable dreaming";
+          case "zh-Hans": return "启用梦境";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_dreaming_max_duration_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum dream duration (seconds)";
+          case "zh-Hans": return "最长梦境时间（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_dreaming_window_end_local":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dream window end (HH:MM)";
+          case "zh-Hans": return "梦境结束时间（HH:MM）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_dreaming_window_start_local":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dream window start (HH:MM)";
+          case "zh-Hans": return "梦境开始时间（HH:MM）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_error":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "hint") || typeof args["hint"] !== "string" || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["name"]) + ": " + String(args["hint"]);
+          case "zh-Hans": return String(args["name"]) + "：" + String(args["hint"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_memory_decay_half_life_days":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory decay half-life (days)";
+          case "zh-Hans": return "事实衰减半衰期（天）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_memory_decay_min_strength":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory decay minimum strength";
+          case "zh-Hans": return "事实衰减最低强度";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_memory_decay_protected_types":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Protected fact types (comma-separated)";
+          case "zh-Hans": return "保护的事实类型（逗号分隔）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_reflection_cooldown_minutes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reflection cooldown (minutes)";
+          case "zh-Hans": return "反思冷却时间（分钟）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_reflection_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable session reflection";
+          case "zh-Hans": return "启用会话反思";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_reflection_min_turns":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Minimum session turns";
+          case "zh-Hans": return "最少会话轮数";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_reflection_min_user_chars":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Minimum user characters";
+          case "zh-Hans": return "最少用户字符数";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_reflection_open_loop_inject_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Include unfinished work in prompts";
+          case "zh-Hans": return "将未完成事项加入提示词";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_reflection_open_loop_tracking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Track unfinished work";
+          case "zh-Hans": return "跟踪未完成事项";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_retrieval_scoring_mmr_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Diversify results with MMR";
+          case "zh-Hans": return "使用 MMR 增加结果多样性";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_retrieval_scoring_mmr_lambda":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "MMR diversity weight";
+          case "zh-Hans": return "MMR 多样性权重";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_retrieval_scoring_recency_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Boost recent memories";
+          case "zh-Hans": return "增强近期记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_retrieval_scoring_recency_half_life_days":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recency half-life (days)";
+          case "zh-Hans": return "时效半衰期（天）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_retrieval_scoring_recency_weight":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recency weight";
+          case "zh-Hans": return "时效权重";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_retrieval_scoring_reinforcement_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable recall reinforcement";
+          case "zh-Hans": return "启用召回强化";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_retrieval_scoring_reinforcement_weight":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recall reinforcement weight";
+          case "zh-Hans": return "召回强化权重";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.field_rrf_k":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "RRF rank constant";
+          case "zh-Hans": return "RRF 排名常数";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.fit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fit graph";
+          case "zh-Hans": return "适应图谱";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.focus":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Focus note";
+          case "zh-Hans": return "聚焦笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gate":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "cooldown") || typeof args["cooldown"] !== "string" || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string" || !Object.hasOwn(args, "type") || typeof args["type"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["type"]) + ": " + String(args["reason"]) + String(args["cooldown"]);
+          case "zh-Hans": return String(args["type"]) + "：" + String(args["reason"]) + String(args["cooldown"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gate_cooldown":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "time") || typeof args["time"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return " (cooldown " + String(args["time"]) + ")";
+          case "zh-Hans": return "（冷却时间 " + String(args["time"]) + "）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_basic_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Basic Settings";
+          case "zh-Hans": return "基础设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_loading_memory_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading memory settings…";
+          case "zh-Hans": return "正在加载记忆设置…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_memory_settings_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory settings require administrator permission.";
+          case "zh-Hans": return "记忆设置需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_memory_settings_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory settings saved.";
+          case "zh-Hans": return "记忆设置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_restart_the_gateway_to_apply_saved_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart the Gateway to apply saved settings that are read at startup.";
+          case "zh-Hans": return "部分设置在启动时读取，保存后需重启网关才能生效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_retry_memory_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry memory settings";
+          case "zh-Hans": return "重试加载记忆设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_retry_saved_settings_readback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry saved settings readback";
+          case "zh-Hans": return "重试读回已保存设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_save_memory_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save memory settings";
+          case "zh-Hans": return "保存记忆设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_saved_values_changed_on_the_gateway_review":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved values changed on the Gateway. Review your edits and save again.";
+          case "zh-Hans": return "网关中的保存值已发生变化。请检查编辑内容后重新保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_storage_backend":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Storage backend";
+          case "zh-Hans": return "存储后端";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_the_gateway_accepted_the_save_but_its":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway accepted the save, but its values could not be read back.";
+          case "zh-Hans": return "网关已接受保存，但无法读回设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_the_gateway_did_not_confirm_the_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm the save.";
+          case "zh-Hans": return "网关未确认保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_the_gateway_returned_unreadable_memory_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway returned unreadable memory settings.";
+          case "zh-Hans": return "网关返回的记忆设置无法读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.gateway_this_is_the_default_for_conversations_that":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This is the default for conversations that follow Gateway settings. Saved conversation overrides still apply.";
+          case "zh-Hans": return "这是跟随网关设置的会话所用的默认值。已保存的会话设置仍然生效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.graph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory graph";
+          case "zh-Hans": return "记忆图谱";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.graph_notes_unit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "graph notes";
+          case "zh-Hans": return "条笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.graph_summary":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string" || !Object.hasOwn(args, "total") || typeof args["total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " of " + String(args["total"]) + " graph notes";
+          case "zh-Hans": return String(args["count"]) + " / " + String(args["total"]) + " 条笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.hide_diagnostics":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide memory diagnostics";
+          case "zh-Hans": return "隐藏记忆诊断";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.hide_writes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide write decisions";
+          case "zh-Hans": return "隐藏写入决策";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.knowledge":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Knowledge notes";
+          case "zh-Hans": return "知识笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.legacy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Legacy memory format";
+          case "zh-Hans": return "旧版记忆格式";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.lessons":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Lessons";
+          case "zh-Hans": return "经验";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.loading_note":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading note…";
+          case "zh-Hans": return "正在加载笔记…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.loading_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading notes…";
+          case "zh-Hans": return "正在加载笔记…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.loading_records":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading records…";
+          case "zh-Hans": return "正在加载记录…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.markdown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Note Markdown";
+          case "zh-Hans": return "笔记 Markdown";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.matches":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "matches";
+          case "zh-Hans": return "匹配项";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.matches_range":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "end") || typeof args["end"] !== "string" || !Object.hasOwn(args, "start") || typeof args["start"] !== "string" || !Object.hasOwn(args, "total") || typeof args["total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["start"]) + "–" + String(args["end"]) + " of " + String(args["total"]) + " returned matches";
+          case "zh-Hans": return "第 " + String(args["start"]) + "–" + String(args["end"]) + " 条，共 " + String(args["total"]) + " 条匹配结果";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_back_to_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to notes";
+          case "zh-Hans": return "返回笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_back_to_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to overview";
+          case "zh-Hans": return "返回概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_browse_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browse notes";
+          case "zh-Hans": return "表格";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_choose_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose Agent";
+          case "zh-Hans": return "选择 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_close_note":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close note";
+          case "zh-Hans": return "关闭详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_could_not_load_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load Agents";
+          case "zh-Hans": return "无法载入 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_galaxy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Galaxy";
+          case "zh-Hans": return "星图";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_graph_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Graph notes";
+          case "zh-Hans": return "图中笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_limited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return " (limited)";
+          case "zh-Hans": return "（已截断）";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_link_density":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Link density";
+          case "zh-Hans": return "连线密度";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_loading_graph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading graph…";
+          case "zh-Hans": return "正在加载星图…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_memory_connection_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory connection unavailable";
+          case "zh-Hans": return "记忆连接不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_memory_menu":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory menu";
+          case "zh-Hans": return "记忆菜单";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_memory_navigation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory navigation";
+          case "zh-Hans": return "记忆导航";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_memory_nebula":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory Nebula";
+          case "zh-Hans": return "记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_memory_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory settings";
+          case "zh-Hans": return "记忆设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_no_accessible_note_matched_this_wiki_link":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No accessible note matched this wiki link.";
+          case "zh-Hans": return "未找到可打开的笔记。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_no_graph_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No graph notes";
+          case "zh-Hans": return "图中没有笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_note_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Note details";
+          case "zh-Hans": return "笔记详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_notes_in_this_neighborhood":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "notes in this neighborhood";
+          case "zh-Hans": return "条邻域笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_overview_limited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Overview limited";
+          case "zh-Hans": return "概览已截断";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_recently_viewed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recently viewed";
+          case "zh-Hans": return "最近查看";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_refresh_graph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh graph";
+          case "zh-Hans": return "刷新星图";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_retry_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry Agents";
+          case "zh-Hans": return "重试加载 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_retry_graph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry graph";
+          case "zh-Hans": return "重试星图";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search";
+          case "zh-Hans": return "搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_search_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search notes";
+          case "zh-Hans": return "搜索笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_search_raw_records":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search raw records";
+          case "zh-Hans": return "搜索原始记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_search_records":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search records";
+          case "zh-Hans": return "搜索记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_search_scoped_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search scoped to ";
+          case "zh-Hans": return "搜索范围：";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_select_a_note_in_the_graph_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a note in the graph to see its details.";
+          case "zh-Hans": return "选择星图中的笔记以查看详情。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_this_wiki_link_matches_several_notes_select":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This wiki link matches several notes. Select one through search.";
+          case "zh-Hans": return "此 Wiki 链接对应多条笔记。可通过搜索选择。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.nebula_view_in_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View in list";
+          case "zh-Hans": return "在列表中查看";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.neighborhood":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show neighborhood";
+          case "zh-Hans": return "显示邻域";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.new_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New note title";
+          case "zh-Hans": return "新笔记标题";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.no_entries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No curated entries.";
+          case "zh-Hans": return "暂无精选记忆。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.no_links":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No links";
+          case "zh-Hans": return "无链接";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.no_matches":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching notes";
+          case "zh-Hans": return "无匹配笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.no_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No notes";
+          case "zh-Hans": return "暂无笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.no_records":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No records";
+          case "zh-Hans": return "暂无记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.no_sources":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No recorded sources.";
+          case "zh-Hans": return "暂无来源记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.no_writes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No recorded write decisions.";
+          case "zh-Hans": return "暂无写入决策记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.not_checked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not checked within the trace limit";
+          case "zh-Hans": return "追溯范围内未检查";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "notes";
+          case "zh-Hans": return "笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.old_writes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Older decisions omitted.";
+          case "zh-Hans": return "已省略更早的决策。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.outgoing_link":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "relation") || typeof args["relation"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string" || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "→ " + String(args["title"]) + String(args["relation"]) + String(args["status"]);
+          case "zh-Hans": return "→ " + String(args["title"]) + String(args["relation"]) + String(args["status"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.outside_graph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not in the current graph";
+          case "zh-Hans": return "不在当前图中";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.period":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return ".";
+          case "zh-Hans": return "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.provenance":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "provenance";
+          case "zh-Hans": return "来源追溯";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.pruned":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Evidence was pruned.";
+          case "zh-Hans": return "证据已清理。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.raw":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Raw records";
+          case "zh-Hans": return "原始记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.read_notes_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read notes.";
+          case "zh-Hans": return "无法读取笔记。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.read_raw_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read raw records.";
+          case "zh-Hans": return "无法读取原始记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.recent_writes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recent write decisions";
+          case "zh-Hans": return "最近的写入决策";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.records":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "records";
+          case "zh-Hans": return "记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.refresh_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh notes";
+          case "zh-Hans": return "刷新笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.refresh_records":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh records";
+          case "zh-Hans": return "刷新记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.reload":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload note";
+          case "zh-Hans": return "重新加载笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.reload_affected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload affected note";
+          case "zh-Hans": return "重新加载受影响的笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.remove_confirm":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove this entry from curated memory?";
+          case "zh-Hans": return "要从精选记忆中移除此条目吗？";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.remove_entry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove entry";
+          case "zh-Hans": return "移除条目";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.rename":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rename";
+          case "zh-Hans": return "重命名";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.reset":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reset view";
+          case "zh-Hans": return "重置视图";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.resume":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resume rename";
+          case "zh-Hans": return "继续重命名";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.retry_deletes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry failed deletes";
+          case "zh-Hans": return "重试删除失败的条目";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.retry_note":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry note";
+          case "zh-Hans": return "重试加载笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.retry_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry search";
+          case "zh-Hans": return "重试搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.run_time":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "time") || typeof args["time"] !== "string" || !Object.hasOwn(args, "type") || typeof args["type"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["type"]) + " · " + String(args["time"]) + " ms";
+          case "zh-Hans": return String(args["type"]) + " · " + String(args["time"]) + " 毫秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save";
+          case "zh-Hans": return "保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.save_entry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save entry";
+          case "zh-Hans": return "保存条目";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.saving":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saving…";
+          case "zh-Hans": return "正在保存…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.score":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "score") || typeof args["score"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "score: " + String(args["score"]);
+          case "zh-Hans": return "分数：" + String(args["score"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.search_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to search notes.";
+          case "zh-Hans": return "无法搜索笔记。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.searching":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Searching…";
+          case "zh-Hans": return "正在搜索…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_description_balance_recency_recall_reinforcement_and":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Balance recency, recall reinforcement and diversity in retrieval.";
+          case "zh-Hans": return "平衡检索中的时效、召回强化和多样性。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_description_limit_how_much_curated_memory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Limit how much curated memory and user context is included in a prompt.";
+          case "zh-Hans": return "限制提示词包含的精选记忆和用户上下文长度。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_description_schedule_background_consolidation_while_aleph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Schedule background consolidation while Aleph is idle. Times are local.";
+          case "zh-Hans": return "在 Aleph 空闲时安排后台记忆整合。时间以本地时区为准。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_description_set_how_facts_lose_strength":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set how facts lose strength over time and which types are protected.";
+          case "zh-Hans": return "设置事实随时间的衰减方式，以及免于衰减的类型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_description_set_when_aleph_reflects_on":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set when Aleph reflects on a session and how it carries unfinished work forward.";
+          case "zh-Hans": return "设置 Aleph 何时反思会话，以及如何保留未完成事项。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_description_set_when_older_conversation_turns":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set when older conversation turns are compressed.";
+          case "zh-Hans": return "设置何时压缩较早的对话轮次。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_description_tune_the_ranking_of_semantic":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tune the ranking of semantic and keyword matches.";
+          case "zh-Hans": return "调整语义和关键词匹配结果的排序。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_title_compression":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compression";
+          case "zh-Hans": return "压缩";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_title_curated_context_budget":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Curated Context Budget";
+          case "zh-Hans": return "精选上下文预算";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_title_dreaming":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dreaming";
+          case "zh-Hans": return "梦境";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_title_fact_decay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fact Decay";
+          case "zh-Hans": return "事实衰减";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_title_retrieval_pipeline":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retrieval Pipeline";
+          case "zh-Hans": return "检索管线";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_title_salience":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Salience";
+          case "zh-Hans": return "显著性";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.section_title_session_reflection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session Reflection";
+          case "zh-Hans": return "会话反思";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.select":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select items";
+          case "zh-Hans": return "选择条目";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.select_row":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select " + String(args["title"]);
+          case "zh-Hans": return "选择" + String(args["title"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.show_diagnostics":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory diagnostics";
+          case "zh-Hans": return "记忆诊断";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.show_writes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show write decisions";
+          case "zh-Hans": return "显示写入决策";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.sources":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "sources";
+          case "zh-Hans": return "来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.sources_missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Some recorded sources are unavailable.";
+          case "zh-Hans": return "部分已记录的来源不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.stage":
+        if (!args || Object.keys(args).length !== 4 || !Object.hasOwn(args, "input") || typeof args["input"] !== "string" || !Object.hasOwn(args, "name") || typeof args["name"] !== "string" || !Object.hasOwn(args, "output") || typeof args["output"] !== "string" || !Object.hasOwn(args, "time") || typeof args["time"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["name"]) + " · " + String(args["input"]) + " → " + String(args["output"]) + " · " + String(args["time"]) + " ms";
+          case "zh-Hans": return String(args["name"]) + " · " + String(args["input"]) + " → " + String(args["output"]) + " · " + String(args["time"]) + " 毫秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.trace_hide":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide " + String(args["name"]);
+          case "zh-Hans": return "隐藏" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.trace_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace limit reached.";
+          case "zh-Hans": return "已达到追溯上限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.trace_loading":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading " + String(args["name"]) + "…";
+          case "zh-Hans": return "正在加载" + String(args["name"]) + "…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.trace_read_failed":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read " + String(args["name"]) + ".";
+          case "zh-Hans": return "无法读取" + String(args["name"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.trace_show":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show " + String(args["name"]);
+          case "zh-Hans": return "显示" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unavailable";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.use_revision":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use latest revision";
+          case "zh-Hans": return "使用最新修订版";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.validation_clock":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "enter a local time in HH:MM format.";
+          case "zh-Hans": return "请输入 HH:MM 格式的本地时间。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.validation_finite":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "enter a finite number.";
+          case "zh-Hans": return "请输入有限数值。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.validation_fraction":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "enter a number from 0 to 1.";
+          case "zh-Hans": return "请输入 0 至 1 之间的数值。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.validation_range":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "max") || typeof args["max"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "enter a whole number from 0 to " + String(args["max"]) + ".";
+          case "zh-Hans": return "请输入 0 至 " + String(args["max"]) + " 之间的整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_export_markdown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export Markdown";
+          case "zh-Hans": return "导出 Markdown";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_length_selected":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "length") || typeof args["length"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["length"]) + " selected";
+          case "zh-Hans": return "已选择 " + String(args["length"]) + " 条";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_next":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next " + String(args["name"]);
+          case "zh-Hans": return "下一页" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_prepared_prepared_length_unavailable":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "length") || typeof args["length"] !== "string" || !Object.hasOwn(args, "prepared") || typeof args["prepared"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["prepared"]) + " prepared · " + String(args["length"]) + " unavailable";
+          case "zh-Hans": return "已准备 " + String(args["prepared"]) + " 条 · " + String(args["length"]) + " 条不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_previous":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Previous " + String(args["name"]);
+          case "zh-Hans": return "上一页" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_range":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "end") || typeof args["end"] !== "string" || !Object.hasOwn(args, "start") || typeof args["start"] !== "string" || !Object.hasOwn(args, "total") || typeof args["total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["start"]) + "–" + String(args["end"]) + " of " + String(args["total"]);
+          case "zh-Hans": return "第 " + String(args["start"]) + "–" + String(args["end"]) + " 条，共 " + String(args["total"]) + " 条";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_refreshing":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refreshing " + String(args["name"]) + "…";
+          case "zh-Hans": return "正在刷新" + String(args["name"]) + "…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_retry":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry " + String(args["name"]);
+          case "zh-Hans": return "重试加载" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_select_markdown_export_max_entries_or_fewer":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "markdown_export_max") || typeof args["markdown_export_max"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select " + String(args["markdown_export_max"]) + " entries or fewer to export.";
+          case "zh-Hans": return "最多可导出 " + String(args["markdown_export_max"]) + " 条 Markdown 记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_select_visible_entries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select visible entries";
+          case "zh-Hans": return "选择当前页条目";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_selected_items_are_unavailable_for_export_length":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "length") || typeof args["length"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Selected items are unavailable for export · " + String(args["length"]) + " unavailable";
+          case "zh-Hans": return "所选条目无法导出 · " + String(args["length"]) + " 条不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_totals":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "notes") || typeof args["notes"] !== "string" || !Object.hasOwn(args, "records") || typeof args["records"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["notes"]) + " notes · " + String(args["records"]) + " raw records";
+          case "zh-Hans": return String(args["notes"]) + " 条笔记 · " + String(args["records"]) + " 条原始记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_unable_to_save_the_selected_memory_export":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to save the selected memory export.";
+          case "zh-Hans": return "无法导出所选条目。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.vault_zero":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "0 " + String(args["name"]);
+          case "zh-Hans": return "0 条" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.viewport":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Graph viewport";
+          case "zh-Hans": return "图谱视口";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.write_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read write decisions.";
+          case "zh-Hans": return "无法读取写入决策。";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.write_loading":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading write decisions…";
+          case "zh-Hans": return "正在加载写入决策…";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.zoom_in":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Zoom in";
+          case "zh-Hans": return "放大";
+        }
+        throw new RangeError("Unknown locale");
+      case "memory.panel.zoom_out":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Zoom out";
+          case "zh-Hans": return "缩小";
         }
         throw new RangeError("Unknown locale");
       case "settings.automatic":

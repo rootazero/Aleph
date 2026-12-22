@@ -67,6 +67,7 @@ function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: (
 }
 
 function OverviewHome(props: {
+  t: import("../i18n").Translator;
   sdk: PanelSdk; chinese: () => boolean; open: (next: DashboardSection) => void;
   restart: LocalRestart; reconnect: () => void; disconnect: () => Promise<void>;
 }) {
@@ -86,7 +87,7 @@ function OverviewHome(props: {
             <PanelAction onPress={() => void props.disconnect()} label={t("Disconnect from Gateway", "断开 Gateway 连接")} />
           </If>
           <LocalRestartButton restart={props.restart} chinese={props.chinese} />
-          <MemoryExport sdk={props.sdk} chinese={props.chinese} />
+          <MemoryExport sdk={props.sdk} t={props.t} />
           <PanelAction onPress={() => props.open("heartbeat")} label={t("Open Heartbeat", "打开 Heartbeat")} />
           <PanelAction onPress={() => props.open("extensions")} label={t("Open Extensions", "打开扩展")} />
         </View>
@@ -201,7 +202,7 @@ export function Overview(props: {
                   : (props.chinese() ? "返回仪表盘菜单" : "Back to Dashboard menu")} />
             </View>
           </If>
-          <If when={page() === "overview"}><OverviewHome sdk={sdk} chinese={props.chinese} open={open}
+          <If when={page() === "overview"}><OverviewHome t={props.t} sdk={sdk} chinese={props.chinese} open={open}
             restart={props.restart} reconnect={props.reconnect} disconnect={props.disconnect} /></If>
           <If when={page() === "sessions"}><Sessions t={props.t} sdk={sdk} directory chinese={props.chinese}
             landing={sessionLanding()} registerFilterFocus={props.registerFilterFocus} /></If>

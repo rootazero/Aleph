@@ -46,6 +46,7 @@ export type SettingsNavigationGuard = (action: () => void, stay?: () => void) =>
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "network"];
 
 export function Settings(props: FontStatusProps & {
+  t: import("../i18n").Translator;
   section: () => SettingsSection;
   belowHeader: boolean;
   chinese: () => boolean;
@@ -223,7 +224,7 @@ export function Settings(props: FontStatusProps & {
           {() => sdk && capabilities && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("memory")}>
-          {() => sdk && <GatewayMemory sdk={sdk} chinese={props.chinese} fontFactor={() => props.prefs().fontFactor ?? 1}
+          {() => sdk && <GatewayMemory t={props.t} sdk={sdk} chinese={props.chinese} fontFactor={() => props.prefs().fontFactor ?? 1}
             capabilityModel={capabilities || null} />}
         </If>
       </View>
