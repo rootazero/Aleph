@@ -48,6 +48,7 @@ export type Args = {
   "settings.refresh": undefined;
   "settings.reload": undefined;
   "settings.reloaded": undefined;
+  "settings.reply_not_applied": undefined;
   "settings.reply_option": { "name": string };
   "settings.reply_saved": undefined;
   "settings.response_language": undefined;
@@ -397,6 +398,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Configuration reloaded";
           case "zh-Hans": return "配置已重载";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.reply_not_applied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not apply the reply language change.";
+          case "zh-Hans": return "网关未应用回复语言更改。";
         }
         throw new RangeError("Unknown locale");
       case "settings.reply_option":

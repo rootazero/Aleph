@@ -10,6 +10,7 @@
   "unknown": "The outcome is unknown. Refresh before retrying.",
   "saved": "Language saved",
   "reply_saved": "Reply language saved",
+  "reply_not_applied": "The Gateway did not apply the reply language change.",
   "reloaded": "Configuration reloaded",
   "failed": "Subsystems that failed to reload {names}",
   "reload": "Reload configuration",

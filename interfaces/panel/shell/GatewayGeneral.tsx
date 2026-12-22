@@ -9,7 +9,7 @@ type GeneralConfig = { language?: Language; response_language?: Language };
 type LanguagePatch = { language: Language } | { response_language: string };
 type ConfigReload = { ok: boolean; reloaded: string[]; failed: { subsystem: string }[] };
 type Notice = "settings.saved" | "settings.reply_saved" | "settings.reloaded";
-type Failure = { key: "settings.unknown" } | { key: "settings.failed"; names: string } | { message: string };
+type Failure = { key: "settings.unknown" | "settings.reply_not_applied" } | { key: "settings.failed"; names: string } | { message: string };
 
 export function createGatewayGeneral({ t, setGatewayLanguage }: ReturnType<typeof createPanelI18n>) {
   let sdk: PanelSdk | null = null;
@@ -56,7 +56,12 @@ export function createGatewayGeneral({ t, setGatewayLanguage }: ReturnType<typeo
       if (!current.active()) return;
       readRequired.set(true);
       await read(current);
-      if (current.active()) notice.set("language" in patch ? "settings.saved" : "settings.reply_saved");
+      if (!current.active()) return;
+      if ("response_language" in patch && config()?.response_language !== patch.response_language) {
+        error.set({ key: "settings.reply_not_applied" });
+        return;
+      }
+      notice.set("language" in patch ? "settings.saved" : "settings.reply_saved");
     }, true);
   }
 

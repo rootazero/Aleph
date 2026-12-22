@@ -363,6 +363,13 @@ pub mod settings {
         }
     }
 
+    pub fn reply_not_applied(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "The Gateway did not apply the reply language change.".to_owned(),
+            crate::Locale::ZhHans => "网关未应用回复语言更改。".to_owned(),
+        }
+    }
+
     pub fn reply_option(locale: crate::Locale, arg_name: &str) -> String {
         match locale {
             crate::Locale::En => format!("Reply language {}", arg_name),

@@ -10,6 +10,7 @@
   "unknown": "操作结果未知，请先刷新再重试。",
   "saved": "语言已保存",
   "reply_saved": "回复语言已保存",
+  "reply_not_applied": "网关未应用回复语言更改。",
   "reloaded": "配置已重载",
   "failed": "重载失败的子系统 {names}",
   "reload": "重载配置",

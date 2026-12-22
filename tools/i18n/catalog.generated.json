@@ -64,6 +64,7 @@
     "settings.refresh": {},
     "settings.reload": {},
     "settings.reloaded": {},
+    "settings.reply_not_applied": {},
     "settings.reply_option": {
       "name": "string"
     },

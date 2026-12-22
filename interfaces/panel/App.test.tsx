@@ -2763,8 +2763,38 @@ test("i18n_settings keeps confirmed language on failure and updates one preferen
   expect(app.shows("fr-CA ✓")).toBe(true);
   await app.press("label:Automatic (unspecified)");
   await app.waitFor("Automatic (unspecified) ✓");
+  expect(app.shows("Reply language saved")).toBe(true);
   expect(app.shows("Restart the service for the reply language to take effect.")).toBe(true);
   expect(patches).toEqual([{ language: null }, { language: null }, { response_language: "auto" }]);
+});
+
+test("i18n_settings rejects an ignored reply language update on a legacy Gateway", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "general_config.get": () => ({ language: "en" }),
+    "general_config.update": () => ({ success: true }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  await app.press("label:Automatic (unspecified)");
+  expect(rpcCalls(app, "general_config.get")).toBe(2);
+  expect(app.shows("Reply language saved")).toBe(false);
+  expect(app.shows("The Gateway did not apply the reply language change.")).toBe(true);
+  expect(app.enabled("label:Reply language English")).toBe(false);
+  expect(app.enabled("label:Automatic (unspecified)")).toBe(true);
+});
+
+test("i18n_settings displays the actual reply language when readback differs", async () => {
+  let reads = 0;
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "general_config.get": () => ({ language: "en", response_language: ++reads === 1 ? "auto" : "fr-CA" }),
+    "general_config.update": () => ({ success: true }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  await app.press("label:Reply language Chinese");
+  await app.waitFor("fr-CA ✓");
+  expect(app.shows("Reply language saved")).toBe(false);
+  expect(app.shows("The Gateway did not apply the reply language change.")).toBe(true);
 });
 
 test("i18n_settings waits for confirmed readback and preserves an unknown explicit locale", async () => {

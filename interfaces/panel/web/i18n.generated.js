@@ -340,6 +340,13 @@ export function createTranslator(current) {
           case "zh-Hans": return "配置已重载";
         }
         throw new RangeError("Unknown locale");
+      case "settings.reply_not_applied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not apply the reply language change.";
+          case "zh-Hans": return "网关未应用回复语言更改。";
+        }
+        throw new RangeError("Unknown locale");
       case "settings.reply_option":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
