@@ -1,6 +1,6 @@
 # 第一期规格 · 工具发现与只读委托基线
 
-2026-12-22 · 待批准 · [路线图](2026-12-22-agent-tool-system-roadmap.md) · [总体设计](2026-12-22-agent-tool-system-design.md)
+2026-12-22 · 已批准 · [一期实测](../runs/2026-12-22-agent-tool-phase-01.md) · [路线图](2026-12-22-agent-tool-system-roadmap.md) · [总体设计](2026-12-22-agent-tool-system-design.md)
 
 ## 决策目标
 

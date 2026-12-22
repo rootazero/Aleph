@@ -1,6 +1,6 @@
 # Aleph 的 Agent 工具体系：从一次调用到跨会话委托
 
-2026-12-22 · 研究基线 `915b6d1386` · 供路线图和分期规格决策使用，尚未批准实施
+2026-12-22 · 研究基线 `915b6d1386` · [路线图](../superpowers/specs/2026-12-22-agent-tool-system-roadmap.md)已批准，保留原研究对照
 
 ## 结论与适用范围
 
@@ -123,6 +123,108 @@ trap 'rm -f "$scratch/rank"; rmdir "$scratch"' EXIT
 "$scratch/rank"
 ```
 
+### 一期复核与实际读取
+
+[正式排序](../superpowers/runs/2026-12-22-agent-tool-phase-01.md#离线排序)在两个目录都复现了上表 7/7 个首位结果。PR 组明确目标的首位和前三名均命中 5/6，漏掉“合并请求的流水线咋样了”。
+
+[本地 Gateway 对照](../superpowers/runs/2026-12-22-agent-tool-phase-01.md#gateway-实际读取)中，脚本模型 16 次均读对 PR。默认折叠下，搜索替代补取参数，两组均发 3 次请求，延迟组全程少传 2,045 B 工具定义。关闭折叠后，直接组发 2 次请求，延迟组发 3 次，多传 166,551 B。首轮字节不足以预测全程成本。未测自主选词和费用，保留默认值。见[构建、复跑与重放](../../qa/mcp_provider/README.md#pr-检查只读基线)。
+
+### 排序耗时诊断
+
+[`top_k`](../../src/tools/tool_search.rs#L202)首次收到含有效词项的查询时建索引，已有的 `OnceLock` 允许同一实例复用。下表只计 `top_k`，含分词、按需建索引和排序。每轮取单次查询平均耗时，表列七轮中位数（最小至最大），单位 µs。低负载复测 `target/benchmark-final/results.log` 使用 rustc 1.99.1，测量进程 CPU 1.995 s、墙钟 2.000 s。旧样本 `target/rank-cost.log` 受并行编译干扰，CPU 2.897 s、墙钟 2.942 s，单列供核对。
+
+| 目录大小 | 复用 | 每次重建 | 旧样本复用 | 旧样本每次重建 |
+|---:|---:|---:|---:|---:|
+| 3 | 0.198（0.197–0.203） | 1.968（1.944–1.989） | 0.267（0.234–0.392） | 2.781（2.273–3.221） |
+| 300 | 5.886（5.763–6.028） | 278.366（277.169–281.079） | 7.585（7.015–10.432） | 364.441（340.845–425.610） |
+| 3000 | 59.598（58.648–60.333） | 3027.162（2980.491–3087.229） | 73.315（71.623–155.964） | 4645.831（4306.598–5809.512） |
+
+先跑一遍完整程序，再取第二遍。每种规模预热一轮，逐轮对调先后，查询交替命中和落空。进程时间含预热与断言，单次计时排除清空索引、断言和释放结果。单线程合成目录省略 Schema、模型和服务调用，无法据此归因真实服务耗时或宣称产品提速。
+
+<details>
+<summary>在 Linux 上用 Bash、Python 3 和 rustc 复跑排序诊断</summary>
+
+在仓库根目录执行。输出键依次为目录大小和是否重建，耗时依次为最小值、中位数、最大值。
+
+```bash
+(
+set -eu
+work=$(mktemp -d)
+trap 'rm -f "$work/search.rs" "$work/rank-cost"; rmdir "$work"' EXIT
+export TMPDIR="$work"
+git show c12538d864:src/tools/tool_search.rs > "$work/search.rs"
+python3 - "$work" <<'PY'
+from pathlib import Path
+import subprocess, statistics, resource, sys, time
+here = Path(sys.argv[1])
+src = (here / 'search.rs').read_text()
+start = src.index('/// One searchable tool:')
+end = src.index('/// Ranked discovery tool',start)
+method = src.index('    fn top_k(')
+code = '''use std::{collections::HashMap,sync::OnceLock,hint::black_box,time::Instant};
+pub type Value=();
+''' + src[start:end] + '''struct ToolSearchTool { docs:Vec<ToolDoc>,index:OnceLock<Bm25> }
+impl ToolSearchTool {
+''' + src[method:src.index('\n#[async_trait]',method)] + '''
+fn main() {
+  for size in [3, 300, 3000] {
+    let docs = (0..size).map(|i| {
+      let (name, description) = match i {
+        0 => ("pr_checks".into(), "Read pull request checks for a repository"),
+        1 => ("send_report".into(), "Send a report"),
+        2 => ("list_branches".into(), "List branches"),
+        _ => (format!("catalog_item_{i}"), "List items in a workspace catalog"),
+      };
+      ToolDoc { name, description: description.into(), schema: () }
+    }).collect();
+    let mut s = ToolSearchTool { docs, index: OnceLock::new() };
+    for round in 0..=7 {
+      for cold in [round % 2 == 0, round % 2 != 0] {
+        let n = if cold { 60000 / size } else { 600000 / size };
+        if !cold { s.top_k("pr_checks", 1); }
+        let mut ns = 0;
+        for j in 0..n {
+          if cold { drop(s.index.take()); }
+          let q = if j % 2 == 0 { "pr_checks" } else { "zznomatch9842" };
+          let t = Instant::now();
+          let result = black_box(s.top_k(black_box(q), 1));
+          ns += t.elapsed().as_nanos();
+          if j % 2 == 0 { assert!(matches!(&result[..], [(0, score)] if *score > 0.)); }
+          else { assert!(result.is_empty()); }
+        }
+        if round > 0 { println!("{size} {cold} {n} {ns}"); }
+      }
+    }
+  }
+}
+'''
+exe = here / 'rank-cost'
+subprocess.run(['rustc', '--edition', '2021', '-C', 'opt-level=3', '-o', exe, '-'],
+               input=code, text=True, check=True)
+for phase in ('profile', 'measurement'):
+    t = time.monotonic()
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    data = subprocess.check_output([exe], text=True)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    wall = time.monotonic() - t
+    cpu = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
+    samples, count = {}, 0
+    for row in data.splitlines():
+        size, cold, n, ns = row.split()
+        count += int(n)
+        samples.setdefault((size, cold), []).append(int(ns) / int(n) / 1000)
+    assert count == 1556940 and len(samples) == 6
+    print(phase, 'wall', round(wall, 3), 'cpu', round(cpu, 3), 'checks', count)
+    if phase == 'measurement':
+        for key, values in samples.items():
+            assert len(values) == 7
+            print(key, 'us/query', *(round(f(values), 3) for f in (min, statistics.median, max)))
+PY
+)
+```
+
+</details>
+
 ## 6. 怎样用实验决定技术路线
 
 每次只改变一个因素。先记录同一用户目标、授权、初始状态和独立成功判据，再冻结模型、工具目录、环境和超时策略。配对交替顺序，分开冷启动与热态，在隔离测试账户或本地夹具运行。记录失败样本、样本数与波动。没有模型或服务端证据的项目保持未验证。先核对正确性、权限与可恢复性，再在可接受的候选中比较成本。
@@ -150,6 +252,6 @@ trap 'rm -f "$scratch/rank"; rmdir "$scratch"' EXIT
 
 研究建议采用第二条，以第一条的直接查询和发现测量为对照。已有明确用户目标和结束条件，可以检验整条链路，同时把永久订阅和主动发现机会的产品选择留给用户。若最紧迫的目标是解决大目录选错工具，第一条更合适。若已有必须接入且具备明确扩展能力的服务，第三条才具备优先理由。
 
-**需要用户决定的边界**是 Aleph 默认只处理当前请求、可以持续执行明确委托，还是也允许在长期授权范围内主动发现新事项。能否主动通知与能否主动写入要分别决定。技术实验可以判断哪种实现更可靠，无法代替用户决定希望被打扰到什么程度。
+**已选边界**为 B，允许在明确授权的领域内主动发现并建议，新增的长期目标须用户确认。C 的跨域关联与自主建目标仍未开放。能否主动通知与能否主动写入要分别决定。技术实验可以判断哪种实现更可靠，无法代替用户决定希望被打扰到什么程度。
 
 后续规格应逐期列出用户可见变化、非目标、复用边界、状态与失败语义、权限、验证夹具、退出条件及回退办法。每期保留直接路径作为对照，只有证据支持时才扩大默认行为。本文没有批准新增通用事件总线、替换 Memory、变更浏览器默认值或启用后台订阅。
