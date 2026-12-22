@@ -41,8 +41,8 @@ function Cell(props: Editor & { row: string; column: string; label: string; high
   bind(node?: Focus): void; move(key: string): void }) {
   const { draft, row, column } = props;
   let compositionBase: string | undefined;
-  const restored = "input" in draft ? draft.input(row, column) : undefined;
-  const editing = signal<string | undefined>(restored?.text);
+  const cellDraft = () => "input" in draft ? draft.input(row, column) : undefined;
+  const editing = signal<string | undefined>(cellDraft()?.text);
   const style = () => cellStyle(props.grid, row, column);
   function operation(text: string): Op {
     const cell = { row_id: row, column_id: column };
@@ -53,23 +53,22 @@ function Cell(props: Editor & { row: string; column: string; label: string; high
     return values.length === 1 && values[0].length === 1 && typeof value === "string"
       ? { ...cell, op: "set_cell", text: value } : { ...cell, op: "paste", values };
   }
-  function submit(text: string, base = compositionBase) {
+  function submit(text: string) {
     if (props.readOnly || !draft.writable()) return;
+    const base = cellDraft()?.base ?? compositionBase;
     if ("forgetInput" in draft) draft.forgetInput(row, column);
     draft.stage([operation(text)], base);
     if ("flush" in draft) void draft.flush();
   }
-  let base = restored?.base;
   function finish() {
     const value = editing();
     editing.set(undefined);
-    if (value !== undefined) submit(value, base);
-    base = undefined;
+    if (value !== undefined) submit(value);
   }
   const input = cellInput(draft.text(row, column), text => {
     if (props.readOnly || !draft.writable()) return;
-    if (!("flush" in draft)) { submit(text, compositionBase); return; }
-    base ??= compositionBase ?? draft.document()?.revision;
+    if (!("flush" in draft)) { submit(text); return; }
+    const base = cellDraft()?.base ?? compositionBase ?? draft.document()?.revision;
     if (base) draft.rememberInput({ row, column, base, text, op: operation(text) });
     editing.set(text);
   });
@@ -79,7 +78,7 @@ function Cell(props: Editor & { row: string; column: string; label: string; high
     const bindings = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape"].map(key =>
       keymap.bind(key.toLowerCase(), () => {
         if (!navigating() || props.readOnly) return;
-        if (key === "Escape") { if ("forgetInput" in draft) draft.forgetInput(row, column); editing.set(undefined); base = undefined; input.focus(draft.text(row, column)); }
+        if (key === "Escape") { if ("forgetInput" in draft) draft.forgetInput(row, column); editing.set(undefined); input.focus(draft.text(row, column)); }
         else { finish(); props.move(key); }
       }, { when: "always" }));
     return () => { for (const unbind of bindings) unbind(); };
@@ -92,7 +91,7 @@ function Cell(props: Editor & { row: string; column: string; label: string; high
     onBlur={() => { navigating.set(false); input.blur(); compositionBase = undefined; finish(); }}
     submitBehavior="submit" onSubmit={finish} pasteBehavior="report" onPaste={({ text }) => {
       if (!text) return;
-      editing.set(undefined); submit(text, base); base = undefined;
+      editing.set(undefined); submit(text);
     }}
     onCompositionChange={({ composing }) => {
       navigating.set(!composing);

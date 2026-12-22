@@ -168,12 +168,16 @@ const declaration = {
     renderer: "native", document_kind: "sheet", accepts: ["sheet"], capability: "sheet", availability: "session", context: ["session", "project"] },
   origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
 };
-for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, async () => {
+for (const { width, resume } of [
+  { width: 1300, resume: undefined }, { width: 540, resume: undefined },
+  ...["submit", "type", "paste", "remote edit"].map(resume => ({ width: 1300, resume })),
+]) test(resume ? `native sheet submits restored B1 then A1 via ${resume}` : `native sheet from chat at ${width}`, async () => {
   const endpoint = "https://aleph.test";
   const subject = "0123456789abcdef0123456789abcdef";
   let revision = 1;
   let doc: ReturnType<typeof presentation>["document"] | undefined;
   const writes: string[] = [];
+  const bases: string[] = [];
   let instance = "one";
   const batches: unknown[][] = [];
   let attempted = 0;
@@ -197,7 +201,7 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
           case "workbench.get": return ok({ session_instance: instance, document: doc, can_edit: true, preview_html: params.presentation === "preview" ? "<table><tr><td>中国</td></tr></table>" : undefined });
           case "workbench.apply": {
             if (params.session_instance !== instance) return { error: { code: -32602, message: "Missing instance" } };
-            if (++attempted === 1) return { error: { code: width === 1300 ? -32602 : -32000, message: "Failed" } };
+            if (++attempted === 1 && !resume) return { error: { code: width === 1300 ? -32602 : -32000, message: "Failed" } };
             const edit = params.edit;
             if (edit.ops[0].op !== "set_cell") {
               batches.push(edit.ops);
@@ -229,8 +233,11 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
               doc = { ...doc!, revision: String(++revision), body };
               return ok({ key: doc.key, request_id: edit.request_id, revision: doc.revision });
             }
-            writes.push(edit.ops[0].text);
-            doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells: { "1": { A: edit.ops[0].text } } } };
+            const { column_id, text } = edit.ops[0];
+            bases.push(edit.base_revision);
+            writes.push(text);
+            const cells = { "1": { ...(doc!.body as Grid).cells["1"], [column_id]: text } };
+            doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells } };
             return ok({ key: doc.key, request_id: edit.request_id, revision: doc.revision });
           }
         }
@@ -267,6 +274,34 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
     await reconnect();
     expect(app.value("label:B 1")).toBe("second");
     expect(app.value("label:A 1")).toBe("unsaved");
+    if (resume) {
+      expect(app.shows("Unsaved v1")).toBe(true);
+      await app.compose("label:B 1", "");
+      await app.keyboard.press("Enter");
+      await app.waitFor("Unsaved v2");
+      expect(bases).toEqual(["1"]);
+      if (resume === "remote edit") {
+        doc = { ...doc!, revision: String(++revision) };
+        await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s", kind: "sheet", id: doc.key.id, revision: doc.revision } });
+        await app.waitFor("Conflict · remote version v3");
+        expect(app.shows("Copy draft")).toBe(true);
+        expect(bases).toEqual(["1"]);
+        return;
+      }
+      if (resume === "paste") await app.paste("label:A 1", { text: "pasted" });
+      else {
+        if (resume === "type") await app.type("label:A 1", "continued");
+        else await app.compose("label:A 1", "");
+        await app.keyboard.press("Enter");
+      }
+      expect(bases).toEqual(["1", "2"]);
+      await app.waitFor("Saved v3");
+      const final = resume === "paste" ? "pasted" : resume === "type" ? "continued" : "unsaved";
+      expect(writes).toEqual(["second", final]);
+      expect(app.value("label:A 1")).toBe(final);
+      expect(app.value("label:B 1")).toBe("second");
+      return;
+    }
     await app.compose("label:B 1", "");
     await app.keyboard.press("Escape");
     await reconnect();
