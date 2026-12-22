@@ -66,3 +66,10 @@ test("a mode label falls back to the id Core named", () => {
   expect(modeLabel("design", false)).toBe("Design");
   expect(modeLabel("future", false)).toBe("future");
 });
+
+test("Trade history stays labeled after Core removes the mode", () => {
+  const route = { run_id: "earlier", mode: "trade", reason: "model" };
+  expect(modeRouteLabel(route, false, true)).toBe("上轮 模拟交易");
+  expect(modeLabel("trade", false)).toBe("Trade (simulation)");
+  expect(resolveModeValue("trade", { ids: ["chat"], defaultId: "chat" }).ok).toBe(false);
+});

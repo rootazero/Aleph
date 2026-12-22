@@ -712,6 +712,76 @@ pub async fn handle_queue_recovery_ack(
     }
 }
 
+/// Catalog submits use only the reviewed session and Core-rendered message. Both engine
+/// paths call this before routing, queue admission, or any conversation side effect.
+pub async fn admit_catalog_submission(
+    request: &JsonRpcRequest,
+    store: Option<Arc<dyn SessionStore>>,
+) -> Result<(), JsonRpcResponse> {
+    let Some(params) = request
+        .params
+        .as_ref()
+        .filter(|p| p.get("catalog_submission").is_some())
+    else {
+        return Ok(());
+    };
+    let denied = || {
+        JsonRpcResponse::error(
+            request.id.clone(),
+            INVALID_PARAMS,
+            "Catalog confirmation invalid or expired",
+        )
+    };
+    let submission = &params["catalog_submission"];
+    let reviewed = &submission["review"];
+    let preview = &reviewed["preview"];
+    let key = &submission["key"];
+    if !params.as_object().is_some_and(|map| {
+        map.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "catalog_submission"
+                    | "model_override"
+                    | "message"
+                    | "session_key"
+                    | "project_id"
+                    | "channel"
+                    | "stream"
+                    | "idempotency_key"
+            )
+        })
+    }) || !submission.as_object().is_some_and(|map| map.len() == 2)
+        || params["channel"] != "gui:chat"
+        || params["stream"] != true
+        || !params["idempotency_key"]
+            .as_str()
+            .is_some_and(queue_key_valid)
+        || key != &reviewed["key"]
+        || key["session"] != params["session_key"]
+        || preview["action"] != "send_to_chat"
+        || preview["recipient"] != params["session_key"]
+        || params["message"] != reviewed["message"]
+        || params
+            .get("project_id")
+            .is_some_and(|p| p != &preview["project"])
+    {
+        return Err(denied());
+    }
+    let query = JsonRpcRequest::with_id(
+        "workbench.review",
+        Some(json!({
+            "key": key, "session_instance": reviewed["session_instance"],
+            "revision": preview["revision"], "button_id": preview["button_id"],
+        })),
+        json!(0),
+    );
+    let current = super::workbench::handle(query, store.ok_or_else(denied)?).await;
+    if current.result.as_ref() != Some(reviewed) {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 /// Handle chat.send RPC request
 ///
 /// Sends a message and starts agent execution. This is a high-level wrapper
@@ -730,6 +800,10 @@ pub async fn handle_send(
             INVALID_PARAMS,
             "Workflow answers require the real execution engine",
         );
+    }
+
+    if let Err(response) = admit_catalog_submission(&request, run_manager.session_store()).await {
+        return response;
     }
     let parsed = match request.params.as_ref() {
         // Positional requests use the shared field order and cannot opt in to exact runs.
@@ -777,11 +851,14 @@ pub async fn handle_send(
         ..params
     };
 
-    let started = if run_only {
-        run_manager.start_chat_run(agent_params).await
-    } else {
-        run_manager.start_run(agent_params).await
-    };
+    let catalog = request
+        .params
+        .as_ref()
+        .filter(|p| p.get("catalog_submission").is_some())
+        .map(|_| &request);
+    let started = run_manager
+        .start_chat_run(agent_params, run_only, catalog)
+        .await;
     match started {
         Ok(result) => {
             let response = SendResponse {
@@ -3429,6 +3506,20 @@ mod tests {
                 )
                 .with_session_store(store.clone()),
             );
+            for catalog in [json!(null), json!({"key":{}, "review":{}})] {
+                let response = handle_send(
+                    request(
+                        "chat.send",
+                        json!({"message":"unverified", "catalog_submission":catalog}),
+                    ),
+                    manager.clone(),
+                )
+                .await;
+                assert!(
+                    response.error.is_some(),
+                    "catalog context must never fall back to plain chat"
+                );
+            }
             for (mode, message) in [("queue", "draft"), ("force_insert", "")] {
                 let response = handle_send(
                     request("chat.send", json!({"message": message, "queue_mode": mode})),

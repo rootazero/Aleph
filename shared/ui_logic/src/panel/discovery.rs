@@ -365,6 +365,7 @@ mod tests {
         state.begin_connection(1);
         let declaration = aleph_protocol::panel::PanelUiCapabilityDeclaration {
             descriptor: aleph_protocol::panel::PanelTabDescriptor {
+                placement: aleph_protocol::workbench::PanelPlacement::MainTab,
                 key: aleph_protocol::panel::PanelTabKey {
                     plugin_id: "community.example".into(),
                     tab_id: "home".into(),

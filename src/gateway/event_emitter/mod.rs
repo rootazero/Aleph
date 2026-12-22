@@ -11,6 +11,7 @@ pub mod redacting;
 pub mod research;
 pub mod team_fanout;
 mod types;
+pub mod workbench;
 
 #[cfg(test)]
 mod tests;

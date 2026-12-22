@@ -1092,6 +1092,7 @@ mod tests {
             user: user.map(str::to_string),
             verified_user: v.map(str::to_string),
             device_id: None,
+            remote_workspace: Default::default(),
         }
     }
 

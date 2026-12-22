@@ -151,8 +151,23 @@ impl IdempotencyGuard {
         self.acquire(key, Some(fingerprint))
     }
 
-    fn acquire(&self, key: &str, fingerprint: RequestFingerprint) -> AcquireResult {
-        let existing = |entry: &CacheEntry| match entry {
+    /// Look up the original producer without reserving a slot, even on expiry.
+    pub(crate) fn recover_payload(
+        &self,
+        key: &str,
+        fingerprint: [u8; 32],
+    ) -> Option<AcquireResult> {
+        self.cache
+            .get(key)
+            .and_then(|entry| self.existing(entry.value(), Some(fingerprint)))
+    }
+
+    fn existing(
+        &self,
+        entry: &CacheEntry,
+        fingerprint: RequestFingerprint,
+    ) -> Option<AcquireResult> {
+        match entry {
             CacheEntry::Complete(value, inserted_at, stored)
                 if inserted_at.elapsed() < self.ttl =>
             {
@@ -173,13 +188,16 @@ impl IdempotencyGuard {
                 Some(AcquireResult::PayloadMismatch)
             }
             CacheEntry::Complete(..) | CacheEntry::Retryable(..) => None,
-        };
+        }
+    }
+
+    fn acquire(&self, key: &str, fingerprint: RequestFingerprint) -> AcquireResult {
         // Check live slots without an exclusive lock, then recheck under the
         // shard lock before replacing an expired one.
         if let Some(result) = self
             .cache
             .get(key)
-            .and_then(|entry| existing(entry.value()))
+            .and_then(|entry| self.existing(entry.value(), fingerprint))
         {
             return result;
         }
@@ -187,7 +205,7 @@ impl IdempotencyGuard {
         let entry = CacheEntry::InFlight(sender.clone(), Instant::now(), fingerprint);
         match self.cache.entry(key.to_string()) {
             Entry::Occupied(mut slot) => {
-                if let Some(result) = existing(slot.get()) {
+                if let Some(result) = self.existing(slot.get(), fingerprint) {
                     return result;
                 }
                 slot.insert(entry);
@@ -252,6 +270,32 @@ impl IdempotencyGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_never_creates_or_replaces_an_expired_receipt() {
+        let ttl = Duration::from_secs(300);
+        let guard = IdempotencyGuard::new(ttl);
+        let fingerprint = [1; 32];
+        let recover = || guard.recover_payload("catalog", fingerprint);
+        assert!(recover().is_none());
+        assert!(guard.is_empty());
+        let AcquireResult::Proceed(slot) = guard.try_acquire_for_payload("catalog", fingerprint)
+        else {
+            panic!()
+        };
+        slot.complete(serde_json::json!("receipt"));
+        assert!(matches!(recover(), Some(AcquireResult::Cached(_))));
+        // Simulate crossing the TTL between the user's click and Gateway arrival.
+        if let CacheEntry::Complete(_, completed, _) =
+            guard.cache.get_mut("catalog").unwrap().value_mut()
+        {
+            *completed = Instant::now() - ttl;
+        }
+        assert!(recover().is_none());
+        assert_eq!(guard.prune(), 1);
+        assert!(recover().is_none());
+        assert!(guard.is_empty());
+    }
 
     #[test]
     fn stale_slots_cannot_complete_or_discard_a_replacement() {

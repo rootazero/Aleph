@@ -51,11 +51,12 @@ pub async fn dispatch_with_caller_context(
             user: caller_user,
             verified_user: caller_verified_user,
             device_id: None,
+            remote_workspace: Default::default(),
         },
         caller_is_loopback,
         caller_conn_id,
         None,
-        false,
+        None,
     )
     .await
 }
@@ -67,13 +68,23 @@ async fn dispatch_snapshot(
     caller_is_loopback: bool,
     caller_conn_id: Option<String>,
     voice_context: Option<VoiceRequestContext>,
-    local_panel: bool,
+    bound: Option<&BoundPeer>,
 ) -> String {
-    let caller = if local_panel {
+    let authority = bound.map(|peer| &peer.authority);
+    let desktop = matches!(authority, Some(BoundAuthority::Desktop(_)));
+    let mut caller = if desktop
+        || matches!(
+            authority,
+            Some(BoundAuthority::Web(super::web_v1::WebAuthority::Loopback(
+                _
+            )))
+        ) {
         PanelCallerContext::local_owner()
     } else {
         PanelCallerContext::authenticated(viewer_principal(&snapshot), snapshot.device_id.clone())
     };
+    caller.desktop_ipc = desktop;
+    caller = caller.with_features(snapshot.features(bound));
     let context = mc.panel_context(caller);
     crate::gateway::caller_identity::with_verified_caller_identity(
         snapshot.role.clone(),
@@ -94,15 +105,24 @@ pub struct CallerSnapshot {
     pub user: Option<String>,
     pub verified_user: Option<String>,
     pub device_id: Option<String>,
+    pub(crate) remote_workspace: crate::gateway::server::RemoteWorkspace,
 }
 
 impl CallerSnapshot {
+    fn features<'a>(
+        &'a self,
+        bound: Option<&'a BoundPeer>,
+    ) -> &'a [aleph_protocol::system_hello::Feature] {
+        bound.map_or(&self.remote_workspace.features, |peer| &peer.granted)
+    }
+
     fn from_state(state: &ConnectionState) -> Self {
         Self {
             role: Some(state.caller_role.clone()),
             user: state.caller_user.clone(),
             verified_user: state.verified_user.clone(),
             device_id: state.device_id.clone(),
+            remote_workspace: state.remote_workspace.clone(),
         }
     }
 
@@ -124,6 +144,7 @@ impl CallerSnapshot {
                     .then(|| crate::gateway::security::store::OWNER_USER_ID.to_string()),
                 verified_user: None,
                 device_id: None,
+                remote_workspace: Default::default(),
             },
         }
     }
@@ -147,6 +168,7 @@ enum PanelProof {
 #[derive(Clone)]
 pub(crate) struct PanelShellOrigin {
     pub(crate) disconnected: CancellationToken,
+    remote_trade: Option<CancellationToken>,
     connections: Arc<ConnectionTable>,
     conn_id: String,
     store: Arc<crate::gateway::security::SecurityStore>,
@@ -206,6 +228,10 @@ impl PanelShellGuard<'_> {
 }
 
 impl PanelShellOrigin {
+    pub(crate) fn connection_id(&self) -> &str {
+        &self.conn_id
+    }
+
     pub(crate) fn ingress(&self) -> PanelIngress {
         match self.proof {
             PanelProof::Desktop => PanelIngress::DesktopIpc,
@@ -213,8 +239,20 @@ impl PanelShellOrigin {
         }
     }
 
+    pub(crate) fn trade_viewer_cancelled(&self) -> bool {
+        self.disconnected.is_cancelled()
+            || self
+                .remote_trade
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+    }
+
     fn matches_live_connection(&self, state: &ConnectionState) -> bool {
-        if self.disconnected.is_cancelled()
+        if self.trade_viewer_cancelled()
+            || self
+                .remote_trade
+                .as_ref()
+                .is_some_and(|grant| state.remote_workspace.trade.as_ref() != Some(grant))
             || state.disconnected.is_cancelled()
             || state.first_message
             || state.caller_role != self.user.role.wire_role()
@@ -336,6 +374,7 @@ struct BoundPeer {
     authority: BoundAuthority,
     cancellation: CancellationToken,
     live_events: bool,
+    granted: Vec<aleph_protocol::system_hello::Feature>,
     /// This connection's whole-turn scopes; shared by every request it sends.
     turns: Arc<VoiceTurnScopes>,
 }
@@ -355,6 +394,231 @@ pub(super) fn active_local_owner(
     use crate::gateway::security::store::{UserStatus, OWNER_USER_ID};
     let owner = store.get_user(OWNER_USER_ID).ok()??;
     (owner.status == UserStatus::Active).then(|| owner.role.wire_role())
+}
+
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) async fn device_trade_test_origin(
+    id: &str,
+    web: bool,
+) -> (PanelShellOrigin, Arc<ConnectionTable>) {
+    use crate::gateway::security::{store::OWNER_USER_ID, DeviceTokenManager, SecurityStore};
+    use aleph_protocol::system_hello::Feature;
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let manager = DeviceTokenManager::new(store.clone());
+    let ticket = manager
+        .create_bootstrap_ticket(None, Some(OWNER_USER_ID))
+        .unwrap();
+    let paired = manager
+        .exchange_bootstrap_ticket(&ticket, Some(id.into()), None, None)
+        .unwrap();
+    let verified = manager
+        .validate_device_token(&paired.device_token)
+        .unwrap()
+        .unwrap();
+    let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    let (peer, start, table) = if web {
+        let binding = super::web_v1::WebAuthority::Device(
+            crate::gateway::security::authorization::BrowserBinding {
+                store,
+                origin: "http://localhost".into(),
+                token_id: verified.token_id,
+                device_id: verified.device_id,
+                user: OWNER_USER_ID.into(),
+                expires: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        );
+        let granted = vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1];
+        let start = binding.bind(&mut state, binding.current_role().unwrap(), &granted);
+        let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
+        let peer = DispatchPeer::web(
+            table.clone(),
+            id.into(),
+            start.clone(),
+            binding,
+            CancellationToken::new(),
+            true,
+        )
+        .with_features(granted);
+        (peer, start, table)
+    } else {
+        state.first_message = false;
+        state.caller_user = Some(OWNER_USER_ID.into());
+        state.verified_user = state.caller_user.clone();
+        state.caller_role = active_local_owner(&store).unwrap().into();
+        state.device_id = Some(verified.device_id);
+        state.verified_device_token_id = Some(verified.token_id);
+        state.replace_remote_workspace(vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1]);
+        let start = CallerSnapshot::from_state(&state);
+        let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
+        let peer = DispatchPeer::panel(table.clone(), id.into(), false, Some(store));
+        (peer, start, table)
+    };
+    let origin = peer
+        .workbench_origin(&start, "workbench.trade")
+        .await
+        .unwrap();
+    assert!(origin.try_effect_guard().is_ok());
+    (origin, table)
+}
+
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) async fn workbench_test_origin(id: &str) -> PanelShellOrigin {
+    use crate::gateway::security::{store::OWNER_USER_ID, SecurityStore};
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    state.first_message = false;
+    state.caller_role = active_local_owner(&store).unwrap().into();
+    state.caller_user = Some(OWNER_USER_ID.into());
+    let start = CallerSnapshot::from_state(&state);
+    let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
+    let cancel = CancellationToken::new();
+    let peer = DispatchPeer::desktop(table.clone(), id.into(), store, cancel.clone(), true);
+    peer.panel_shell_origin(&start).await.unwrap()
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied() {
+    use crate::capability::{
+        ownership::OwnershipTree,
+        projection_host::{set_projection_host, ProjectionHost},
+    };
+    use crate::gateway::{
+        caller_identity::{CALLER_ROLE, CALLER_USER},
+        handlers::workbench::{handle, PANEL},
+        protocol::{JsonRpcRequest, SERVICE_UNAVAILABLE},
+        router::SessionKey,
+        security::{store::OWNER_USER_ID, SecurityStore},
+        session_store::{
+            file_backend::{FileSessionStore, FileSessionStoreConfig},
+            SessionStore,
+        },
+    };
+    use serde_json::json;
+
+    if !crate::utils::test_process::in_fresh_test_process().await {
+        return;
+    }
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let _events = crate::session::store::install_test_event_store();
+    let host = ProjectionHost::mount(
+        crate::tools::registry::ToolHandlerRegistry::new(),
+        Arc::new(OwnershipTree::new()),
+    );
+    host.mount_gateway_resources().unwrap();
+    set_projection_host(host.clone());
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = Arc::new(
+        FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: temp.path().into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let key = SessionKey::main("workbench-busy");
+    crate::scope::with_scope(
+        Some(crate::scope::ScopeAttribution::personal(OWNER_USER_ID)),
+        sessions.get_or_create(&key),
+    )
+    .await
+    .unwrap();
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    state.first_message = false;
+    state.caller_role = active_local_owner(&store).unwrap().into();
+    state.caller_user = Some(OWNER_USER_ID.into());
+    let start = CallerSnapshot::from_state(&state);
+    let table = Arc::new(RwLock::new(HashMap::from([("desktop".into(), state)])));
+    let cancel = CancellationToken::new();
+    let peer = DispatchPeer::desktop(table.clone(), "desktop".into(), store, cancel.clone(), true);
+    let origin = peer.panel_shell_origin(&start).await.unwrap();
+    let call = |method: &str, params: serde_json::Value| {
+        let request = JsonRpcRequest::with_id(method, Some(params), json!(1));
+        CALLER_USER.scope(
+            Some(OWNER_USER_ID.into()),
+            CALLER_ROLE.scope(
+                Some("operator".into()),
+                PANEL.scope(
+                    (origin.clone(), true, false, false, true, false, false),
+                    handle(request, sessions.clone()),
+                ),
+            ),
+        )
+    };
+    let list = || {
+        call(
+            "workbench.list",
+            json!({"session":key.to_key_string(),"presentation":"editor"}),
+        )
+    };
+    assert!(list().await.result.is_some());
+    let path = crate::gateway::session_store::file_backend::session_dir_for(
+        temp.path(),
+        &key.to_key_string(),
+    )
+    .join("metadata.json");
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    let fault = list().await.error.unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(list().await.error.unwrap().code, -32009);
+    std::fs::write(&path, saved).unwrap();
+    assert!(list().await.result.is_some());
+    let writer = table.write().await;
+    assert!(matches!(
+        origin.try_effect_guard(),
+        Err(crate::sandbox::shell_lifecycle::ShellEffectDenied::Busy)
+    ));
+    assert_eq!(list().await.error.unwrap().code, SERVICE_UNAVAILABLE);
+    drop(writer);
+    let account = origin.try_effect_guard().unwrap();
+    assert_eq!(list().await.error.unwrap().code, SERVICE_UNAVAILABLE);
+    drop(account);
+    assert!(list().await.result.is_some());
+    let instance = sessions.workbench_instance(&key).await.unwrap();
+    let resource = json!({"session":key.to_key_string(),"kind":"simulation","id":"a"});
+    let mut create = json!({"session_instance":instance,"key":resource,"base_revision":"0","cursor":0,"request_id":"create","dataset_id":"example","command":{"type":"create","csv":include_str!("../../../../qa/workbench/market.csv"),"initial_cash":"100"}});
+    let writer = table.write().await;
+    let busy = call("workbench.trade", create.clone()).await.error.unwrap();
+    drop(writer);
+    assert_eq!(busy.code, SERVICE_UNAVAILABLE);
+    assert_eq!(
+        call(
+            "workbench.receipt",
+            json!({"key":resource,"request_id":"create"})
+        )
+        .await
+        .result,
+        Some(json!(null))
+    );
+    assert_eq!(
+        (fault.code, busy.data),
+        (SERVICE_UNAVAILABLE, Some(json!({"outcome":"not_executed"})))
+    );
+    assert!(call("workbench.trade", create.clone())
+        .await
+        .result
+        .is_some());
+    let attach = json!({"session_instance":instance,"key":resource,"command":{"type":"attach","view_id":"v"}});
+    assert!(call("workbench.trade", attach).await.error.is_none());
+    create["request_id"] = json!("play");
+    create["base_revision"] = json!("1");
+    create["cursor"] = json!(2);
+    create["command"] = json!({"type":"play"});
+    assert!(call("workbench.trade", create.clone())
+        .await
+        .result
+        .is_some());
+    let read = || call("workbench.get", json!({"key":resource}));
+    assert_eq!(read().await.result.unwrap()["body"]["playing"], true);
+    cancel.cancel();
+    assert_eq!(list().await.error.unwrap().code, -32009);
+    assert_eq!(
+        call("workbench.trade", create).await.error.unwrap().code,
+        -32009
+    );
+    host.close_and_await().await;
+    assert_eq!(read().await.error.unwrap().code, SERVICE_UNAVAILABLE);
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -448,6 +712,16 @@ async fn shell_policy_missing_or_spoofed_origin() {
 }
 
 impl DispatchPeer {
+    pub(super) fn with_features(
+        mut self,
+        granted: Vec<aleph_protocol::system_hello::Feature>,
+    ) -> Self {
+        if let Some(bound) = &mut self.bound {
+            bound.granted = granted;
+        }
+        self
+    }
+
     pub(super) fn legacy(
         connections: Arc<ConnectionTable>,
         conn_id: String,
@@ -473,6 +747,18 @@ impl DispatchPeer {
             paired_panel_store: store,
             ..Self::legacy(connections, conn_id, legacy_loopback)
         }
+    }
+
+    async fn workbench_origin(
+        &self,
+        start: &CallerSnapshot,
+        method: &str,
+    ) -> Option<PanelShellOrigin> {
+        let mut origin = self.panel_shell_origin(start).await?;
+        if method == "workbench.trade" && matches!(origin.proof, PanelProof::Device { .. }) {
+            origin.remote_trade = Some(start.remote_workspace.trade.clone()?);
+        }
+        Some(origin)
     }
 
     async fn panel_shell_origin(&self, start: &CallerSnapshot) -> Option<PanelShellOrigin> {
@@ -521,6 +807,7 @@ impl DispatchPeer {
         let user = store.capture_active_user(&user_id)?;
         let origin = PanelShellOrigin {
             disconnected,
+            remote_trade: None,
             connections: self.connections.clone(),
             conn_id: self.conn_id.clone(),
             store,
@@ -547,6 +834,7 @@ impl DispatchPeer {
                 authority: BoundAuthority::Web(binding),
                 cancellation,
                 live_events,
+                granted: Vec::new(),
                 turns: Default::default(),
             }),
             ..Self::legacy(connections, conn_id, false)
@@ -568,10 +856,12 @@ impl DispatchPeer {
                     user: Some(crate::gateway::security::store::OWNER_USER_ID.to_owned()),
                     verified_user: None,
                     device_id: None,
+                    remote_workspace: Default::default(),
                 },
                 authority: BoundAuthority::Desktop(owner_store),
                 cancellation,
                 live_events,
+                granted: Vec::new(),
                 turns: Default::default(),
             }),
             ..Self::legacy(connections, conn_id, false)
@@ -591,6 +881,7 @@ impl DispatchPeer {
                 authority: BoundAuthority::Fixture,
                 cancellation: CancellationToken::new(),
                 live_events: false,
+                granted: Vec::new(),
                 turns: Default::default(),
             }),
             ..Self::legacy(connections, conn_id, false)
@@ -945,7 +1236,7 @@ pub async fn dispatch_for_connection(
                     client_is_local,
                     Some(conn_id.to_owned()),
                     None,
-                    false,
+                    None,
                 )
                 .await
             }
@@ -979,8 +1270,53 @@ pub(super) async fn dispatch_for_peer(
             .scope(peer.room_request_scope, dispatch)
             .await;
     }
+    // Preserve the same verified connection and revocation proof until the transaction starts.
+    if req.method.starts_with("workbench.") {
+        use aleph_protocol::system_hello::Feature;
+        let features = start.features(peer.bound.as_ref());
+        if !features.contains(&Feature::WorkspaceV1) {
+            return viewer_denied_response(req.id.clone());
+        }
+        let Some(origin) = peer.workbench_origin(start, &req.method).await else {
+            return viewer_denied_response(req.id.clone());
+        };
+        let sheets = features.contains(&Feature::WorkspaceSheetV1);
+        let design = features.contains(&Feature::WorkspaceDesignV1);
+        let documents = features.contains(&Feature::WorkspaceDocumentV1);
+        let trade = features.contains(&Feature::WorkspaceTradeV1);
+        let catalog = features.contains(&Feature::WorkspaceCatalogV1);
+        let trade_time = features.contains(&Feature::WorkspaceTradeTimeV1);
+        return crate::gateway::handlers::workbench::PANEL
+            .scope(
+                (
+                    origin, sheets, design, documents, trade, trade_time, catalog,
+                ),
+                dispatch,
+            )
+            .await;
+    }
     if req.method == "chat.send" {
         let origin = peer.panel_shell_origin(start).await;
+        if req
+            .params
+            .as_ref()
+            .is_some_and(|p| p.get("catalog_submission").is_some())
+        {
+            use aleph_protocol::system_hello::Feature;
+            let features = start.features(peer.bound.as_ref());
+            let Some(origin) = origin.filter(|_| {
+                features.contains(&Feature::WorkspaceV1)
+                    && features.contains(&Feature::WorkspaceCatalogV1)
+            }) else {
+                return viewer_denied_response(req.id.clone());
+            };
+            return crate::gateway::handlers::workbench::PANEL
+                .scope(
+                    (origin.clone(), false, false, false, false, false, true),
+                    PANEL_SHELL_ORIGIN.scope(Some(origin), dispatch),
+                )
+                .await;
+        }
         return PANEL_SHELL_ORIGIN.scope(origin, dispatch).await;
     }
     if req.method.starts_with("capabilities.desktop.") {
@@ -1036,13 +1372,6 @@ async fn dispatch_ordinary(
                     context
                 }
             });
-            let local_panel = matches!(
-                peer.bound.map(|bound| &bound.authority),
-                Some(
-                    BoundAuthority::Web(super::web_v1::WebAuthority::Loopback(_))
-                        | BoundAuthority::Desktop(_)
-                )
-            );
             let request = dispatch_snapshot(
                 text,
                 mc,
@@ -1050,7 +1379,7 @@ async fn dispatch_ordinary(
                 peer.legacy_loopback,
                 Some(peer.conn_id.to_owned()),
                 voice_context,
-                local_panel,
+                peer.bound,
             );
             #[cfg(any(unix, windows))]
             if matches!(

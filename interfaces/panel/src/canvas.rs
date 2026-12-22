@@ -35,7 +35,7 @@ impl CanvasModel {
             return false;
         };
         self.envelope = Some(envelope);
-        self.history = UndoStack::new();
+        self.history.clear();
         self.pending.clear();
         true
     }
@@ -88,6 +88,22 @@ impl CanvasModel {
         self.envelope
             .as_ref()
             .is_some_and(|open| open.canvas.revision < self.observed_revision)
+    }
+
+    /// Check a fresh authorized read before taking a design history step.
+    pub fn design_history_current(&mut self, reply: JsonValue) -> bool {
+        let Ok(fresh) = serde_json::from_value::<CanvasEnvelope>(reply) else {
+            return false;
+        };
+        let current = self.pending.inflight().is_none()
+            && !self.needs_refresh()
+            && self.envelope.as_ref().is_some_and(|open| {
+                open.canvas.id == fresh.canvas.id && open.canvas.revision == fresh.canvas.revision
+            });
+        if !current {
+            self.history.clear();
+        }
+        current
     }
 
     pub fn refresh_document(&mut self, reply: JsonValue) -> bool {
@@ -241,6 +257,26 @@ impl CanvasModel {
         self.enqueue(ops)
     }
 
+    /// Check the authorized read after a lost acknowledgement without touching history or the send queue.
+    pub fn design_batch_visible(&self, batch: JsonValue) -> bool {
+        let Some(envelope) = &self.envelope else {
+            return false;
+        };
+        let Ok(batch) = serde_json::from_value::<CanvasApplyParams>(batch) else {
+            return false;
+        };
+        let canvas = &envelope.canvas;
+        if batch.canvas_id != canvas.id
+            || batch.base_revision.checked_add(1) != Some(canvas.revision)
+            || batch.ops.is_empty()
+        {
+            return false;
+        }
+        let mut expected = canvas.clone();
+        apply_local(&mut expected, &batch.ops);
+        expected == *canvas
+    }
+
     pub fn acknowledged(&mut self, revision: u64) -> JsonValue {
         if let Some(envelope) = &mut self.envelope {
             envelope.canvas.revision = revision;
@@ -315,6 +351,39 @@ mod tests {
 
     fn update(id: &str, revision: u64, title: &str) -> JsonValue {
         json!({"canvas_id": id, "revision": revision, "ops": rename(title)})
+    }
+
+    #[test]
+    fn design_canvas_pending_batch_requires_matching_document_revision_and_content() {
+        let mut model = CanvasModel::new();
+        assert!(model.open(canvas(1, "Initial")));
+        let batch = model.commit(rename("Mine"));
+        for wrong in [canvas(1, "Initial"), canvas(2, "Theirs"), canvas(3, "Mine")] {
+            assert!(model.open(wrong));
+            assert!(!model.design_batch_visible(batch.clone()));
+        }
+        assert!(model.open(canvas(2, "Mine")));
+        assert!(model.design_batch_visible(batch.clone()));
+        let mut other = batch;
+        other["canvas_id"] = json!("cv-other");
+        assert!(!model.design_batch_visible(other));
+        assert!(model.undo().is_null());
+    }
+
+    #[test]
+    fn design_canvas_history_rejects_stale_undo_and_redo() {
+        let mut model = CanvasModel::new();
+        assert!(model.open(canvas(1, "Initial")));
+        model.commit(rename("My edit"));
+        model.acknowledged(2);
+        assert!(model.design_history_current(canvas(2, "My edit")));
+        model.commit(rename("Second edit"));
+        model.acknowledged(3);
+        assert_eq!(model.undo()["base_revision"], 3);
+        model.acknowledged(4);
+        assert!(!model.design_history_current(canvas(5, "Agent edit")));
+        assert!(model.undo().is_null());
+        assert!(model.redo().is_null());
     }
 
     #[test]

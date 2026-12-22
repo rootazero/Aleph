@@ -561,7 +561,8 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // whole answer: its `running` array is narrowed per connection by
         // [`EventVisibilityIndex::project_for`]. Gating the topic instead would
         // extinguish every member's OWN red dot; see the module doc.
-        crate::gateway::event_emitter::research::TOPIC
+        crate::gateway::event_emitter::workbench::TOPIC
+        | crate::gateway::event_emitter::research::TOPIC
         | aleph_protocol::plan::PLAN_CHANGED_TOPIC => match str_field(data,"session_key") {
             Some(k) if SessionKey::from_key_string(&k).is_some_and(|key|key.to_key_string()==k) => SessionIdentity::BySessionKey(k),
             _ => SessionIdentity::Withheld,
@@ -1173,7 +1174,9 @@ impl EventVisibilityIndex {
                 let Some(caller) = caller_user else {
                     return false;
                 };
-                if topic == crate::gateway::event_emitter::research::TOPIC {
+                if topic == crate::gateway::event_emitter::research::TOPIC
+                    || topic == crate::gateway::event_emitter::workbench::TOPIC
+                {
                     let Some(key) = SessionKey::from_key_string(&session_key) else {
                         return false;
                     };
@@ -2408,6 +2411,75 @@ mod tests {
              arm — give each an explicit arm in `classify` (a deliberate `Global` is an \
              answer, falling through is not):\n  {}",
             unclassified.into_iter().collect::<Vec<_>>().join("\n  ")
+        );
+    }
+
+    #[tokio::test]
+    async fn workbench_changed_checks_the_session_and_keeps_workspace_admin_only() {
+        use aleph_protocol::workbench::{Receipt, ResourceKey, ResourceKind, Revision};
+        let (store, _temp) = test_store();
+        let key = SessionKey::main("workbench");
+        stamp_owner(&store, &key, "alice").await;
+        let store: Arc<dyn SessionStore> = Arc::new(store);
+        let index = EventVisibilityIndex::new();
+        let receipt = Receipt {
+            key: ResourceKey {
+                session: key.to_key_string(),
+                kind: ResourceKind::Sheet,
+                id: "s".into(),
+            },
+            request_id: "private".into(),
+            revision: Revision(9007199254740993),
+        };
+        let ping = crate::gateway::event_emitter::workbench::event(&receipt, Some("run"));
+        assert_eq!(
+            ping.data,
+            serde_json::json!({"session_key": key.to_key_string(),"kind":"sheet","id":"s","revision":"9007199254740993","run_id":"run"})
+        );
+        for (caller, admin, allowed) in [
+            ("alice", false, true),
+            ("bob", false, false),
+            ("bob", true, false),
+        ] {
+            assert_eq!(
+                index
+                    .event_admits(
+                        &ping.topic,
+                        Some(&ping.data),
+                        Some(caller),
+                        admin,
+                        &store,
+                        None
+                    )
+                    .await,
+                allowed
+            );
+            assert_eq!(
+                index
+                    .event_admits(
+                        "workspace.changed",
+                        Some(&ping.data),
+                        Some(caller),
+                        admin,
+                        &store,
+                        None
+                    )
+                    .await,
+                admin
+            );
+        }
+        store.delete_session(&key).await.unwrap();
+        assert!(
+            !index
+                .event_admits(
+                    &ping.topic,
+                    Some(&ping.data),
+                    Some("alice"),
+                    false,
+                    &store,
+                    None
+                )
+                .await
         );
     }
 

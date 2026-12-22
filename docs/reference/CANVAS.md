@@ -8,6 +8,10 @@
 
 ## 当前 NSH 入口 / Current NSH entry points
 
+[工作台](../../interfaces/panel/modules/chat/Workbench.tsx)分别提供画布库和会话设计稿。打开“设计稿”后选择关联画布，保存图元时仍用 `canvas.apply` 校验画布版本。`workbench.create` 管理会话关联。普通网页反馈不会创建该关联。见[设计稿和网页的边界](DESIGN_WORKFLOW.md)。
+
+在同一 Panel 进程中，切换模块或断线会保留未提交的形状文字、图片提示词和在途批次。重新打开时先核对会话实例、画布关联和当前原稿。若版本变化，先对照内容再操作。保存文字时会核对原形状的标识和类型。重连时若目标已删除、被替换或不再支持文字，可复制草稿或明确放弃后重新加载。若提交结果未明，工作台会比对最新原稿，无法确认时可复制或放弃草稿。更换账号、切换端点或撤销权限后不能沿用原缓存。退出进程后只能从 Core 恢复已提交内容。
+
 NSH Chat 的 `CanvasEditor.tsx` 读取和修改当前画布，`Chat.tsx` 将它与会话和草稿关联。`canvas.apply` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和版本校验。Design 评审走同一入口。 / NSH Chat uses `CanvasEditor.tsx` to read and edit the current canvas. `Chat.tsx` connects it to the conversation and draft. The `canvas.apply` RPC and model-facing `canvas` tool share Core’s CanvasStore and revision checks. Design review uses these same entry points. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Chat](../../interfaces/panel/modules/Chat.tsx) · [Store](../../src/canvas/store.rs) · [Design workflow](DESIGN_WORKFLOW.md)
 
 宽屏与紧凑对话可打开同一编辑器。版组顺序和演示视口由画布修订管理，手绘轮廓使用 Rust 的确定性种子。选中的图元可导出 PNG 或 SVG。SVG 保留支持的显现动画，桌面经系统保存框写入，Web 由浏览器下载。 / Wide and compact Chat open the same editor. Canvas revisions carry deck order and presentation framing. The sketch outline uses a deterministic Rust seed. Selection export supports PNG and SVG, and SVG preserves supported reveal animations. Desktop uses the system save dialog and Web uses the browser download. [Decks](../../interfaces/panel/modules/chat/CanvasDecks.tsx) · [Sketch kernel](../../shared/ui_logic/src/canvas_sketch.rs) · [SVG export](../../interfaces/panel/modules/chat/canvasExport.ts)
@@ -119,7 +123,7 @@ R8 孪生：`list / create / get(detail: summary|full) / apply(ops) / insert_ima
 
 ## 6. Panel 右栏体与编辑器（`views/canvas/`，22 文件）
 
-本节记录 Tauri 版的实现。当前 NSH 从 Chat 的画布库打开共享右栏，并保留已挂载的编辑器。宽屏与会话并排，窄屏可以在会话和画布之间返回。Web 支持当前 `/canvas/<id>` 深链接。 / This section records the Tauri implementation. Current NSH opens Canvas Library in the shared Chat workspace and keeps the mounted editor alive. It opens beside the transcript on wide screens and provides Back on compact screens. Web supports the current `/canvas/<id>` link. [CanvasLibrary](../../interfaces/panel/modules/chat/CanvasLibrary.tsx) · [Canvas QA](../../qa/nsh_s2_shell/canvas_loopback.py)
+本节记录 Tauri 版的实现。当前 NSH 从 Chat 的画布库打开共享右栏，切换视图后按资源恢复编辑状态。宽屏与会话并排，窄屏可以在会话和画布之间返回。Web 支持当前 `/canvas/<id>` 深链接。 / This section records the Tauri implementation. Current NSH opens Canvas Library in the shared Chat workspace and restores editing state by resource when switching views. It opens beside the transcript on wide screens and provides Back on compact screens. Web supports the current `/canvas/<id>` link. [CanvasLibrary](../../interfaces/panel/modules/chat/CanvasLibrary.tsx) · [Canvas QA](../../qa/nsh_s2_shell/canvas_loopback.py)
 
 纪律：逻辑模块全部**无 DOM 纯函数** + native 单测（交互状态机 `interaction.rs`、ops 求逆 `ops.rs`、对账 `reconcile.rs`、视口数学 `viewport.rs`、freehand 轮廓 `freehand.rs`、deck ops `decks.rs`、素材摄取 `asset_ingest.rs`、导出序列化 `export.rs`、**几何表 `geo_path.rs`、手绘 `sketch.rs`、箭头 `arrow_geom.rs`、播放 `reveal.rs`、吸附 `snap.rs`**）；组件只做接线（`editor.rs`/`mod.rs`/`toolbar.rs`/`text_edit.rs`/`present.rs`/`ai.rs`/`library.rs` 的 view 半）。
 

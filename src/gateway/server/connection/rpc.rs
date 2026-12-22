@@ -30,6 +30,7 @@ pub(super) struct RpcPlan {
     pub(super) key: Option<String>,
     note_mutation: Option<NoteMutationReplay>,
     payload_fingerprint: Option<[u8; 32]>,
+    catalog_recovery: bool,
 }
 
 struct NoteMutationReplay {
@@ -94,8 +95,14 @@ pub(super) fn prepare(
         req.method.as_str(),
         "chat.queue.withdraw" | "chat.queue.recovery.ack"
     );
-    let requires_stable_key = is_note_mutation || is_roster_creation || is_queue_mutation;
-    // Desktop settlements and research commands have Core receipts. Transport
+    let catalog = req.method == "chat.send"
+        && req
+            .params
+            .as_ref()
+            .is_some_and(|p| p.get("catalog_submission").is_some());
+    let requires_stable_key =
+        is_note_mutation || is_roster_creation || is_queue_mutation || catalog;
+    // Desktop settlements, research and workbench commands have Core receipts. Transport
     // replay would hide settlement or skip the fresh session and lease checks.
     let uses_core_receipt = matches!(
         req.method.as_str(),
@@ -106,6 +113,11 @@ pub(super) fn prepare(
             | "swarm.confirm"
             | "swarm.control"
             | "research.update"
+            | "workbench.apply"
+            | "workbench.create"
+            | "workbench.import"
+            | "workbench.export"
+            | "workbench.trade"
     );
     let raw_key = req
         .params
@@ -161,24 +173,49 @@ pub(super) fn prepare(
     } else {
         None
     };
-    let payload_fingerprint = if is_roster_creation || (key.is_some() && directory::handles(req)) {
-        let payload = serde_json::to_vec(&req.params).map_err(|_| {
-            Box::new(JsonRpcResponse::error(
+    // Only the fingerprint sees the original string. The wire request must remain
+    // invalid as a new chat turn, including on older gateways without this lookup.
+    let mut original = None;
+    if let Some(params) = req
+        .params
+        .as_ref()
+        .filter(|p| catalog && p["message"].is_object())
+    {
+        let message = &params["message"];
+        if !message["catalog_recovery"].is_string()
+            || message.as_object().map(|m| m.len()) != Some(1)
+        {
+            return Err(Box::new(JsonRpcResponse::error(
                 req.id.clone(),
                 INVALID_PARAMS,
-                "Invalid mutation request",
-            ))
-        })?;
-        Some(Sha256::digest(payload).into())
-    } else {
-        None
-    };
+                "Invalid catalog recovery",
+            )));
+        }
+        let mut payload = params.clone();
+        payload["message"] = message["catalog_recovery"].clone();
+        original = Some(payload);
+    }
+    let payload_fingerprint =
+        if catalog || is_roster_creation || (key.is_some() && directory::handles(req)) {
+            let payload =
+                serde_json::to_vec(&original.as_ref().or(req.params.as_ref())).map_err(|_| {
+                    Box::new(JsonRpcResponse::error(
+                        req.id.clone(),
+                        INVALID_PARAMS,
+                        "Invalid mutation request",
+                    ))
+                })?;
+            Some(Sha256::digest(payload).into())
+        } else {
+            None
+        };
     Ok(RpcPlan {
         lane,
         // Queue mutations replay inside Core after the live ownership check.
         key: if is_queue_mutation { None } else { key },
         note_mutation,
         payload_fingerprint,
+        catalog_recovery: original.is_some(),
     })
 }
 
@@ -283,9 +320,21 @@ impl RpcExecutor {
             .as_ref()
             .map(|operation| operation.fingerprint)
             .or(plan.payload_fingerprint);
-        let acquisition = match fingerprint {
-            Some(fingerprint) => self.idempotency.try_acquire_for_payload(&key, fingerprint),
-            None => self.idempotency.try_acquire(&key),
+        let acquisition = match (plan.catalog_recovery, fingerprint) {
+            (true, fingerprint) => {
+                let Some(receipt) =
+                    fingerprint.and_then(|fp| self.idempotency.recover_payload(&key, fp))
+                else {
+                    return serde_json::to_string(&JsonRpcResponse::error(req.id.clone(), INVALID_PARAMS,
+                        "Original catalog receipt unavailable. Check conversation history before submitting again."))
+                        .unwrap_or_default();
+                };
+                receipt
+            }
+            (false, Some(fingerprint)) => {
+                self.idempotency.try_acquire_for_payload(&key, fingerprint)
+            }
+            (false, None) => self.idempotency.try_acquire(&key),
         };
         let value = match acquisition {
             AcquireResult::PayloadMismatch => {
@@ -395,6 +444,39 @@ impl RpcExecutor {
                 "Invalid mutation receipt",
             ))
             .unwrap_or_default(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn workbench_writes_skip_transport_response_caching() {
+    let caller = crate::gateway::server::connection::dispatch::CallerSnapshot {
+        role: Some("member".into()),
+        user: Some("alice".into()),
+        verified_user: Some("alice".into()),
+        device_id: Some("device".into()),
+        remote_workspace: Default::default(),
+    };
+    for method in [
+        "workbench.create",
+        "workbench.apply",
+        "workbench.import",
+        "workbench.export",
+        "workbench.trade",
+    ] {
+        for params in [
+            serde_json::json!({}),
+            serde_json::json!({"idempotency_key":"old"}),
+        ] {
+            let req = crate::gateway::protocol::JsonRpcRequest::with_id(
+                method,
+                Some(params),
+                serde_json::json!(1),
+            );
+            let plan = prepare(&req, &caller, true).unwrap();
+            assert!(plan.key.is_none());
+            assert_eq!(plan.lane, Lane::Mutate);
         }
     }
 }

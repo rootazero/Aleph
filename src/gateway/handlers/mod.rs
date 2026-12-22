@@ -122,6 +122,7 @@ pub mod secrets;
 pub mod security_config;
 pub mod services;
 pub mod session;
+pub mod workbench;
 
 pub mod coordination;
 pub mod dreaming;
@@ -374,7 +375,7 @@ enum RegisteredHandler {
     Plain(HandlerFn),
     Placeholder(HandlerFn),
     Voice(VoiceHandlerFn),
-    Fallback(&'static str),
+    Fallback(i32, &'static str),
 }
 
 /// Registry for JSON-RPC method handlers
@@ -1039,9 +1040,13 @@ impl HandlerRegistry {
             "canvas.asset.read_chunk",
             "canvas.selection.set",
         ] {
-            registry.register(method, |req| async move {
-                service_unavailable(req, "canvas.* requires CanvasStore (boot phase 2)")
-            });
+            registry.handlers.insert(
+                method.into(),
+                RegisteredHandler::Fallback(
+                    SERVICE_UNAVAILABLE,
+                    "canvas.* requires CanvasStore (boot phase 2)",
+                ),
+            );
         }
         // daemon.status and daemon.shutdown need runtime state — placeholders
         registry.register("daemon.status", |req| async move {
@@ -1062,7 +1067,10 @@ impl HandlerRegistry {
         // Team management handlers (placeholders — actual handlers wired with TeamStore in Gateway startup)
         registry.handlers.insert(
             "teams.list".into(),
-            RegisteredHandler::Fallback("teams.list requires TeamStore — wire in Gateway startup"),
+            RegisteredHandler::Fallback(
+                INTERNAL_ERROR,
+                "teams.list requires TeamStore — wire in Gateway startup",
+            ),
         );
         registry.register("teams.get", |req| async move {
             JsonRpcResponse::error(
@@ -1095,6 +1103,7 @@ impl HandlerRegistry {
         registry.handlers.insert(
             "teams.list_tasks".into(),
             RegisteredHandler::Fallback(
+                INTERNAL_ERROR,
                 "teams.list_tasks requires CoordTaskStore — wire in Gateway startup",
             ),
         );
@@ -1186,9 +1195,13 @@ impl HandlerRegistry {
         // `register_artifact_handlers`-adjacent wiring overrides it at boot
         // phase 2 once the store exists. Backs the panel's cold-start; live
         // deltas arrive via the `run.subagent_tree` relay.
-        registry.register("subagent.tree", |req| async move {
-            service_unavailable(req, "subagent.tree requires SessionStore (boot phase 2)")
-        });
+        registry.handlers.insert(
+            "subagent.tree".into(),
+            RegisteredHandler::Fallback(
+                SERVICE_UNAVAILABLE,
+                "subagent.tree requires SessionStore (boot phase 2)",
+            ),
+        );
 
         // Insights introspection handler — needs MemoryBackend; the real
         // handler is wired in Gateway startup (register_memory_handlers).
@@ -1213,6 +1226,7 @@ impl HandlerRegistry {
         registry.handlers.insert(
             "agents.list".into(),
             RegisteredHandler::Fallback(
+                INTERNAL_ERROR,
                 "agents.list requires AgentManager — wire in Gateway startup",
             ),
         );
@@ -1534,8 +1548,8 @@ impl HandlerRegistry {
                         .with_provider_work(voice_work.clone());
                     handler(request.clone(), context).await
                 }
-                Some(RegisteredHandler::Fallback(message)) => {
-                    JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, *message)
+                Some(RegisteredHandler::Fallback(code, message)) => {
+                    JsonRpcResponse::error(request.id.clone(), *code, *message)
                 }
                 None => JsonRpcResponse::error(
                     request.id.clone(),
@@ -1557,7 +1571,7 @@ impl HandlerRegistry {
             },
             _ => dispatch.await,
         };
-        self.project_panel_snapshot(request, response, voice_events_live)
+        self.project_panel_snapshot(request, response, voice_events_live, panel_context)
     }
 
     fn memory_nebula_mounted(&self) -> bool {
@@ -1579,6 +1593,7 @@ impl HandlerRegistry {
         request: &JsonRpcRequest,
         mut response: JsonRpcResponse,
         voice_events_live: bool,
+        panel_context: Option<&crate::gateway::panel_project_context::PanelRequestContext>,
     ) -> JsonRpcResponse {
         use aleph_protocol::panel_voice::{
             VOICE_TURN_CANCEL_METHOD, VOICE_TURN_SYNTHESIZE_METHOD, VOICE_TURN_TRANSCRIBE_METHOD,
@@ -1630,6 +1645,13 @@ impl HandlerRegistry {
                 Some(RegisteredHandler::Plain(_))
             ) {
                 panel_capabilities::project_agents(result);
+            }
+            if let Some(context) = panel_context {
+                panel_capabilities::project_workspace(result, &context.caller, |method| {
+                    matches!(self.handlers.get(method), Some(RegisteredHandler::Plain(_)))
+                        && (method != "workbench.list"
+                            || crate::capability::workbench::acquire().is_ok())
+                });
             }
             let voice_available = voice_events_live
                 && self

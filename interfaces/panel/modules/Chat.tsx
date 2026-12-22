@@ -1,11 +1,16 @@
+import { TradePanel } from "./chat/TradePanel";
+import type { CatalogSend } from "./chat/workbenchDraft";
+import { CatalogPanel } from "./chat/CatalogView";
+import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
 import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { ChatModel, PanelModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
-import { claimBandWorkspace, PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../ui";
+import { claimBandWorkspace, PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
-import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
+import { Workbench, createWorkbench } from "./chat/Workbench";
+import { WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
@@ -36,7 +41,7 @@ import {
 } from "./chat/contextProgress";
 import { VoiceOrb } from "./chat/VoiceOrb";
 import { vialLevel, vialShort, vialStatus } from "./chat/vialLevel";
-import { CanvasLibrary } from "./chat/CanvasLibrary";
+import { CanvasLibrary, type CanvasTitleDraft } from "./chat/CanvasLibrary";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
@@ -53,7 +58,7 @@ import { Voice, type ComposerVoiceHold } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
 import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload, withDesignFeedback } from "./chat/draftAttachments";
 import { ResearchPane } from "./chat/ResearchPane";
-import { listResearch, type ResearchIdentity } from "./chat/research";
+import { listResearch } from "./chat/research";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
 import { dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
@@ -224,18 +229,13 @@ export function Chat(props: {
   let queueRevision = 0;
   let submittingFollowUp = false;
   const routeCanvas = () => props.canvasRoute?.() ?? null;
-  type WorkspaceView = "files" | "canvas" | "browser" | "design" | "activity" | "approvals" | "tray" | "research";
-  const workspace = signal<WorkspaceView>(routeCanvas() ? "canvas" : "files");
-  const workspaceOpen = signal(routeCanvas() !== null);
-  const selectedResearch = signal<ResearchIdentity | null>(null);
   const inspectTool = signal<{ key: string } | null>(null);
-  const canvasMounted = signal(routeCanvas() !== null);
-  const requestedCanvas = signal(routeCanvas());
   const browserTab = signal<string | null>(null);
-  let requestedTabs: BrowserWorkspaceTab[] | undefined;
+  let designTitle: CanvasTitleDraft | null = null;
+  let canvasTitle: CanvasTitleDraft | null = null;
+  let researchHistory = false;
   const unreadFiles = signal(0);
   type CanvasReveal = { run: string; session?: string; seq: number; id: string };
-  let dismissedCanvasRun: string | null = null;
   let lastCanvasEvent: CanvasReveal | null = null;
   type SendEvents = { canvas?: CanvasReveal; context?: PendingContextFrame; window?: RequestWindow };
   let pendingSendEvents: Map<string, SendEvents> | null = null;
@@ -246,72 +246,26 @@ export function Chat(props: {
     if (pendingSendEvents.size >= 16) pendingSendEvents.delete(pendingSendEvents.keys().next().value!);
     pendingSendEvents.set(run, { ...prior, ...event });
   };
-  const workspaceOpeners = new Map<WorkspaceView, ViewRef>();
-  let workspaceToggle: ViewRef | undefined;
-  const workspaceButtonRef = (node: ViewRef) => { workspaceToggle = node; };
-  let workspaceOpener: WorkspaceView | null = null;
-  let workspaceRevision = 0;
-  let workspaceFocusFrame = 0;
-  const rememberOpener = (view: WorkspaceView) => (node: ViewRef) => { workspaceOpeners.set(view, node); };
-  const selectWorkspace = (view: WorkspaceView) => {
-    ++workspaceRevision;
-    if (workspaceOpener !== view) workspaceOpener = null;
-    if (view === "canvas") canvasMounted.set(true);
-    workspace.set(view);
-    workspaceOpen.set(true);
-    unreadFiles.set(0);
-  };
-  const openWorkspaceFrom = (view: WorkspaceView) => {
-    workspaceOpener = view;
-    selectWorkspace(view);
-  };
-  const hideWorkspace = () => {
-    ++workspaceRevision;
-    cancelAnimationFrame(workspaceFocusFrame);
-    workspaceOpen.set(false);
-  };
-  const resetWorkspace = () => {
-    hideWorkspace();
-    workspace.set("files");
-    selectedResearch.set(null);
-    workspaceOpener = null;
-    canvasMounted.set(false);
-    requestedCanvas.set(null);
-    requestedTabs = undefined;
-    browserTab.set(null);
-    unreadFiles.set(0);
-    dismissedCanvasRun = null;
-    lastCanvasEvent = null;
-    pendingSendEvents = null;
-  };
-  const closeWorkspace = () => {
-    dismissedCanvasRun = activeRun();
-    const key = sessionKey();
-    const run = activeRun();
-    if (key && run) {
-      const drafts = sdk.researchDrafts(key);
-      if (drafts) drafts.dismissedRun = run;
-    }
-    const opener = workspaceOpener;
-    hideWorkspace();
-    const revision = workspaceRevision;
-    workspaceFocusFrame = requestAnimationFrame(() => {
-      if (!sdk.active() || revision !== workspaceRevision || workspaceOpen() || fullscreen() || team() || thoughtTarget()) return;
-      const target = (opener && workspaceTabs().some(({ key }) => key === opener) ? workspaceOpeners.get(opener) : undefined)
-        ?? workspaceToggle;
-      if (target) target.focus();
-      else focusComposer();
-    });
-  };
-  cleanup(() => cancelAnimationFrame(workspaceFocusFrame));
-  effect(() => {
-    const canvas = routeCanvas();
-    if (canvas) {
-      workspaceOpener = null;
-      requestedCanvas.set(canvas);
-      selectWorkspace("canvas");
-    }
+  const workbench = createWorkbench({
+    sdk, chinese: () => chinese(), session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
+    ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
+    hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing, dirty: () => !!draft() || attachments.files().length > 0,
+    focusComposer: () => focusComposer(), openerVisible: view => view === "design" ? showDesignOpener() : view === "approvals" ? awaitingApproval() :
+      view === "activity" || view === "files" ? showHistoryTools() : true,
+    onShow: () => unreadFiles.set(0),
+    onReset: () => {
+      canvasTitle = null;
+      designTitle = null;
+      researchHistory = false;
+      browserTab.set(null);
+      unreadFiles.set(0);
+      lastCanvasEvent = null;
+      pendingSendEvents = null;
+    },
   });
+  const { open: workspaceOpen, visible: visibleWorkspace, from: openWorkspaceFrom, remember: rememberOpener,
+    button: workspaceButtonRef, close: closeWorkspace, toggle: toggleWorkspace, hide: hideWorkspace,
+    reset: resetWorkspace, select: selectWorkspace } = workbench;
   const setFullscreen = (key: string | null) => {
     if (key) {
       showContext.set(false);
@@ -978,11 +932,9 @@ export function Chat(props: {
   function revealCanvas(event: CanvasReveal) {
     if (!sdk.active() || !sessionKey() || (event.session && event.session !== sessionKey()) || !historyReady() ||
         recovering() || waitingForAdmission() || fullscreen() || team() || thoughtTarget() ||
-        dismissedCanvasRun === event.run || (lastCanvasEvent?.run === event.run && lastCanvasEvent.seq >= event.seq)) return;
+        (lastCanvasEvent?.run === event.run && lastCanvasEvent.seq >= event.seq)) return;
     lastCanvasEvent = event;
-    if (!workspaceOpen()) workspaceOpener = null;
-    requestedCanvas.set(event.id);
-    selectWorkspace("canvas");
+    workbench.offerResource({ kind: "canvas", session: sessionKey()!, id: event.id }, event.run);
   }
 
   const onStream = (event: PanelEvent) => {
@@ -1420,7 +1372,8 @@ export function Chat(props: {
   };
 
   const canSubmit = () => sdk.active() && !composing && !sending() && !directory.busy() && !savingSessionOption() && !attachments.picking() &&
-    !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown(sessionKey()) &&
+    !waitingForAdmission() && !recovering() && !clarification.pending() &&
+    !sdk.chatSendUnknown(sessionKey()) &&
     (clearing() === null || clearing() !== sessionKey());
   const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
   const canQueue = () => queueControls() && canSubmit() && hasQueuedWork();
@@ -1532,7 +1485,7 @@ export function Chat(props: {
     }
   }
 
-  function beginDesignCapture() {
+  function beginDesignCapture(view: "design" | "browser" = "design") {
     if (!canSend() || !attachments.available() || !designAvailable()) return null;
     const routeRevision = designRouteRevision;
     const revision = draftRevision;
@@ -1540,18 +1493,22 @@ export function Chat(props: {
     const navigation = childNavigation;
     const text = draft();
     const files = attachments.files();
-    const workspaceVersion = workspaceRevision;
-    return (capture: DesignCapture) => canSend() && visibleWorkspace() === "design" && designAvailable() &&
-      routeRevision === designRouteRevision && workspaceVersion === workspaceRevision && revision === draftRevision &&
+    const workspaceVersion = workbench.revision();
+    return (capture: DesignCapture) => canSend() && visibleWorkspace() === view && designAvailable() &&
+      routeRevision === designRouteRevision && workspaceVersion === workbench.revision() && revision === draftRevision &&
       epoch === conversationEpoch && navigation === childNavigation &&
       text === draft() && files === attachments.files() && attachments.addDesignCapture(capture);
   }
 
+  const selectedModelOverride = (): CatalogSend["model_override"] => {
+    const selected = selectedModel();
+    return selected ? { kind: "qualified", provider: selected.provider, model: selected.model } : undefined;
+  };
   const conversationTurnOptions = (): Record<string, unknown> => {
     const options: Record<string, unknown> = {};
     if (sessionKey() === null && !projectConversation() && initialDirectory()) options.initial_directory = initialDirectory();
-    const selected = selectedModel();
-    if (selected) options.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
+    const selected = selectedModelOverride();
+    if (selected) options.model_override = selected;
     if (!hasSessionRecord) {
       if (sessionMode() !== null) options.mode = sessionMode();
       const tier = draftTier();
@@ -1560,14 +1517,32 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string }): Promise<CanvasSendResult> => {
+  const recoverCatalogSend = async (request: CatalogSend): Promise<CanvasSendResult> => {
+    const { session_key: key, idempotency_key: attempt } = request;
+    if (!sdk.chatSendUnknown(key, attempt)) return "refused";
+    const epoch = conversationEpoch;
+    const lease = sdk.acquireChatSend(key, { attempt, text: "", files: [] });
+    if (!lease) return "refused";
+    try {
+      // Older Gateways require a string message and cannot dispatch this lookup as a new turn.
+      await sdk.sendChat({ ...request, message: { catalog_recovery: request.message } }, lease);
+    } catch {
+      return "unknown";
+    }
+    // The receipt may name a finished run. Only history can tell us which run is active.
+    if (sdk.active() && epoch === conversationEpoch && key === sessionKey()) await load();
+    return "sent";
+  };
+
+  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string; catalogRequest?: CatalogSend }): Promise<CanvasSendResult> => {
     const preserveDraft = retry !== undefined;
+    const sendingCanvas = canvasAttachments && !sessionKey() ? workbench.resource() : null;
     const key = sessionKey();
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
-    const message = canvasAttachments ? text : withDesignFeedback(text, submittedFiles);
+    const message = canvasAttachments || retry?.catalogRequest ? text : withDesignFeedback(text, submittedFiles);
     if (!message && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
     if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
       notice.set(ATTACHMENT_LIMIT_ERROR);
@@ -1576,11 +1551,11 @@ export function Chat(props: {
     const submittedText = draft();
     const submittedRevision = draftRevision;
     const submittedEpoch = conversationEpoch;
-    const lease = sdk.acquireChatSend(key, { text: canvasAttachments ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
+    const lease = sdk.acquireChatSend(key, { attempt: retry?.catalogRequest?.idempotency_key, text: canvasAttachments || retry?.catalogRequest ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
     if (!lease) return "refused";
     closeVoice();
     const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
-    const params: Record<string, unknown> = {
+    const params: Record<string, unknown> = retry?.catalogRequest ? { ...retry.catalogRequest } : {
       ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
@@ -1588,7 +1563,7 @@ export function Chat(props: {
     if (queueMode) params.queue_mode = queueMode;
     if (interruptRun) params.interrupt_run_id = interruptRun;
     const room = roomProjectId();
-    if (room) params.project_id = room;
+    if (room && !retry?.catalogRequest) params.project_id = room;
     ++childNavigation;
     haltLabel.set(null);
     notice.set(null);
@@ -1619,7 +1594,7 @@ export function Chat(props: {
     if (submittedFiles.length && !canvasAttachments) {
       attachments.replace(attachments.files().filter((file) => !submittedFiles.some((submitted) => submitted.id === file.id)));
     }
-    lease.clearSubmittedText();
+    if (!retry?.catalogRequest) lease.clearSubmittedText();
     if (!queueMode) {
       outcome.set(null);
       apply(model.beginSend(message, Date.now()) as Patch);
@@ -1639,7 +1614,7 @@ export function Chat(props: {
         void load();
         return "sent";
       }
-      if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message, receipt: result.message_id,
+      if (!queueMode) retryProvenance.set(retry?.catalogRequest ? null : { session: result.session_key, run: result.run_id, text: message, receipt: result.message_id,
         attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (result.queue_controls === true) queueControls.set(true);
@@ -1648,6 +1623,7 @@ export function Chat(props: {
         return "sent";
       }
       ++historyRequest;
+      const reopen = sendingCanvas?.key.kind === "canvas" && sendingCanvas === workbench.resource() && visibleWorkspace() === "canvas";
       if (result.session_key !== sessionKey()) ++conversationEpoch;
       batch(() => {
         if (key === null) {
@@ -1694,6 +1670,7 @@ export function Chat(props: {
           return activeRun() === result.run_id ? next : endContextProgress(next);
         });
       }
+      if (reopen) workbench.openResource({ kind: "canvas", session: result.session_key, id: sendingCanvas.key.id });
       followRequest.update((revision) => revision + 1);
       if (key === null) void loadChildren(result.session_key);
       if (recovering()) void load();
@@ -1925,7 +1902,7 @@ export function Chat(props: {
         break;
       case "browser":
         if (!browserAvailable()) throw new Error("Browser workspace unavailable on this host");
-        browserTab.set(arg || null); openWorkspaceFrom("browser"); break;
+        browserTab.set(null); openWorkspaceFrom("browser"); break;
       case "todo": {
         const tasks = plan()?.plan?.items ?? [];
         if (!arg) {
@@ -2067,10 +2044,15 @@ export function Chat(props: {
       try {
         if (name === "browser" && match[2]?.trim()) {
           const id = match[2].trim();
+          const origin = workbench.scope();
           const result = browserAvailable() ? await sdk.invokeOnConnection("browser.workspace", { action: "list" }) as { type: string; tabs?: BrowserWorkspaceTab[] } : null;
-          if (!unchanged()) return;
-          if (result?.type === "tabs" && result.tabs?.some(tab => tab.id === id)) requestedTabs = result.tabs;
-          else {
+          if (!unchanged() || origin !== workbench.scope()) return;
+          if (result?.type === "tabs" && result.tabs?.some(tab => tab.id === id)) {
+            const opened = await workbench.openBrowser(origin, id, result.tabs);
+            if (!opened) throw new Error("Browser resource unavailable.");
+            if (unchanged()) draft.set("");
+            return;
+          } else {
             await openPublishedBrowser(sdk, id, unchanged);
             if (unchanged()) draft.set("");
             return;
@@ -2249,6 +2231,7 @@ export function Chat(props: {
     },
     deleted: (key) => {
       desktopDrafts.delete(key);
+      sdk.dropSheets?.(key);
       if (key === sessionKey() && switchConversation(null, true)) notice.set("Conversation deleted.");
     },
     openTeam,
@@ -2562,26 +2545,40 @@ export function Chat(props: {
     });
   }
 
-  const filesAvailable = () => !!sessionKey() && historyReady() && !waitingForAdmission();
+  const sessionReady = () => !!sessionKey() && historyReady() && !waitingForAdmission();
+  workbench.activate();
+  effect(() => {
+    if (!workbench.available("design_draft")) designTitle = null;
+    if (!workbench.available("canvas")) canvasTitle = null;
+    if (!workbench.available("research")) researchHistory = false;
+  });
+  const filesAvailable = () => workbench.available("files");
   const conversationFiles = createConversationFiles(sdk, () => filesAvailable() ? sessionKey() : null, (count) => {
     if (!workspaceOpen()) unreadFiles.update((prior) => Math.min(10, prior + count));
   });
-  const browserAvailable = () => sdk.connection().native_browser_workspace === true;
-  const designAvailable = () => filesAvailable() && browserAvailable() && (effectiveMode() === "design" || !!designRouteRun());
-  const trayAvailable = () => {
-    const connection = sdk.connection();
-    return connection.state === "connected" && !!connection.subject && connection.workspace_tray === true;
-  };
+  const browserAvailable = () => workbench.available("browser");
+  const designAvailable = () => workbench.available("design");
+  const showDesignOpener = () => designAvailable() && (effectiveMode() === "design" || !!designRouteRun());
+  const trayAvailable = () => workbench.available("tray");
+  let routed: string | null = null;
+  effect(() => {
+    const id = routeCanvas();
+    if (!id) { routed = null; return; }
+    if (id === routed || !workbench.available("canvas") || !sdk.chatForeground()) return;
+    routed = id;
+    workbench.openResource({ session: sessionKey() ?? "", kind: "canvas", id });
+  });
   const pinningDraft = signal(false);
   async function pinDraft(entry: ReturnType<typeof attachments.files>[number]) {
     if (pinningDraft() || !trayAvailable()) return;
     pinningDraft.set(true);
+    const origin = workbench.scope();
     const epoch = conversationEpoch;
     try {
       const payload = await draftAttachmentPayload(entry);
-      if (!payload || !sdk.active() || epoch !== conversationEpoch) return;
+      if (!payload || !sdk.active() || epoch !== conversationEpoch || origin !== workbench.scope()) return;
       await pinTrayDraft(sdk, payload);
-      if (sdk.active() && epoch === conversationEpoch) selectWorkspace("tray");
+      if (sdk.active() && epoch === conversationEpoch && origin === workbench.scope()) selectWorkspace("tray");
     } catch {
       if (sdk.active() && epoch === conversationEpoch) notice.set(chinese() ? "无法固定此文件。" : "Could not pin this file.");
     } finally {
@@ -2589,10 +2586,11 @@ export function Chat(props: {
     }
   }
   async function pinFile(session: string, id: string) {
+    const origin = workbench.scope();
     const epoch = conversationEpoch;
     try {
       await pinTrayArtifact(sdk, session, id);
-      if (sdk.active() && epoch === conversationEpoch && visibleWorkspace() === "files") selectWorkspace("tray");
+      if (sdk.active() && epoch === conversationEpoch && origin === workbench.scope() && visibleWorkspace() === "files") selectWorkspace("tray");
     } catch {
       if (sdk.active() && epoch === conversationEpoch) notice.set(chinese() ? "无法固定此文件。" : "Could not pin this file.");
     }
@@ -2611,31 +2609,7 @@ export function Chat(props: {
   const showConversationTitleRow = () => roomProjectId() || horizontalSizeClass() === "compact" ||
     !desktop() || sessionKey() || touchLayout();
   const showConversationTools = () => resyncingConversation() || trayAvailable() || awaitingApproval() || replying() ||
-    (sessionKey() && (showNewConversation() || showHistoryTools())) || designAvailable() || browserAvailable();
-  const workspaceTabs = () => [
-    ...filesAvailable() ? [{ key: "files" as const, label: chinese() ? "文件" : "Files" }] : [],
-    { key: "canvas" as const, label: chinese() ? "画布" : "Canvas" },
-    ...filesAvailable() ? [{ key: "research" as const, label: chinese() ? "研究" : "Research" }] : [],
-    ...browserAvailable() ? [{ key: "browser" as const, label: chinese() ? "浏览器" : "Browser" }] : [],
-    ...designAvailable() ? [{ key: "design" as const, label: chinese() ? "设计预览" : "Design preview" }] : [],
-    ...trayAvailable() ? [{ key: "tray" as const, label: chinese() ? "托盘" : "Tray" }] : [],
-    ...filesAvailable() ? [
-      { key: "activity" as const, label: chinese() ? "活动" : "Activity" },
-      { key: "approvals" as const, label: chinese() ? "审批" : "Approvals" },
-    ] : [],
-  ];
-  const eligibleWorkspace = () => {
-    const tabs = workspaceTabs();
-    return tabs.find(({ key }) => key === workspace())?.key ?? tabs[0].key;
-  };
-  const visibleWorkspace = () => !workspaceOpen() || team() || fullscreen() || thoughtTarget() ? null : eligibleWorkspace();
-  const toggleWorkspace = () => {
-    if (workspaceOpen()) closeWorkspace();
-    else {
-      workspaceOpener = null;
-      selectWorkspace(eligibleWorkspace());
-    }
-  };
+    (sessionKey() && (showNewConversation() || showHistoryTools())) || showDesignOpener() || browserAvailable();
   effect(() => {
     if (touchLayout() || team() || fullscreen() || thoughtTarget()) return;
     claimBandWorkspace({
@@ -2644,10 +2618,6 @@ export function Chat(props: {
       toggle: toggleWorkspace,
       buttonRef: workspaceButtonRef,
     });
-  });
-  effect(() => {
-    const visible = visibleWorkspace();
-    if (visible && visible !== workspace()) selectWorkspace(visible);
   });
   const researchRun = () => {
     const run = activeRun();
@@ -2659,28 +2629,32 @@ export function Chat(props: {
     const request = ++discovery;
     const run = researchRun();
     const key = sessionKey();
-    const revision = workspaceRevision;
-    if (!run || !key || !filesAvailable() || workspaceOpen() || team() || fullscreen() || thoughtTarget() ||
-      !sdk.chatForeground() || sdk.researchDrafts(key)?.dismissedRun === run) return;
+    const scope = workbench.scope();
+    if (!run || !key || scope?.run !== run || scope.session !== key || !workbench.available("research") || team() || fullscreen() || thoughtTarget() || !sdk.chatForeground()) return;
     try {
       const items = await listResearch(sdk, key);
       const match = items.find(item => item.run_id === run);
-      if (!match || request !== discovery || !sdk.active() || !sdk.chatForeground() || revision !== workspaceRevision ||
-        key !== sessionKey() || run !== researchRun() || !filesAvailable() || workspaceOpen() || team() || fullscreen() || thoughtTarget()) return;
-      selectedResearch.set(match);
-      selectWorkspace("research");
+      if (!match || request !== discovery || !sdk.active() || scope !== workbench.scope() || run !== researchRun()) return;
+      workbench.offerResource({ kind: "research", session: key, id: match.study_id }, run);
     } catch {
       // Manual selection shows read errors without displacing another workspace.
     }
   };
   effect(() => { void discoverResearch(); });
+  effect(() => {
+    if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
+    return sdk.on("workbench.changed", ({ topic, data }) => {
+      const event = data as { session_key: string; run_id?: string; kind: string; id: string };
+      if (topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
+          !event.run_id || event.run_id !== activeRun() || !event.id || (event.kind === "surface" && workbench.resource()?.key.kind === "surface" && workbench.resource()?.key.id === event.id) || (workbench.loaded()?.sheet?.key.kind === event.kind && workbench.loaded()?.sheet?.key.id === event.id)) return;
+      workbench.offerResource({ session: event.session_key, kind: event.kind, id: event.id }, event.run_id);
+    });
+  });
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
-    if (topic === "research.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey() && !workspaceOpen()) {
+    if (topic === "research.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey()) {
       void discoverResearch();
     }
   }));
-  const filesSession = () => visibleWorkspace() === "files" ? sessionKey() : null;
-  const designSession = () => visibleWorkspace() === "design" ? sessionKey() : null;
   const recentTools = () => keys().slice(-100).reverse().flatMap((key) => {
     const row = rows.get(key)?.();
     return row?.kind === "tool" ? [row] : [];
@@ -2688,30 +2662,6 @@ export function Chat(props: {
   const toolStatus = (status: ToolRow["status"]) => (chinese()
     ? { pending: "等待中", running: "运行中", ok: "已完成", error: "失败" }
     : { pending: "Pending", running: "Running", ok: "Completed", error: "Failed" })[status];
-  const workspaceTitle = () => {
-    switch (visibleWorkspace()) {
-      case "files": return chinese() ? "会话文件" : "Conversation files";
-      case "research": return chinese() ? "研究" : "Research";
-      case "canvas": return chinese() ? "画布库" : "Canvas library";
-      case "browser": return chinese() ? "浏览器" : "Browser workspace";
-      case "design": return chinese() ? "原型预览" : "Prototype preview";
-      case "activity": return chinese() ? "会话活动" : "Conversation activity";
-      case "tray": return chinese() ? "文件托盘" : "File tray";
-      case "approvals": return chinese() ? "执行审批" : "Execution approvals";
-      default: return chinese() ? "工作区" : "Workspace";
-    }
-  };
-  const workspaceCloseLabel = () => {
-    switch (visibleWorkspace()) {
-      case "files": return chinese() ? "关闭会话文件" : "Close conversation files";
-      case "research": return chinese() ? "关闭研究" : "Close research";
-      case "canvas": return chinese() ? "关闭画布库" : "Close Canvas library";
-      case "browser": return chinese() ? "返回对话" : "Back to Chat";
-      case "design": return chinese() ? "关闭预览" : "Close preview";
-      default: return chinese() ? "关闭工作区" : "Close workspace";
-    }
-  };
-
   return (
     <View class="flex-1 min-w-0 flex-row bg-background">
       <If when={!props.projectRoom && !desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
@@ -2724,11 +2674,8 @@ export function Chat(props: {
       <If when={thoughtTarget()}>
         {(target) => <ThoughtReader sdk={sdk} target={target()} chinese={chinese} close={() => thoughtTarget.set(null)} />}
       </If>
-      <WorkspacePane open={visibleWorkspace() !== null} hidden={team() !== null || thoughtTarget() !== null}
-        preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth}
-        title={workspaceTitle()} closeLabel={workspaceCloseLabel()}
-        closeText={visibleWorkspace() === "design" || visibleWorkspace() === "browser" ? workspaceCloseLabel() : undefined}
-        chinese={chinese()} close={closeWorkspace} main={
+      <Workbench sdk={sdk} controller={workbench} hidden={team() !== null || thoughtTarget() !== null}
+        preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth} chinese={chinese()} main={
       <View class={desktop() ? "flex-1 min-w-0 gap-2 px-3 pb-3" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen() && (showConversationTitleRow() || showConversationTools())}>
           <View class={desktop() ? "gap-1" : "gap-1 border-b border-border pb-2"}>
@@ -2768,7 +2715,7 @@ export function Chat(props: {
                   accessibilityLabel={chinese() ? "打开文件托盘" : "Open file tray"} expanded={visibleWorkspace() === "tray"}
                   label={chinese() ? "托盘" : "Tray"} />
               </If>
-              <If when={awaitingApproval()}>
+              <If when={awaitingApproval() && workbench.available("approvals")}>
                 <PanelAction ref={rememberOpener("approvals")} onPress={() => openWorkspaceFrom("approvals")}>
                   <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{chinese() ? "等待审批" : "Waiting for approval"}</Text>
                 </PanelAction>
@@ -2787,15 +2734,19 @@ export function Chat(props: {
                     expanded={showContext()} onPress={() => showContext.set(!showContext())}>
                     <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} chinese={chinese} />
                   </PanelAction>
-                  <PanelAction tone="quiet" ref={rememberOpener("files")}
-                    onPress={() => openWorkspaceFrom("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
-                    expanded={visibleWorkspace() === "files"} label={chinese() ? "文件" : "Files"} />
-                  <PanelAction ref={rememberOpener("activity")}
-                    onPress={() => openWorkspaceFrom("activity")} expanded={visibleWorkspace() === "activity"}
-                    label={chinese() ? "活动" : "Activity"} />
+                  <If when={filesAvailable()}>
+                    <PanelAction tone="quiet" ref={rememberOpener("files")}
+                      onPress={() => openWorkspaceFrom("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
+                      expanded={visibleWorkspace() === "files"} label={chinese() ? "文件" : "Files"} />
+                  </If>
+                  <If when={workbench.available("activity")}>
+                    <PanelAction ref={rememberOpener("activity")}
+                      onPress={() => openWorkspaceFrom("activity")} expanded={visibleWorkspace() === "activity"}
+                      label={chinese() ? "活动" : "Activity"} />
+                  </If>
                 </If>
               </If>
-              <If when={designAvailable()}>
+              <If when={showDesignOpener()}>
                 <PanelAction ref={rememberOpener("design")} class="self-start" onPress={() => openWorkspaceFrom("design")}
                   label={chinese() ? "原型预览" : "Prototype preview"} />
               </If>
@@ -3065,37 +3016,54 @@ export function Chat(props: {
             </View>
           </If>
         </View>
-      </View>}>
-        <If when={visibleWorkspace() !== null}>
-          <View class="shrink-0 border-b border-border px-2">
-            <PanelTabs label={chinese() ? "工作区视图" : "Workspace views"} items={workspaceTabs()}
-              selected={visibleWorkspace() ?? "canvas"} select={selectWorkspace} />
-          </View>
-        </If>
-        <Each of={[filesSession()].filter((key): key is string => key !== null)}>
-          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
-            files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(key(), id) : undefined} />}
-        </Each>
-        <If when={visibleWorkspace() === "research" ? sessionKey() : null}>{(key) =>
-          <ResearchPane sdk={sdk} sessionKey={key()} chinese={chinese} run={researchRun}
-            selected={selectedResearch()} onSelect={selectedResearch.set} />
-        }</If>
-        <If when={visibleWorkspace() === "tray"}>
-          <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
-            attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
-            attach={attachments.addEncoded} attached={closeWorkspace} />
-        </If>
-        <If when={canvasMounted()}>
-          <View class={visibleWorkspace() === "canvas" ? "flex-1 min-h-0 min-w-0" : "hidden"}
-            accessibilityElementsHidden={visibleWorkspace() !== "canvas"}>
-            <CanvasLibrary sdk={sdk} requestedCanvas={requestedCanvas()} canSend={canSend} send={sendMessage} />
-          </View>
-        </If>
-        <If when={visibleWorkspace() === "browser"}>
-          <BrowserWorkspace sdk={sdk} selectedTab={browserTab()} initialTabs={requestedTabs} onSelectTab={browserTab.set}
-            onBinding={(available) => { if (!available) browserTab.set(null); }} />
-        </If>
-        <If when={visibleWorkspace() === "activity"}>
+      </View>} render={{
+        catalog: () => <CatalogPanel sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+          open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
+          modelOverride={selectedModelOverride}
+          send={(request, recovery) => {
+            if (request.session_key !== sessionKey() || visibleWorkspace() !== "catalog" || team() ||
+              (roomProjectId() && request.project_id !== roomProjectId())) return Promise.resolve("refused");
+            return recovery ? recoverCatalogSend(request)
+              : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
+          }} />,
+        trade: () => <TradePanel sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
+        document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
+          open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
+        sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
+          open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
+          feedback={text => {
+            if (workbench.loaded()?.sheet?.key.session !== sessionKey() || visibleWorkspace() !== "sheet") return;
+            draft.set(draft() ? `${draft()}\n${text}` : text);
+            workbench.close();
+          }} />,
+        files: () => <ConversationFiles openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
+          files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
+        research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} chinese={chinese} run={researchRun}
+          selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} capture={workbench.capture}
+          historyOnly={researchHistory} openHistory={explicit => {
+            researchHistory = explicit;
+            workbench.directory("research");
+          }} openStudy={item => {
+            researchHistory = false;
+            workbench.openResource({ kind: "research", session: item.session_key, id: item.study_id });
+          }} />,
+        tray: () => <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
+          attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
+          attach={attachments.addEncoded} attached={closeWorkspace} />,
+        design_draft: () => <CanvasLibrary sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
+          requestedCanvas={workbench.resource()?.key.id}
+          canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
+          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
+          onSelect={id => id ? workbench.openResource({ kind: "design_draft", session: sessionKey()!, id }) : workbench.directory("design_draft")} />,
+        canvas: () => <CanvasLibrary sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
+          draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
+          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
+          onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
+        browser: () => <BrowserWorkspace sdk={sdk} beginFeedback={designAvailable() ? () => beginDesignCapture("browser") : undefined}
+          selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}
+          initialTabs={workbench.loaded()?.tabs}
+          onSelectTab={id => { browserTab.set(id); workbench.rememberBrowser(id); }} onBinding={(available) => { if (!available) browserTab.set(null); }} />,
+        activity: () =>
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
               <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation}
@@ -3110,19 +3078,12 @@ export function Chat(props: {
                 </Each>
               </If>
             </View>
-          </Scroll>
-        </If>
-        <If when={visibleWorkspace() === "approvals"}>
-          <Scroll class="flex-1 min-h-0" scrollbar>
-            <View class="gap-2 p-3">
-              <ExecutionApprovalList state={approvals} showEmpty />
-            </View>
-          </Scroll>
-        </If>
-        <Each of={[designSession()].filter((key): key is string => key !== null)}>
-          {(key) => <DesignPreview sdk={sdk} sessionKey={key()} chinese={chinese} beginCapture={beginDesignCapture} />}
-        </Each>
-      </WorkspacePane>
+          </Scroll>,
+        approvals: () => <Scroll class="flex-1 min-h-0" scrollbar>
+          <View class="gap-2 p-3"><ExecutionApprovalList state={approvals} showEmpty /></View>
+        </Scroll>,
+        design: () => <DesignPreview sdk={sdk} sessionKey={sessionKey()!} chinese={chinese} beginCapture={beginDesignCapture} />,
+      }} />
     </View>
   );
 }

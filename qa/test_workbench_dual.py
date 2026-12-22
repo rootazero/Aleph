@@ -1,0 +1,270 @@
+import unittest
+
+from workbench_dual import queue_matches, require_abort, require_live_peers
+
+
+class WorkbenchDualTest(unittest.TestCase):
+    def test_export_counter_includes_refusals_without_replaying(self):
+        from workbench_dual import counted_peer, Refused
+        run = {}
+        calls = []
+
+        def reject(method, params):
+            calls.append(method)
+            raise Refused({'code': -32002})
+
+        reject.hello = {'connection_id': 'export'}
+        peer = counted_peer(reject, run, 'gateway:network')
+        self.assertEqual(peer.hello, reject.hello)
+        with self.assertRaises(Refused):
+            peer('workbench.apply', {})
+        self.assertEqual(calls, ['workbench.apply'])
+        self.assertEqual(run['peer_requests']['gateway:network'], {'system.hello': 1, 'workbench.apply': 1})
+
+    def test_baseline_requires_two_live_peers(self):
+        ipc = dict(channel='desktop_ipc', connection_id='ipc-1', server_id=100, subject='owner')
+        web = dict(ipc, channel='gateway:network', connection_id='web-1')
+        peers = [ipc, web]
+        probes = []
+        require_live_peers(peers, probes.append)
+        self.assertEqual(probes, ['desktop_ipc', 'gateway:network'])
+
+        for channel in probes:
+            def disconnected(side):
+                if side == channel:
+                    raise ConnectionError(side)
+            with self.subTest(disconnected=channel), self.assertRaises(ConnectionError):
+                require_live_peers(peers, disconnected)
+        peer_ids = [peer['connection_id'] for peer in peers]
+        server_ids = [peer['server_id'] for peer in peers]
+        self.assertEqual(len(set(peer_ids)), 2)
+        self.assertEqual(len(set(server_ids)), 1)
+        for invalid in ([ipc], [web], [dict(ipc, channel='gateway:network'), web],
+                        [ipc, dict(web, connection_id='ipc-1')], [ipc, dict(web, server_id=101)],
+                        [ipc, dict(web, subject='other')]):
+            with self.subTest(peers=invalid), self.assertRaises(ValueError):
+                require_live_peers(invalid, probes.append)
+
+    def test_queue_matches_requires_exact_active_and_single_queued_run(self):
+        active = {'active_run': 'held', 'pending': [{'run_id': 'second'}]}
+        self.assertTrue(queue_matches(active, 'held', 'second'))
+        for view in (dict(active, active_run=None), dict(active, active_run='second'),
+                     dict(active, pending=[]), dict(active, pending=[{'run_id': 'other'}]),
+                     dict(active, pending=active['pending'] * 2)):
+            with self.subTest(view=view):
+                self.assertFalse(queue_matches(view, 'held', 'second'))
+
+    def test_conflict_rejects_wrong_abort_receipt(self):
+        receipt = dict(run_id='held', aborted=True, dropped=1)
+        require_abort(receipt, 'held')
+        for change in (dict(run_id='second'), dict(aborted=False), dict(dropped=0), dict(dropped=2)):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                require_abort(receipt | change, 'held')
+
+
+class WorkbenchResourcesTest(unittest.TestCase):
+    def test_priority_changes_without_swapping_roles(self):
+        from workbench_dual import race_evidence
+        ipc, web = 'desktop_ipc', 'gateway:network'
+        first = race_evidence(ipc, 'panel')
+        second = race_evidence(web, 'agent')
+        self.assertEqual(first['roles'], second['roles'])
+        self.assertEqual(first['winner_channel'], ipc)
+        self.assertEqual(second['winner_channel'], web)
+        unexpected = race_evidence(web, 'panel')
+        self.assertEqual(unexpected['expected_first'], web)
+        self.assertEqual(unexpected['winner_channel'], ipc)
+
+
+class WorkbenchEditingTest(unittest.TestCase):
+    def test_reconnect_requires_new_connection_and_same_subject(self):
+        from workbench_dual import require_reconnect
+        before = dict(connection_id='old', subject='owner')
+        after = dict(connection_id='new', subject='owner')
+        require_reconnect(before, after)
+        for invalid in (before, dict(after, subject='other'), dict(after, connection_id='')):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                require_reconnect(before, invalid)
+
+    def test_all_cases_in_order(self):
+        from workbench_dual import ALL_CASES
+        self.assertEqual(list(ALL_CASES), 'baseline negotiation legacy resources editing design sheet report export ledger trade-mode trade catalog'.split())
+
+    def test_baseline_discover_legacy_views_after_split(self):
+        from pathlib import Path
+        from workbench.baseline import source_scope
+        scope = source_scope(Path(__file__).resolve().parents[1])
+        self.assertEqual([row[0] for row in scope['declarations']],
+                         'files canvas research browser design tray activity approvals'.split())
+
+    def test_screen_title_excludes_openers_and_tabs(self):
+        from workbench.baseline import title_region
+        anchor = dict(x=.685, y=.089)
+        self.assertTrue(title_region(anchor, dict(x=.68, y=.089)))
+        for point in (dict(x=.516, y=.109), dict(x=.445, y=.105), dict(x=.826, y=.135)):
+            self.assertFalse(title_region(anchor, point))
+
+
+class WorkspaceNegotiationTest(unittest.TestCase):
+    def test_versions_and_catalog_order(self):
+        from workbench.production_clients import expected_views
+        old = 'files canvas research browser design tray activity approvals'.split()
+        current = dict(new_client=True, new_core=True, sheet_client=True, design_client=True,
+                       report_client=True, trade_client=True, catalog_client=True)
+        self.assertEqual(expected_views(current), old + ['sheet', 'design_draft', 'document', 'trade', 'catalog'])
+        self.assertEqual(expected_views(dict(current, new_core=False)), old)
+        self.assertEqual(expected_views(dict(current, new_client=False)), [])
+        self.assertEqual(expected_views(dict(current, catalog_client=False)),
+                         old + ['sheet', 'design_draft', 'document', 'trade'])
+
+    def test_production_rejects_duplicate_or_reordered_catalog(self):
+        from unittest.mock import patch
+        import json
+        from workbench.production_clients import verify_clients
+        client = dict(revision='candidate', modern=True)
+        run = dict(new_client=True, new_core=True, sheet_client=False, catalog_client=True, order=['desktop_ipc'])
+        views = 'files canvas research browser design tray activity approvals catalog'.split()
+        reply = dict(state='connected', negotiated=True, native=True, tray=True, error=None,
+                     workspace=dict.fromkeys(views, 'enabled'))
+        with patch('workbench.production_clients.subprocess.run') as probe:
+            probe.return_value.stdout = json.dumps(dict(reply, wire=views))
+            verify_clients(client, run, 'ipc', None, None, None)
+            for invalid in (views[:-1], views + ['catalog'], views[-1:] + views[:-1]):
+                probe.return_value.stdout = json.dumps(dict(reply, wire=invalid))
+                with self.assertRaises(AssertionError):
+                    verify_clients(client, run, 'ipc', None, None, None)
+
+
+class WorkbenchCalibrationTest(unittest.TestCase):
+    def test_waits_for_session_and_design_before_sampling(self):
+        from unittest.mock import patch
+        from workbench.baseline import wait_for_workspace
+        files = {'labels': ['打开会话文件']}
+        design = {'labels': ['模式 · 设计']}
+        with patch('workbench.baseline.tree', side_effect=[[], [files], [files, design]]) as read:
+            wait_for_workspace(None, 1, design=True)
+            self.assertEqual(read.call_count, 3)
+
+
+class WorkbenchMatrixTest(unittest.TestCase):
+    def test_missing_operation_evidence_or_unverified_blocks_completion(self):
+        from copy import deepcopy
+        from workbench.acceptance import NOT_APPLICABLE, OPERATIONS, RESOURCE_CASES, complete_matrix, reference, sources
+        matrix = {}
+        for view in RESOURCE_CASES:
+            row = matrix[view] = {}
+            for op in OPERATIONS:
+                if reason := NOT_APPLICABLE.get((view, op)):
+                    row[op] = dict(status='not_applicable', reason=reason)
+                else:
+                    row[op] = dict(status='passed', evidence=[dict(source=reference(view, op, path),
+                                   assertion='probe', actual={'id': 'a'}) for path in sources(view, op)])
+        for item in matrix['design_draft']['disconnect']['evidence']:
+            item['actual'] = dict(connections=['first', 'second'], closed='ConnectionClosed',
+                                  subject='owner', key=dict(kind='design_draft', id='a'), revision=4)
+        self.assertTrue(complete_matrix(matrix))
+        for change in (lambda m: m.pop('activity'), lambda m: m['tray'].pop('cancel'),
+                       lambda m: m['approvals']['first'].update(evidence=[]),
+                       lambda m: m['canvas']['reopen']['evidence'][0].update(actual={}),
+                       lambda m: m['sheet']['concurrent']['evidence'][0].pop('assertion'),
+                       lambda m: m['design_draft']['disconnect']['evidence'][0]['actual'].pop('closed'),
+                       lambda m: m['design_draft']['disconnect']['evidence'][1]['actual'].update(connections=['a', 'a']),
+                       lambda m: m['browser']['revoke'].pop('reason'),
+                       lambda m: m['dashboard']['disconnect'].update(status='unverified', reason='missing host'),
+                       lambda m: m['document']['first'].update(status='failed'),
+                       lambda m: m['tray'].update(first=m['activity']['first']),
+                       lambda m: m['catalog']['disconnect'].update(status='not_applicable', reason='unsupported')):
+            invalid = deepcopy(matrix)
+            change(invalid)
+            self.assertFalse(complete_matrix(invalid))
+
+    def test_successful_scenarios_cannot_replace_missing_resource_assertions(self):
+        from workbench.acceptance import complete_matrix, resource_matrix
+        from workbench_dual import ALL_CASES
+        run = dict(assertions=['gateway_disconnected'], observations={'tray': {'first': {
+            'assertion': 'verify_legacy', 'actual': {'chunk': 'YWJj'}}}})
+        cases = {case: dict(passed=True, runs=[run, {}]) for case in ALL_CASES}
+        matrix = resource_matrix(cases)
+        self.assertFalse(complete_matrix(matrix))
+        self.assertEqual(matrix['tray']['first']['status'], 'unverified')
+        self.assertEqual(matrix['tray']['disconnect']['status'], 'unverified')
+        self.assertEqual(matrix['approvals']['first']['evidence'], [])
+        cases['legacy']['runs'][1] = run
+        self.assertEqual(resource_matrix(cases)['tray']['first']['status'], 'passed')
+
+    def test_all_receipt_stays_incomplete_even_if_every_case_returns_success(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from workbench_dual import ALL_CASES, run_case
+        with tempfile.TemporaryDirectory(dir='target') as folder, patch('tempfile.tempdir', tempfile.tempdir):
+            output = Path(folder).resolve()
+            with patch('workbench_dual.run_case', return_value={'passed': True, 'runs': []}):
+                with self.assertRaisesRegex(AssertionError, 'Resource acceptance incomplete'):
+                    run_case('all', Path(__file__), output, 'fixture')
+            result = json.loads((output / 'result.json').read_text())
+            self.assertEqual(len(result['runs']), len(ALL_CASES))
+            self.assertTrue(result['scenarios_passed'])
+            self.assertFalse(result['complete'])
+            self.assertFalse(result['passed'])
+            self.assertEqual(result['matrix']['activity']['first']['status'], 'unverified')
+
+
+class LegacyTurnTest(unittest.TestCase):
+    def test_each_connection_order_waits_for_its_own_plan_before_abort(self):
+        from workbench_dual import LegacyTurn
+        turn = LegacyTurn()
+        first = turn.send(lambda method, params: params, 'scratchpad', {})
+        turn.plan.started.set()
+        turn.plan.release.set()
+        second = turn.send(lambda method, params: params, 'scratchpad', {})
+        self.assertNotEqual(first['message'], second['message'])
+        self.assertFalse(turn.plan.started.is_set())
+        self.assertFalse(turn.plan.release.is_set())
+
+
+class DesignDisconnectTest(unittest.TestCase):
+    def test_live_previous_reader_cannot_count_as_reconnect(self):
+        from contextlib import contextmanager
+        from workbench_dual import verify_design_disconnect
+        draft = dict(id='banner', revision=4, shapes=[dict(id='title')])
+        directory = dict(session='s', presentation='design_draft')
+        keys = [dict(session='s', kind='design_draft', id='banner')]
+        for close in (False, True):
+            events = []
+
+            @contextmanager
+            def connect(side):
+                connection = str(len(events))
+                events.append(('open', connection))
+                closed = False
+
+                def rpc(method, params):
+                    if closed:
+                        raise ValueError('write to closed file')
+                    events.append((method, connection))
+                    if method == 'workbench.list':
+                        self.assertEqual(params, directory)
+                        return dict(keys=keys)
+                    self.assertEqual((method, params), ('canvas.get', dict(canvas_id='banner')))
+                    return dict(canvas=draft)
+
+                rpc.hello = dict(subject='owner', connection_id=connection)
+                yield rpc
+                if close:
+                    closed = True
+                    events.append(('close', connection))
+
+            run = dict(order=['desktop_ipc', 'gateway:network'])
+            if not close:
+                with self.assertRaises(AssertionError):
+                    verify_design_disconnect(run, connect, directory, keys, draft)
+                self.assertNotIn('observations', run)
+                continue
+            verify_design_disconnect(run, connect, directory, keys, draft)
+            actual = run['observations']['design_draft']['disconnect']['actual']
+            self.assertEqual(actual['connections'], ['0', '4'])
+            self.assertEqual(actual['revision'], 4)
+            self.assertEqual(actual['key'], keys[0])
+            self.assertEqual(events[3:5], [('close', '0'), ('open', '4')])

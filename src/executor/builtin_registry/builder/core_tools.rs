@@ -96,6 +96,13 @@ impl BuiltinToolRegistry {
         );
         reg(
             tools,
+            "workspace_document",
+            crate::builtin_tools::workbench::WorkbenchTool::DESCRIPTION,
+            crate::builtin_tools::workbench::WorkbenchTool::MAX_RESULT_TOKENS,
+            tool_schema::<crate::workbench::Command>("workspace_document"),
+        );
+        reg(
+            tools,
             "research_contribute",
             crate::builtin_tools::research::ResearchTool::DESCRIPTION,
             crate::builtin_tools::research::ResearchTool::MAX_RESULT_TOKENS,
@@ -448,6 +455,39 @@ mod tests {
     use std::collections::HashMap;
 
     use super::BuiltinToolRegistry;
+
+    #[test]
+    fn workspace_document_catalog_matches_surface_schema() {
+        use aleph_protocol::workbench::catalog::Surface;
+        let mut tools = HashMap::new();
+        BuiltinToolRegistry::register_core_tools(&mut tools);
+        let schema = tools["workspace_document"]
+            .parameters_schema
+            .as_ref()
+            .unwrap();
+        let catalog = serde_json::to_value(schemars::schema_for!(Surface)).unwrap();
+        for name in [
+            "Component",
+            "Action",
+            "Placement",
+            "Reference",
+            "SourceKind",
+        ] {
+            assert!(catalog["$defs"][name].is_object(), "{name}");
+            assert_eq!(schema["$defs"][name], catalog["$defs"][name]);
+        }
+        assert_eq!(
+            schema["$defs"]["Component"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
+        assert_eq!(
+            schema["$defs"]["Action"]["oneOf"].as_array().unwrap().len(),
+            2
+        );
+    }
 
     #[test]
     fn project_manage_exposes_the_directory_action_to_the_runtime() {

@@ -882,6 +882,41 @@ impl SessionStore for FileSessionStore {
         Ok(())
     }
 
+    async fn workbench_instance(&self, key: &SessionKey) -> Result<String, SessionStoreError> {
+        let session = key.to_key_string();
+        // A live turn may hold the metadata lock. Existing witnesses are immutable
+        // and session deletion is serialized by the caller's workbench permit.
+        let path = self.session_dir(&session).join("workbench-instance");
+        let read = || async {
+            match tokio::fs::read_to_string(&path).await {
+                Ok(raw) => uuid::Uuid::parse_str(&raw)
+                    .map(Some)
+                    .map_err(|e| SessionStoreError::DatabaseError(e.to_string())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        };
+        let id = if let Some(id) = read().await? {
+            id
+        } else {
+            let _guard = self
+                .metadata_locks
+                .try_lock_existing(&session, self.metadata_path(&session))
+                .await?
+                .ok_or_else(|| {
+                    SessionStoreError::DatabaseError("workbench session unavailable".into())
+                })?;
+            if let Some(id) = read().await? {
+                id
+            } else {
+                let id = uuid::Uuid::new_v4();
+                crate::utils::atomic_io::write_atomic(&path, id.to_string().as_bytes())?;
+                id
+            }
+        };
+        Ok(format!("file:{id}"))
+    }
+
     async fn get_metadata(
         &self,
         key: &SessionKey,

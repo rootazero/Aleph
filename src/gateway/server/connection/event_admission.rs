@@ -52,7 +52,19 @@ pub(super) async fn admit_event(
     session_device_id: Option<&str>,
     event_json: String,
 ) -> EventVerdict {
-    admit_with_presentation(ctx, conn_id, session_device_id, event_json, false, false).await
+    admit_with_presentation(
+        ctx,
+        conn_id,
+        session_device_id,
+        event_json,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+    )
+    .await
 }
 
 async fn admit_with_presentation(
@@ -62,6 +74,10 @@ async fn admit_with_presentation(
     event_json: String,
     chat_transcript: bool,
     desktop_ipc: bool,
+    workspace_v1: bool,
+    documents: bool,
+    trade: bool,
+    catalog: bool,
 ) -> EventVerdict {
     // Shared-token rotation closes remote network sessions. Desktop IPC
     // continues to derive its identity from the OS and the local owner.
@@ -123,6 +139,26 @@ async fn admit_with_presentation(
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
+        let workspace = topic == crate::gateway::event_emitter::workbench::TOPIC;
+        let admits_workspace = |state: &super::ConnectionState| {
+            use aleph_protocol::system_hello::Feature;
+            let remote = &state.remote_workspace.features;
+            let kind = event_data
+                .and_then(|data| data.get("kind"))
+                .and_then(Value::as_str);
+            (workspace_v1
+                || (remote.contains(&Feature::WorkspaceV1)
+                    && state.verified_device_token_id.is_some()
+                    && state.device_id.as_deref() == session_device_id
+                    && state.verified_user.is_some()
+                    && state.verified_user == state.caller_user))
+                && match kind {
+                    Some("surface") => catalog || remote.contains(&Feature::WorkspaceCatalogV1),
+                    Some("simulation") => trade || remote.contains(&Feature::WorkspaceTradeV1),
+                    Some("document") => documents || remote.contains(&Feature::WorkspaceDocumentV1),
+                    _ => true,
+                }
+        };
         let receipt = topic == "stream.session_receipt_changed";
         if receipt != receipt_user.is_some() || (receipt && ctx.session_store.is_none()) {
             return EventVerdict::Skip;
@@ -188,7 +224,8 @@ async fn admit_with_presentation(
                     // no `connect` exemption to grant here, because
                     // an event is never the frame that authorizes a
                     // connection.
-                    wall_admits(Some(s.caller_role.as_str()), ""),
+                    wall_admits(Some(s.caller_role.as_str()), "")
+                        && (!workspace || admits_workspace(s)),
                     ctx.event_scope_guard.can_receive(topic, &s.permissions),
                     s.channel_kind,
                     s.caller_user.clone(),
@@ -263,6 +300,7 @@ async fn admit_with_presentation(
                 (None, None)
                     if topic.starts_with("team.")
                         || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                        || topic == crate::gateway::event_emitter::workbench::TOPIC
                         || topic == crate::gateway::event_emitter::research::TOPIC =>
                 {
                     false
@@ -285,6 +323,7 @@ async fn admit_with_presentation(
             && (receipt
                 || deleted_ownership.is_some()
                 || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                || topic == crate::gateway::event_emitter::workbench::TOPIC
                 || topic == crate::gateway::event_emitter::research::TOPIC
                 || topic == "team.changed"
                 || matches!(topic, "presence.joined" | "presence.left")
@@ -304,6 +343,7 @@ async fn admit_with_presentation(
                 .get(conn_id)
                 .is_some_and(|state| {
                     !state.first_message
+                        && (!workspace || admits_workspace(state))
                         && (!receipt || {
                             let verified = if desktop_ipc {
                                 Some(crate::gateway::security::store::OWNER_USER_ID)
@@ -430,6 +470,10 @@ pub(super) enum V1Event {
 /// [`V1EventFeed::admit`] in the branch body, never inside the select — the
 /// admission awaits, and a cancelled admission would drop a frame silently.
 pub(super) struct V1EventFeed {
+    workspace: bool,
+    documents: bool,
+    trade: bool,
+    catalog: bool,
     pub(super) receiver: broadcast::Receiver<String>,
     conn_id: String,
     device_id: Option<String>,
@@ -448,6 +492,10 @@ impl V1EventFeed {
         features: &[Feature],
     ) -> Self {
         Self {
+            workspace: features.contains(&Feature::WorkspaceV1),
+            trade: features.contains(&Feature::WorkspaceTradeV1),
+            catalog: features.contains(&Feature::WorkspaceCatalogV1),
+            documents: features.contains(&Feature::WorkspaceDocumentV1),
             receiver: ctx.event_bus.subscribe(),
             conn_id,
             device_id,
@@ -484,6 +532,10 @@ impl V1EventFeed {
             event_json,
             self.chat_transcript,
             self.desktop_ipc,
+            self.workspace,
+            self.documents,
+            self.trade,
+            self.catalog,
         )
         .await;
         let (wire, tool_presentation) = match verdict {
@@ -849,8 +901,19 @@ mod tests {
         let loopback = fixture(true);
         assert_eq!(admit(&loopback, "alice", &frame).await, EventVerdict::Skip);
         assert_eq!(
-            admit_with_presentation(&remote.ctx, "alice", None, frame.to_string(), false, true)
-                .await,
+            admit_with_presentation(
+                &remote.ctx,
+                "alice",
+                None,
+                frame.to_string(),
+                false,
+                true,
+                false,
+                false,
+                false,
+                false
+            )
+            .await,
             EventVerdict::Skip
         );
     }
@@ -958,6 +1021,83 @@ mod tests {
             let frame = stream("stream.agent_trace", payload);
             assert!(!v1_event_admitted(&frame.to_string(), true));
         }
+    }
+
+    #[tokio::test]
+    async fn workbench_events_require_negotiation_even_for_the_same_owner() {
+        use super::{V1Event, V1EventFeed};
+        use aleph_protocol::system_hello::Feature;
+        let fixture = fixture(false);
+        let key = SessionKey::main("workbench-admission");
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            fixture.store.get_or_create(&key),
+        )
+        .await
+        .unwrap();
+        let frame = json!({"topic":"workbench.changed","data":{"session_key":key.to_key_string(),"kind":"sheet","id":"s","revision":"1"}});
+        assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
+        for negotiated in [false, true] {
+            let mut features = vec![Feature::LiveEvents];
+            if negotiated {
+                features.extend([
+                    Feature::WorkspaceV1,
+                    Feature::WorkspaceDocumentV1,
+                    Feature::WorkspaceTradeV1,
+                ]);
+            }
+            let mut feed = V1EventFeed::subscribe(
+                &fixture.ctx,
+                "alice".into(),
+                Some("device-alice".into()),
+                64 * 1024,
+                &features,
+            );
+            assert_eq!(
+                matches!(
+                    feed.admit(&fixture.ctx, Ok(frame.to_string())).await,
+                    Some(V1Event::Send(_))
+                ),
+                negotiated
+            );
+            let mut surface = frame.clone();
+            surface["data"]["kind"] = json!("surface");
+            assert!(!matches!(
+                feed.admit(&fixture.ctx, Ok(surface.to_string())).await,
+                Some(V1Event::Send(_))
+            ));
+        }
+        {
+            let mut table = fixture.ctx.connections.write().await;
+            let remote = table.get_mut("alice").unwrap();
+            remote.replace_remote_workspace(vec![Feature::WorkspaceV1, Feature::WorkspaceSheetV1]);
+        }
+        assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
+        {
+            let mut table = fixture.ctx.connections.write().await;
+            table.get_mut("alice").unwrap().verified_device_token_id = Some("token-id".into());
+        }
+        assert!(matches!(
+            admit(&fixture, "alice", &frame).await,
+            EventVerdict::Send(_)
+        ));
+        for kind in ["document", "simulation", "surface"] {
+            let mut restricted = frame.clone();
+            restricted["data"]["kind"] = json!(kind);
+            assert_eq!(
+                admit(&fixture, "alice", &restricted).await,
+                EventVerdict::Skip
+            );
+        }
+        fixture
+            .ctx
+            .connections
+            .write()
+            .await
+            .get_mut("alice")
+            .unwrap()
+            .verified_user = None;
+        assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
     }
 
     #[tokio::test]

@@ -237,6 +237,21 @@ impl SessionStore for SessionManager {
         self.get_or_create(key).await.map_err(map_err)
     }
 
+    async fn workbench_instance(&self, key: &SessionKey) -> Result<String, SessionStoreError> {
+        // sessions.id is INTEGER PRIMARY KEY AUTOINCREMENT, independent of wall time.
+        let conn = self.conn.lock().map_err(thinking::db)?;
+        let id: i64 = conn
+            .query_row(
+                "SELECT id FROM sessions WHERE key=?",
+                [key.to_key_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(thinking::db)?
+            .ok_or_else(|| SessionStoreError::NotFound(key.to_key_string()))?;
+        Ok(format!("sqlite:{id}"))
+    }
+
     async fn get_metadata(
         &self,
         key: &SessionKey,
@@ -940,6 +955,33 @@ mod tests {
             ..Default::default()
         };
         SessionManager::new(config).expect("test session store")
+    }
+
+    #[tokio::test]
+    async fn workbench_sqlite_instance_survives_reopen_and_changes_on_key_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            SessionManager::new(SessionManagerConfig {
+                db_path: dir.path().join("sessions.db"),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let key = SessionKey::main("workbench-instance");
+        let store = open();
+        SessionStore::get_or_create(&store, &key).await.unwrap();
+        let first = store.workbench_instance(&key).await.unwrap();
+        drop(store);
+        let store = open();
+        assert_eq!(store.workbench_instance(&key).await.unwrap(), first);
+        assert!(
+            SessionStore::delete_session(&store, &key)
+                .await
+                .unwrap()
+                .deleted
+        );
+        SessionStore::get_or_create(&store, &key).await.unwrap();
+        assert_ne!(store.workbench_instance(&key).await.unwrap(), first);
     }
 
     #[tokio::test]

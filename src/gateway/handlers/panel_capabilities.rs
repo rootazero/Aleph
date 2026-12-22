@@ -36,6 +36,7 @@ fn with_builtin_shell_tab(
     }
     snapshot.declarations.push(PanelUiCapabilityDeclaration {
         descriptor: PanelTabDescriptor {
+            placement: aleph_protocol::workbench::PanelPlacement::MainTab,
             key,
             label: label.into(),
             icon: icon.into(),
@@ -140,6 +141,111 @@ fn project_declaration(
         ) {
             declarations.push(value);
         }
+    }
+}
+
+pub(crate) fn project_workspace(
+    result: &mut serde_json::Value,
+    caller: &crate::gateway::panel_project_context::PanelCallerContext,
+    mounted: impl Fn(&str) -> bool,
+) {
+    use aleph_protocol::workbench::{negotiated_workspace_declarations, PanelPlacement, ViewId};
+    if !caller.workspace_v1() || !caller.has_verified_principal() {
+        return;
+    }
+    let Some(revision) = result["revision"].as_u64() else {
+        return;
+    };
+    let Some(rows) = result["declarations"].as_array_mut() else {
+        return;
+    };
+    let mut workspace = negotiated_workspace_declarations(
+        caller.workspace_sheet_v1,
+        caller.workspace_design_v1,
+        caller.workspace_document_v1,
+        caller.workspace_trade_v1,
+        caller.workspace_catalog_v1,
+    );
+    for row in &mut workspace {
+        row.source_revision = revision;
+        let descriptor = &mut row.descriptor;
+        let PanelPlacement::Workspace(spec) = &descriptor.placement else {
+            continue;
+        };
+        let (method, available) = match spec.view_id {
+            ViewId::DesignDraft => {
+                if mounted("workbench.create") && mounted("canvas.apply") {
+                    descriptor.permissions.push("workbench.create".into());
+                }
+                (
+                    "workbench.list",
+                    mounted("canvas.get") && mounted("canvas.list"),
+                )
+            }
+            ViewId::Catalog => {
+                if mounted("workbench.apply")
+                    && mounted("workbench.receipt")
+                    && mounted("workbench.review")
+                {
+                    descriptor.permissions.push("workbench.apply".into());
+                    descriptor.permissions.push("workbench.review".into());
+                }
+                ("workbench.list", mounted("workbench.get"))
+            }
+            ViewId::Trade => {
+                if mounted("workbench.trade") && mounted("workbench.receipt") {
+                    descriptor.permissions.push("workbench.trade".into());
+                }
+                ("workbench.list", mounted("workbench.get"))
+            }
+            ViewId::Sheet | ViewId::Document => {
+                if mounted("workbench.receipt") {
+                    for method in [
+                        "workbench.apply",
+                        "workbench.create",
+                        "workbench.import",
+                        "workbench.export",
+                    ] {
+                        if mounted(method) {
+                            descriptor.permissions.push(method.into());
+                        }
+                    }
+                }
+                ("workbench.list", mounted("workbench.get"))
+            }
+            ViewId::Files => ("artifacts.summary", true),
+            ViewId::Canvas => ("canvas.list", true),
+            ViewId::Research => ("research.list", true),
+            ViewId::Browser => (
+                aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD,
+                caller.desktop_ipc,
+            ),
+            ViewId::Design => (
+                aleph_protocol::browser_live::DESIGN_PREVIEW_METHOD,
+                caller.desktop_ipc,
+            ),
+            ViewId::Tray => (
+                aleph_protocol::workspace_tray::METHOD,
+                caller.workspace_tray,
+            ),
+            ViewId::Activity => ("subagent.tree", true),
+            ViewId::Approvals => ("exec.approvals.pending", true),
+        };
+        if !available || !mounted(method) {
+            descriptor.status = PanelTabStatus::Disabled;
+            descriptor.permissions.clear();
+            descriptor.status_detail = Some(
+                if !available {
+                    "connection_unavailable"
+                } else {
+                    "method_unavailable"
+                }
+                .into(),
+            );
+        }
+    }
+    if let Ok(serde_json::Value::Array(values)) = serde_json::to_value(workspace) {
+        rows.extend(values);
     }
 }
 
@@ -323,6 +429,65 @@ mod tests {
     use serde_json::json;
 
     use super::snapshot_response;
+
+    #[test]
+    fn workspace_negotiation_matrix() {
+        use crate::gateway::panel_project_context::PanelCallerContext;
+        use aleph_protocol::system_hello::{negotiate_features, Feature};
+        for client in [false, true] {
+            for core in [false, true] {
+                let features = |new: bool| {
+                    if new {
+                        vec![Feature::WorkspaceTray, Feature::WorkspaceV1]
+                    } else {
+                        vec![Feature::WorkspaceTray]
+                    }
+                };
+                let granted = negotiate_features(&features(client), &features(core));
+                let caller = PanelCallerContext::local_owner().with_features(&granted);
+                let mut result = json!({"revision": 7, "declarations": [], "project_context": {"generation": 3, "project_id": null}});
+                super::project_workspace(&mut result, &caller, |_| true);
+                let both_new = client && core;
+                let rows = result["declarations"].as_array().unwrap();
+                let legacy_wire_count = rows
+                    .iter()
+                    .filter(|row| {
+                        matches!(
+                            row["descriptor"]["view_id"].as_str(),
+                            Some(
+                                "files"
+                                    | "canvas"
+                                    | "research"
+                                    | "browser"
+                                    | "design"
+                                    | "tray"
+                                    | "activity"
+                                    | "approvals"
+                            )
+                        )
+                    })
+                    .count();
+                assert_eq!(
+                    rows.iter().any(|r| r["descriptor"]["view_id"] == "sheet"),
+                    false
+                );
+                assert_eq!(legacy_wire_count, if both_new { 8 } else { 0 });
+                assert_eq!(result["project_context"]["generation"], 3);
+                if both_new {
+                    for row in rows {
+                        let descriptor = &row["descriptor"];
+                        let local_only =
+                            matches!(descriptor["view_id"].as_str(), Some("browser" | "design"));
+                        assert_eq!(
+                            descriptor["status"],
+                            if local_only { "disabled" } else { "enabled" }
+                        );
+                    }
+                }
+                assert!(rows.iter().all(|row| row["source_revision"] == 7));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn agent_directory_is_published_only_for_the_mounted_handler() {
@@ -515,5 +680,80 @@ mod tests {
 
         assert!(response.result.is_some());
         assert!(response.error.is_none());
+    }
+}
+
+#[test]
+fn workbench_read_only_projection_does_not_offer_mutations() {
+    use crate::gateway::panel_project_context::PanelCallerContext;
+    use aleph_protocol::system_hello::Feature;
+    let caller = PanelCallerContext::local_owner().with_features(&[
+        Feature::WorkspaceV1,
+        Feature::WorkspaceSheetV1,
+        Feature::WorkspaceTradeV1,
+        Feature::WorkspaceCatalogV1,
+    ]);
+    let mut snapshot = serde_json::json!({"revision": 1, "declarations": []});
+    project_workspace(&mut snapshot, &caller, |method| {
+        matches!(method, "workbench.get" | "workbench.list")
+    });
+    for id in ["sheet", "trade", "catalog"] {
+        let view = snapshot["declarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["descriptor"]["view_id"] == id)
+            .unwrap();
+        assert_eq!(view["descriptor"]["status"], "enabled");
+        assert_eq!(view["descriptor"]["permissions"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn workbench_sheet_requires_both_features_and_a_live_capability() {
+    use crate::gateway::panel_project_context::PanelCallerContext;
+    use aleph_protocol::system_hello::Feature::{
+        WorkspaceDesignV1, WorkspaceSheetV1, WorkspaceTradeV1, WorkspaceV1,
+    };
+    for (features, count) in [
+        (vec![], 0),
+        (vec![WorkspaceSheetV1], 0),
+        (vec![WorkspaceTradeV1], 0),
+        (vec![WorkspaceV1, WorkspaceTradeV1], 9),
+        (vec![WorkspaceDesignV1], 0),
+        (vec![WorkspaceV1, WorkspaceDesignV1], 9),
+        (vec![WorkspaceV1, WorkspaceSheetV1, WorkspaceDesignV1], 10),
+        (vec![WorkspaceV1], 8),
+        (vec![WorkspaceV1, WorkspaceSheetV1], 9),
+    ] {
+        for live in [false, true] {
+            let caller = PanelCallerContext::local_owner().with_features(&features);
+            let mut snapshot = serde_json::json!({"revision": 1, "declarations": []});
+            project_workspace(&mut snapshot, &caller, |method| {
+                method != "workbench.list" || live
+            });
+            let rows = snapshot["declarations"].as_array().unwrap();
+            assert_eq!(rows.len(), count);
+            if count > 8 && features.contains(&WorkspaceDesignV1) {
+                let design = &rows[count - 1]["descriptor"];
+                assert_eq!(design["view_id"], "design_draft");
+                assert_eq!(design["status"], if live { "enabled" } else { "disabled" });
+            }
+            if count > 8 && features.contains(&WorkspaceTradeV1) {
+                let trade = &rows[8]["descriptor"];
+                assert_eq!(trade["view_id"], "trade");
+                assert_eq!(trade["document_kind"], "simulation");
+                assert_eq!(trade["status"], if live { "enabled" } else { "disabled" });
+            }
+            if count > 8 && features.contains(&WorkspaceSheetV1) {
+                let sheet = &rows[8]["descriptor"];
+                assert_eq!(sheet["view_id"], "sheet");
+                assert_eq!(sheet["status"], if live { "enabled" } else { "disabled" });
+                assert_eq!(
+                    sheet["permissions"].as_array().unwrap().len(),
+                    if live { 4 } else { 0 }
+                );
+            }
+        }
     }
 }

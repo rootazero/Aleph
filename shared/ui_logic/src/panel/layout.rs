@@ -153,13 +153,16 @@ pub fn restore(raw: Option<&str>, registry: &TabRegistry) -> RestoredLayout {
         .filter(|key| !is_retired_tab(key))
         .collect();
 
+    let keep = |key: &&PanelTabKey| {
+        !is_retired_tab(key) && !aleph_protocol::workbench::is_workspace_key(key)
+    };
     let live_keys: HashSet<_> = live.iter().collect();
     let mut seen = HashSet::new();
     let order: Vec<_> = stored
         .order
         .iter()
         .chain(&live)
-        .filter(|key| !is_retired_tab(key))
+        .filter(keep)
         .filter(|key| seen.insert(*key))
         .cloned()
         .collect();
@@ -167,7 +170,7 @@ pub fn restore(raw: Option<&str>, registry: &TabRegistry) -> RestoredLayout {
     let hidden: Vec<_> = stored
         .hidden
         .iter()
-        .filter(|key| !is_retired_tab(key))
+        .filter(keep)
         .filter(|key| hidden_keys.insert(*key))
         .cloned()
         .collect();
@@ -240,6 +243,7 @@ mod tests {
         for (plugin, tab, order, status) in tabs {
             registry
                 .insert_or_replace(PanelTabDescriptor {
+                    placement: aleph_protocol::workbench::PanelPlacement::MainTab,
                     key: key(plugin, tab),
                     label: (*tab).into(),
                     icon: "layout".into(),
@@ -454,5 +458,29 @@ mod tests {
         assert!(!layout.set_hidden(&key("p", "missing"), true));
         assert!(!layout.select(&key("p", "missing")));
         assert_eq!(layout, before);
+    }
+
+    #[test]
+    fn restored_workspace_never_main() {
+        let rows = aleph_protocol::workbench::legacy_workspace_declarations();
+        let workspace = rows[0].descriptor.key.clone();
+        let missing = key("community", "files");
+        let mut layout = PanelLayout::default_for(&TabRegistry::default());
+        layout.order = vec![workspace.clone(), missing.clone()];
+        layout.hidden.push(rows[1].descriptor.key.clone());
+        layout.active = Some(workspace);
+        let raw = serde_json::to_string(&layout).unwrap();
+        let populated =
+            TabRegistry::new(rows.into_iter().map(|row| row.descriptor).collect()).unwrap();
+        for registry in [populated, TabRegistry::default()] {
+            let restored = restore(Some(&raw), &registry);
+            assert_eq!(
+                restored.slots,
+                vec![LayoutSlot::Unavailable(missing.clone())]
+            );
+            assert_eq!(restored.layout.order, vec![missing.clone()]);
+            assert!(restored.layout.hidden.is_empty());
+            assert!(restored.layout.active.is_none());
+        }
     }
 }

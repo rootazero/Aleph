@@ -1,4 +1,5 @@
 // The SDK's generation and dispose rules, against a stand-in shell.
+import { projectPanelView } from "./view";
 import { expect, test } from "nsh/test";
 import { connectionChanged, createPanelRpc, type PanelRpcEnvelope, readConnection } from "./panelRpc";
 import { createGatewayPluginSettings } from "./gatewayPluginSettings";
@@ -719,4 +720,90 @@ test("a host rejection while Shell still sees the old socket never retries or gr
   expect(fake.calls).toEqual([
     { topic: "aleph.rpc", envelope: { method: "chat.send", params: { message: "voice", run_only: true }, voice_binding: BINDING } },
   ]);
+});
+
+test("workspace room binding follows the authorized claim without changing global selection", () => {
+  const fake = standIn();
+  const selection = { project_id: "global-a", generation: 47 };
+  const snapshot = { revision: 3, declarations: [], project_context: selection };
+  const connection = { ...CONNECTED, workspace_v1: false };
+  const global = projectPanelView(snapshot, null, connection, 47);
+  let visible = global.workspace;
+  fake.shell.workspaceViews = () => visible;
+  const ordinary = createSdk("aleph:chat", 1, fake.shell);
+  let request = 1;
+  function enter(id: string) {
+    const generation = request;
+    return createSdk("aleph:chat", 1, fake.shell, {
+      room_project_id: id, session_key: `session-${id}`, roomGeneration: generation,
+      current: () => request === generation,
+    });
+  }
+  const a = enter("a");
+  expect(a.workspaceViews()[0].room?.projectId).toBe("a");
+  request++;
+  const b = enter("b");
+  expect(a.workspaceViews()).toEqual([]);
+  expect(b.workspaceViews().map(row => row.id)).toEqual(global.workspace.map(row => row.id));
+  expect(b.workspaceViews()[0].room).toEqual({ projectId: "b", sessionKey: "session-b", roomGeneration: 2, connectionGeneration: 1 });
+  expect(global.projectGeneration).toBe(47);
+  expect(snapshot.project_context).toEqual({ project_id: "global-a", generation: 47 });
+  visible = projectPanelView(null, null, connection, 47).workspace;
+  expect(b.workspaceViews()).toEqual([]);
+  visible = global.workspace;
+  b.dispose();
+  expect(b.workspaceViews()).toEqual([]);
+  expect(ordinary.workspaceViews()[0].room).toBe(undefined);
+  const reopened = enter("b");
+  fake.disconnect();
+  fake.reconnect();
+  expect(reopened.workspaceViews()).toEqual([]);
+});
+
+
+test("trade release cannot retry against the next Gateway generation", async () => {
+  const fake = standIn();
+  const chat = createSdk("aleph:chat", 1, fake.shell);
+  const close = chat.tradeViewerCloser("session");
+  chat.dispose();
+  const closing = close("sample", "one", "viewer");
+  fake.fail();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  fake.reconnect();
+  await closing;
+  await close("sample", "one", "viewer");
+  expect(fake.calls).toHaveLength(1);
+  expect(fake.calls[0].envelope).toEqual({ method: "workbench.trade", params: {
+    key: { session: "session", kind: "simulation", id: "sample" }, session_instance: "one",
+    command: { type: "detach", view_id: "viewer" },
+  } });
+});
+
+test("catalog recovery settles only its original chat attempt after reconnect", () => {
+  let generation = 1;
+  const sends = createChatSends(() => generation, () => true, () => {});
+  sends.beginChatSend(sends.composerId("A"), "first")!(true);
+  generation++;
+  sends.reconnect(true);
+  const id = sends.composerId("A");
+  sends.dismissChatSendUnknown(id, "other");
+  expect(sends.chatSendUnknown(id)).toBe(true);
+  expect(sends.chatSendUnknown(id, "first")).toBe(true);
+  expect(sends.chatSendUnknown(id, "other")).toBe(false);
+  sends.beginChatSend(id, "first")!(false, true);
+  expect(sends.chatSendUnknown(id, "first")).toBe(true);
+  expect(sends.beginChatSend(id, "other")).toBe(null);
+  const recover = sends.beginChatSend(id, "first")!;
+  generation++;
+  sends.reconnect(true);
+  recover(false);
+  const current = sends.composerId("A");
+  expect(sends.chatSendUnknown(current, "first")).toBe(true);
+  sends.beginChatSend(current, "first")!(false);
+  expect(sends.chatSendUnknown(current)).toBe(false);
+  sends.beginChatSend(current, "second")!(true);
+  sends.dismissChatSendUnknown(current, "first");
+  expect(sends.chatSendUnknown(current)).toBe(true);
+  sends.dismissChatSendUnknown(current, "second");
+  expect(sends.chatSendUnknown(current)).toBe(false);
 });

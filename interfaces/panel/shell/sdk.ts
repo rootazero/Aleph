@@ -1,3 +1,6 @@
+import type { TradeMemory } from "../modules/chat/TradePanel";
+import type { SheetMemory } from "../modules/chat/workbenchDraft";
+import type { WorkspaceViewSpec } from "./view";
 import type { DraftFile } from "../modules/chat/draftAttachments";
 // The SDK one mounted Panel module gets. It is bound to one tab key and one
 // connection generation: after `dispose()` (the module went away) or once the
@@ -7,7 +10,7 @@ import type { DraftFile } from "../modules/chat/draftAttachments";
 // No `nsh` import: the shell lends everything through `ShellAccess`, so the
 // rules here are tested on their own (`sdk.test.ts`).
 
-export type ResearchDrafts = { fields: Map<string, string>; dismissedRun?: string };
+export type ResearchDrafts = { fields: Map<string, string> };
 export type ComposerId = { generation: number; target: { session: string } | { draft: string } };
 export function composerKey({ generation, target }: ComposerId): string {
   return JSON.stringify([generation, "session" in target ? "session" : "draft", "session" in target ? target.session : target.draft]);
@@ -19,7 +22,7 @@ export function createChatSends(generation: () => number, connected: () => boole
   let nextDraft = 0;
   let draft = "0";
   const detached = new Map<string, ChatDraftChoice>();
-  type Pending = { id: ComposerId; pending: boolean; unknown: boolean };
+  type Pending = { id: ComposerId; pending: boolean; unknown: boolean; attempt?: string };
   const sends = new Map<string, Pending>();
   const composerId = (key: string | null): ComposerId => ({
     generation: generation(), target: key === null ? { draft } : { session: key },
@@ -37,17 +40,18 @@ export function createChatSends(generation: () => number, connected: () => boole
       changed();
       return true;
     },
-    beginChatSend(id: ComposerId) {
+    beginChatSend(id: ComposerId, attempt?: string) {
       const key = composerKey(id);
       const prior = sends.get(key);
       if (!connected() || id.generation !== generation() || prior?.pending) return null;
-      const entry = { id, pending: true, unknown: prior?.unknown ?? false };
+      if (prior?.unknown && attempt && prior.attempt !== attempt) return null;
+      const entry = { id, pending: true, unknown: prior?.unknown ?? false, attempt: attempt ?? prior?.attempt };
       sends.set(key, entry);
       changed();
       return (unknown: boolean, refused = false) => {
         if (sends.get(key) !== entry || !entry.pending) return;
         entry.pending = false;
-        entry.unknown ||= unknown;
+        entry.unknown = unknown || (entry.unknown && (!attempt || refused));
         if (!entry.unknown) sends.delete(key);
         if ("draft" in id.target && id.target.draft !== draft && (entry.unknown || refused)) {
           detached.set(id.target.draft, { draft: id.target.draft, status: entry.unknown ? "unknown" : "failed" });
@@ -56,11 +60,14 @@ export function createChatSends(generation: () => number, connected: () => boole
       };
     },
     chatSendPending: (id: ComposerId) => sends.get(composerKey(id))?.pending === true,
-    chatSendUnknown: (id: ComposerId) => sends.get(composerKey(id))?.unknown === true,
-    dismissChatSendUnknown(id: ComposerId) {
+    chatSendUnknown(id: ComposerId, attempt?: string) {
+      const entry = sends.get(composerKey(id));
+      return entry?.unknown === true && (!attempt || entry.attempt === attempt);
+    },
+    dismissChatSendUnknown(id: ComposerId, attempt?: string) {
       const key = composerKey(id);
       const entry = sends.get(key);
-      if (!entry?.unknown) return;
+      if (!entry?.unknown || (attempt && (entry.pending || entry.attempt !== attempt))) return;
       entry.unknown = false;
       if (!entry.pending) sends.delete(key);
       changed();
@@ -70,10 +77,10 @@ export function createChatSends(generation: () => number, connected: () => boole
       sends.clear();
       if (!sameTarget) detached.clear();
       else {
-        for (const { id: { target } } of interrupted) {
+        for (const { id: { target }, attempt } of interrupted) {
           if ("draft" in target && target.draft !== draft) detached.set(target.draft, { draft: target.draft, status: "unknown" });
           const id = { generation: generation(), target };
-          sends.set(composerKey(id), { id, pending: false, unknown: true });
+          sends.set(composerKey(id), { id, pending: false, unknown: true, attempt });
         }
       }
       changed();
@@ -87,6 +94,8 @@ export type ConnectionState = {
   live_events?: boolean;
   native_browser_workspace?: true;
   workspace_tray?: true;
+  workspace_v1?: boolean;
+  max_message_bytes?: number;
   state: "connecting" | "connected" | "disconnected" | "unavailable";
   endpoint: string;
   subject: string | null;
@@ -150,7 +159,12 @@ export type PanelEvent = { topic: string; data: unknown };
 
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
-export type ProjectRoom = { room_project_id: string; session_key: string };
+export type ProjectRoom = Readonly<{
+  room_project_id: string;
+  session_key: string;
+  roomGeneration: number;
+  current(): boolean;
+}>;
 export const DASHBOARD_SECTIONS = ["dashboard", "overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions", "sessions"] as const;
 export type DashboardSection = (typeof DASHBOARD_SECTIONS)[number];
 export function readDashboardSection(value: unknown): DashboardSection | undefined {
@@ -189,6 +203,8 @@ export type ShellAccess = {
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   teamCommands: Map<string, TeamCommand>;
   generation(): number;
+  workspaceGeneration?(): number;
+  workspaceViews?(): readonly WorkspaceViewSpec[];
   chatForeground?(): boolean;
   hasBoundChatCommands?(): boolean;
   runAppearanceCommand?(input: string): Promise<string>;
@@ -201,6 +217,9 @@ export type ShellAccess = {
   rememberChat(sessionKey: string | null): boolean;
   /** The composer kept for `sessionKey` on this live connection, if any. */
   chatComposer(sessionKey: string | null): ChatComposerState | null;
+  dropSheets?(sessionKey: string): void;
+  tradeMemory?(sessionKey: string, instance: string): TradeMemory | null;
+  sheetMemory?(sessionKey: string, id: string): SheetMemory | null;
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
@@ -210,10 +229,10 @@ export type ShellAccess = {
   chatDrafts(): ChatDraftChoice[];
   newChatDraft(restore?: string): boolean;
   chatSendPending(id: ComposerId): boolean;
-  beginChatSend(id: ComposerId): ((unknown: boolean, refused?: boolean) => void) | null;
-  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
-  chatSendUnknown(id: ComposerId): boolean;
-  dismissChatSendUnknown(id: ComposerId): void;
+  beginChatSend(id: ComposerId, attempt?: string): ((unknown: boolean, refused?: boolean) => void) | null;
+  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[]; attempt?: string }): ChatSendLease | null;
+  chatSendUnknown(id: ComposerId, attempt?: string): boolean;
+  dismissChatSendUnknown(id: ComposerId, attempt?: string): void;
   onConnection(listener: (state: ConnectionState) => void): () => void;
   onEvent(listener: (event: PanelEvent) => void): () => void;
   /** Register a shortcut action and return its cleanup. */
@@ -303,6 +322,8 @@ export type PanelSdk = {
   /** Local notice for a directly submitted /config command. */
   runAppearanceCommand?(input: string): Promise<string>;
   active(): boolean;
+  workspaceGeneration(): number;
+  workspaceViews(): readonly WorkspaceViewSpec[];
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
   connectionScope(): object;
@@ -310,7 +331,8 @@ export type PanelSdk = {
   rememberTeamCommand(team: string, command: TeamCommand | undefined): void;
   /** A started request may finish after this module unmounts, while its shell generation remains current. */
   invokeOnConnection(method: string, params?: Record<string, unknown>): Promise<unknown>;
-  /** Close a Design viewer on its original connection, including after Chat unmounts. */
+  /** Release a viewer on its original connection, including after Chat unmounts. */
+  tradeViewerCloser(sessionKey: string): (id: string, instance: string, viewerId: string) => Promise<void>;
   designPreviewCloser(sessionKey: string): (viewerId: string) => Promise<void>;
   voiceActive(): boolean;
   invokeVoice<M extends keyof VoiceRpcParams>(method: M, params: VoiceRpcParams[M]): Promise<unknown>;
@@ -327,18 +349,21 @@ export type PanelSdk = {
   intent(): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
   chatComposer(sessionKey: string | null): ChatComposerState | null;
+  dropSheets?(sessionKey: string): void;
+  tradeMemory?(sessionKey: string, instance: string): TradeMemory | null;
+  sheetMemory?(sessionKey: string, id: string): SheetMemory | null;
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
-  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
+  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[]; attempt?: string }): ChatSendLease | null;
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
   sendChat(params: Record<string, unknown>, lease?: ChatSendLease): Promise<ChatSendAcknowledgement>;
   chatDrafts(): ChatDraftChoice[];
   newChatDraft(restore?: string): boolean;
   chatSendPending(key: string | null): boolean;
-  chatSendUnknown(key: string | null): boolean;
-  dismissChatSendUnknown(key: string | null): void;
+  chatSendUnknown(key: string | null, attempt?: string): boolean;
+  dismissChatSendUnknown(key: string | null, attempt?: string): void;
   /** Commands this module offers while it is mounted. */
   commands: {
     /** `id` is local to the module; the shell sees `<tab key>/<id>`. */
@@ -362,7 +387,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
   let disposing = false;
   const releases = new Set<() => void>();
   const invalidators = new Set<() => void>();
-  const current = () => !disposed && shell.generation() === generation;
+  const current = () => !disposed && shell.generation() === generation && (!room || room.current());
   const initialConnection = shell.connection();
   const binding = initialConnection.state === "connected" ? initialConnection.voice_binding : undefined;
   const voiceBinding = typeof binding === "string" && binding.trim() ? binding : undefined;
@@ -394,6 +419,16 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     key,
     generation,
     active: current,
+    workspaceGeneration: () => room?.roomGeneration ?? shell.workspaceGeneration?.() ?? 0,
+    workspaceViews() {
+      if (!current()) return [];
+      const views = shell.workspaceViews?.() ?? [];
+      if (!room) return views;
+      // A room claim scopes built-ins only. It never selects a project for community modules.
+      const scope = { projectId: room.room_project_id, sessionKey: room.session_key,
+        roomGeneration: room.roomGeneration, connectionGeneration: generation };
+      return views.map(view => ({ ...view, room: scope }));
+    },
     chatForeground: () => current() && (shell.chatForeground?.() ?? false),
     hasBoundChatCommands: () => current() && !!shell.hasBoundChatCommands?.(),
     async revokeViewerGrant(grant_id) {
@@ -440,6 +475,26 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         if (shell.generation() !== generation) throw new Error("connection changed");
         throw error;
       }
+    },
+    tradeViewerCloser(sessionKey) {
+      const ownedSession = ownsChatSession(sessionKey);
+      return async (id, instance, viewerId) => {
+        const params = {
+          key: { session: sessionKey, kind: "simulation", id }, session_instance: instance,
+          command: { type: "detach", view_id: viewerId },
+        };
+        // Detach is idempotent. A lost reply must not leave the last viewer playing.
+        let delay = 150;
+        while (ownedSession && shell.generation() === generation && shell.connection().state === "connected") {
+          try { await shell.rpc("workbench.trade", params); return; }
+          catch (error) {
+            if (shell.generation() !== generation || (error instanceof RpcError &&
+                [-32601, -32602, -32008, -32009].includes(error.code))) return;
+            await new Promise(resolve => setTimeout(resolve, delay));
+            delay = Math.min(5000, delay * 2);
+          }
+        }
+      };
     },
     designPreviewCloser(sessionKey) {
       const ownedSession = ownsChatSession(sessionKey);
@@ -659,8 +714,13 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     navigateSection(section) {
       if (current()) shell.navigateSection(section, key);
     },
-    intent: () => current() ? room ?? shell.intent(key) : null,
+    intent: () => !current() ? null : room
+      ? { room_project_id: room.room_project_id, session_key: room.session_key }
+      : shell.intent(key),
     rememberChat: (sessionKey) => ownsChat() && (room ? sessionKey === room.session_key : shell.rememberChat(sessionKey)),
+    dropSheets: sessionKey => { if (ownsChatSession(sessionKey)) shell.dropSheets?.(sessionKey); },
+    tradeMemory: (sessionKey, instance) => ownsChatSession(sessionKey) ? shell.tradeMemory?.(sessionKey, instance) ?? null : null,
+    sheetMemory: (sessionKey, id) => ownsChatSession(sessionKey) ? shell.sheetMemory?.(sessionKey, id) ?? null : null,
     researchDrafts: (sessionKey) => ownsChatSession(sessionKey) ? shell.researchDrafts(sessionKey) : null,
     chatComposer: (sessionKey) => ownsChatSession(sessionKey) ? shell.chatComposer(sessionKey) : null,
     rememberChatComposer(sessionKey, state) {
@@ -707,9 +767,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     chatDrafts: () => ownsChatSession(null) ? shell.chatDrafts() : [],
     newChatDraft: (restore) => ownsChatSession(null) && shell.newChatDraft(restore),
     chatSendPending: (key) => ownsChatSession(key) && shell.chatSendPending(shell.composerId(key)),
-    chatSendUnknown: (key) => ownsChatSession(key) && shell.chatSendUnknown(shell.composerId(key)),
-    dismissChatSendUnknown(key) {
-      if (ownsChatSession(key)) shell.dismissChatSendUnknown(shell.composerId(key));
+    chatSendUnknown: (key, attempt) => ownsChatSession(key) && shell.chatSendUnknown(shell.composerId(key), attempt),
+    dismissChatSendUnknown(key, attempt) {
+      if (ownsChatSession(key)) shell.dismissChatSendUnknown(shell.composerId(key), attempt);
     },
     commands: {
       register(spec) {

@@ -1,6 +1,8 @@
+import { designSelectionFixture } from "./modules/chat/designSelectionFixture";
 // The shell's flows against a stand-in embedding host: `aleph.rpc` answers
 // like the Gateway's v1 method set, `aleph.connection` like a host that is
 // already connected.
+import { projectPanelView } from "./shell/view";
 import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
 import { dispatchAppearanceCommand } from "./modules/chat/appearanceCommand";
@@ -11,7 +13,7 @@ import { bandLayout } from "./ui";
 const ENDPOINT = "https://aleph.test";
 const SUBJECT = "0123456789abcdef0123456789abcdef";
 const LAYOUT_KEY = `aleph.panel.layout.v1:${ENDPOINT}:${SUBJECT}`;
-const CONNECTED = { state: "connected", endpoint: ENDPOINT, subject: SUBJECT, pairing: false };
+const CONNECTED = { state: "connected", endpoint: ENDPOINT, subject: SUBJECT, pairing: false, workspace_v1: false };
 
 const COMMUNITY_TAB = {
   descriptor: {
@@ -3641,7 +3643,7 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
   await app.waitFor("Open Canvas HTML in browser");
   await app.setViewport(1320, 844);
   await app.waitFor("Open Canvas HTML in browser");
-  expect(rpcCalls(app, "canvas.get")).toBe(canvasReads);
+  expect(rpcCalls(app, "canvas.get")).toBe(canvasReads + 1);
   expect(rpcCalls(app, "canvas.asset.read_chunk")).toBe(0);
   expect(app.count("label:Canvas HTML frame")).toBe(0);
 });
@@ -7665,8 +7667,10 @@ test("An inline project conversation retains the project and sends to the claime
   await app.waitFor("label:Open project Release project");
   await app.press("label:Open project Release project");
   await app.waitFor("Open project chat");
+  const snapshots = rpcCalls(app, "panel.capabilities.snapshot");
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(snapshots + 1);
   await app.waitFor("Release project");
   expect(app.count("label:Voice conversation")).toBe(1);
   await app.press("label:Voice conversation");
@@ -7681,6 +7685,7 @@ test("An inline project conversation retains the project and sends to the claime
   await app.type("label:Message", "Draft in the room");
   await app.press("Back to project");
   await app.waitFor("Open project chat");
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(snapshots + 2);
   expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }]);
   await app.press("Open project chat");
   await app.waitFor("label:Message");
@@ -7755,6 +7760,32 @@ test("Leaving an inline project room fences a pending send acknowledgement", asy
     session_key === key && room_project_id === project.id)).toBe(true);
 });
 
+test("An unverified project room cannot inherit a global selection", async () => {
+  const project = { id: "b", name: "Room B", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], manageable: true };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let denied = false;
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([tab]), project_context: { project_id: "a", generation: 47 } }),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.room_session": () => denied ? new FixtureRefusal("Project unavailable", -32009) : { id: "a", session_key: "session-a" },
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Projects");
+  await app.waitFor("label:Open project Room B");
+  await app.press("label:Open project Room B");
+  await app.waitFor("Open project chat");
+  await app.press("Open project chat");
+  await app.waitFor("Unable to open the project conversation.");
+  denied = true;
+  await app.press("Open project chat");
+  await app.waitFor("This project is unavailable.");
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  expect(rpcCalls(app, "panel.project.select")).toBe(0);
+});
+
 test("An earlier project claim cannot replace the active inline room", async () => {
   const project = { id: "p-a", name: "First project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], manageable: true };
@@ -7764,7 +7795,7 @@ test("An earlier project claim cannot replace the active inline room", async () 
   const claim = (id: string) => ({ id, session_key: `agent:main:main:${id}` });
   const held = deferredReply<ReturnType<typeof claim>>();
   const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([tab]), project_context: { project_id: project.id, generation: 47 } }),
     "projects.list": () => ({ projects: [project, other] }),
     "projects.get": (params) => ({ project: (params as { id: string }).id === project.id ? project : other }),
     "projects.room_session": (params) => (params as { id: string }).id === project.id ? held.wait() : claim(other.id),
@@ -7794,6 +7825,10 @@ test("An earlier project claim cannot replace the active inline room", async () 
   expect(histories.length).toBe(1);
   expect(histories[0]).toMatchObject({ room_project_id: other.id, session_key: claim(other.id).session_key });
   expect(app.shows("First project")).toBe(false);
+  await app.press("Back to project");
+  await app.waitFor("Open project chat");
+  expect(rpcParams(app, "panel.capabilities.snapshot").every(params => JSON.stringify(params) === "{}")).toBe(true);
+  expect(rpcCalls(app, "panel.project.select")).toBe(0);
 });
 
 test("Creating a project waits for Core and refreshes the returned project", async () => {
@@ -11256,7 +11291,7 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
     "graph.query": () => {
-      if (++queries === 2) throw new Error("Graph temporarily unavailable");
+      if (++queries % 2 === 0) throw new Error("Graph temporarily unavailable");
       return { nodes: [first, second], edges: [] };
     },
     "graph.node_detail": (params) => (params as { node_id: string }).node_id === first.id
@@ -11280,6 +11315,18 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   expect(app.texts()).not.toContain("Late first body");
   await app.press("Retry graph");
   await app.waitFor("Retry graph", { state: "gone" });
+  await app.press("Refresh graph");
+  await app.waitFor("Retry graph");
+  await app.keyboard.press("enter");
+  await app.waitFor("Retry graph", { state: "gone" });
+  await app.press("Close note");
+  await app.setViewport(390, 844);
+  await app.press("Refresh graph");
+  await app.waitFor("Retry graph");
+  expect(app.texts()).toContain("First note");
+  await app.press("Retry graph");
+  await app.waitFor("Retry graph", { state: "gone" });
+  expect(queries).toBe(7);
 });
 
 test("Nebula drops a failed neighborhood when its note is closed", async () => {
@@ -12001,9 +12048,9 @@ test("desktop slash suggestions refresh the selected agent's command catalogue",
     .toEqual([["work", "/notes lookup release"]]);
 });
 
-test("Chat Design mode aliases persist and reset without sending a model turn", async () => {
+async function checkModeAlias(command: string, id: string, label: string) {
   let mode: string | null = "work";
-  const ids = ["chat", "work", "code", "design"];
+  const ids = ["chat", "work", "code", "design", "research", "trade"];
   const { handlers } = chatGateway({
     "commands.list": () => ({ commands: coreModeCommands(...ids) }),
     "config.get_tool_permissions": () => ({ mode: "work", modes: ids.map((id) => ({ id })) }),
@@ -12015,21 +12062,32 @@ test("Chat Design mode aliases persist and reset without sending a model turn", 
     },
   });
   const app = await openChat(handlers);
-  await app.type("label:Message", "/design");
+  await app.type("label:Message", command);
   await app.submit("label:Message");
-  await app.waitFor("Mode · Design");
+  await app.waitFor(`Mode · ${label}`);
   await app.type("label:Message", "/mode default");
   await app.submit("label:Message");
   await app.waitFor("Mode · Default");
   expect(rpcParams(app, "sessions.patch")).toEqual([
-    { session_key: "s-1", metadata: { session_mode: "design" } },
+    { session_key: "s-1", metadata: { session_mode: id } },
     { session_key: "s-1", metadata: { session_mode: null } },
   ]);
   expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(rpcParams(app, "workbench.create")).toHaveLength(0);
+  expect(rpcParams(app, "workbench.trade")).toHaveLength(0);
   await app.type("label:Message", "/mode");
   await app.submit("label:Message");
-  await app.waitFor("Mode: Work. Modes: Chat, Work, Code, Design. Use /mode <id> or /mode default.");
+  await app.waitFor("Mode: Work. Modes: Chat, Work, Code, Design, Research, Trade (simulation). Use /mode <id> or /mode default.");
   expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
+}
+
+test("Chat Design mode aliases persist and reset without sending a model turn", async () => {
+  await checkModeAlias("/design", "design", "Design");
+});
+
+test("Chat Trade mode aliases persist and reset without sending a model turn", async () => {
+  await checkModeAlias("/trade", "trade", "Trade (simulation)");
+  await checkModeAlias("/mode trade", "trade", "Trade (simulation)");
 });
 
 function researchSnapshot(revision = "1") {
@@ -12209,6 +12267,17 @@ test("Research follows the new live study after chat recovers a different run", 
   await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
   await app.waitFor(next.brief);
   expect(app.shows(first.brief)).toBe(false);
+});
+
+test("workspace opens decimal research revisions without rounding", async () => {
+  const study = researchSnapshot("9007199254740993");
+  const app = await openChat(researchGateway("research", {
+    "research.list": () => ({ items: [study] }), "research.get": () => study,
+  }));
+  await app.waitFor("Revision 9007199254740993");
+  await app.press("label:Close research");
+  await app.press("label:Open workspace");
+  await app.waitFor("Revision 9007199254740993");
 });
 
 test("Research history is explicit even if the last run routed to research", async () => {
@@ -12643,33 +12712,6 @@ test("Chat refreshes inherited Auto and Design preview without pinning an old ro
   expect(app.shows("Prototype preview")).toBe(false);
   expect(rpcParams(app, "sessions.patch")).toHaveLength(0);
 });
-
-function designSelectionFixture() {
-  const tuple = { connection_epoch: 4, stream_epoch: 8, seq: 12 };
-  const header = new TextEncoder().encode(JSON.stringify({
-    version: 1, resource_id: "prototype", ...tuple, captured_at_ms: 7,
-    viewport_css_px: { width: 320, height: 240 }, content_type: "image/jpeg",
-    binding: { principal: { identity_type: "user", user_id: "fixture" },
-      task: { session_key: "s-1", run_id: "r-1" },
-      target: { profile: "managed", browser_session_id: "browser", target_id: "tab" } },
-  }));
-  // A minimal payload is enough for the headless layout and the native frame codec.
-  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
-  const frame = new Uint8Array(8 + header.length + jpeg.length);
-  const sizes = new DataView(frame.buffer);
-  sizes.setUint32(0, header.length);
-  sizes.setUint32(4, jpeg.length);
-  frame.set(header, 8);
-  frame.set(jpeg, 8 + header.length);
-  const encoded = btoa(String.fromCharCode(...frame));
-  const screenshot = btoa(String.fromCharCode(...jpeg));
-  const capture = {
-    locator: ":root > body > button", page_url: "https://prototype.test/",
-    bounds: { x: 10, y: 20, width: 100, height: 40 },
-    screenshot: { status: "image", jpeg_base64: screenshot },
-  };
-  return { tuple, encoded, screenshot, capture };
-}
 
 test("Chat Design captures stay in the originating draft and send through image attachments", async () => {
   const { tuple, encoded, screenshot, capture } = designSelectionFixture();
@@ -13888,6 +13930,425 @@ test("assistant Markdown uses callouts and bounded Mermaid with source fallback"
   await app.waitFor("Mermaid source · unsupported diagram");
   await app.waitFor("Do not open");
   expect(app.texts()).toContain("<!--aleph-mermaid:0-->");
+});
+
+for (const transition of ["different subject", "revoked snapshot", "new session"]) {
+  test(`workspace ignores late Canvas after ${transition}`, async () => {
+    const held = deferredReply<void>();
+    let revoked = false;
+    const canvas = { id: "private", title: "Private drawing", revision: 1, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+    const { handlers } = chatGateway({
+      "panel.capabilities.snapshot": () => revoked ? null : { revision: 4, declarations: [], project_context: { project_id: null, generation: 0 } },
+      "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+      "canvas.get": async () => { await held.wait(); return { canvas, selection: [] }; },
+    });
+    const app = await openPanel({ host: { handlers } });
+    await openModuleTab(app, "Chat");
+    await openCanvasWorkspace(app);
+    const opening = app.press("label:Open canvas Private drawing");
+    try {
+      await held.started;
+      if (transition === "different subject") await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+      else if (transition === "revoked snapshot") {
+        revoked = true;
+        await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      } else await app.press("label:Open chat Release notes");
+    } finally {
+      held.resolve();
+      await opening;
+    }
+    await app.waitFor("label:Open workspace");
+    expect(app.shows("Back to canvases")).toBe(false);
+    expect(app.shows("Private drawing")).toBe(false);
+    expect(rpcCalls(app, "canvas.get")).toBe(1);
+  });
+}
+
+for (const rename of [false, true]) test(`workbench regression Canvas ${rename ? "rename" : "create"} draft survives tab changes`, async () => {
+  const row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  const app = await openChat(chatGateway({ "canvas.list": () => ({ canvases: [row] }) }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press(rename ? "label:Rename canvas Original" : "New canvas");
+  await app.type("label:Canvas title", " draft");
+  await app.press("label:Workspace views >> Files");
+  await app.press("label:Workspace views >> Canvas");
+  await app.waitFor("label:Canvas title");
+  expect(app.value("label:Canvas title")).toBe(rename ? "Original draft" : " draft");
+  expect(rpcCalls(app, "canvas.list")).toBe(2);
+  expect(rpcCalls(app, "canvas.apply") + rpcCalls(app, "canvas.create")).toBe(0);
+});
+
+for (const onReturn of [true, false]) test(`workbench regression Canvas rename conflict ${onReturn ? "on return" : "on submit"} requires review`, async () => {
+  let row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  let saved = false;
+  const app = await openChat(chatGateway({
+    "canvas.list": () => saved ? new FixtureRefusal("Offline") : { canvases: [row] },
+    "canvas.apply": params => {
+      if ((params as { base_revision: number }).base_revision !== row.revision) return new FixtureRefusal("Conflict", -32031);
+      saved = true;
+      return { revision: row.revision + 1 };
+    },
+  }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " draft");
+  if (onReturn) await app.press("label:Workspace views >> Files");
+  row = { ...row, title: "Remote", revision: 4 };
+  if (onReturn) await app.press("label:Workspace views >> Canvas");
+  else await app.press("Save canvas title");
+  await app.waitFor("Current title: Remote");
+  expect(app.value("label:Canvas title")).toBe("Original draft");
+  await app.type("label:Canvas title", " updated");
+  expect(app.shows("Current title: Remote")).toBe(true);
+  expect(app.enabled("Save canvas title")).toBe(false);
+  await app.press("Use current revision");
+  const attempts = () => rpcParams(app, "canvas.apply").map(p => p.base_revision);
+  expect(attempts()).toEqual(onReturn ? [] : [3]);
+  row = { ...row, title: "Changed again", revision: 5 };
+  await app.press("Save canvas title");
+  await app.waitFor("Current title: Changed again");
+  expect(app.value("label:Canvas title")).toBe("Original draft updated");
+  expect(app.enabled("Save canvas title")).toBe(false);
+  await app.press("Use current revision");
+  await app.press("Save canvas title");
+  await app.waitFor("The change was saved. Refresh to load the updated library.");
+  expect(attempts()).toEqual(onReturn ? [4, 5] : [3, 4, 5]);
+  expect(app.shows("label:Canvas title")).toBe(false);
+  expect(rpcParams(app, "canvas.apply").at(-1)?.ops).toEqual([{ op: "set_doc_meta", title: "Original draft updated" }]);
+});
+
+test("workbench regression Canvas rename conflict keeps input when reloading fails and clears on revocation", async () => {
+  let offline = false;
+  const row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  const app = await openChat(chatGateway({
+    "canvas.list": () => offline ? new FixtureRefusal("Offline") : { canvases: [row] },
+    "canvas.apply": () => new FixtureRefusal("Conflict", -32031),
+  }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " draft");
+  offline = true;
+  await app.press("Save canvas title");
+  await app.waitFor("Could not load the Canvas library.");
+  expect(app.value("label:Canvas title")).toBe("Original draft");
+  expect(app.enabled("Save canvas title")).toBe(false);
+  offline = false;
+  row.revision = 4;
+  await app.press("Refresh canvases");
+  await app.waitFor("Use current revision");
+  await app.press("label:Workspace views >> Files");
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+  await app.waitFor("label:Open workspace");
+  await openCanvasWorkspace(app);
+  await app.waitFor("label:Rename canvas Original");
+  expect(app.shows("label:Canvas title")).toBe(false);
+  expect(rpcCalls(app, "canvas.apply")).toBe(1);
+});
+
+test("workbench regression Canvas rename conflict ignores a late reply after a newer edit", async () => {
+  const held = deferredReply<void>();
+  const row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  const app = await openChat(chatGateway({
+    "canvas.list": () => ({ canvases: [row] }),
+    "canvas.apply": async () => { await held.wait(); return new FixtureRefusal("Conflict", -32031); },
+  }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " draft");
+  const saving = app.press("Save canvas title");
+  try {
+    await held.started;
+    await app.press("label:Workspace views >> Files");
+    row.revision = 4;
+    await app.press("label:Workspace views >> Canvas");
+    await app.waitFor("label:Canvas title");
+    await app.type("label:Canvas title", " newer");
+  } finally {
+    held.resolve();
+    await saving;
+  }
+  await app.press("label:Workspace views >> Files");
+  await app.press("label:Workspace views >> Canvas");
+  await app.waitFor("Use current revision");
+  expect(app.value("label:Canvas title")).toBe("Original draft newer");
+  expect(rpcCalls(app, "canvas.apply")).toBe(1);
+});
+
+test("workbench regression Canvas rename keeps an unconfirmed edit until access is denied", async () => {
+  const row = { id: "one", title: "Original", shape_count: 0, revision: 3 };
+  let denied = false;
+  const app = await openChat(chatGateway({
+    "canvas.list": () => ({ canvases: [row] }),
+    "canvas.apply": () => denied ? new FixtureRefusal("Not found", -32009) : new FixtureRefusal("Offline"),
+  }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " draft");
+  await app.press("Save canvas title");
+  await app.waitFor("The change could not be confirmed. Refresh the library before retrying.");
+  expect(app.value("label:Canvas title")).toBe("Original draft");
+  expect(app.enabled("Save canvas title")).toBe(false);
+  await app.press("Refresh canvases");
+  await app.waitUntil(() => app.enabled("Save canvas title"));
+  denied = true;
+  await app.press("Save canvas title");
+  await app.waitUntil(() => !app.shows("label:Canvas title"));
+  await app.press("Refresh canvases");
+  await app.waitFor("label:Rename canvas Original");
+  expect(app.shows("label:Canvas title")).toBe(false);
+  expect(rpcCalls(app, "canvas.apply")).toBe(2);
+});
+
+test("workbench regression Canvas does not restore a rename after access is lost", async () => {
+  const row = { id: "private", title: "Original", shape_count: 0, revision: 3 };
+  let allowed = true;
+  const app = await openChat(chatGateway({ "canvas.list": () => ({ canvases: allowed ? [row] : [] }) }).handlers);
+  await openCanvasWorkspace(app);
+  await app.press("label:Rename canvas Original");
+  await app.type("label:Canvas title", " private");
+  await app.press("label:Workspace views >> Files");
+  allowed = false;
+  await app.press("label:Workspace views >> Canvas");
+  await app.waitFor("No canvases");
+  expect(app.shows("label:Canvas title")).toBe(false);
+  allowed = true;
+  await app.press("Refresh canvases");
+  await app.waitFor("label:Rename canvas Original");
+  expect(app.shows("label:Canvas title")).toBe(false);
+});
+
+test("workbench regression denied Canvas offer preserves Files", async () => {
+  const app = await openChat(chatGateway({ "canvas.get": () => new FixtureRefusal("Denied", -32008) }).handlers);
+  await app.type("label:Message", "Draw");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.press("label:Open conversation files");
+  await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", session_key: "s-1", seq: 2,
+    event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
+      result: { Success: { output: JSON.stringify({ canvas_id: "private" }) } } } } });
+  await app.waitUntil(() => rpcCalls(app, "canvas.get") === 1);
+  await app.wait(100);
+  expect(app.shows("label:Close conversation files")).toBe(true);
+});
+
+test("workbench regression Research restores each live study and its history independently", async () => {
+  const first = researchSnapshot();
+  for (let index = 0; index < 12; index++) {
+    first.findings.push({ ...first.findings[0], id: `finding-${index}`, text: `Finding ${index}` });
+    first.sources.push({ ...first.sources[0], id: `source-${index}`, title: `Source ${index}` });
+  }
+  const next = { ...first, study_id: "second", run_id: "r-2", brief: "Second research" };
+  let active = first;
+  const app = await openChat(researchGateway("research", {
+    "chat.history": () => ({ session_key: first.session_key, active_run: active.run_id, session: { mode: "research" },
+      messages: [{ role: "assistant", content: "Earlier answer", run_id: active === first ? "old" : first.run_id }] }),
+    "research.list": () => ({ items: [next, first] }),
+    "research.get": params => (params as { study_id: string }).study_id === first.study_id ? first : next,
+  }));
+  await app.waitFor(first.brief);
+  await app.press("label:Research sections >> Findings");
+  const scrollStudy = async (brief: string, distance: number) => {
+    const top = app.layout(brief)!.y;
+    await app.scroll(brief, distance);
+    const y = app.layout(brief)!.y;
+    expect(y).toBeLessThan(top);
+    return y;
+  };
+  const firstY = await scrollStudy(first.brief, 70);
+  active = next;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitFor(next.brief);
+  await app.press("label:Research sections >> Sources");
+  const nextY = await scrollStudy(next.brief, 125);
+  await app.press("Research history");
+  await app.press(first.brief);
+  await app.waitFor("Small difference");
+  expect(app.layout(first.brief)!.y).toBe(firstY);
+  await app.press("Research history");
+  await app.press(next.brief);
+  await app.waitFor("label:Filter sources");
+  expect(app.layout(next.brief)!.y).toBe(nextY);
+  await app.press("Research history");
+  await app.press("label:Workspace views >> Files");
+  await app.press("label:Workspace views >> Research");
+  await app.waitFor(first.brief);
+  expect(app.shows("label:Filter sources")).toBe(false);
+});
+
+test("workspace empty directory keeps focus and a Canvas hint rechecks only its target", async () => {
+  const reads: string[] = [];
+  const { handlers } = chatGateway({
+    "canvas.list": () => ({ canvases: [] }),
+    "canvas.get": params => {
+      const id = (params as { canvas_id: string }).canvas_id;
+      reads.push(id);
+      return { canvas: { id, title: id, revision: reads.length, shapes: [], created_at_ms: 1, updated_at_ms: 1 }, selection: [] };
+    },
+  });
+  const app = await openChat(handlers, { clock: {}, reducedMotion: true });
+  await app.type("label:Message", "Draw");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await openCanvasWorkspace(app);
+  await app.waitFor("No canvases");
+  await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", session_key: "s-1", seq: 2,
+    event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
+      result: { Success: { output: JSON.stringify({ canvas_id: "specific" }) } } } } });
+  await app.waitFor("Open Canvas · specific");
+  expect(app.shows("No canvases")).toBe(true);
+  expect(app.shows("Back to canvases")).toBe(false);
+  await app.press("Open Canvas · specific");
+  await app.waitFor("Back to canvases");
+  expect(reads).toEqual(["specific", "specific"]);
+});
+
+test("workspace tray cannot restore a different subject's files", async () => {
+  let items = [{ id: "old", filename: "private.md", mime_type: "text/markdown", size: 3 }];
+  const state = { ...CONNECTED, workspace_tray: true };
+  const app = await openPanel({ storage: {}, host: { handlers: {
+    ...gateway({ "artifacts.tray": () => ({ items }) }), "aleph.connection": () => state,
+  } } });
+  await app.press("label:Open file tray");
+  await app.waitFor("label:Attach private.md");
+  items = [];
+  await app.host.send("aleph.connection", { ...state, subject: "another" });
+  await app.waitFor("label:Open file tray");
+  expect(app.shows("label:Attach private.md")).toBe(false);
+  await app.press("label:Open file tray");
+  await app.waitUntil(() => rpcCalls(app, "artifacts.tray") === 2);
+  expect(app.shows("label:Attach private.md")).toBe(false);
+});
+
+test("workspace restores composer focus when the opener loses authorization", async () => {
+  let granted = true;
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => granted ? { revision: 4, declarations: [], project_context: { project_id: null, generation: 0 } } : null,
+    "browser.workspace": () => ({ type: "tabs", tabs: [] }),
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {} });
+  await app.press("id:panel-main-pane >> label:Browser");
+  await app.waitFor("label:Back to Chat");
+  await app.wait(100);
+  granted = false;
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitUntil(() => !app.shows("label:Back to Chat"));
+  await app.wait(100);
+  await app.keyboard.press("a");
+  expect(app.value("label:Message")).toBe("a");
+});
+
+for (const change of ["none", "switch", "tab", "document", "generation", "url", "denied", "missing epoch"] as const) {
+  test(`Website feedback checks the displayed browser frame · ${change}`, async () => {
+    const tabs = ["alpha", "beta"].map(id => ({ id, generation: 3, engine: "chromium", url: `https://${id}.test/` }));
+    const { screenshot } = designSelectionFixture();
+    let checking = false;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const app = await openChat({ ...chatGateway({ "browser.workspace": async params => {
+      const request = params as { action: string; tab: string };
+      if (request.action === "list") return { type: "tabs", tabs };
+      const tab = tabs.find(item => item.id === request.tab)!;
+      if (checking && change === "switch") await held;
+      if (checking && change === "denied") return new FixtureRefusal("Access revoked", -32008);
+      const current = checking && change === "url" ? { ...tab, url: "https://redirect.test/" }
+        : checking && change === "tab" ? { ...tab, id: "beta" } : tab;
+      return { type: "frame", tab: checking && change === "generation" ? { ...tab, generation: 4 } : current,
+        frame: { document_epoch: change === "missing epoch" ? undefined : checking && change === "document" ? 8 : 7,
+          viewport: { width: 320, height: 240 }, jpeg_base64_chunks: [checking ? "different" : screenshot] } };
+    } }).handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {}, reducedMotion: true });
+    await app.press("id:panel-main-pane >> label:Browser");
+    await app.waitFor("id:desktop-browser-frame");
+    checking = true;
+    const click = app.press("Website feedback");
+    try {
+      await app.waitUntil(() => rpcCalls(app, "browser.workspace") >= 3 || rpcCalls(app, "browser.design_preview") > 0);
+      if (change === "switch") await app.press("text:https://beta.test/");
+    } finally { release(); await click; }
+    expect(rpcCalls(app, "browser.design_preview")).toBe(0);
+    expect(rpcParams(app, "browser.workspace")[2]).toMatchObject({ action: "tab", tab: "alpha", generation: 3, command: { action: "frame" } });
+    await app.type("label:Message", "Check the page");
+    await app.press("Send");
+    const [sent] = rpcParams(app, "chat.send");
+    if (change === "none") {
+      expect(sent.message).toContain("Website feedback");
+      expect(sent.message).toContain("https://alpha.test/");
+      expect(sent.message).toContain('"width": 320');
+      expect(sent.attachments).toMatchObject([{ mime_type: "image/jpeg", data: screenshot }]);
+    } else {
+      expect(sent.message).toBe("Check the page");
+      expect(sent.attachments ?? []).toEqual([]);
+    }
+    for (const method of ["canvas.apply", "canvas.create", "workbench.create", "workbench.apply"]) expect(rpcCalls(app, method)).toBe(0);
+  });
+}
+
+test("workspace resumes the last browser tab with its fresh generation", async () => {
+  let generation = 1;
+  const tabs = () => (generation === 1 ? ["alpha", "beta"] : ["beta"]).map(id => ({ id, generation, engine: "native", url: `https://${id}.test` }));
+  const app = await openChat({ ...chatGateway({ "browser.workspace": params => {
+    const request = params as { action: string; tab: string };
+    return request.action === "list" ? { type: "tabs", tabs: tabs() } : { type: "tab", tab: tabs().find(row => row.id === request.tab) };
+  } }).handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {} });
+  await submitLocal(app, "/browser alpha");
+  await app.press("text:https://beta.test");
+  await app.press("label:Workspace views >> Canvas");
+  generation++;
+  await app.press("label:Workspace views >> Browser");
+  await app.waitFor("label:Browser address");
+  const frames = rpcParams(app, "browser.workspace").filter(row => row.action === "tab");
+  expect(frames[frames.length - 1]).toMatchObject({ tab: "beta", generation: 2 });
+});
+
+test("workspace releases hidden viewers after a tab switch", async () => {
+  const tab = { id: "one", generation: 7, engine: "native", url: "about:blank" };
+  const app = await openChat({ ...chatGateway({ "browser.workspace": params => (params as { action: string }).action === "list"
+    ? { type: "tabs", tabs: [tab] } : { type: "tab", tab } }).handlers,
+    "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {}, reducedMotion: true });
+  await app.press("id:panel-main-pane >> label:Browser");
+  await app.waitUntil(() => rpcCalls(app, "browser.workspace") > 1);
+  await app.press("label:Workspace views >> Canvas");
+  await app.waitFor("New canvas");
+  const before = rpcCalls(app, "browser.workspace");
+  await app.wait(1500);
+  const hiddenFrameRequests = rpcCalls(app, "browser.workspace") - before;
+  expect(hiddenFrameRequests).toBe(0);
+});
+
+for (const platform of ["linux", "macos", "web"] as const) test(`workspace resize uses the mouse, keyboard and reset on ${platform}`, async () => {
+  const app = await openChat(chatGateway().handlers, { platform });
+  await app.setViewport(1480, 844);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Reset workspace width");
+  const width = () => app.layout("id:panel-workspace-pane")!.width;
+  const initial = width();
+  await app.wait(100);
+  await app.press("label:Reset workspace width");
+  await app.keyboard.press("ArrowLeft");
+  expect(width()).toBe(initial + 24);
+  await app.press("label:Reset workspace width");
+  expect(width()).toBe(initial);
+  await app.drag("label:Resize workspace", { x: -70 });
+  expect(width()).toBeGreaterThan(initial);
+  await app.press("label:Reset workspace width");
+  expect(width()).toBe(initial);
+});
+
+test("workspace opens a Canvas link without a session and rechecks on return", async () => {
+  const canvas = { id: "linked", title: "Linked", revision: 1, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  const app = await openPanel({ platform: "web", host: { handlers: { ...gateway({
+    "canvas.list": () => ({ canvases: [] }), "canvas.get": () => ({ canvas, selection: [] }),
+  }), "aleph.initialRoute": () => null } } });
+  await openModuleTab(app, "Chat");
+  await app.host.send("aleph.route.changed", { canvas: canvas.id });
+  await app.waitFor("Back to canvases");
+  await app.press("Close Canvas library");
+  await app.press("label:Open workspace");
+  await app.waitFor("Back to canvases");
+  expect(rpcParams(app, "canvas.get")).toEqual([{ canvas_id: canvas.id }, { canvas_id: canvas.id }]);
+  await app.press("Back to canvases");
+  await app.waitFor("No canvases");
+  await app.press("New canvas");
+  await app.waitFor("label:Canvas title");
 });
 
 test("Chat toggles the workspace and restores its selected view", async () => {
@@ -19236,4 +19697,25 @@ test("TeamsRunActivity reads all private targets once and filters foreign rows",
   }
   expect(app.shows("Workflow · Lost team · private")).toBe(false);
   expect(app.shows("Workflow · Other session · private")).toBe(false);
+});
+
+test("workspace denies downgrade", () => {
+  const valid = { revision: 4, declarations: [], project_context: { generation: 3, project_id: null } };
+  const connected = { ...CONNECTED, state: "connected" as const, workspace_v1: true };
+  const legacy = { ...connected, workspace_v1: false };
+  const compatible = projectPanelView(valid, null, legacy, 3);
+  expect(compatible.workspace.map(view => view.id)).toEqual(["files", "canvas", "research", "browser", "design", "tray", "activity", "approvals"]);
+  expect(compatible.workspace.filter(view => view.status === "enabled").map(view => view.id)).toEqual(["files", "canvas", "research", "activity", "approvals"]);
+  const invalid = { ...valid, declarations: [{ ...COMMUNITY_TAB, source_revision: 99 }] };
+  const newWrites: string[] = [];
+  for (const view of [
+    projectPanelView(valid, null, connected, 3),
+    projectPanelView(invalid, null, connected, 3),
+    projectPanelView(invalid, null, legacy, 3),
+    projectPanelView(valid, null, legacy, 4),
+    projectPanelView(null, null, legacy, 3),
+    projectPanelView(valid, null, { ...legacy, state: "disconnected" }, 3),
+    projectPanelView(valid, null, { ...connected, workspace_v1: undefined }, 3),
+  ]) newWrites.push(...view.workspace.map(row => row.id));
+  expect(newWrites).toEqual([]);
 });

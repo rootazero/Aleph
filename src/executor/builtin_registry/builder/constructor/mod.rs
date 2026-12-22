@@ -248,7 +248,13 @@ impl BuiltinToolRegistry {
         // so only its writes publish `canvas.updated` to open Panels.
         let canvas_tool = config.canvas_store.as_ref().map(|store| {
             info!("Creating CanvasTool");
-            crate::builtin_tools::canvas::CanvasTool::new(Arc::clone(store))
+            crate::builtin_tools::canvas::CanvasTool::new(Arc::clone(store)).with_sessions(
+                config
+                    .gateway_context
+                    .as_ref()
+                    .map(|ctx| Arc::clone(ctx.session_store()))
+                    .or_else(|| config.session_manager.clone()),
+            )
         });
 
         // Store catalog-sync tool (requires CatalogCache)

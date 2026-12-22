@@ -164,6 +164,73 @@ impl AlephTool for ArtifactPublishTool {
 }
 
 /// Validate and render before the only artifact commit boundary.
+/// Only Core-rendered bytes enter the deliverable path. A retry must match the
+/// original sidecar and content, even if the receipt was already committed.
+pub(crate) async fn publish_office<G>(
+    store: &ArtifactStore,
+    receipt: &aleph_protocol::workbench::ExportReceipt,
+    bytes: Option<&[u8]>,
+    digest: &[u8],
+    authorize: impl FnOnce() -> Option<G>,
+) -> std::result::Result<(), crate::workbench::WorkbenchError> {
+    use crate::workbench::WorkbenchError as Error;
+    use aleph_protocol::workbench::OfficeFormat;
+    use sha2::{Digest, Sha256};
+    let (ext, mime) = match receipt.format {
+        OfficeFormat::Markdown => ("md", "text/markdown"),
+        OfficeFormat::Csv => ("csv", "text/csv"),
+        OfficeFormat::Html => ("html", "text/html"),
+    };
+    let session = &receipt.key.session;
+    let name = format!(
+        "{}-v{}.{}",
+        slug_filename(&receipt.key.id).trim_end_matches(".html"),
+        receipt.revision.0,
+        ext
+    );
+    if let Some(bytes) = bytes {
+        if Sha256::digest(bytes).as_slice() != digest {
+            return Err(Error::RequestMismatch);
+        }
+        store
+            .put_with_id(
+                receipt.artifact_id.parse().map_err(|_| Error::Invalid)?,
+                session,
+                None,
+                ArtifactOrigin::Deliverable,
+                &name,
+                mime,
+                bytes,
+                Some(authorize),
+            )
+            .await
+            .map_err(|e| match e {
+                crate::artifacts::ArtifactError::Io(ref error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    Error::Denied
+                }
+                _ => Error::Unavailable(e.to_string()),
+            })?;
+        publish_artifact_ping(session);
+    } else {
+        let (record, stored) = store
+            .read(session, &receipt.artifact_id)
+            .await
+            .map_err(|_| Error::NotFound)?;
+        if record.id != receipt.artifact_id
+            || record.session_key != *session
+            || record.origin != ArtifactOrigin::Deliverable
+            || record.filename != name
+            || record.mime_type != mime
+            || Sha256::digest(&stored).as_slice() != digest
+        {
+            return Err(Error::RequestMismatch);
+        }
+    }
+    Ok(())
+}
+
 async fn publish_document(
     args: ArtifactPublishArgs,
     store: &ArtifactStore,
@@ -667,4 +734,44 @@ mod tests {
             .expect_err("expected a failure on an empty body");
         assert!(err.to_string().contains("content"), "{err}");
     }
+}
+
+#[tokio::test]
+async fn office_publication_verifies_existing_bytes_and_version() {
+    use aleph_protocol::workbench::*;
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ArtifactStore::new(dir.path().into());
+    let mut r = ExportReceipt {
+        key: ResourceKey {
+            session: "s".into(),
+            kind: ResourceKind::Sheet,
+            id: "a".into(),
+        },
+        revision: Revision(3),
+        request_id: "retry".into(),
+        format: OfficeFormat::Csv,
+        artifact_id: uuid::Uuid::new_v4().to_string(),
+    };
+    let hash = Sha256::digest(b"2");
+    publish_office(&store, &r, Some(b"2"), &hash, || Some(()))
+        .await
+        .unwrap();
+    publish_office(&store, &r, Some(b"2"), &hash, || Some(()))
+        .await
+        .unwrap();
+    assert!(
+        publish_office(&store, &r, Some(b"3"), &Sha256::digest(b"3"), || Some(()))
+            .await
+            .is_err()
+    );
+    r.revision = Revision(4);
+    assert!(publish_office(&store, &r, Some(b"2"), &hash, || Some(()))
+        .await
+        .is_err());
+    r.revision = Revision(3);
+    publish_office(&store, &r, None, &hash, || Some(()))
+        .await
+        .unwrap();
+    assert_eq!(store.list("s").await.unwrap().len(), 1);
 }

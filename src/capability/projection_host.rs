@@ -709,6 +709,8 @@ struct HostInner {
 
 /// The live, long-lived projection of the two authority sources.
 pub struct ProjectionHost {
+    pub(crate) workbench: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) trade_views: Mutex<crate::gateway::handlers::workbench::TradeViews>,
     inner: Arc<HostInner>,
     modes: super::mode::ModeHost,
 }
@@ -923,6 +925,8 @@ impl ProjectionHost {
         });
 
         let host = Arc::new(ProjectionHost {
+            workbench: Arc::new(tokio::sync::Mutex::new(())),
+            trade_views: Mutex::default(),
             modes: super::mode::ModeHost::attached(inner.facade.clone()),
             inner: Arc::clone(&inner),
         });
@@ -1294,6 +1298,7 @@ impl ProjectionHost {
                     crate::gateway::security::authorization::registration(),
                     crate::builtin_tools::scratchpad::version::registration(),
                     super::research::registration(),
+                    super::workbench::registration(),
                     crate::gateway::thinking::registration(),
                 ],
             },
@@ -1468,6 +1473,10 @@ impl ProjectionHost {
     /// both real worker joins, so dropping one waiter cannot detach them.
     pub async fn close_and_await(self: Arc<Self>) -> ProjectionShutdownOutcome {
         start_shutdown(&self.inner);
+        {
+            let _guard = self.workbench.lock().await;
+            *self.trade_views.lock().unwrap() = Default::default();
+        }
         loop {
             let notified = self.inner.completion_notify.notified();
             tokio::pin!(notified);
@@ -3266,7 +3275,7 @@ mod tests {
         };
         for audience in [ResourceAudience::Member, ResourceAudience::Operator] {
             let rows = host.describe_owned_resources(&scope, audience).await;
-            assert_eq!(rows.len(), 3);
+            assert_eq!(rows.len(), 4);
             let research = &rows[1];
             assert_eq!(research.descriptor.id.name, "research");
             assert_eq!(research.contract.schema["topic"], "research.changed");
@@ -3275,7 +3284,8 @@ mod tests {
                 research.contract.schema["contribute"],
                 "research_contribute"
             );
-            assert_eq!(rows[2].descriptor.id.name, "thinking");
+            assert_eq!(rows[2].descriptor.id.name, "workbench");
+            assert_eq!(rows[3].descriptor.id.name, "thinking");
             let row = &rows[0];
             assert_eq!(row.descriptor.id.name, "plan");
             assert_eq!(

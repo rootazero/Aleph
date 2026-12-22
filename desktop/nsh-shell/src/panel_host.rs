@@ -728,6 +728,17 @@ impl Shared {
         if !link.closed && link.client.is_some() {
             state["can_disconnect"] = json!(true);
             state["live_events"] = json!(link.live_events);
+            if link.state == "connected" {
+                if let Some(client) = &link.client {
+                    // Older Gateways and shared-token sessions have no workspace grant.
+                    if let Some(granted) = client
+                        .hello_workspace_v1()
+                        .or_else(|| matches!(self.target, Target::Remote(_)).then_some(false))
+                    {
+                        state["workspace_v1"] = json!(granted);
+                    }
+                }
+            }
         }
         if self.target.uses_desktop_ipc() {
             state["native_browser_workspace"] = json!(true);
@@ -1164,6 +1175,13 @@ pub(crate) fn hello() -> HelloParams {
             Feature::ChatTranscript,
             Feature::WorkspaceTray,
             Feature::DesktopLongHistory,
+            Feature::WorkspaceV1,
+            Feature::WorkspaceSheetV1,
+            Feature::WorkspaceDesignV1,
+            Feature::WorkspaceDocumentV1,
+            Feature::WorkspaceCatalogV1,
+            Feature::WorkspaceTradeV1,
+            Feature::WorkspaceTradeTimeV1,
         ],
     }
 }
@@ -1209,6 +1227,11 @@ mod tests {
 
     #[component]
     fn UpdateProbe() -> impl IntoElement {
+        on_host_event("aleph.event", |value: &Value| {
+            if value["topic"] == "workbench.changed" {
+                host_post("test.result", json!({"changed": value}));
+            }
+        });
         on_host_event("aleph.update.changed", |value: &Value| {
             host_post("test.result", json!({"event": value}));
         });
@@ -1240,7 +1263,7 @@ mod tests {
             let _ = tx.send(call.data().clone());
         });
         let root = nsh_core::element::Root::of::<UpdateProbe>().capabilities_json(
-            r#"{"host":["aleph.updateStatus","aleph.updateInstall","test.result"]}"#,
+            r#"{"host":["aleph.updateStatus","aleph.updateInstall","aleph.pair","aleph.connect","aleph.disconnect","aleph.connection","aleph.rpc","test.result"]}"#,
         );
         let config = nsh_engine::EngineConfig {
             host: channel,
@@ -1249,6 +1272,25 @@ mod tests {
         let engine =
             nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, NoWindow).unwrap();
         (host, engine, rx)
+    }
+
+    #[test]
+    #[ignore = "requires isolated Gateway from qa/workbench/remote.py"]
+    fn remote_workbench_host() {
+        use std::io::BufRead;
+        let url = std::env::var("REMOTE_WORKBENCH_URL").unwrap();
+        let (host, _engine, results) = start_update_probe(Target::Remote(url), None);
+        for line in std::io::stdin().lock().lines() {
+            let data: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            host.shared.host.send("test.request", data).unwrap();
+            loop {
+                let reply = results.recv_timeout(Duration::from_secs(40)).unwrap();
+                println!("HOST {reply}");
+                if reply.get("changed").is_none() {
+                    break;
+                }
+            }
+        }
     }
 
     #[test]
@@ -1431,6 +1473,9 @@ mod tests {
             json!({ "topic": "connection.warning", "data": { "reason": "events_overflow" } })
         );
         assert!(hello().features.contains(&Feature::LiveEvents));
+        assert!(hello().features.contains(&Feature::WorkspaceCatalogV1));
+        assert!(hello().features.contains(&Feature::WorkspaceTradeV1));
+        assert!(hello().features.contains(&Feature::WorkspaceTradeTimeV1));
     }
 
     #[test]

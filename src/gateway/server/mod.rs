@@ -57,6 +57,13 @@ use crate::security::headers::SecurityHeadersLayer;
 use notify::RecommendedWatcher;
 use notify_debouncer_full::{Debouncer, RecommendedCache};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RemoteWorkspace {
+    features: Vec<aleph_protocol::system_hello::Feature>,
+    // Child of the socket lifetime, unique even for identical handshakes.
+    trade: Option<CancellationToken>,
+}
+
 /// State for an individual WebSocket connection
 pub struct ConnectionState {
     /// Whether this is the first message (for handshake enforcement)
@@ -119,6 +126,8 @@ pub struct ConnectionState {
     pub verified_user: Option<String>,
     /// Non-secret row ID from the exact credential revalidated at handshake.
     pub(crate) verified_device_token_id: Option<String>,
+    /// Optional /ws grant, replaced together with the verified device proof.
+    pub(crate) remote_workspace: RemoteWorkspace,
     pub(crate) disconnected: tokio_util::sync::CancellationToken,
     /// Cancels connection-owned STT, including an open still in progress.
     pub(crate) voice_stream_lifetime: tokio_util::sync::CancellationToken,
@@ -131,6 +140,20 @@ impl Drop for ConnectionState {
 }
 
 impl ConnectionState {
+    pub(crate) fn replace_remote_workspace(
+        &mut self,
+        features: Vec<aleph_protocol::system_hello::Feature>,
+    ) {
+        use aleph_protocol::system_hello::Feature;
+        if let Some(old) = self.remote_workspace.trade.take() {
+            old.cancel();
+        }
+        let trade = (features.contains(&Feature::WorkspaceV1)
+            && features.contains(&Feature::WorkspaceTradeV1))
+        .then(|| self.disconnected.child_token());
+        self.remote_workspace = RemoteWorkspace { features, trade };
+    }
+
     /// Create a new connection state for a connection from `client_ip`
     /// (the resolved real client IP — see [`ConnectionState::client_ip`]),
     /// with `client_is_local` supplied by the caller.
@@ -169,6 +192,7 @@ impl ConnectionState {
             caller_user: None,
             verified_user: None,
             verified_device_token_id: None,
+            remote_workspace: RemoteWorkspace::default(),
             disconnected: Default::default(),
             voice_stream_lifetime: tokio_util::sync::CancellationToken::new(),
         }
@@ -216,6 +240,7 @@ pub(crate) fn invalidate_device_sessions_locked(
             // device must not keep proving a user to per-user capabilities.
             state.verified_user = None;
             state.verified_device_token_id = None;
+            state.replace_remote_workspace(Vec::new());
             state.permissions.clear();
             hit += 1;
         }

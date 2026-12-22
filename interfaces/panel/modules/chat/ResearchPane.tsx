@@ -1,6 +1,7 @@
 import { cleanup, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, panelCard, PanelCheck, PanelEmpty, PanelInput, PanelStatus, PanelTabs } from "../../ui";
+import type { Viewport } from "./Workbench";
 import { saveMemoryExport } from "../MemoryExport";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { acceptResearchUpdate, listResearch, revisionAtLeast, type ResearchAction, type ResearchIdentity, type ResearchSnapshot, type ResearchSummary } from "./research";
@@ -11,7 +12,11 @@ type ResearchPaneProps = {
   chinese: () => boolean;
   run: () => string | null;
   selected: ResearchIdentity | null;
-  onSelect: (identity: ResearchIdentity | null) => void;
+  historyOnly: boolean;
+  openHistory(explicit: boolean): void;
+  openStudy: (identity: ResearchIdentity) => void;
+  viewport: Viewport | null;
+  capture(fn: () => Viewport): void;
 };
 
 type Section = "questions" | "sources" | "findings";
@@ -42,18 +47,13 @@ export function ResearchPane(props: ResearchPaneProps) {
   const inputBusy = () => busy() && updating() !== "pause";
   let alive = true;
   let request = 0;
-  let manual = false;
+  const manual = props.selected ? props.selected.run_id !== props.run() : props.historyOnly;
   // Notifications carry a minimum revision, but no run identity.
   let notified: string | null = null;
   let selected = props.selected?.generation === sdk.generation && props.selected.session_key === sessionKey ? props.selected : null;
   const current = () => alive && sdk.active() && props.sessionKey === sessionKey;
   const message = (cause: unknown) => cause instanceof Error ? cause.message : t("Research unavailable", "无法读取研究");
   cleanup(() => { alive = false; });
-
-  function select(item: ResearchIdentity | null) {
-    selected = item;
-    props.onSelect(item);
-  }
 
   function apply(item: ResearchSnapshot) {
     const { session_key, study_id, revision, run_id } = item;
@@ -62,7 +62,7 @@ export function ResearchPane(props: ResearchPaneProps) {
     if (!manual && props.run() && props.run() !== run_id) return false;
     if (notified && !revisionAtLeast(revision, notified)) return false;
     notified = null;
-    select(identity);
+    selected = identity;
     snapshot.set(item);
     return true;
   }
@@ -77,9 +77,9 @@ export function ResearchPane(props: ResearchPaneProps) {
         if (!current() || id !== request) return;
         const match = !manual && items.find(item => item.run_id === props.run());
         if (!match) { history.set(items); return; }
-        select(match);
+        props.openStudy(match);
+        return;
       }
-      if (!selected) return;
       const item = await sdk.invoke("research.get", { session_key: sessionKey, study_id: selected.study_id }) as ResearchSnapshot;
       if (!current() || id !== request) return;
       if (!apply(item)) throw new Error(t("Research changed. Refresh to review it.", "研究已变化，请刷新复核。"));
@@ -91,16 +91,6 @@ export function ResearchPane(props: ResearchPaneProps) {
     } finally {
       if (current() && id === request) loading.set(false);
     }
-  }
-
-  function open(item: ResearchIdentity | null, explicit = true) {
-    manual = explicit;
-    notified = null;
-    status.set("");
-    snapshot.set(null);
-    history.set([]);
-    select(item);
-    void read();
   }
 
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
@@ -117,8 +107,8 @@ export function ResearchPane(props: ResearchPaneProps) {
   }));
   effect(() => {
     const run = props.run();
-    if (!manual && run && run !== selected?.run_id) open(null, false);
-    else if (request === 0) void read();
+    if (!manual && selected && run && run !== selected.run_id) props.openHistory(false);
+    else if (request === 0 || (!selected && !manual)) void read();
   });
 
   async function update(action: ResearchAction, draftPause = false) {
@@ -184,7 +174,7 @@ export function ResearchPane(props: ResearchPaneProps) {
 
   return <View class="flex-1 min-h-0 min-w-0 p-3 gap-2">
     <View class="flex-row flex-wrap gap-1">
-      <PanelAction disabled={busy()} onPress={() => open(null)} label={t("Research history", "研究历史")} />
+      <PanelAction disabled={busy()} onPress={() => props.openHistory(true)} label={t("Research history", "研究历史")} />
       <PanelAction tone="quiet" disabled={busy()} onPress={() => void read()} label={t("Refresh research", "刷新研究")} />
     </View>
     <If when={loading()}><PanelStatus message={t("Loading research…", "正在读取研究…")} /></If>
@@ -196,15 +186,17 @@ export function ResearchPane(props: ResearchPaneProps) {
           <PanelEmpty text={t("No research in this conversation yet.", "此会话还没有研究记录。")} />
         </If>
         <Each of={history()} key={item => item.study_id}>{item =>
-          <PanelAction label={item().brief} disabled={busy()} onPress={() => open(item())} />
+          <PanelAction label={item().brief} disabled={busy()} onPress={() => props.openStudy(item())} />
         }</Each>
       </Scroll>
     }>{study => <Study study={study} t={t} busy={busy} inputBusy={inputBusy} update={update} beginEdit={beginEdit}
-      drafts={sdk.researchDrafts(sessionKey)?.fields ?? new Map()} />}</If>
+      viewport={props.viewport} capture={props.capture} drafts={sdk.researchDrafts(sessionKey)?.fields ?? new Map()} />}</If>
   </View>;
 }
 
 type StudyProps = {
+  viewport: Viewport | null;
+  capture(fn: () => Viewport): void;
   study: () => ResearchSnapshot;
   t: Translate;
   busy: () => boolean;
@@ -252,30 +244,37 @@ function ResearchField(props: StudyProps & {
 
 function SourceScope(props: StudyProps) {
   const { study, t, inputBusy, update } = props;
-  const local = signal<boolean | undefined>(undefined);
-  const domains = signal<string | undefined>(undefined);
+  const localKey = JSON.stringify([study().study_id, "scope:local"]);
+  const domainsKey = JSON.stringify([study().study_id, "scope:domains"]);
+  const local = signal<boolean | undefined>(props.drafts.has(localKey) ? props.drafts.get(localKey) === "true" : undefined);
+  const domains = signal<string | undefined>(props.drafts.get(domainsKey));
   const localOnly = () => local() ?? study().source_scope?.local_only ?? false;
   const allowed = () => domains() ?? study().source_scope?.domains.join(", ") ?? "";
   const disabled = () => draftBlocked(props) || (local() === undefined && domains() === undefined);
   const save = async () => {
     if (disabled()) return;
     if (await update({ kind: "set_scope", local_only: localOnly(), domains: allowed().split(/[,，\s]+/).filter(Boolean) })) {
+      props.drafts.delete(localKey);
+      props.drafts.delete(domainsKey);
       local.set(undefined);
       domains.set(undefined);
     }
   };
   return <View class={`${panelCard()} gap-2 p-3`}>
     <Text class="text-sm font-semibold text-foreground">{t("Source scope", "来源范围")}</Text>
-    <PanelCheck label={t("Local only", "仅本地")} checked={localOnly()} disabled={inputBusy()} change={next => { props.beginEdit(); local.set(next); }} />
+    <PanelCheck label={t("Local only", "仅本地")} checked={localOnly()} disabled={inputBusy()} change={next => { props.beginEdit(); local.set(next); props.drafts.set(localKey, String(next)); }} />
     <PanelInput accessibilityLabel={t("Allowed domains", "允许的域名")} value={allowed()} disabled={inputBusy()}
-      placeholder={t("Allowed domains, separated by commas", "允许的域名，用逗号分隔")} onChange={({ value }) => { props.beginEdit(); domains.set(value); }} />
+      placeholder={t("Allowed domains, separated by commas", "允许的域名，用逗号分隔")} onChange={({ value }) => { props.beginEdit(); domains.set(value); props.drafts.set(domainsKey, value); }} />
     <PanelAction label={t("Save source scope", "保存来源范围")} disabled={disabled()} onPress={() => void save()} />
   </View>;
 }
 
 function Study(props: StudyProps) {
   const { study, t, busy, update } = props;
-  const section = signal<Section>("questions");
+  const initial = props.viewport;
+  let scroll = initial?.scroll ?? 0;
+  const section = signal<Section>(initial?.selection === "sources" || initial?.selection === "findings" ? initial.selection : "questions");
+  props.capture(() => ({ scroll, zoom: 1, selection: section() }));
   const filter = signal("");
   const source = signal<string | null>(null);
   const report = signal<string | null>(null);
@@ -336,7 +335,8 @@ function Study(props: StudyProps) {
       { key: "questions", label: t("Questions", "问题") }, { key: "sources", label: t("Sources", "来源") },
       { key: "findings", label: t("Findings", "结论") },
     ]} selected={section()} select={key => { source.set(null); focused.set(null); section.set(key); }} />
-    <Scroll class="flex-1 min-h-0" scrollbar>
+    <Scroll class="flex-1 min-h-0" scrollbar contentOffset={{ x: 0, y: initial?.scroll ?? 0 }}
+      onScroll={({ offset }) => { scroll = Math.round(offset.y); }}>
       <View class="gap-2">
         <Text class="text-base font-semibold text-foreground">{study().brief}</Text>
         <If when={study().reason}>{reason => <PanelStatus message={reason()} />}</If>

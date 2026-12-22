@@ -1,5 +1,34 @@
 // The shape `PanelModel.view` returns (`src/lib.rs`).
 
+import { PanelModel } from "aleph/panel";
+import type { ConnectionState } from "./sdk";
+
+export type ViewId = "files" | "canvas" | "research" | "browser" | "design" | "tray" | "activity" | "approvals" | "sheet" | "design_draft" | "document" | "trade" | "catalog";
+export type WorkspaceViewSpec = Readonly<{
+  id: ViewId;
+  room?: Readonly<{ projectId: string; sessionKey: string; roomGeneration: number; connectionGeneration: number }>;
+  label: string;
+  renderer: "native" | "webview_html" | "webview_origin" | "pixel_stream";
+  status: PanelTab["status"];
+  reason: string | null;
+  documentKind: string;
+  accepts: readonly string[];
+  context: readonly ("session" | "project" | "subject" | "run")[];
+  availability: "session" | "desktop_ipc" | "tray_feature";
+  capability: string;
+  permissions: readonly string[];
+}>;
+
+export function projectPanelView(snapshot: unknown, stored: string | null, state: ConnectionState, generation: number, revision = 0): PanelView {
+  return PanelModel.view(snapshot, stored, {
+    connected: state.state === "connected",
+    workspace_v1: state.workspace_v1,
+    workspace_tray: state.workspace_tray,
+    native_browser_workspace: state.native_browser_workspace,
+    generation, revision,
+  }) as PanelView;
+}
+
 export type PanelTab = {
   key: string;
   label: string;
@@ -24,6 +53,7 @@ export type PanelView = {
   revision: number;
   projectGeneration: number;
   voiceAvailable: boolean;
+  workspace: readonly WorkspaceViewSpec[];
   tabs: PanelTab[];
   slots: Slot[];
   layout: { order: string[]; hidden: string[]; active: string | null };

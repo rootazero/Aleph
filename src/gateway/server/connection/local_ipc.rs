@@ -219,13 +219,15 @@ async fn serve_peer(
         feed.desktop_ipc = true;
         feed
     });
+    let desktop_long_history = granted.contains(&Feature::DesktopLongHistory);
     let peer = DispatchPeer::desktop(
         state.connections.clone(),
         id.clone(),
         store,
         cancellation,
         events.is_some(),
-    );
+    )
+    .with_features(granted);
     let executor = rpc::RpcExecutor {
         middleware: ctx.middleware_chain.clone(),
         lanes: ctx.lane_manager.clone(),
@@ -264,7 +266,7 @@ async fn serve_peer(
                 biased;
                 result = writer => result,
                 result = serve_requests(&mut read, &writes, &executor, &peer, &ctx, &mut events,
-                    granted.contains(&Feature::DesktopLongHistory)) => result,
+                    desktop_long_history) => result,
             }
         } => result,
     };

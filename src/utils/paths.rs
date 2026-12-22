@@ -360,6 +360,10 @@ pub fn get_note_memory_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+pub fn get_workbench_db_path() -> Result<PathBuf> {
+    Ok(get_data_dir()?.join("workbench.db"))
+}
+
 /// Get the path for the security database
 ///
 /// Returns: `<data_dir>/security.db`

@@ -1,4 +1,4 @@
-# 会话模式 / Session modes · Auto, Chat, Work, Code, Design, Research
+# 会话模式 / Session modes · Auto, Chat, Work, Code, Design, Research, Trade
 
 > 2026-07-21 落地（v1）；同日 v2 深化轮（Workflow 调研 4 路 + 审计 3 路 + 对抗验证，
 > 19 项确认发现全部修复/落地）。Spec 与 v1 调研母本见
@@ -6,14 +6,16 @@
 
 ## 1. 是什么 (What)
 
+当前有六个固定模式 Chat、Work、Code、Design、Research、Trade，另有 Auto。五个固定模式的统计只适用于加入 Trade 之前。用 `/mode` 查看设置。切换模式不会把已有文档变成其他类型，右栏按资源、连接和授权提供可用视图。见[工作台定位](FEATURE_LOCATOR.md#对话右栏工作台)。
+
 `ModeChoice` 区分 Auto 和固定选择。未配置时默认 Auto，已保存的 Work 保持不变。Auto 在符合条件的新用户轮次选出一个 `SessionMode`。Chat 是基础对话模式。选择影响工具呈现和提示语，执行权限由 `ExecTier`、`tool_permissions` 和沙箱裁决。
 
 `ModeChoice` defaults to Auto when unset and preserves a saved Work selection. Auto selects one executable `SessionMode` per eligible new human turn. Chat handles general conversation. Mode shapes tool presentation and the prompt. `ExecTier`, `tool_permissions`, and the sandbox govern execution authority.
 
-| | chat 聊天 | work 办公 | code 编码 | design 设计 | research 研究 |
-|---|---|---|---|---|---|
-| 定位 / Workflow | 对话与记忆 / Conversation and memory | 文档、表格、汇报与排期 / Documents, spreadsheets, reports and schedules | 软件开发 / Software development | 视觉需求、预览、迭代与交付 / Visual brief, preview, iteration, and delivery | 比较来源、查证与按需实测 / Compare, verify and measure on request |
-| 工具呈现 / Tool presentation | 开发和操作类工具按需发现 / Discover development and operational tools on demand | 标准目录 / Standard catalog | `apply_patch`、`ctx_search`、`codemode` 与 `code_worker_*` 常驻 / Keeps the editing, search, composition and worker tools in the initial catalog | 预览、Canvas、文件编辑和发布工具常驻 / Keeps preview, canvas, editing, and publishing in the initial catalog | 检索、文件读取和 `research_contribute` / Search, file reading and study contributions |
+| | chat 聊天 | work 办公 | code 编码 | design 设计 | research 研究 | trade 模拟交易 |
+|---|---|---|---|---|---|---|
+| 定位 / Workflow | 对话与记忆 / Conversation and memory | 文档、表格、汇报与排期 / Documents, spreadsheets, reports and schedules | 软件开发 / Software development | 视觉需求、预览、迭代与交付 / Visual brief, preview, iteration, and delivery | 比较来源、查证与按需实测 / Compare, verify and measure on request | 行情分析、模拟现货建议与订单预填 |
+| 工具呈现 / Tool presentation | 开发和操作类工具按需发现 / Discover development and operational tools on demand | 标准目录 / Standard catalog | `apply_patch`、`ctx_search`、`codemode` 与 `code_worker_*` 常驻 / Keeps the editing, search, composition and worker tools in the initial catalog | 预览、Canvas、文件编辑和发布工具常驻 / Keeps preview, canvas, editing, and publishing in the initial catalog | 检索、文件读取和 `research_contribute` / Search, file reading and study contributions | 沿用已授权工具，不增加交易执行权限 |
 
 Research 可用 `artifact_publish` 原样发布当前公开报告。存储明确失败后可重试，已成功或结果未知时阻止重复发布。私有报告需单独导出。`tool_search` 可晋升延迟工具。右栏继续展示当前会话的产物和 Canvas。 / Research allows `artifact_publish` for the exact current public report. Only a confirmed store failure permits a retry. Export private reports separately. `tool_search` can promote deferred tools. The workspace continues to show the conversation’s artifacts and canvas. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
 
@@ -47,7 +49,7 @@ Tool search indexes the per-turn registry snapshot, including deferred tools. It
 
 **模式组件 / Components**
 
-服务在 [ProjectionHost](../../src/capability/projection_host.rs) 上挂载 [ModeHost](../../src/capability/mode.rs)。受信任的宿主代码通过 `ProjectionHost::modes()` 安装、替换或卸载五个既有 ID 对应的配置和 `mode.route`。替换配置可以更改路由用途与本轮执行提示，工具策略仍绑定已有 ID。模式配置向路由器只公开用途和 ID。安装接口留在进程内。卸载后目录和新路由候选移除该项，需要已卸载的模式时明确失败，包括需要回退到 Chat 时。路由返回前复验路由器和所选模式的租约。
+服务在 [ProjectionHost](../../src/capability/projection_host.rs) 上挂载 [ModeHost](../../src/capability/mode.rs)。受信任的宿主代码通过 `ProjectionHost::modes()` 安装、替换或卸载六个既有 ID 对应的配置和 `mode.route`。替换配置可以更改路由用途与本轮执行提示，工具策略仍绑定已有 ID。模式配置向路由器只公开用途和 ID。安装接口留在进程内。卸载后目录和新路由候选移除该项，需要已卸载的模式时明确失败，包括需要回退到 Chat 时。Core 在路由返回前复验路由器和所选模式的租约。卸载后重装同一 ID，旧请求的迟到结果仍然失效。
 
 The server mounts profiles and the router on the existing Zahir host. Trusted in-process callers use `ProjectionHost::modes()` to install, replace or remove a profile or `mode.route`. A replacement can change the public purpose and private execution instructions for an existing ID. The ID retains its tool policy. The router sees the IDs and public purposes of the profiles. Core revalidates the router and selected profile leases before returning. Removed profiles disappear from fresh catalogs. Even fallback fails explicitly if the required profile is absent.
 
@@ -89,7 +91,7 @@ The Panel sends draft choices with the first message, patches settings for exist
 
 **任务与恢复 / Tasks and recovery**
 
-[执行引擎](../../src/gateway/execution_engine/turn_mode.rs) 为每个新任务依次检查具体声明、显式委派的父轮模式、Chat。任务不读个人偏好，也不调用路由模型。声明只允许已安装的 `chat`、`work`、`code`、`design`、`research`。所需模式不可用时运行报错。新派发读取最新声明，已开始的运行及其恢复沿用原模式 ID。没有模式的旧快照按 Chat 处理。[会话快照](../../src/gateway/session_snapshot.rs)隐藏这类兼容回填，真实的 Auto 超时和无效输出仍显示回退原因。恢复时按当前上下文重建工具列表。任务、子代理和无人值守的轮次保留配置工具，不因保存了 Code 就开启交互式编程工具。
+[执行引擎](../../src/gateway/execution_engine/turn_mode.rs) 为每个新任务依次检查具体声明、显式委派的父轮模式、Chat。任务不读个人偏好，也不调用路由模型。声明只允许已安装的 `chat`、`work`、`code`、`design`、`research`、`trade`。所需模式不可用时运行报错。新派发读取最新声明，已开始的运行及其恢复沿用原模式 ID。没有模式的旧快照按 Chat 处理。[会话快照](../../src/gateway/session_snapshot.rs)隐藏这类兼容回填，真实的 Auto 超时和无效输出仍显示回退原因。恢复时按当前上下文重建工具列表。任务、子代理和无人值守的轮次保留配置工具，不因保存了 Code 就开启交互式编程工具。
 
 For new tasks Core uses a concrete declaration, then an explicitly delegated parent mode, then Chat. Tasks skip personal preferences and inference. Declarations require an installed concrete ID. An unavailable required profile fails visibly. New dispatch reads edits. A resumed run keeps its recorded ID, defaulting to Chat for a legacy snapshot with no mode. The session snapshot suppresses that compatibility default and still reports actual Auto timeouts and invalid output. Resume rebuilds the tool view. Task, subagent and unattended contexts keep the configured tools even when the recorded mode is Code.
 
@@ -112,11 +114,11 @@ Prompt assembly passes the execution mode and optional profile instruction to th
 
 **会话工具 / Session tool** — [session_set_mode](../../src/builtin_tools/sessions/set_mode_tool.rs) 仅在用户要求切换时调用，新选择从下一轮生效。 / Call only at the user’s request. The new selection takes effect on the next turn.
 
-**全局默认 / Global default** — `[policies] mode` 接受 `auto`（默认 / default）、`chat`、`work`、`code`、`design` 或 `research`。`config.get_tool_permissions` 提供 `mode` 与 `modes`，`config.update_tool_permissions` 更新默认值。 / `config.get_tool_permissions` projects the default and catalog. `config.update_tool_permissions` updates the default.
+**全局默认 / Global default** — `[policies] mode` 接受 `auto`（默认 / default）、`chat`、`work`、`code`、`design`、`research` 或 `trade`。`config.get_tool_permissions` 提供 `mode` 与 `modes`，`config.update_tool_permissions` 更新默认值。 / `config.get_tool_permissions` projects the default and catalog. `config.update_tool_permissions` updates the default.
 
 **Panel 与 TUI / Panel and TUI**
 
-- NSH Panel 提供模式选择器。Panel 和 TUI 从 Core 的 `commands.list` 发现 `/auto`、`/chat`、`/work`、`/code`、`/design` 和 `/research`，并提供 `/mode` 查询、`/mode <id>` 切换和 `/mode default` 清除覆盖。`/mode` 的模式 ID 按 Core 目录精确匹配，带多余参数的直接别名显示用法。 / The NSH Panel composer offers a mode picker. Panel and TUI discover the available direct aliases through Core’s `commands.list`. Both provide mode help, selection, and reset through `/mode`. Mode IDs supplied to `/mode` match the Core catalog exactly. Direct aliases with extra arguments show usage. [Panel](../../interfaces/panel/modules/Chat.tsx) · [TUI](../../interfaces/tui/src/tui/commands.rs)
+- NSH Panel 提供模式选择器。Panel 和 TUI 从 Core 的 `commands.list` 发现 `/auto`、`/chat`、`/work`、`/code`、`/design`、`/research` 和 `/trade`，并提供 `/mode` 查询、`/mode <id>` 切换和 `/mode default` 清除覆盖。`/mode` 的模式 ID 按 Core 目录精确匹配，带多余参数的直接别名显示用法。 / The NSH Panel composer offers a mode picker. Panel and TUI discover the available direct aliases through Core’s `commands.list`. Both provide mode help, selection, and reset through `/mode`. Mode IDs supplied to `/mode` match the Core catalog exactly. Direct aliases with extra arguments show usage. [Panel](../../interfaces/panel/modules/Chat.tsx) · [TUI](../../interfaces/tui/src/tui/commands.rs)
 - 草稿在首个请求中携带显式模式。已持久化会话经 `sessions.patch` 写入 `metadata.session_mode` 并确认读回，活跃轮次返回 `SESSION_BUSY`。`stream.session_updated` 提示客户端刷新。首轮结束后若存储值不同，客户端显示 Core 读回值并提示重新选择。模型可通过 `session_set_mode` 为下一轮写入覆盖。 / A draft supplies its explicit mode on its first request. Saved sessions patch and confirm the override, with `SESSION_BUSY` during an active turn. The update event prompts clients to refresh. A first-turn mismatch shows the Core value and prompts the user to select again. The model tool can set an override for the next turn.
 - [团队会话](../../src/teams/run_mode.rs) 禁止通过会话更新、用户请求或模型工具覆盖模式。[会话快照](../../src/gateway/session_snapshot.rs) 的 `fixed_mode` 显示匹配运行的实际模式，无匹配记录时显示 Chat。任务来源不进入 Auto 路由提示。 / Team sessions reject mode overrides through patches, user requests and model tools. The locked value follows the matching run or shows Chat without a match. Task sources stay out of Auto route feedback.
 
@@ -141,7 +143,15 @@ QuickJS 每次使用独立 VM。脚本、单个宿主回复和总输出各限 64
 
 模型选择、执行审批、推理深度和会话压缩使用各自的配置。工具呈现按请求重建，项目目录和交付物继续使用 Project 与 Artifact 的授权流程。 / Model selection, approvals, reasoning depth, and compaction use their own settings. Tool presentation is rebuilt per request. Project directories and deliverables use Project and Artifact authorization.
 
-当前内置五种可执行模式。受信任宿主可替换已有 ID 的实现。 / Five concrete IDs are built in. A trusted host can replace an implementation for an existing ID.
+当前内置六种可执行模式。Auto 是选择策略，模型只从已安装的模式中选择。空输入或路由失败时，Core 回退到可用的 Chat。受信任宿主可替换已有 ID 的实现。
+
+### 模拟交易
+
+使用 `/trade` 或 `/mode trade` 固定 Trade，也可由 Auto 为当轮选择。Trade 只提供模拟行情分析、现货交易建议和订单预填。切换模式不会打开图表、创建模拟记录、启动播放或下单。主轮与受委派的 Agent 都不能确认、提交、撤销订单或推进行情。办公文档、周报和排期仍由 Work 处理。
+
+播放需要至少一个有效查看者。撤销 Web 设备时，旧查看资格同步失效。遇到明确未执行的授权繁忙错误，可重新操作。若提交后断线，先选择“核对原回执”。只有确认仍希望执行原操作时，再选择“确认重试原操作”。重试使用原请求号、会话实例和参数。重新打开只会查询回执。查询失败时，原请求仍待核实。若同号重试明确返回版本冲突，面板会结束该请求并刷新记录。请按最新记录重新核对并确认，面板不会自动下单。
+
+停用 Trade 后，选择器、直接命令和 Auto 候选不再提供该模式。历史快照仍能显示已保存的 `trade`。显式选择或恢复需要该模式的运行时，Core 会报告模式不可用。只有未记录模式的旧快照才按兼容规则恢复为 Chat。
 
 <a id="research"></a>
 

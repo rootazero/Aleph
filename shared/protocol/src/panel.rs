@@ -1,5 +1,6 @@
 //! Shared Panel Tab descriptors for host and client projections.
 
+pub use crate::workbench::PanelPlacement;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +110,8 @@ pub enum PanelTabStatus {
 /// Single-source wire contract for a plugin-provided Panel tab.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct PanelTabDescriptor {
+    #[serde(flatten, skip_serializing_if = "PanelPlacement::is_main")]
+    pub placement: PanelPlacement,
     pub key: PanelTabKey,
     pub label: String,
     pub icon: String,
@@ -242,6 +245,7 @@ mod tests {
 
     fn descriptor() -> PanelTabDescriptor {
         PanelTabDescriptor {
+            placement: super::PanelPlacement::MainTab,
             key: PanelTabKey {
                 plugin_id: "example.plugin".into(),
                 tab_id: "overview".into(),
@@ -405,5 +409,37 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(decoded.status_detail, None);
+    }
+
+    #[test]
+    fn placement_roundtrip() {
+        let old = serde_json::to_value(descriptor()).unwrap();
+        assert!(old.get("slot").is_none());
+        let decode = |v| serde_json::from_value::<PanelTabDescriptor>(v);
+        assert_eq!(
+            serde_json::to_value(decode(old.clone()).unwrap()).unwrap(),
+            old
+        );
+        let mut main = old.clone();
+        main["slot"] = json!("main_tab");
+        assert_eq!(decode(main.clone()).unwrap(), descriptor());
+        let row = crate::workbench::legacy_workspace_declarations()
+            .remove(0)
+            .descriptor;
+        let wire = serde_json::to_value(&row).unwrap();
+        assert_eq!(wire["slot"], "workspace");
+        assert_eq!(decode(wire.clone()).unwrap(), row);
+        for (name, value) in wire.as_object().unwrap() {
+            if name != "slot" && old.get(name).is_none() {
+                for mut invalid in [old.clone(), main.clone()] {
+                    invalid[name] = value.clone();
+                    assert!(decode(invalid).is_err(), "{name}");
+                }
+            }
+        }
+        for slot in [json!(null), json!("unknown"), json!("workspace")] {
+            main["slot"] = slot;
+            assert!(decode(main.clone()).is_err());
+        }
     }
 }

@@ -1,0 +1,721 @@
+use super::{office, playback::TradeRequest, Access, Action, Commit, WorkbenchError};
+use crate::utils::sqlite_open::open_sqlite_safe;
+use aleph_protocol::workbench::{
+    Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind, Revision,
+};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+type Result<T> = std::result::Result<T, WorkbenchError>;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+pub struct Store {
+    pub(super) db: Connection,
+}
+
+#[derive(serde::Serialize)]
+enum Mutation {
+    Create(Document),
+    Import(Document, String),
+    Edit(Edit),
+    Trade(TradeRequest),
+}
+
+impl Access {
+    fn scope(&self, action: Action) -> Result<String> {
+        if !self.actions.contains(&action)
+            || self.subject.trim().is_empty()
+            || self.session.trim().is_empty()
+            || self.project.as_ref().is_some_and(|p| p.trim().is_empty())
+        {
+            return Err(WorkbenchError::Denied);
+        }
+        // Preserve the distinction between no project and every named project.
+        Ok(serde_json::to_string(&(&self.subject, &self.project))?)
+    }
+
+    pub(super) fn authorize(&self, action: Action, key: &ResourceKey) -> Result<String> {
+        let scope = self.scope(action)?;
+        if self.session != key.session {
+            return Err(WorkbenchError::Denied);
+        }
+        if !matches!(
+            key.kind,
+            ResourceKind::Sheet
+                | ResourceKind::Document
+                | ResourceKind::Simulation
+                | ResourceKind::Surface
+        ) || key.id.trim().is_empty()
+        {
+            return Err(WorkbenchError::Invalid);
+        }
+        Ok(scope)
+    }
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let db = open_sqlite_safe(path.as_ref())?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS pending_deletions(
+            session TEXT PRIMARY KEY, deleted INTEGER NOT NULL, instance TEXT);
+            CREATE TABLE IF NOT EXISTS design_drafts(
+            session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL, canvas TEXT NOT NULL,
+            PRIMARY KEY(session,scope,instance,canvas));
+            CREATE TABLE IF NOT EXISTS documents(
+            session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
+            document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
+            CREATE TABLE IF NOT EXISTS office_exports(
+            session TEXT NOT NULL, scope TEXT NOT NULL, request TEXT NOT NULL,
+            receipt TEXT NOT NULL, pending BLOB, digest BLOB NOT NULL,
+            PRIMARY KEY(session,scope,request));
+            CREATE INDEX IF NOT EXISTS office_export_artifacts ON office_exports(
+                session,scope,json_extract(receipt,'$.artifact_id')) WHERE pending IS NULL;
+            CREATE TABLE IF NOT EXISTS office_source_instances(
+                session TEXT NOT NULL, artifact TEXT NOT NULL, instance TEXT NOT NULL,
+                PRIMARY KEY(session,artifact));
+            CREATE TABLE IF NOT EXISTS receipts(
+            session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
+            request TEXT NOT NULL, created INTEGER NOT NULL, fingerprint BLOB NOT NULL, receipt TEXT NOT NULL,
+            PRIMARY KEY(session,scope,resource,request),
+            FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);")?;
+        // Pre-instance intents cannot be attributed to a live session safely.
+        if !db.column_exists(None, "pending_deletions", "instance")? {
+            db.execute("ALTER TABLE pending_deletions ADD COLUMN instance TEXT", [])?;
+        }
+        Ok(Self { db })
+    }
+
+    pub fn create(
+        &mut self,
+        access: &Access,
+        document: Document,
+        request_id: &str,
+    ) -> Result<Receipt> {
+        self.create_commit(access, document, request_id)
+            .map(Commit::receipt)
+    }
+
+    pub fn create_commit(
+        &mut self,
+        access: &Access,
+        document: Document,
+        request_id: &str,
+    ) -> Result<Commit> {
+        self.create_commit_checked(access, document, request_id, || Ok(()))
+    }
+
+    pub(super) fn create_commit_checked<G>(
+        &mut self,
+        access: &Access,
+        document: Document,
+        request_id: &str,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Commit> {
+        self.commit(access, request_id, Mutation::Create(document), current)
+    }
+
+    pub(super) fn import<G>(
+        &mut self,
+        access: &Access,
+        document: Document,
+        request: &str,
+        source: String,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Commit> {
+        self.commit(access, request, Mutation::Import(document, source), current)
+    }
+
+    // A session key can be reused after deletion. Record the incarnation of
+    // existing files before metadata disappears, even for sessions without drafts.
+    pub(crate) fn bind_sources(
+        &mut self,
+        session: &str,
+        instance: &str,
+        ids: &[String],
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for id in ids {
+            tx.execute("INSERT OR IGNORE INTO office_source_instances(session,artifact,instance) VALUES(?,?,?)",params![session,id,instance])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn check_source(&self, session: &str, instance: &str, id: &str) -> Result<()> {
+        let stale:bool=self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM office_source_instances WHERE session=? AND artifact=? AND instance<>?)",
+            params![session,id,instance],|r|r.get(0))?;
+        if stale {
+            return Err(WorkbenchError::Denied);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn exports(&self, access: &Access, live: &[String]) -> Result<Vec<ExportReceipt>> {
+        let scope = access.scope(Action::Read)?;
+        let mut stmt = self.db.prepare(
+            "SELECT receipt FROM office_exports WHERE session=? AND scope=?
+             AND pending IS NULL AND json_extract(receipt,'$.artifact_id') IN
+                 (SELECT value FROM json_each(?)) ORDER BY rowid DESC",
+        )?;
+        let rows = stmt.query_map(
+            params![access.session, scope, serde_json::to_string(live)?],
+            |row| row.get::<_, String>(0),
+        )?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub(super) fn export<G>(
+        &mut self,
+        access: &Access,
+        mut receipt: ExportReceipt,
+        current: impl Fn() -> Result<G>,
+        publish: impl FnOnce(&ExportReceipt, Option<&[u8]>, &[u8]) -> Result<()>,
+    ) -> Result<ExportReceipt> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let _authority = current()?;
+        let scope = access.authorize(Action::Copy, &receipt.key)?;
+        access.authorize(Action::Read, &receipt.key)?;
+        if receipt.request_id.trim().is_empty() || receipt.request_id.len() > MAX_BYTES {
+            return Err(WorkbenchError::Invalid);
+        }
+        let resource = serde_json::to_string(&receipt.key)?;
+        let doc = load(&tx, &scope, &receipt.key, &resource)?.ok_or(WorkbenchError::NotFound)?;
+        let prior = tx
+            .query_row(
+                "SELECT receipt,pending,digest FROM office_exports
+             WHERE session=? AND scope=? AND request=?",
+                params![access.session, scope, receipt.request_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (bytes, digest) = if let Some((encoded, bytes, digest)) = prior {
+            let prior: ExportReceipt = serde_json::from_str(&encoded)?;
+            receipt.artifact_id = prior.artifact_id.clone();
+            if prior != receipt {
+                return Err(WorkbenchError::RequestMismatch);
+            }
+            (bytes, digest)
+        } else {
+            let (_, bytes) = super::formats::snapshot(&doc, receipt.revision, receipt.format)?;
+            let digest = Sha256::digest(&bytes).to_vec();
+            receipt.artifact_id = uuid::Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO office_exports(session,scope,request,receipt,pending,digest)
+                 VALUES(?,?,?,?,?,?)",
+                params![
+                    access.session,
+                    scope,
+                    receipt.request_id,
+                    serde_json::to_string(&receipt)?,
+                    bytes,
+                    digest
+                ],
+            )?;
+            (Some(bytes), digest)
+        };
+        // Persist the ID and immutable bytes before the separate artifact store can commit.
+        tx.commit()?;
+        drop(_authority);
+        publish(&receipt, bytes.as_deref(), &digest)?;
+        let _authority = current()?;
+        if bytes.is_some() {
+            self.db.execute(
+                "UPDATE office_exports SET pending=NULL WHERE session=? AND scope=? AND request=?",
+                params![access.session, scope, receipt.request_id],
+            )?;
+        }
+        Ok(receipt)
+    }
+
+    pub fn apply(&mut self, access: &Access, edit: Edit) -> Result<Receipt> {
+        self.apply_commit(access, edit).map(Commit::receipt)
+    }
+
+    pub fn apply_commit(&mut self, access: &Access, edit: Edit) -> Result<Commit> {
+        self.apply_commit_checked(access, edit, || Ok(()))
+    }
+
+    pub(super) fn apply_commit_checked<G>(
+        &mut self,
+        access: &Access,
+        edit: Edit,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Commit> {
+        self.commit(
+            access,
+            &edit.request_id.clone(),
+            Mutation::Edit(edit),
+            current,
+        )
+    }
+
+    pub(crate) fn trade<G>(
+        &mut self,
+        access: &Access,
+        request: TradeRequest,
+        has_viewer: impl FnOnce() -> bool,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<(Commit, Option<u64>)> {
+        let id = request.request_id.clone();
+        self.commit_checked(access, &id, Mutation::Trade(request), has_viewer, current)
+    }
+
+    fn commit<G>(
+        &mut self,
+        access: &Access,
+        request: &str,
+        mutation: Mutation,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Commit> {
+        self.commit_checked(access, request, mutation, || false, current)
+            .map(|(commit, _)| commit)
+    }
+
+    fn commit_checked<G>(
+        &mut self,
+        access: &Access,
+        request: &str,
+        mutation: Mutation,
+        has_viewer: impl FnOnce() -> bool,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<(Commit, Option<u64>)> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // SQLite can wait for another writer. Acquire live authority only after that wait,
+        // and retain it through both receipt lookup and commit.
+        let _authority = current()?;
+        let (key, action) = match &mutation {
+            Mutation::Create(doc) | Mutation::Import(doc, _) => (&doc.key, Action::Create),
+            Mutation::Edit(edit) => (&edit.key, Action::Edit),
+            Mutation::Trade(req) => (&req.key, req.action()),
+        };
+        let scope = access.authorize(action, key)?;
+        let trade = matches!(&mutation, Mutation::Trade(_));
+        if trade != (key.kind == ResourceKind::Simulation) {
+            return Err(WorkbenchError::Invalid);
+        }
+
+        if request.trim().is_empty() {
+            return Err(WorkbenchError::Invalid);
+        }
+        let resource = serde_json::to_string(key)?;
+        let payload = serde_json::to_vec(&mutation)?;
+        let fingerprint = Sha256::digest(&payload);
+        if let Some((prior, receipt)) = lookup(&tx, &scope, key, &resource, request)? {
+            if prior != fingerprint.as_slice() {
+                return Err(WorkbenchError::RequestMismatch);
+            }
+            return Ok((Commit::Replay(receipt), None));
+        }
+        if payload.len() > MAX_BYTES || request.len() > MAX_BYTES {
+            return Err(WorkbenchError::TooLarge);
+        }
+        let current = load(&tx, &scope, key, &resource)?;
+        let (mut doc, ops) = match mutation {
+            Mutation::Trade(req) => (req.apply(current, has_viewer)?, Vec::new()),
+            Mutation::Create(doc) | Mutation::Import(doc, _) => {
+                if doc.revision != Revision(0) {
+                    return Err(WorkbenchError::Invalid);
+                }
+                if let Some(old) = current {
+                    return Err(WorkbenchError::Conflict {
+                        current: old.revision,
+                    });
+                }
+                (doc, Vec::new())
+            }
+            Mutation::Edit(edit) => {
+                let doc = current.ok_or(WorkbenchError::NotFound)?;
+                if doc.revision != edit.base_revision {
+                    return Err(WorkbenchError::Conflict {
+                        current: doc.revision,
+                    });
+                }
+                if edit.ops.is_empty() {
+                    return Err(WorkbenchError::Invalid);
+                }
+                (doc, edit.ops)
+            }
+        };
+        match (&doc.key.kind, &mut doc.body) {
+            (ResourceKind::Surface, Body::Surface(surface)) => {
+                super::catalog::apply(surface, ops, |reference| {
+                    check_reference(&tx, access, reference)
+                })?;
+            }
+            (ResourceKind::Simulation, Body::Simulation(_)) if trade => {}
+            (ResourceKind::Sheet, Body::Sheet(grid)) => office::apply(grid, ops)?,
+            (ResourceKind::Document, Body::Document(blocks)) => {
+                office::apply_blocks(blocks, ops, |source, revision| {
+                    if source.kind != ResourceKind::Sheet {
+                        return Err(WorkbenchError::Invalid);
+                    }
+                    access.authorize(Action::Read, source)?;
+                    let source_scope = access.authorize(Action::Copy, source)?;
+                    let doc = load(&tx, &source_scope, source, &serde_json::to_string(source)?)?
+                        .ok_or(WorkbenchError::NotFound)?;
+                    if doc.revision != revision {
+                        return Err(WorkbenchError::Invalid);
+                    }
+                    let Body::Sheet(grid) = doc.body else {
+                        return Err(WorkbenchError::Invalid);
+                    };
+                    office::copy_grid(&grid)
+                })?;
+            }
+            _ => return Err(WorkbenchError::Invalid),
+        }
+        doc.revision = Revision(
+            doc.revision
+                .0
+                .checked_add(1)
+                .ok_or(WorkbenchError::Overflow)?,
+        );
+        let next = match &doc.body {
+            Body::Simulation(sim) if sim.cursor < sim.bars.len() as u64 => Some(sim.cursor),
+            _ => None,
+        };
+        let encoded = serde_json::to_string(&doc)?;
+        if encoded.len() > MAX_BYTES {
+            return Err(WorkbenchError::TooLarge);
+        }
+        if matches!(doc.body, Body::Sheet(_) | Body::Document(_)) {
+            // Reserve space for the RPC envelope, Panel request UUID and session UUID.
+            // office::apply permits excess rows only on pre-existing literal sheets.
+            let grouped;
+            let wire = if matches!(&doc.body, Body::Sheet(grid) if grid.rows.len() > aleph_client::local_ipc::MAX_JSON_CONTAINER_ITEMS)
+            {
+                let mut value = serde_json::to_value(&doc)?;
+                super::group_legacy_rows(&mut value);
+                grouped = serde_json::to_string(&value)?;
+                &grouped
+            } else {
+                &encoded
+            };
+            if wire.len() + 256 > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
+                || aleph_client::local_ipc::parse_payload(wire).is_err()
+            {
+                return Err(WorkbenchError::TooLarge);
+            }
+        }
+        let receipt = Receipt {
+            key: doc.key,
+            request_id: request.into(),
+            revision: doc.revision,
+        };
+        tx.execute(
+            "INSERT INTO documents(session,scope,resource,document) VALUES (?,?,?,?)
+                    ON CONFLICT(session,scope,resource) DO UPDATE SET document=excluded.document",
+            params![access.session, scope, resource, encoded],
+        )?;
+        tx.execute(
+            "INSERT INTO receipts(session,scope,resource,request,created,fingerprint,receipt)
+             VALUES (?,?,?,?,?,?,?)",
+            params![
+                access.session,
+                scope,
+                resource,
+                request,
+                action == Action::Create,
+                fingerprint.as_slice(),
+                serde_json::to_string(&receipt)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok((Commit::Written(receipt), next))
+    }
+
+    pub fn get(&self, access: &Access, key: &ResourceKey) -> Result<Document> {
+        Ok(self.get_with_market_status(access, key)?.0)
+    }
+
+    pub(crate) fn get_with_market_status(
+        &self,
+        access: &Access,
+        key: &ResourceKey,
+    ) -> Result<(Document, bool)> {
+        let scope = access.authorize(Action::Read, key)?;
+        let snapshot = self.db.unchecked_transaction()?;
+        let mut doc = load(&snapshot, &scope, key, &serde_json::to_string(key)?)?
+            .ok_or(WorkbenchError::NotFound)?;
+        if let Body::Surface(surface) = &mut doc.body {
+            super::catalog::validate_surface(surface, access)?;
+            for reference in &mut surface.references {
+                reference.available = Some(match check_reference(&snapshot, access, reference) {
+                    Ok(()) => true,
+                    Err(
+                        WorkbenchError::Denied | WorkbenchError::NotFound | WorkbenchError::Invalid,
+                    ) => false,
+                    Err(error) => return Err(error),
+                });
+            }
+        }
+        let mut waiting = false;
+        if let Body::Simulation(sim) = &mut doc.body {
+            waiting = super::trade::waiting_for_data(sim);
+            sim.bars.truncate(sim.cursor as usize);
+            let visible: std::collections::HashSet<_> =
+                sim.bars.iter().map(|bar| &bar.symbol).collect();
+            sim.positions.retain(|symbol, _| visible.contains(symbol));
+        }
+        Ok((doc, waiting))
+    }
+
+    pub fn list(&self, access: &Access) -> Result<Vec<ResourceKey>> {
+        let scope = access.scope(Action::Read)?;
+        let mut stmt = self.db.prepare(
+            "SELECT resource FROM documents WHERE session=? AND scope=? ORDER BY resource",
+        )?;
+        let rows = stmt.query_map(params![access.session, scope], |row| {
+            row.get::<_, String>(0)
+        })?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub(crate) fn design_drafts<G>(
+        &mut self,
+        access: &Access,
+        instance: &str,
+        link: Option<&str>,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Vec<ResourceKey>> {
+        let scope = access.scope(Action::Read)?;
+        if let Some(id) = link {
+            access.scope(Action::Create)?;
+            let tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let _authority = current()?;
+            tx.execute(
+                "INSERT OR IGNORE INTO design_drafts VALUES(?,?,?,?)",
+                params![access.session, scope, instance, id],
+            )?;
+            tx.commit()?;
+            return Ok(Vec::new());
+        }
+        let _authority = current()?;
+        let mut stmt = self.db.prepare("SELECT canvas FROM design_drafts WHERE session=? AND scope=? AND instance=? ORDER BY canvas")?;
+        let rows = stmt.query_map(params![access.session, scope, instance], |row| {
+            Ok(ResourceKey {
+                session: access.session.clone(),
+                kind: ResourceKind::DesignDraft,
+                id: row.get(0)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn receipt(
+        &self,
+        access: &Access,
+        key: &ResourceKey,
+        request_id: &str,
+    ) -> Result<Option<Receipt>> {
+        let scope = access.authorize(Action::Read, key)?;
+        let create = access.actions.contains(&Action::Create);
+        let edit = access.actions.contains(&Action::Edit);
+        if !create && !edit {
+            return Err(WorkbenchError::Denied);
+        }
+        let raw: Option<String> = self.db.query_row(
+            "SELECT receipt FROM receipts WHERE session=? AND scope=? AND resource=? AND request=?
+             AND ((created=1 AND ?) OR (created=0 AND ?))",
+            params![key.session, scope, serde_json::to_string(key)?, request_id, create, edit],
+            |row| row.get(0),
+        ).optional()?;
+        raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+    }
+
+    pub(crate) fn needs_instance(&self, session: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_deletions WHERE session=? AND deleted=0)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn has_documents(&self, session: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1)",
+            [session],
+            |row| row.get(0),
+        )?)
+    }
+
+    // Session metadata and documents live in different stores. Persist the intent
+    // before removing metadata so a crash cannot attach old rows to a new session.
+    pub(crate) fn prepare_deletion(&self, session: &str, instance: &str) -> Result<bool> {
+        let inserted = self.db.execute(
+            "INSERT OR IGNORE INTO pending_deletions(session,deleted,instance)
+             SELECT ?1,0,?2 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1)",
+            [session, instance],
+        )?;
+        Ok(inserted == 1)
+    }
+
+    pub(crate) fn cancel_deletion(&self, session: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM pending_deletions WHERE session=? AND deleted=0",
+            [session],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_deletion(&mut self, session: &str) -> Result<()> {
+        // Commit confirmation independently. A failed purge is safe to retry on reopen.
+        self.db.execute(
+            "UPDATE pending_deletions SET deleted=1 WHERE session=?",
+            [session],
+        )?;
+        self.retry_deletion(session, None)
+    }
+
+    pub(crate) fn retry_deletion(&mut self, session: &str, current: Option<&str>) -> Result<()> {
+        let pending: Option<(bool, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT deleted, instance FROM pending_deletions WHERE session=?",
+                [session],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((deleted, original)) = pending else {
+            return Ok(());
+        };
+        if !deleted {
+            // Only the original live session may retain its draft after an interrupted delete.
+            let (Some(original), Some(current)) = (original.as_deref(), current) else {
+                return Err(WorkbenchError::Unavailable(
+                    "session deletion pending".into(),
+                ));
+            };
+            if original == current {
+                return self.cancel_deletion(session);
+            }
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "DELETE FROM pending_deletions WHERE session=? AND deleted=? AND instance IS ?",
+            params![session, deleted, original],
+        )? != 1
+        {
+            return Err(WorkbenchError::Unavailable(
+                "session deletion changed".into(),
+            ));
+        }
+        tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
+        tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
+        tx.execute("DELETE FROM documents WHERE session=?", [session])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn purge(&mut self, session: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
+        tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
+        tx.execute("DELETE FROM documents WHERE session=?", [session])?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn check_reference(
+    db: &Connection,
+    access: &Access,
+    reference: &aleph_protocol::workbench::catalog::Reference,
+) -> Result<()> {
+    let key = reference.key.resource();
+    let scope = access.authorize(Action::Read, &key)?;
+    let doc =
+        load(db, &scope, &key, &serde_json::to_string(&key)?)?.ok_or(WorkbenchError::NotFound)?;
+    if doc.key != key
+        || doc.revision != reference.revision
+        || !matches!(
+            (key.kind, doc.body),
+            (ResourceKind::Sheet, Body::Sheet(_)) | (ResourceKind::Simulation, Body::Simulation(_))
+        )
+    {
+        return Err(WorkbenchError::Invalid);
+    }
+    Ok(())
+}
+
+fn load(
+    db: &Connection,
+    scope: &str,
+    key: &ResourceKey,
+    resource: &str,
+) -> Result<Option<Document>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT document FROM documents WHERE session=? AND scope=? AND resource=?",
+            params![key.session, scope, resource],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else { return Ok(None) };
+    if key.kind == ResourceKind::Surface {
+        // Decode only the envelope before interpreting a potentially newer catalog.
+        #[derive(serde::Deserialize)]
+        struct Envelope {
+            key: ResourceKey,
+            revision: Revision,
+            body: Header,
+        }
+        #[derive(serde::Deserialize)]
+        struct Header {
+            kind: String,
+            catalog_version: u32,
+        }
+        let header: Envelope = serde_json::from_str(&raw)?;
+        if header.key != *key || header.body.kind != "surface" {
+            return Err(WorkbenchError::Invalid);
+        }
+        if header.body.catalog_version != aleph_protocol::workbench::catalog::CATALOG_VERSION {
+            return Ok(Some(Document {
+                key: header.key,
+                revision: header.revision,
+                body: Body::UnsupportedSurface {
+                    catalog_version: header.body.catalog_version,
+                    original_document: raw,
+                },
+            }));
+        }
+    }
+    Ok(Some(serde_json::from_str(&raw)?))
+}
+
+fn lookup(
+    db: &Connection,
+    scope: &str,
+    key: &ResourceKey,
+    resource: &str,
+    request: &str,
+) -> Result<Option<(Vec<u8>, Receipt)>> {
+    let raw: Option<(Vec<u8>, String)> = db
+        .query_row(
+            "SELECT fingerprint,receipt FROM receipts
+         WHERE session=? AND scope=? AND resource=? AND request=?",
+            params![key.session, scope, resource, request],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    raw.map(|(fingerprint, s)| Ok((fingerprint, serde_json::from_str(&s)?)))
+        .transpose()
+}

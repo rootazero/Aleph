@@ -156,6 +156,12 @@ impl UndoStack {
         Self::default()
     }
 
+    /// A collaborator's new revision invalidates inverse operations in both directions.
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
     /// Record a fresh edit. Clears the redo branch.
     pub fn record(&mut self, redo_ops: Vec<CanvasOp>, undo_ops: Vec<CanvasOp>) {
         self.redo.clear();

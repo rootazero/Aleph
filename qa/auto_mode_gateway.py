@@ -170,7 +170,7 @@ def exercise_interrupts(call, calls, chunks, started, release):
 
 
 @contextmanager
-def desktop_profile(output, reply, *, web=False, cron=False, trace=None):
+def desktop_profile(output, reply, *, web=False, cron=False, trace=None, tool_turn=None):
     output.mkdir(parents=True, exist_ok=True)
     failures = []
 
@@ -193,7 +193,7 @@ def desktop_profile(output, reply, *, web=False, cron=False, trace=None):
             '[gateway]\n', f'[gateway]\nnetwork_enabled = {str(web).lower()}\n'), encoding='utf-8')
         release = root / 'release'
         release.touch()
-        provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply, trace=trace)
+        provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply, trace=trace, tool_turn=tool_turn)
         try:
             yield home, port
         finally:
@@ -219,8 +219,8 @@ def start_desktop(server, home, output, observe=None, *, name='desktop', tmpdir=
 
 
 @contextmanager
-def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False, trace=None):
-    with desktop_profile(output, reply, web=web, cron=cron, trace=trace) as (home, port):
+def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False, trace=None, tool_turn=None):
+    with desktop_profile(output, reply, web=web, cron=cron, trace=trace, tool_turn=tool_turn) as (home, port):
         if web:
             from model_usage_gateway import paired_web_rpc
             root = home.parent

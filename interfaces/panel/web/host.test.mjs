@@ -266,17 +266,18 @@ test("first_frame_is_hello", async () => {
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript", "workspace_tray");
+  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_trade_v1", "workspace_trade_time_v1");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
   socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
+  assert.equal((await host.call("aleph.connection")).max_message_bytes, undefined);
   assert.equal((await host.call("aleph.connection")).live_events, undefined);
   await host.call("aleph.connect", null);
   socket().open();
@@ -1455,6 +1456,7 @@ test("voice_rpc_bounds_queued_wire_bytes_and_count_without_using_the_cancel_slot
   peer.result.limits.max_message_bytes = 600000;
   socket().open();
   socket().reply(peer);
+  assert.equal((await host.call("aleph.connection")).max_message_bytes, 600000);
   const { voice_binding } = await host.call("aleph.connection", null);
   const rpc = (method, text) => host.call("aleph.rpc", {
     method, params: { text, turn_id: voiceRpcTurn(method === "voice.turn.cancel" ? 2 : 1) }, voice_binding,
@@ -1726,4 +1728,35 @@ test("Chat activity reports browser focus and visibility independently of voice"
   assert.equal(active(), true);
   page.dispatchEvent(new Event("pagehide"));
   assert.equal(active(), false);
+});
+
+test("workspace denies downgrade on reconnect", async () => {
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  socket().open();
+  socket().reply(hello(1, ["workspace_v1"]));
+  await tick();
+  assert.equal((await host.call("aleph.connection")).workspace_v1, true);
+  const old = socket();
+  old.close();
+  assert.equal((await host.call("aleph.connection")).workspace_v1, undefined);
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply(hello(1, ["workspace_tray"]));
+  old.reply(hello(1, ["workspace_v1"]));
+  await tick();
+  assert.equal((await host.call("aleph.connection")).workspace_v1, false);
+});
+
+test("a malformed hello cannot select legacy workspace views", async () => {
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  socket().open();
+  const malformed = hello();
+  delete malformed.result.features;
+  socket().reply(malformed);
+  await tick();
+  const state = await host.call("aleph.connection");
+  assert.notEqual(state.state, "connected");
+  assert.equal(state.workspace_v1, undefined);
 });

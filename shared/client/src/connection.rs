@@ -108,6 +108,7 @@ struct Socket {
     write: Mutex<Option<SocketWriter>>,
     requests: Arc<RequestState>,
     retain_sent_requests: bool,
+    hello_workspace_v1: std::sync::OnceLock<bool>,
     stop_io: watch::Sender<bool>,
 }
 
@@ -132,6 +133,7 @@ impl Socket {
             write: Mutex::new(Some(write)),
             requests: Arc::new(RequestState::new()),
             retain_sent_requests,
+            hello_workspace_v1: std::sync::OnceLock::new(),
             stop_io: watch::channel(false).0,
         })
     }
@@ -453,7 +455,7 @@ pub struct StreamContinuity {
 }
 
 #[derive(Clone)]
-enum ConnectionCredential {
+pub enum ConnectionCredential {
     Device(DeviceCredential),
     OriginalDeviceToken(String),
     SharedToken(String),
@@ -489,6 +491,7 @@ pub struct AlephClient {
     hello_subject: std::sync::OnceLock<String>,
     hello_live_events: std::sync::OnceLock<bool>,
     hello_workspace_tray: std::sync::OnceLock<bool>,
+    remote_hello: Option<aleph_protocol::system_hello::HelloParams>,
     /// Keep concurrent reconnect attempts from each installing a candidate.
     reconnect_lock: Mutex<()>,
 }
@@ -528,13 +531,8 @@ impl AlephClient {
         config: &CliConfig,
         credential: DeviceCredential,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
-        ensure_credential_transport(url)?;
-        let (client, events) = Self::open(url, config).await?;
-        *client.credential.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(ConnectionCredential::Device(credential));
-        let socket = client.socket();
-        client.finish_handshake(&socket, config).await?;
-        Ok((client, events))
+        Self::connect_authenticated(url, config, ConnectionCredential::Device(credential), None)
+            .await
     }
 
     /// Connect with only a long-lived device token, exactly as the original
@@ -545,16 +543,13 @@ impl AlephClient {
         config: &CliConfig,
         token: String,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
-        if token.trim().is_empty() {
-            return Err(CliError::Config("device token is empty".into()));
-        }
-        ensure_credential_transport(url)?;
-        let (client, events) = Self::open(url, config).await?;
-        *client.credential.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(ConnectionCredential::OriginalDeviceToken(token));
-        let socket = client.socket();
-        client.finish_handshake(&socket, config).await?;
-        Ok((client, events))
+        Self::connect_authenticated(
+            url,
+            config,
+            ConnectionCredential::OriginalDeviceToken(token),
+            None,
+        )
+        .await
     }
 
     /// Connect with the legacy shared Gateway token used by the original
@@ -565,13 +560,40 @@ impl AlephClient {
         config: &CliConfig,
         token: String,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
-        if token.trim().is_empty() {
-            return Err(CliError::Config("shared Gateway token is empty".into()));
+        Self::connect_authenticated(url, config, ConnectionCredential::SharedToken(token), None)
+            .await
+    }
+
+    /// Opt into the workspace extension of the existing device handshake.
+    pub async fn connect_remote_panel(
+        url: &str,
+        config: &CliConfig,
+        credential: ConnectionCredential,
+        hello: aleph_protocol::system_hello::HelloParams,
+    ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
+        let hello = (!matches!(credential, ConnectionCredential::SharedToken(_))).then_some(hello);
+        Self::connect_authenticated(url, config, credential, hello).await
+    }
+
+    async fn connect_authenticated(
+        url: &str,
+        config: &CliConfig,
+        credential: ConnectionCredential,
+        hello: Option<aleph_protocol::system_hello::HelloParams>,
+    ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
+        match &credential {
+            ConnectionCredential::OriginalDeviceToken(token) if token.trim().is_empty() => {
+                return Err(CliError::Config("device token is empty".into()));
+            }
+            ConnectionCredential::SharedToken(token) if token.trim().is_empty() => {
+                return Err(CliError::Config("shared Gateway token is empty".into()));
+            }
+            _ => {}
         }
         ensure_credential_transport(url)?;
-        let (client, events) = Self::open(url, config).await?;
-        *client.credential.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(ConnectionCredential::SharedToken(token));
+        let (mut client, events) = Self::open(url, config).await?;
+        client.remote_hello = hello;
+        *client.credential.lock().unwrap_or_else(|e| e.into_inner()) = Some(credential);
         let socket = client.socket();
         client.finish_handshake(&socket, config).await?;
         Ok((client, events))
@@ -660,7 +682,7 @@ impl AlephClient {
                 .features
                 .iter()
                 .all(|feature| {
-                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray | Feature::DesktopLongHistory)
+                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray | Feature::DesktopLongHistory | Feature::WorkspaceV1 | Feature::WorkspaceSheetV1 | Feature::WorkspaceDesignV1 | Feature::WorkspaceDocumentV1 | Feature::WorkspaceCatalogV1 | Feature::WorkspaceTradeV1 | Feature::WorkspaceTradeTimeV1)
                         && hello.features.contains(feature)
                 })
             || result.limits.max_message_bytes != u64::from(local_ipc::MAX_FRAME_BYTES)
@@ -678,6 +700,9 @@ impl AlephClient {
         }
         let live_events = result.features.contains(&Feature::LiveEvents);
         let _ = client.hello_live_events.set(live_events);
+        let _ = socket
+            .hello_workspace_v1
+            .set(result.features.contains(&Feature::WorkspaceV1));
         let _ = grant_tx.send(live_events && result.features.contains(&Feature::ChatTranscript));
         let _ = client
             .hello_workspace_tray
@@ -849,6 +874,7 @@ impl AlephClient {
             hello_subject: std::sync::OnceLock::new(),
             hello_live_events: std::sync::OnceLock::new(),
             hello_workspace_tray: std::sync::OnceLock::new(),
+            remote_hello: None,
             reconnect_lock: Mutex::new(()),
         };
         client.spawn_reader(read, socket);
@@ -1189,6 +1215,8 @@ impl AlephClient {
             user_id: Option<String>,
             #[serde(default)]
             device_token: Option<String>,
+            #[serde(default)]
+            workspace_hello: Option<Value>,
         }
 
         // Whatever an earlier handshake proved says nothing about this socket.
@@ -1202,7 +1230,10 @@ impl AlephClient {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
 
-        let params = build_connect_params(&config.device_name, credential.as_ref());
+        let mut params = build_connect_params(&config.device_name, credential.as_ref());
+        if let Some(hello) = &self.remote_hello {
+            params.insert("workspace_hello".into(), serde_json::to_value(hello)?);
+        }
 
         // Only the handshake can send before the socket is Ready.
         let result: ConnectResult = self
@@ -1260,6 +1291,29 @@ impl AlephClient {
                 }
             }
         }
+        if let Some(request) = &self.remote_hello {
+            use aleph_protocol::system_hello::{Feature, HelloResult};
+            // Missing or malformed extensions must not lose a newly issued device token.
+            let verified = self
+                .verified_identity()
+                .and_then(|identity| identity.user_id)
+                .is_some_and(|user| !user.trim().is_empty());
+            let granted = verified
+                && result
+                    .workspace_hello
+                    .and_then(|value| serde_json::from_value::<HelloResult>(value).ok())
+                    .is_some_and(|hello| {
+                        hello.protocol.major == request.protocol.major
+                            && hello.protocol.minor <= request.protocol.minor
+                            && !hello.connection_id.trim().is_empty()
+                            && hello.features.contains(&Feature::WorkspaceV1)
+                            && hello
+                                .features
+                                .iter()
+                                .all(|feature| request.features.contains(feature))
+                    });
+            let _ = socket.hello_workspace_v1.set(granted);
+        }
         Ok(result.role)
     }
 
@@ -1295,6 +1349,10 @@ impl AlephClient {
 
     pub fn hello_live_events(&self) -> bool {
         self.hello_live_events.get().copied().unwrap_or(false)
+    }
+
+    pub fn hello_workspace_v1(&self) -> Option<bool> {
+        self.socket().hello_workspace_v1.get().copied()
     }
 
     pub fn hello_workspace_tray(&self) -> bool {
@@ -1428,6 +1486,67 @@ fn verify_credential_response(
 mod tests {
     use super::*;
     use tokio::{net::TcpListener, sync::oneshot};
+
+    #[tokio::test]
+    async fn remote_workspace_grant_requires_verified_subject_and_current_socket_reply() {
+        use serde_json::json;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let hello = json!({
+            "protocol": {"major": 1, "minor": 0},
+            "client": {"name": "test", "version": "1", "platform": "test", "ui_runtime": "nsh"},
+            "features": ["workspace_v1"]
+        });
+        let request = serde_json::from_value(hello.clone()).unwrap();
+        let server = tokio::spawn(async move {
+            for attempt in 0..5 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let frame = ws.next().await.unwrap().unwrap();
+                let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(req["params"]["workspace_hello"], hello);
+                let mut result = json!({"role":"member", "authorized":true, "device_id":"device", "user_id":"alice"});
+                if attempt != 1 {
+                    result["workspace_hello"] = json!({
+                        "protocol": hello["protocol"], "features": hello["features"], "connection_id":"conn",
+                        "server":{"name":"test", "version":"1"},
+                        "limits":{"max_message_bytes":1024, "max_inflight_requests":1}
+                    });
+                }
+                match attempt {
+                    2 => result["user_id"] = Value::Null,
+                    3 => {
+                        result["workspace_hello"]["features"] =
+                            json!(["workspace_v1", "workspace_trade_v1"])
+                    }
+                    4 => result["workspace_hello"] = json!({}),
+                    _ => {}
+                }
+                let reply = json!({"jsonrpc":"2.0", "id":req["id"], "result":result});
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+                let _ = ws.next().await;
+            }
+        });
+        let config = CliConfig::default();
+        let (client, _) = AlephClient::connect_remote_panel(
+            &url,
+            &config,
+            ConnectionCredential::OriginalDeviceToken("aleph-dt-direct".into()),
+            request,
+        )
+        .await
+        .unwrap();
+        assert_eq!(client.hello_workspace_v1(), Some(true));
+        for _ in 1..5 {
+            client.close().await.unwrap();
+            client.reconnect(&config).await.unwrap();
+            assert_eq!(client.hello_workspace_v1(), Some(false));
+        }
+        client.close().await.unwrap();
+        server.await.unwrap();
+    }
 
     #[test]
     fn original_tauri_shared_token_uses_the_legacy_handshake_field() {
