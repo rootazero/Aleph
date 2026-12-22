@@ -54,9 +54,12 @@ export function PanelTitleBand(props: { drag?: boolean; rail?: number; pageLeft?
   const left = () => foldPosition(windowChrome(), props.rail ?? 0, leftWidth());
   effect(() => {
     const workspace = bandWorkspace();
-    if (workspace?.open() && !workspace.edge()) {
-      workspace.onOverlayInsets?.(Math.max(0, left() + leftWidth() - (props.rail ?? 0)), layout().right + rightWidth());
-    }
+    if (!workspace) return;
+    const leftInset = Math.max(0, left() + leftWidth() - (props.rail ?? 0));
+    const rightInset = layout().right + rightWidth();
+    // The main pane ends at the workspace edge, even mid-transition.
+    workspace.onMainInsets?.(leftInset + BAND_EDGE_GAP, rightInset - workspace.edge() + BAND_EDGE_GAP);
+    if (workspace.open() && !workspace.edge()) workspace.onOverlayInsets?.(leftInset, rightInset);
   });
   const height = () => platform.os === "macos" && windowChrome().top > 0
     ? dragHeight() : TITLE_BAND_HEIGHT;

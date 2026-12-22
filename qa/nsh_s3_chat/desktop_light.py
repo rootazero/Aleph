@@ -241,6 +241,11 @@ def image_checks(image, scale, theme):
         edge = int(profile.argmax())
         checks['image.' + name] = (measure((left + edge + 1) / scale, SCENE['rail_width'], scale=scale)
                                    if profile[edge] >= 4 else dict(passed=False, error='No divider'))
+    # Between the reference's left icon and the West Lake prompt, text
+    # from the transcript must not show through the window controls.
+    safe = image.crop(tuple(round(v * scale) for v in (400, 3, 600, 36)))
+    contrast = int(np.abs(np.diff(np.asarray(safe.convert('RGB'), dtype=np.int16), axis=1)).max())
+    checks['image.control_clearance'] = dict(actual=contrast, maximum=8, passed=contrast <= 8)
     margin = image.crop(tuple(round(v * scale) for v in (1130, 100, 1170, 660)))
     observed = 'light' if np.median(np.asarray(margin)) > 127 else 'dark'
     checks['image.theme'] = dict(actual=observed, expected=theme, passed=observed == theme)

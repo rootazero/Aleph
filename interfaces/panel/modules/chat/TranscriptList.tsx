@@ -72,7 +72,7 @@ function TranscriptItem(props: {
   effect(() => {
     const row = body();
     const ref = bodyRef();
-    if (!ref || !row?.settled_run_id) return;
+    if (!ref || (!row?.settled_run_id && row?.role !== "user")) return;
     untracked(() => props.bindBody(row.key, ref));
     cleanup(() => props.bindBody(row.key));
   });
@@ -131,7 +131,8 @@ function TranscriptItem(props: {
             <If when={props.desktop} else={<Text class="text-foreground">{body()?.text}</Text>}>
               <View class="min-w-0 flex-row items-center justify-end gap-1">
                 {action("copy", copyMessage)}
-                <View testID="chat-user-bubble" selectable
+                <View testID="chat-user-bubble" selectable ref={(node) => bodyRef.set(node)}
+                  onLayout={() => props.layoutBody(body()?.key ?? "")}
                   class="min-w-0 max-w-[80%] shrink rounded-[18px] rounded-br-[6px] bg-primary/10 dark:bg-primary/15 px-4 py-2.5">
                   <Text class="text-lg leading-[1.75] text-foreground">{body()?.text}</Text>
                 </View>
@@ -174,6 +175,7 @@ function TranscriptItem(props: {
 
 export function TranscriptList(props: {
   topInset: number;
+  titleInsets: { left: number; right: number };
   columnInset: number;
   dockHeight: number;
   keys: () => string[];
@@ -238,6 +240,22 @@ export function TranscriptList(props: {
       counts.running && t(`${counts.running} running`, `${counts.running} 项运行中`)].filter(Boolean).join(" · ");
   };
   let list: ListRef | undefined;
+  const firstVisible = signal<string | undefined>(undefined);
+  const maskedPrompt = signal<string | undefined>(undefined);
+  const pinnedPrompt = () => {
+    if (!props.dockHeight || props.fullscreen() || props.recovering()) return;
+    const first = firstVisible();
+    if (!first) return;
+    const keys = props.keys();
+    // Use row identities, since prepending a page changes every subsequent index.
+    const start = keys.indexOf(first) - (maskedPrompt() === first ? 0 : 1);
+    for (let i = start; i >= 0; --i) {
+      const row = props.row(keys[i])?.();
+      if (row?.kind !== "text" || row.role !== "user") continue;
+      const text = row.text.replace(/\s+/g, " ").trim();
+      return text ? { key: keys[i], text } : undefined;
+    }
+  };
   const bodies = new Map<string, ViewRef>();
   let notice: ViewRef | undefined;
   let measureFrame: number | undefined;
@@ -271,7 +289,28 @@ export function TranscriptList(props: {
     });
     measureFrame = id;
   };
-  const layoutBody = (key: string) => { if (props.outcome()?.row === key) measureOutcome(); };
+  // Native viewability includes the transparent area under the window controls.
+  // Only the leading user bubble can straddle that area.
+  let promptRead = 0;
+  const measurePrompt = () => {
+    const key = firstVisible();
+    const row = key && props.row(key)?.();
+    const node = key && bodies.get(key);
+    const id = ++promptRead;
+    if (!list || !node || !row || row.kind !== "text" || row.role !== "user" || !props.topInset) {
+      maskedPrompt.set(undefined);
+      return;
+    }
+    void Promise.all([list.measure(), node.measure()]).then(([viewport, bubble]) => {
+      if (id !== promptRead || !viewport || !bubble) return;
+      const bottom = bubble.pagePosition.y + bubble.bounds.size.height;
+      maskedPrompt.set(bottom <= viewport.pagePosition.y + props.topInset ? key : undefined);
+    });
+  };
+  const layoutBody = (key: string) => {
+    if (props.outcome()?.row === key) measureOutcome();
+    if (key === firstVisible()) measurePrompt();
+  };
   const bindBody = (key: string, node?: ViewRef) => {
     if (node) bodies.set(key, node);
     else bodies.delete(key);
@@ -281,9 +320,11 @@ export function TranscriptList(props: {
     // Subscribe here, but read the current insets when the coalesced measurement resolves.
     void props.topInset;
     void props.dockHeight;
+    untracked(measurePrompt);
     measureOutcome();
   });
   cleanup(() => {
+    ++promptRead;
     ++measureVersion;
     if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
     measureFrame = undefined;
@@ -522,7 +563,11 @@ export function TranscriptList(props: {
                 ? t("More history exists, but Aleph cannot provide the next page.", "还有更早的消息，但 Aleph 无法加载下一页。")
                 : t("No earlier messages", "没有更早的消息")} />
             }>
-              <PanelAction onPress={props.loadOlder} disabled={props.loadingOlder() || !props.canLoadOlder()}
+              <PanelAction onPress={() => {
+                // Keyboard and accessibility activation can bypass the wheel and drag handlers.
+                interrupt();
+                props.loadOlder();
+              }} disabled={props.loadingOlder() || !props.canLoadOlder()}
                 label={props.loadingOlder() ? t("Loading older messages…", "正在加载更早的消息…") : props.olderFailed()
                   ? t("Retry older messages", "重新加载更早的消息") : t("Load older messages", "加载更早的消息")} />
               <If when={props.olderFailed()}><PanelStatus error message={t("Older messages could not be loaded.", "无法加载更早的消息。")} /></If>
@@ -537,8 +582,11 @@ export function TranscriptList(props: {
         </View>
       </If>
   );
-  return (
-    <View class="flex-1 gap-2">
+  const transcript = () => (
+    <View class="flex-1 gap-2" style={props.topInset > 0 ? {
+      // Fade the transcript itself so translucent panes do not leak glyphs through the window controls.
+      maskImage: `linear-gradient(180deg, transparent ${Math.max(0, props.topInset - 4)}px, black ${props.topInset}px)`,
+    } : undefined}>
       <If when={props.fullscreen()}>
         <PanelAction onPress={leaveFullscreen} class="self-start" label={t("Close reader", "关闭阅读器")} />
       </If>
@@ -563,10 +611,16 @@ export function TranscriptList(props: {
             </If>
           </View>
         </If>}
+        onViewableItemsChange={({ viewableItems }) => {
+          const first = viewableItems.reduce((a, b) => a.index < b.index ? a : b, viewableItems[0]);
+          firstVisible.set(first?.item);
+          measurePrompt();
+        }}
         onLoadMoreAtStart={() => undefined}
         initialScrollAtEnd maintainVisibleContentPosition={{}}
         onScroll={(event: ScrollEvent) => {
           measureOutcome();
+          measurePrompt();
           follow.observe(event, allowResume);
           syncFollow();
         }}
@@ -601,6 +655,27 @@ export function TranscriptList(props: {
           </View>;
         }}
       </List>
+    </View>
+  );
+  return (
+    <View class="flex-1 gap-2">
+      {transcript()}
+      <If when={pinnedPrompt()}>{(prompt) =>
+        <View class="absolute items-end" style={{ pointerEvents: "box-none", top: 4,
+          left: Math.max(props.columnInset, props.titleInsets.left),
+          right: Math.max(props.columnInset, props.titleInsets.right) }}>
+          <PanelAction testID="chat-pinned-prompt" class="max-w-full h-8 rounded-full bg-background/85 px-3 hover:bg-background"
+            accessibilityLabel={t("Jump to message", "跳到原消息") + " · " + prompt().text}
+            onPress={() => {
+              const index = props.keys().indexOf(prompt().key);
+              if (index < 0) return;
+              interrupt();
+              list?.scrollToIndex({ index, animated: false, viewOffset: props.topInset + 44 });
+            }}>
+            <Text class="truncate text-sm text-foreground">{prompt().text}</Text>
+          </PanelAction>
+        </View>
+      }</If>
       <If when={!following() && props.canJump()}>
         <View class="self-end" style={props.dockHeight ? { position: "absolute", bottom: props.dockHeight + 8, right: props.columnInset } : undefined}>
           <PanelAction onPress={jump} class="self-end flex-row items-center gap-2">

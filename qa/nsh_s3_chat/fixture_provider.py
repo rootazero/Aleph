@@ -63,7 +63,7 @@ MOTION_BURSTS = tuple(
 
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
             settled_thoughts=False, cache_read_tokens=0, observe_messages=None, reply_for=None,
-            trace=None, response_mode=None, motion=None):
+            trace=None, response_mode=None, motion=None, rich_chat=True):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -105,6 +105,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                                  for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write',
                                                 'Read the fixture attachment', PROJECT_BOARD_PROMPT, MOTION_PROMPT, QUEUE_PROMPT)
                                  if marker in json.dumps(message.get('content'), ensure_ascii=False)), None)
+            if not rich_chat and fixture_turn in ('你好', 'desktophello'):
+                fixture_turn = None
             step = None
             release = None
             text = ATTACHMENT_REPLY if fixture_turn == 'Read the fixture attachment' else REPLY

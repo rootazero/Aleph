@@ -2359,8 +2359,10 @@ test("desktop light rename follows a stable key across windows and retries", asy
   await app.type(input, "My title");
   await app.keyboard.press("enter");
   await app.waitFor("Rename failed");
+  const reads = rpcCalls(app, "sessions.list");
   title = "Changed elsewhere";
   await app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-1" } });
+  await app.waitUntil(() => rpcCalls(app, "sessions.list") === reads + 1);
   expect(app.value(input)).toBe("My title");
   await app.keyboard.press("enter");
   await app.waitFor("label:Open chat My title");
@@ -13769,7 +13771,8 @@ for (const trigger of ["conflict", "unknown", "session_updated"]) test(`desktop 
   try {
     if (trigger === "session_updated") {
       changed = true;
-      selecting = app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-1", origin_run_id: "external" } });
+      selecting = app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-1", origin_run_id: "external" } })
+        .then(() => app.waitUntil(() => rpcCalls(app, "chat.history") >= 3));
       await waitForView("full history after a newer binding", () => rpcCalls(app, "chat.history") === 3);
       expect(rpcParams(app, "chat.history")[1].limit).toBe(1);
     } else {
@@ -14025,6 +14028,15 @@ for (const refresh of ["pending", "failed", "empty", "successful", "superseded"]
   }
 });
 
+// Keep the NSH driver running until the coalesced read reaches the host. The
+// driver itself can block on the held reply, so the test observes light.started.
+async function requestSessionOptions(app: Awaited<ReturnType<typeof openPanel>>, session_key: string, origin_run_id: string) {
+  const reads = () => rpcParams(app, "chat.history").filter(p => p.session_key === session_key && p.limit === 1).length;
+  const before = reads();
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key, origin_run_id } });
+  await app.waitUntil(() => reads() > before);
+}
+
 for (const later of ["empty", "chosen", "reopened"]) test(`desktop light delivery overlap thinking_picker delayed run after ${later} history`, async () => {
   const light = deferredReply<void>();
   let initial = true;
@@ -14054,10 +14066,10 @@ for (const later of ["empty", "chosen", "reopened"]) test(`desktop light deliver
   await app.press("Send");
   await app.waitUntil(() => app.enabled("label:Team chats"));
   await app.type("label:Message", "Retained draft");
-  const update = () => app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-2", origin_run_id: "external" } });
+  const update = () => requestSessionOptions(app, "s-2", "external");
   const delayed = update();
   try {
-    await light.started;
+    await Promise.race([light.started, delayed]);
     if (later === "reopened") {
       await app.press("label:Open chat Release notes");
       await app.waitFor("Earlier answer");
@@ -14106,9 +14118,9 @@ for (const action of ["refused", "reopened", "mode", "tier"] as const) test(`des
   await app.press("Send");
   await app.waitUntil(() => app.enabled("label:Team chats"));
   await app.type("label:Message", "Retained draft");
-  const updating = app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-2", origin_run_id: "external" } });
+  const updating = requestSessionOptions(app, "s-2", "external");
   try {
-    await light.started;
+    await Promise.race([light.started, updating]);
     if (action === "mode") {
       await app.press("Mode · Work");
       await app.press("label:Mode Chat");
@@ -14162,9 +14174,9 @@ test("desktop light delivery option order thinking_picker shows session options 
   await app.press("Send");
   await app.waitUntil(() => app.enabled("label:Team chats"));
   await app.type("label:Message", "Retained draft");
-  const updating = app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-2", origin_run_id: outcomeA.result.run_id } });
+  const updating = requestSessionOptions(app, "s-2", outcomeA.result.run_id);
   try {
-    await light.started;
+    await Promise.race([light.started, updating]);
     await app.press("Send");
     await app.waitFor("First turn rejected");
     expect(rpcParams(app, "chat.send")[0]).toMatchObject({ mode: "work", exec_tier: "ask" });
@@ -17849,6 +17861,7 @@ test("Chat read recovery reloads reasoning after a lost update with the same bin
   const reads = rpcCalls(app, "thinking.get");
   thinking["thinking.set"]({ operation: { set_session: "high" } });
   await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitFor("Reasoning · High");
   expect([rpcCalls(app, "thinking.get") - reads, app.shows("Reasoning · High")]).toEqual([1, true]);
 });
 
@@ -17873,6 +17886,7 @@ test("Chat read recovery follows a cross-window permission change during a local
   tier = "full";
   await app.host.send("aleph.event", { topic: "stream.session_updated",
     data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("Execution permissions · Full access");
   expect([rpcCalls(app, "chat.history") - reads, app.shows("Execution permissions · Full access")]).toEqual([1, true]);
   expect(rpcParams(app, "chat.history").at(-1)?.limit).toBe(1);
   expect(app.shows("label:Stop")).toBe(true);
@@ -17896,7 +17910,8 @@ test("Chat read recovery follows a background cancellation while a queued list i
   label = "Build notes";
   queued = true;
   const update = app.host.send("aleph.event", { topic: "stream.running_set_changed",
-    data: { seq: 1, running: ["s-2"], registrations: { "s-2": { run_id: "run-b", phase: "queued" } } } });
+    data: { seq: 1, running: ["s-2"], registrations: { "s-2": { run_id: "run-b", phase: "queued" } } } })
+    .then(() => app.waitUntil(() => rpcCalls(app, "sessions.list") > reads));
   try {
     await held.started;
     await app.waitFor("label:Connected · 1 active session");
@@ -18009,7 +18024,8 @@ test("Chat ignores an existence reply from before the conversation was reopened"
   const reads = rpcParams(app, "sessions.list").length;
   delay = true;
   const update = app.host.send("aleph.event", { topic: "stream.session_updated",
-    data: { type: "session_updated", session_key: "s-1" } });
+    data: { type: "session_updated", session_key: "s-1" } })
+    .then(() => app.waitUntil(() => rpcCalls(app, "sessions.list") > reads));
   try {
     await delayed.started;
     expect(rpcParams(app, "sessions.list").length).toBe(reads + 1);
@@ -19576,6 +19592,34 @@ test("Thought reader switches between the admitted original and translation", as
   await app.waitFor("Settled answer");
 });
 
+test("loading an older page without a wheel gesture stops following the tail", async () => {
+  const { handlers } = chatGateway({ "chat.history": (params) => {
+    const before = (params as { scrollback?: { before?: string } }).scrollback?.before;
+    return {
+      session_key: "s-1", active_run: "r-1",
+      messages: Array.from({ length: 40 }, (_, index) => {
+        const id = before ? index : index + 40;
+        return { message_id: `answer-${id}`, timestamp: `t${id}`, role: "assistant",
+          content: id === 79 ? "Earlier answer" : `Answer ${id}` };
+      }),
+      scrollback: { requested_before: before ?? null, next_before: before ? null : "boundary", status: "ready" },
+    };
+  } });
+  const app = await openChat(handlers);
+  expect(app.shows("Jump to bottom")).toBe(false);
+  const before = app.layout("text:Earlier answer")!.y;
+  await app.press("Load older messages");
+  await app.waitFor("No earlier messages");
+  const after = app.layout("text:Earlier answer")!.y;
+  expect(Math.abs(after - before)).toBeLessThanOrEqual(3);
+  await app.host.send("aleph.event", chunk("New reply", 1));
+  await app.waitFor("1 new");
+  expect(Math.abs(app.layout("text:Earlier answer")!.y - before)).toBeLessThanOrEqual(3);
+  await app.press("Jump to bottom");
+  await app.waitFor("New reply");
+  await app.waitFor("Jump to bottom", { state: "gone" });
+});
+
 test("an older page failure is retryable without losing the visible transcript", async () => {
   let olderCalls = 0;
   const messages = Array.from({ length: 30 }, (_, index) => ({
@@ -19920,7 +19964,7 @@ for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when 
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openChat(handlers);
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
-  const retry = app.press("label:Retry plan sync");
+  const retry = app.press("label:Retry plan sync").then(() => app.waitUntil(() => rpcCalls(app, "chat.history") >= 2));
   try {
     await correction.started;
     expect(rpcCalls(app, "chat.history")).toBe(2);
@@ -19957,7 +20001,7 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
   await app.press("label:Show 5 more tasks");
   await app.waitFor("Task 5");
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
-  const retry = app.press("label:Retry plan sync");
+  const retry = app.press("label:Retry plan sync").then(() => app.waitUntil(() => rpcCalls(app, "chat.history") >= 2));
   try {
     await correction.started;
     expect(rpcCalls(app, "chat.history")).toBe(2);
@@ -20295,6 +20339,51 @@ test("desktop light messages keep short prompts on the right and replies signed 
   await app.setViewport(390, 815);
   expect(app.shows("text:You")).toBe(true);
   expect(app.shows("text:Retry last prompt")).toBe(true);
+});
+
+test("desktop light pinned prompt follows the last user row above the viewport in both directions", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", messages: [
+      { role: "user", content: "First question", timestamp: "t1" },
+      { role: "assistant", content: "First answer\n\n".repeat(28), timestamp: "t2" },
+      { role: "user", content: "Second question\nmore detail", timestamp: "t3" },
+      { role: "assistant", content: "Second answer\n\n".repeat(28), timestamp: "t4" },
+    ] }),
+  });
+  const app = await openPanel({ storage: {}, platform: "web", width: 1200, height: 680, reducedMotion: true, host: { handlers } });
+  await openModuleTab(app, "Sessions");
+  await app.press("label:Open chat Release notes");
+  const pinned = "id:chat-pinned-prompt";
+  const list = "id:chat-transcript";
+  await app.waitFor(`${pinned} >> text:Second question more detail`);
+  const checkPinnedBounds = (toggle: string) => {
+    const button = app.layout(pinned)!;
+    const workspace = app.layout(`label:${toggle} workspace`)!;
+    expect(button.height).toBeLessThanOrEqual(36);
+    expect(button.y).toBeGreaterThanOrEqual(0);
+    expect(button.y + button.height).toBeLessThanOrEqual(40);
+    expect(button.x + button.width).toBeLessThanOrEqual(workspace.x - 28);
+  };
+  checkPinnedBounds("Open");
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Collapse workspace");
+  await app.setViewport(980, 680);
+  await app.waitFor(`${pinned} >> text:Second question more detail`);
+  checkPinnedBounds("Collapse");
+  await app.press("label:Collapse workspace");
+  await app.setViewport(1200, 680);
+  await app.scroll(list, -100000);
+  await app.waitFor("text:First question");
+  expect(app.shows(pinned)).toBe(false);
+  await app.scroll(list, 420);
+  await app.waitFor(`${pinned} >> text:First question`);
+  await app.scroll(list, 100000);
+  await app.waitFor(`${pinned} >> text:Second question more detail`);
+  await app.press(pinned);
+  await app.waitFor(`${pinned} >> text:First question`);
+  expect(app.layout("id:chat-user-bubble >> text:Second question\nmore detail")!.y).toBeGreaterThanOrEqual(40);
+  await app.setViewport(390, 680);
+  expect(app.shows(pinned)).toBe(false);
 });
 
 test("narrow chat keeps copy feedback visible above a long reply", async () => {
@@ -21508,6 +21597,7 @@ for (const width of [1100, 390]) test(`thinking_picker floating list and focus a
 test("thinking_picker saves highlighted choice for follower and existing override", async () => {
   const fixture = thinkingFixture();
   const app = await openChat(chatGateway(fixture).handlers);
+  await app.waitFor("Reasoning · Low");
   await app.press("label:Choose reasoning depth");
   await app.keyboard.press("down");
   await app.press("Set as default · Ctrl+S");
@@ -21566,9 +21656,10 @@ test("thinking_picker stale read cannot overwrite a newer session", async () => 
     "thinking.get": params => (params as {model_override?: unknown}).model_override ? first.wait() : fixture["thinking.get"](),
   }).handlers);
   await app.press("label:Choose chat model");
-  const switching = app.press("label:Choose Old M");
-  await first.started;
+  const switching = app.press("label:Choose Old M").then(() =>
+    app.waitUntil(() => rpcParams(app, "thinking.get").some(p => p.model_override)));
   try {
+    await Promise.race([first.started, switching]);
     await app.press("label:Start new conversation");
   } finally {
     first.resolve({ ...fixture["thinking.get"](), effective: "high" });
@@ -21765,11 +21856,14 @@ for (const change of ["none", "during", "target", "choices"]) test(`thinking_pic
   const held = deferredReply<unknown>();
   let delay = false;
   const app = await openChat(chatGateway({ ...fixture, "thinking.get": () => delay ? held.wait() : fixture["thinking.get"]() }).handlers);
+  await app.waitFor("Reasoning · Low");
   await app.press("label:Choose reasoning depth");
   await app.keyboard.press("down");
   delay = true;
-  const refresh = app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-1" } });
-  await held.started;
+  const reads = rpcCalls(app, "thinking.get");
+  const refresh = app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-1" } })
+    .then(() => app.waitUntil(() => rpcCalls(app, "thinking.get") > reads));
+  await Promise.race([held.started, refresh]);
   const confirm = change === "during" ? app.keyboard.press("ctrl+s") : null;
   held.resolve({ ...fixture["thinking.get"](), revision: "2", model_key: change === "target" ? "new" : "target",
     choices: change === "choices" ? ["low"] : ["low", "high"] });
@@ -21815,6 +21909,7 @@ test("thinking_picker pending save is single and refusal preserves the confirmed
   const fixture = thinkingFixture();
   const held = deferredReply<unknown>();
   const app = await openChat(chatGateway({ ...fixture, "thinking.set": () => held.wait() }).handlers);
+  await app.waitFor("Reasoning · Low");
   await app.press("label:Choose reasoning depth");
   await app.keyboard.press("down");
   const save = app.keyboard.press("ctrl+s");
@@ -22601,10 +22696,10 @@ for (const order of ["light first", "terminal first", "missing", "stale work"] a
   await app.submit("label:Message");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ mode: "work" });
   const warning = "Could not persist work mode. Choose the mode again for the next turn.";
-  const updating = app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-1", origin_run_id: "r-1" } });
+  const updating = requestSessionOptions(app, "s-1", "r-1");
   let completing;
   try {
-    await light.started;
+    await Promise.race([light.started, updating]);
     finished = true;
     completing = app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
     await terminal.started;

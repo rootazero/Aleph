@@ -273,6 +273,21 @@ class DesktopLightTest(unittest.TestCase):
         self.assertFalse(result['native_passed'])
         return json.loads(json.dumps(result))
 
+    def test_transcript_text_must_clear_window_controls(self):
+        for theme, reference in (('light', LIGHT), ('dark', DARK)):
+            with self.subTest(theme=theme), Image.open(reference) as source:
+                self.geometry['theme'] = theme
+                image = source.resize((1200, 815), Image.Resampling.BOX)
+                check = 'image.control_clearance'
+                self.assertTrue(self.compare_image(image, reference)['checks'][check]['passed'])
+                edge = image.copy()
+                edge.paste('white' if theme == 'dark' else 'black', (470, 34, 515, 36))
+                self.assertFalse(self.compare_image(edge, reference)['checks'][check]['passed'])
+                image.paste(image.crop((400, 119, 920, 145)), (400, 3))
+                result = self.compare_image(image, reference)
+                self.assertFalse(result['checks'][check]['passed'])
+                self.assertFalse(result['passed'])
+
     def test_action_and_tools_must_be_visible_in_capture(self):
         for reference, theme in [(LIGHT, 'light'), (DARK, 'dark')]:
             self.geometry['theme'] = theme

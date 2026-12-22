@@ -2409,6 +2409,8 @@ export function Chat(props: {
   const dockHeight = signal(0);
   const columnInset = () => fullTranscript() ? (paneWidth() - chatColumnWidth(paneWidth())) / 2 : 0;
   const topInset = () => transcriptAtWindowTop() ? bleedTopInset() : 0;
+  const titleInsets = signal({ left: 0, right: 0 });
+  const onMainInsets = (left: number, right: number) => titleInsets.set({ left, right });
   const showHero = () => desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen();
   const edgeColor = () => paneBackdrop() ? token("pane") : token("pane").slice(0, 7);
   const wideComposer = () => fullTranscript() || (horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web"));
@@ -3127,7 +3129,7 @@ export function Chat(props: {
       <Workbench sdk={sdk} controller={workbench} hidden={team() !== null || thoughtTarget() !== null}
         windowTop={windowTop()}
         band={fullscreen() ? null : { unread: unreadFiles, toggle: toggleWorkspace, buttonRef: workspaceButtonRef,
-          mainHandlesWindowDrag: transcriptAtWindowTop }}
+          mainHandlesWindowDrag: transcriptAtWindowTop, onMainInsets }}
         preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth} chinese={chinese()} main={
       <PanelBleed enabled={transcriptAtWindowTop()}>
       <View onLayout={({ bounds }) => { paneWidth.set(bounds.size.width); paneHeight.set(bounds.size.height); }}
@@ -3218,7 +3220,7 @@ export function Chat(props: {
         </If>
         <If when={!loading() && historyReady()}>
           <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
-            else={<TranscriptList topInset={topInset()} columnInset={columnInset()}
+            else={<TranscriptList topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
             dockHeight={fullTranscript() ? dockHeight() + 24 : 0} keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
@@ -3255,7 +3257,6 @@ export function Chat(props: {
           </If>
         </If>
         <If when={fullTranscript() && historyReady() && !loading() && !showHero()}>
-          <EdgeFade edge="top" height={topInset()} color={edgeColor()} />
           <EdgeFade edge="bottom" height={dockHeight() + 64} color={edgeColor()} />
         </If>
         <If when={transcriptAtWindowTop()}>
