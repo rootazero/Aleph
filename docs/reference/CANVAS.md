@@ -10,7 +10,7 @@
 
 [工作台](../../interfaces/panel/modules/chat/Workbench.tsx)分别提供画布库和会话设计稿。打开“设计稿”后选择关联画布，保存图元时仍用 `canvas.apply` 校验画布版本。`workbench.create` 管理会话关联。普通网页反馈不会创建该关联。见[设计稿和网页的边界](DESIGN_WORKFLOW.md)。
 
-在同一 Panel 进程中，切换模块或断线会保留未提交的形状文字、图片提示词和在途批次。重新打开时先核对会话实例、画布关联和当前原稿。若版本变化，先对照内容再操作。若提交结果未明，工作台会比对最新原稿，无法确认时可复制或放弃草稿。更换账号、切换端点或撤销权限后不能沿用原缓存。退出进程后只能从 Core 恢复已提交内容。
+在同一 Panel 进程中，切换模块或断线会保留未提交的形状文字、图片提示词和在途批次。重新打开时先核对会话实例、画布关联和当前原稿。若版本变化，先对照内容再操作。保存文字时会核对原形状的标识和类型。重连时若目标已删除、被替换或不再支持文字，可复制草稿或明确放弃后重新加载。若提交结果未明，工作台会比对最新原稿，无法确认时可复制或放弃草稿。更换账号、切换端点或撤销权限后不能沿用原缓存。退出进程后只能从 Core 恢复已提交内容。
 
 NSH Chat 的 `CanvasEditor.tsx` 读取和修改当前画布，`Chat.tsx` 将它与会话和草稿关联。`canvas.apply` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和版本校验。Design 评审走同一入口。 / NSH Chat uses `CanvasEditor.tsx` to read and edit the current canvas. `Chat.tsx` connects it to the conversation and draft. The `canvas.apply` RPC and model-facing `canvas` tool share Core’s CanvasStore and revision checks. Design review uses these same entry points. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Chat](../../interfaces/panel/modules/Chat.tsx) · [Store](../../src/canvas/store.rs) · [Design workflow](DESIGN_WORKFLOW.md)
 
