@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../../i18n";
 import { Canvas, cleanup, Clipboard, effect, host, keymap, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { PanelAction, PanelInput } from "../../ui";
 import type { Viewport } from "./Workbench";
@@ -31,7 +32,7 @@ type AnnotationTarget = { image: Shape; marks: Shape[]; bounds: [number, number,
 type Drag = { shape: Shape; x: number; y: number };
 const MAX_INK_POINTS = 10_000; // Matches Core's per-stroke validation limit.
 
-function CanvasHtmlFrame(props: { html: string; style: NonNullable<WebViewProps["style"]> }) {
+function CanvasHtmlFrame(props: { t: Translator; html: string; style: NonNullable<WebViewProps["style"]> }) {
   const origin = signal<string | null>(null);
   let mounted = true;
   let view: WebViewRef | undefined;
@@ -41,7 +42,7 @@ function CanvasHtmlFrame(props: { html: string; style: NonNullable<WebViewProps[
   }).catch(() => {});
   return <If when={origin()}>
     <WebView src={`${origin()}/v1/canvas-frame`} allowOrigin={origin() ?? undefined}
-      incognito accessibilityLabel="Canvas HTML frame" style={props.style}
+      incognito accessibilityLabel={props.t("chat.panel.canvas_html_frame")} style={props.style}
       ref={value => { view = value; }} onLoad={() => view?.postMessage(props.html)} />
   </If>;
 }
@@ -93,6 +94,7 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
 }
 
 export function CanvasEditor(props: {
+  t: Translator;
   intent?: "canvas" | "design";
   readOnly?: boolean;
   designInstance?: string;
@@ -142,7 +144,7 @@ export function CanvasEditor(props: {
   const references = signal<string[]>([]);
   const selection = signal<string | null>(null);
   const preview = signal<Shape | null>(null);
-  const notice = signal<string | null>(null);
+  const notice = messageSignal(props.t);
   const loaded = signal(false);
   const ready = () => loaded() && !props.readOnly;
   const saving = signal(false);
@@ -316,7 +318,7 @@ export function CanvasEditor(props: {
     if (!active() || saving() || refreshing) return;
     refreshing = true;
     loaded.set(false);
-    notice.set(null);
+    notice.set("");
     cancelGesture();
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -337,28 +339,28 @@ export function CanvasEditor(props: {
               unconfirmed.set(null);
             } else {
               unconfirmed.set({ description: describeDraft(pending.ops), content: JSON.stringify(pending.ops) });
-              notice.set("Save unconfirmed. Check the latest version before editing.");
+              notice.set({ key: "chat.panel.canvas_save_unconfirmed", args: undefined });
             }
           } else if (design && editingText() && !textTarget()) {
             preserveText();
-            notice.set("The text target changed. Copy or discard your draft.");
+            notice.set({ key: "chat.panel.canvas_text_changed", args: undefined });
           } else if (saved?.draft) {
             const revision = document()?.canvas.revision;
             const prompt = generationDraft();
             if ((editingText() !== null && saved.base_revision !== revision) ||
                 (prompt && (prompt.revision ?? saved.base_revision) !== revision)) {
-              notice.set("The canvas changed. Review your draft before applying it.");
+              notice.set({ key: "chat.panel.canvas_draft_changed", args: undefined });
             }
           }
           loaded.set(!unconfirmed());
           return;
         }
       }
-      if (active()) notice.set("Canvas changes are still arriving. Reload to continue editing.");
+      if (active()) notice.set({ key: "chat.panel.canvas_refresh_required", args: undefined });
     } catch (error) {
       if (active()) {
         hideDesignAfterFailedRead(error);
-        notice.set("Could not open this canvas.");
+        notice.set({ key: "chat.panel.canvas_open_failed", args: undefined });
       }
     } finally {
       refreshing = false;
@@ -395,7 +397,7 @@ export function CanvasEditor(props: {
             if (!active()) return false;
             if (fresh?.canvas?.id !== props.canvasId || !model.open(fresh)) throw new Error("Cannot read design");
             publish();
-            notice.set(conflict ? "Design changed. Compare the latest version with your draft." : "Save unconfirmed. Check the latest version before editing.");
+            notice.set(conflict ? { key: "chat.panel.canvas_compare", args: undefined } : { key: "chat.panel.canvas_save_unconfirmed", args: undefined });
             return false;
           }
           if (!(error instanceof RpcError) || !model.revisionConflict(error.code) || conflicts >= 2) throw error;
@@ -413,7 +415,7 @@ export function CanvasEditor(props: {
       if (active()) {
         loaded.set(false);
         hideDesignAfterFailedRead(error);
-        notice.set("The change could not be confirmed. Reload this canvas before editing again.");
+        notice.set({ key: "chat.panel.canvas_reload_required", args: undefined });
       }
       return false;
     } finally {
@@ -446,7 +448,7 @@ export function CanvasEditor(props: {
       } catch (error) {
         if (active()) {
           hideDesignAfterFailedRead(error);
-          notice.set("Cannot check the latest design. Reload before editing.");
+          notice.set({ key: "chat.panel.canvas_check_failed", args: undefined });
         }
         return;
       }
@@ -487,11 +489,11 @@ export function CanvasEditor(props: {
       y: Math.max(0, frame.height / 2 - y - 45), w: 150, h: 90, z,
     };
     if (kind === "geo") shape.form = "rect";
-    else if (kind === "frame") { shape.title = "Slide frame"; shape.w = 480; shape.h = 270; }
+    else if (kind === "frame") { shape.title = props.t("chat.panel.canvas_slide_frame"); shape.w = 480; shape.h = 270; }
     else if (kind === "ai_image_frame") {
       shape.prompt = "";
       shape.status = "draft";
-    } else shape.text = kind === "note" ? "Note" : "Text";
+    } else shape.text = kind === "note" ? props.t("chat.panel.canvas_note") : props.t("chat.panel.canvas_text");
     if (design) drawingSurface?.focus();
     selection.set(shape.id);
     upsert(shape);
@@ -520,7 +522,7 @@ export function CanvasEditor(props: {
       const source = assets().get(`image:${assetId}`);
       const match = source?.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/);
       if (!match) {
-        notice.set("A reference image is unavailable. Select a loaded image before generating.");
+        notice.set({ key: "chat.panel.canvas_reference_unavailable", args: undefined });
         return;
       }
       const [, mime, data] = match;
@@ -528,12 +530,12 @@ export function CanvasEditor(props: {
       attachments.push({ name: assetId, mime_type: mime, data });
     }
     if (attachments.length > MAX_ATTACHMENT_COUNT || bytes > MAX_ATTACHMENT_BYTES) {
-      notice.set("Reference images exceed the Chat attachment limit.");
+      notice.set({ key: "chat.panel.canvas_reference_limit", args: undefined });
       return;
     }
 
     generating.set(true);
-    notice.set(null);
+    notice.set("");
     try {
       const armed: Shape = { ...frame, prompt, status: "pending", reference_asset_ids: references() };
       const batch = model.commit([{ op: "upsert_shape", shape: armed }]) as Batch | null;
@@ -547,9 +549,9 @@ export function CanvasEditor(props: {
       if (result === "refused") {
         const latest = ordered().find(shape => shape.id === frame.id);
         if (latest?.status === "pending" && latest.prompt === prompt) upsert({ ...latest, status: "failed" });
-        notice.set("The conversation did not accept the generation request.");
+        notice.set({ key: "chat.panel.canvas_request_refused", args: undefined });
       } else if (result === "unknown") {
-        notice.set("Check the conversation for the request before generating again.");
+        notice.set({ key: "chat.panel.canvas_request_unknown", args: undefined });
       }
     } finally {
       if (active()) generating.set(false);
@@ -587,10 +589,10 @@ export function CanvasEditor(props: {
     const bounds = canvasExportBounds(shape);
     const image = (item: Shape) => item.type === "image" ? assets().get(`image:${item.asset_id}`) : undefined;
     exporting.set(true);
-    notice.set(null);
+    notice.set("");
     try {
-      if (items.some((item) => item.type === "image" && !image(item))) throw new Error("Wait for the Canvas images to load.");
-      if (items.some((item) => item.type === "html")) throw new Error("Open HTML frames in the browser to export their content.");
+      if (items.some((item) => item.type === "image" && !image(item))) throw new Error(props.t("chat.panel.canvas_images_pending"));
+      if (items.some((item) => item.type === "html")) throw new Error(props.t("chat.panel.canvas_html_export"));
       let content: string;
       if (format === "svg") {
         content = canvasSvg(bounds, items, sketch, image);
@@ -606,7 +608,7 @@ export function CanvasEditor(props: {
         context.translate(-bounds.x, -bounds.y);
         for (const item of items) drawShape(context, item, false, getOutline, image(item));
         const png = await raster.convertToBlob({ type: "image/png", scale: 1 });
-        if (!png.size || png.size > 8 * 1024 * 1024) throw new Error("Canvas export is too large.");
+        if (!png.size || png.size > 8 * 1024 * 1024) throw new Error(props.t("chat.panel.canvas_export_limit"));
         content = encodeBase64(new Uint8Array(await png.arrayBuffer()));
       }
       if (!current()) return;
@@ -614,11 +616,11 @@ export function CanvasEditor(props: {
       const saved = native ? await PanelModel.saveNativeCanvasExport(format, content)
         : (await host.call<{ ok?: boolean }>("aleph.saveCanvasExport", { format, content }))?.ok;
       if (current()) {
-        if (!saved && !native) throw new Error("Could not download the Canvas selection.");
-        if (saved) notice.set("Canvas selection exported.");
+        if (!saved && !native) throw new Error(props.t("chat.panel.canvas_download_failed"));
+        if (saved) notice.set({ key: "chat.panel.canvas_exported", args: undefined });
       }
     } catch (error) {
-      if (current()) notice.set(error instanceof Error ? error.message : "Could not export the Canvas selection.");
+      if (current()) notice.set(error instanceof Error ? error.message : { key: "chat.panel.canvas_export_failed", args: undefined });
     } finally {
       if (active()) exporting.set(false);
     }
@@ -635,11 +637,11 @@ export function CanvasEditor(props: {
     const source = assets().get(`image:${image.asset_id}`);
     const original = source?.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/);
     if (!source || !original) {
-      notice.set("The original image is unavailable.");
+      notice.set({ key: "chat.panel.canvas_original_missing", args: undefined });
       return;
     }
     generating.set(true);
-    notice.set(null);
+    notice.set("");
     try {
       const raster = new OffscreenCanvas(width, height);
       const context = raster.getContext("2d");
@@ -651,13 +653,13 @@ export function CanvasEditor(props: {
       if (!active()) return;
       const originalBytes = Math.floor(original[2].replace(/=+$/, "").length * 3 / 4);
       if (!png.size || png.size > assetLimits.max || originalBytes + png.size > MAX_ATTACHMENT_BYTES) {
-        throw new Error("The original and annotated images exceed the Chat attachment limit.");
+        throw new Error(props.t("chat.panel.canvas_annotation_limit"));
       }
       const current = () => ready() && !saving() && document()?.canvas.revision === revision && props.canSend();
-      if (!current()) throw new Error("The canvas or conversation changed. Review the annotations and try again.");
+      if (!current()) throw new Error(props.t("chat.panel.canvas_annotations_changed"));
       const annotated = await uploadImage(png, "image/png");
       if (!annotated || !active()) return;
-      if (!current()) throw new Error("The canvas or conversation changed. Review the annotations and try again.");
+      if (!current()) throw new Error(props.t("chat.panel.canvas_annotations_changed"));
       const message = model.annotationMessage(image.id, annotated.id);
       if (!message) return;
       const result = await props.send(message, [
@@ -666,8 +668,8 @@ export function CanvasEditor(props: {
       ]);
       if (!active()) return;
       if (result === "sent") annotation.set(null);
-      else if (result === "refused") notice.set("The conversation did not accept the annotation request.");
-      else notice.set("Check the conversation for the annotation request before sending it again.");
+      else if (result === "refused") notice.set({ key: "chat.panel.canvas_annotation_refused", args: undefined });
+      else notice.set({ key: "chat.panel.canvas_annotation_unknown", args: undefined });
     } catch (failure) {
       if (active()) notice.set((failure as Error).message);
     } finally {
@@ -678,16 +680,16 @@ export function CanvasEditor(props: {
   async function addImage() {
     if (!ready() || uploading() || generating() || !active()) return;
     uploading.set(true);
-    notice.set(null);
+    notice.set("");
     try {
       const extensions = assetLimits.images.flatMap(([mime, extension]) => mime === "image/jpeg" ? [extension, "jpeg"] : [extension]);
-      const [picked] = await Picker.pickFiles({ filters: [{ name: "Images", extensions }], maxSize: assetLimits.max });
+      const [picked] = await Picker.pickFiles({ filters: [{ name: props.t("chat.panel.canvas_images"), extensions }], maxSize: assetLimits.max });
       if (!active() || !picked) return;
       const { file } = picked;
-      if (!file) throw new Error("The selected image could not be read or exceeds the Canvas limit.");
+      if (!file) throw new Error(props.t("chat.panel.canvas_file_limit"));
       const extension = file.name.split(".").at(-1)?.toLowerCase().replace(/^jpeg$/, "jpg");
       const mime = assetLimits.images.find(([mime, suffix]) => mime === file.type || (!file.type && suffix === extension))?.[0];
-      if (!mime || file.size <= 0 || file.size > assetLimits.max) throw new Error("Unsupported Canvas image.");
+      if (!mime || file.size <= 0 || file.size > assetLimits.max) throw new Error(props.t("chat.panel.canvas_unsupported"));
       const uploaded = await uploadImage(file, mime);
       if (!uploaded) return;
       const source = `data:${mime};base64,${uploaded.data}`;
@@ -695,7 +697,7 @@ export function CanvasEditor(props: {
       const { width, height } = await Image.getSize(source);
       if (!active() || !ready()) return;
       if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) {
-        throw new Error("Invalid Canvas image dimensions.");
+        throw new Error(props.t("chat.panel.canvas_dimensions"));
       }
       const z = model.nextZ();
       if (typeof z !== "string") return;
@@ -732,7 +734,7 @@ export function CanvasEditor(props: {
       && localY >= shape.y && localY <= shape.y + shape.h);
     if (design && shape?.type === "html") {
       selection.set(null);
-      notice.set("HTML preview only. Use Website feedback to suggest changes.");
+      notice.set({ key: "chat.panel.canvas_html_preview", args: undefined });
       return;
     }
     if (design && shape) drawingSurface?.focus();
@@ -789,77 +791,77 @@ export function CanvasEditor(props: {
     <View class="flex-1 min-w-0 min-h-0 gap-2 p-4">
       <If when={!slide()}>
       <If when={design}>
-        <Text>{`${props.readOnly ? "Read only" : "Editing design"} · revision ${document()?.canvas.revision ?? "…"}`}</Text>
+        <Text>{props.readOnly ? props.t("chat.panel.canvas_read_only", { revision: String(document()?.canvas.revision ?? "…") }) : props.t("chat.panel.canvas_editing", { revision: String(document()?.canvas.revision ?? "…") })}</Text>
         <If when={unconfirmed()}>{draft => <View class="gap-1">
-          <Text>{`Your draft: ${draft().description.slice(0, 300)}`}</Text>
-          <PanelAction label="Copy draft" onPress={() => void Clipboard.writeText(draft().content)} />
-          <PanelAction disabled={saving()} label="Discard draft and reload" onPress={() => { pending = null; unconfirmed.set(null); void refresh(); }} />
+          <Text>{props.t("chat.panel.canvas_draft", { description: String(draft().description.slice(0, 300)) })}</Text>
+          <PanelAction label={props.t("chat.panel.sheet_editor_copy_draft")} onPress={() => void Clipboard.writeText(draft().content)} />
+          <PanelAction disabled={saving()} label={props.t("chat.panel.canvas_discard")} onPress={() => { pending = null; unconfirmed.set(null); void refresh(); }} />
         </View>}</If>
         <If when={selected() && selected()?.type !== "html"}>
           <View class="flex-row flex-wrap items-center gap-1">
             <Text>{selected()?.text ?? selected()?.title ?? selected()?.type}</Text>
-            <Each of={["Blue", "Red", "Green"]}>{color => <PanelAction disabled={!ready()} label={color()} onPress={() => {
+            <Each of={["Blue", "Red", "Green"]}>{color => <PanelAction disabled={!ready()} label={color() === "Blue" ? props.t("chat.panel.canvas_blue") : color() === "Red" ? props.t("chat.panel.canvas_red") : props.t("chat.panel.canvas_green")} onPress={() => {
               const shape = selected();
               if (shape) upsert({ ...shape, style: { ...shape.style, color: color().toLowerCase() } });
             }} />}</Each>
-            <PanelAction disabled={!ready()} label="Wider" onPress={() => adjust(0, 0, 8)} />
-            <PanelAction disabled={!ready()} label="Narrower" onPress={() => adjust(0, 0, -8)} />
-            <PanelAction disabled={!ready()} label="Taller" onPress={() => adjust(0, 0, 0, 8)} />
-            <PanelAction disabled={!ready()} label="Shorter" onPress={() => adjust(0, 0, 0, -8)} />
+            <PanelAction disabled={!ready()} label={props.t("chat.panel.canvas_wider")} onPress={() => adjust(0, 0, 8)} />
+            <PanelAction disabled={!ready()} label={props.t("chat.panel.canvas_narrower")} onPress={() => adjust(0, 0, -8)} />
+            <PanelAction disabled={!ready()} label={props.t("chat.panel.canvas_taller")} onPress={() => adjust(0, 0, 0, 8)} />
+            <PanelAction disabled={!ready()} label={props.t("chat.panel.canvas_shorter")} onPress={() => adjust(0, 0, 0, -8)} />
           </View>
         </If>
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-lg font-semibold">{document()?.canvas.title ?? "Canvas"}</Text>
-        <PanelAction onPress={props.close} label="Back to canvases" />
-        <PanelAction disabled={saving()} onPress={() => void refresh()} label="Reload canvas" />
-        <PanelAction disabled={!ready()} onPress={() => add("geo")} label="Add rectangle" />
-        <PanelAction disabled={!ready()} onPress={() => add("note")} label="Add note" />
-        <PanelAction disabled={!ready()} onPress={() => add("text")} label="Add text" />
-        <PanelAction disabled={!ready()} onPress={() => add("frame")} label="Add slide frame" />
+        <Text class="text-lg font-semibold">{document()?.canvas.title ?? props.t("chat.panel.canvas_canvas")}</Text>
+        <PanelAction onPress={props.close} label={props.t("chat.panel.canvas_back")} />
+        <PanelAction disabled={saving()} onPress={() => void refresh()} label={props.t("chat.panel.canvas_reload")} />
+        <PanelAction disabled={!ready()} onPress={() => add("geo")} label={props.t("chat.panel.canvas_rectangle")} />
+        <PanelAction disabled={!ready()} onPress={() => add("note")} label={props.t("chat.panel.canvas_add_note")} />
+        <PanelAction disabled={!ready()} onPress={() => add("text")} label={props.t("chat.panel.canvas_add_text")} />
+        <PanelAction disabled={!ready()} onPress={() => add("frame")} label={props.t("chat.panel.canvas_add_frame")} />
         <PanelAction disabled={!ready()} selected={drawing()} onPress={() => {
           cancelGesture();
           drawing.set(!drawing());
-        }} label={drawing() ? "Select shapes" : "Draw ink"} />
-        <PanelAction disabled={!ready()} onPress={() => add("ai_image_frame")} label="Add image frame" />
-        <PanelAction disabled={!ready() || uploading()} onPress={() => void addImage()} label={uploading() ? "Uploading image…" : "Add image"} />
-        <PanelAction disabled={!ready()} onPress={() => void history(false)} label="Undo" />
-        <PanelAction disabled={!ready()} onPress={() => void history(true)} label="Redo" />
+        }} label={drawing() ? props.t("chat.panel.canvas_select") : props.t("chat.panel.canvas_ink")} />
+        <PanelAction disabled={!ready()} onPress={() => add("ai_image_frame")} label={props.t("chat.panel.canvas_add_image_frame")} />
+        <PanelAction disabled={!ready() || uploading()} onPress={() => void addImage()} label={uploading() ? props.t("chat.panel.canvas_uploading") : props.t("chat.panel.canvas_add_image")} />
+        <PanelAction disabled={!ready()} onPress={() => void history(false)} label={props.t("chat.panel.sheet_editor_undo")} />
+        <PanelAction disabled={!ready()} onPress={() => void history(true)} label={props.t("chat.panel.sheet_editor_redo")} />
         <PanelAction disabled={!ready() || !selected()} onPress={() => {
           const shape = selected();
           if (!shape) return;
           commit({ op: "delete_shape", id: shape.id });
           selection.set(null);
           editingText.set(null);
-        }} label="Delete selected shape" />
+        }} label={props.t("chat.panel.canvas_delete_shape")} />
         <PanelAction disabled={!ready() || selected()?.text === undefined} onPress={() => {
           const shape = selected();
           if (shape?.text !== undefined) editingText.set({ id: shape.id, type: shape.type, text: shape.text });
-        }} label="Edit shape text" />
+        }} label={props.t("chat.panel.canvas_edit_text")} />
         <If when={selected()?.type === "geo" || selected()?.type === "path" || selected()?.type === "note"}>
           <PanelAction disabled={!ready() || saving()} selected={selected()?.style?.stroke === "sketch"} onPress={() => {
             const shape = selected();
             if (!shape) return;
             const stroke = shape.style?.stroke === "sketch" ? "solid" : "sketch";
             upsert({ ...shape, style: { ...shape.style, stroke } });
-          }} label="Sketch outline" />
+          }} label={props.t("chat.panel.canvas_sketch")} />
         </If>
-        <PanelAction disabled={!loaded() || !selected() || exporting()} onPress={() => void exportSelection("png")} label="Export selection as PNG" />
-        <PanelAction disabled={!loaded() || !selected() || exporting()} onPress={() => void exportSelection("svg")} label="Export selection as SVG" />
+        <PanelAction disabled={!loaded() || !selected() || exporting()} onPress={() => void exportSelection("png")} label={props.t("chat.panel.canvas_export_png")} />
+        <PanelAction disabled={!loaded() || !selected() || exporting()} onPress={() => void exportSelection("svg")} label={props.t("chat.panel.canvas_export_svg")} />
       </View>
-      <CanvasDecks decks={() => document()?.canvas.decks ?? []}
+      <CanvasDecks t={props.t} decks={() => document()?.canvas.decks ?? []}
         frames={() => ordered().filter(shape => shape.type === "frame")}
         ready={() => ready() && !saving()} commit={op => commit(op)}
         present={deck => { cancelGesture(); presentation.set({ deck, index: 0 }); }} />
       <If when={notice()}><Text>{notice()}</Text></If>
       <If when={platform.os !== "web" && ordered().some((shape) => shape.type === "html" && shape.asset_id)}>
-        <BrowserPanelButton sdk={props.sdk} path={`/canvas/${props.canvasId}`} label="Open Canvas HTML in browser" />
+        <BrowserPanelButton sdk={props.sdk} path={`/canvas/${props.canvasId}`} label={props.t("chat.panel.canvas_open_html")} />
       </If>
       <If when={selected()?.type === "image" && selected()?.asset_id}>
         <PanelAction disabled={generating()} onPress={() => {
           const asset = selected()?.asset_id;
           if (asset) toggleReference(asset);
-        }} label={references().includes(selected()?.asset_id ?? "") ? "Remove reference image" : "Use as reference image"} />
+        }} label={references().includes(selected()?.asset_id ?? "") ? props.t("chat.panel.canvas_remove_reference") : props.t("chat.panel.canvas_use_reference")} />
       </If>
       <If when={annotationTarget()}>{(target) =>
         <If when={target().marks.length > 0}>
@@ -870,16 +872,16 @@ export function CanvasEditor(props: {
                 const id = item().id;
                 const marks = chosenMarks(image);
                 annotation.set({ image, marks: marks.includes(id) ? marks.filter(mark => mark !== id) : [...marks, id] });
-              }}><Text>{chosenMarks(target().image.id).includes(item().id) ? "Remove mark" : "Use mark"} {item().text || item().title || `${item().type} ${index() + 1}`}</Text></PanelAction>
+              }}><Text>{chosenMarks(target().image.id).includes(item().id) ? props.t("chat.panel.canvas_remove_mark") : props.t("chat.panel.canvas_use_mark")} {item().text || item().title || `${item().type} ${index() + 1}`}</Text></PanelAction>
             }</Each>
             <PanelAction disabled={!ready() || saving() || uploading() || generating() || !props.canSend() || !chosenMarks(target().image.id).length}
-              onPress={() => void regenerateImage()} label="Regenerate with annotations" />
+              onPress={() => void regenerateImage()} label={props.t("chat.panel.canvas_regenerate")} />
           </View>
         </If>
       }</If>
       <If when={selected()?.type === "ai_image_frame" ? selected() : null}>{(frame) =>
         <View class="flex-row flex-wrap items-center gap-2">
-          <PanelInput accessibilityLabel="Image prompt" value={promptFor(frame())}
+          <PanelInput accessibilityLabel={props.t("chat.panel.canvas_prompt")} value={promptFor(frame())}
             onChange={({ value }) => {
               const id = frame().id;
               const draft = generationDraft();
@@ -887,35 +889,35 @@ export function CanvasEditor(props: {
               const revision = draft?.frame === id ? draft.revision : document()?.canvas.revision;
               generationDraft.set({ frame: id, text: value, revision });
             }} />
-          <Text>{references().length} reference images</Text>
-          <PanelAction disabled={!references().length || generating()} onPress={() => references.set([])} label="Clear references" />
+          <Text>{props.t("chat.panel.canvas_references", { count: references().length })}</Text>
+          <PanelAction disabled={!references().length || generating()} onPress={() => references.set([])} label={props.t("chat.panel.canvas_clear_references")} />
           <PanelAction disabled={!ready() || saving() || generating() || frame().status === "pending" || !promptFor(frame()).trim() || !props.canSend()}
-            onPress={() => void generate()} label="Generate image" />
-          <If when={frame().status === "pending"}><Text>Waiting for image</Text></If>
+            onPress={() => void generate()} label={props.t("chat.panel.canvas_generate")} />
+          <If when={frame().status === "pending"}><Text>{props.t("chat.panel.canvas_waiting")}</Text></If>
         </View>
       }</If>
       <If when={editingText()}>{draft =>
         <View class="flex-row items-center gap-2">
-          <PanelInput accessibilityLabel="Shape text" value={draft().text} onChange={({ value }) => editingText.set({ ...draft(), text: value })} />
+          <PanelInput accessibilityLabel={props.t("chat.panel.canvas_shape_text")} value={draft().text} onChange={({ value }) => editingText.set({ ...draft(), text: value })} />
           <PanelAction disabled={!ready() || !textTarget() || saving()} onPress={() => {
             const shape = textTarget();
             if (!shape || !ready() || saving()) return;
             upsert({ ...shape, text: draft().text });
             editingText.set(null);
-          }} label="Save shape text" />
-          <PanelAction onPress={() => editingText.set(null)} label="Cancel" />
+          }} label={props.t("chat.panel.canvas_save_text")} />
+          <PanelAction onPress={() => editingText.set(null)} label={props.t("common.cancel")} />
         </View>}
       </If>
       </If>
       <If when={slide()}>{current => <View class="flex-row flex-wrap items-center gap-2">
-        <Text>Slide {slideIndex() + 1} of {slides().length} · {current().title || current().id}</Text>
-        <PanelAction disabled={slideIndex() === 0} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() - 1 })} label="Previous slide" />
-        <PanelAction disabled={slideIndex() >= slides().length - 1} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() + 1 })} label="Next slide" />
-        <PanelAction onPress={() => presentation.set(null)} label="Exit presentation" />
+        <Text>{props.t("chat.panel.canvas_slide", { index: String(slideIndex() + 1), total: String(slides().length), title: String(current().title || current().id) })}</Text>
+        <PanelAction disabled={slideIndex() === 0} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() - 1 })} label={props.t("chat.panel.canvas_previous")} />
+        <PanelAction disabled={slideIndex() >= slides().length - 1} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() + 1 })} label={props.t("chat.panel.canvas_next")} />
+        <PanelAction onPress={() => presentation.set(null)} label={props.t("chat.panel.canvas_exit")} />
       </View>}</If>
       <View class="flex-1 min-h-0 overflow-hidden" focusable={design} ref={view => { drawingSurface = view; }}
         onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onLayout={({ bounds }) => viewport.set(bounds.size)}>
-      <Canvas class="flex-1 min-h-0 rounded-md" accessibilityLabel="Canvas drawing"
+      <Canvas class="flex-1 min-h-0 rounded-md" accessibilityLabel={props.t("chat.panel.canvas_drawing")}
         onStartShouldSetResponder={() => loaded() && !slide()}
         onResponderGrant={grant}
         onResponderMove={move}
@@ -954,7 +956,7 @@ export function CanvasEditor(props: {
           };
           const clip = () => presentationClip(slide(), geometry(), transform().scale);
           return <If when={assets().has(key()) && clip() !== null}>
-            <CanvasHtmlFrame html={assets().get(key()) ?? ""}
+            <CanvasHtmlFrame t={props.t} html={assets().get(key()) ?? ""}
               style={{ position: "absolute", left: transform().x + geometry().x * transform().scale, top: transform().y + geometry().y * transform().scale,
                 width: geometry().w * transform().scale, height: geometry().h * transform().scale,
                 clipPath: clip() ?? "none",

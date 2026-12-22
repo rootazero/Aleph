@@ -8,13 +8,14 @@ export function createPanelI18n(hostLocale: () => string) {
   return { locale, t: createTranslator(locale), setGatewayLanguage: (value: string | null) => language.set(value) };
 }
 
+export function resolveMessage(t: Translator, current: string | MessageRef): string {
+  return typeof current === "string" ? current : t(current);
+}
+
 /** Keep local notices reactive while leaving remote diagnostics verbatim. */
 export function messageSignal(t: Translator) {
   const value = signal<string | MessageRef>("");
-  const message = () => {
-    const current = value();
-    return typeof current === "string" ? current : t(current);
-  };
+  const message = () => resolveMessage(t, value());
   message.set = (next: string | MessageRef) => value.set(next);
   return message;
 }

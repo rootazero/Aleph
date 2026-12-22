@@ -1,3 +1,4 @@
+import { messageSignal, type Translator, type MessageRef } from "../../i18n";
 import { batch, cleanup, effect, signal, untracked } from "nsh";
 import { dispatchAppearanceCommand } from "./appearanceCommand";
 import type { PanelSdk } from "../../shell/sdk";
@@ -18,15 +19,15 @@ type Answer = { kind: "choices"; indices: number[] } | { kind: "text"; text: str
 type Draft = { answer: Answer; accepted: boolean };
 type Action = { kind: "submit"; answers: { question_id: string; answer: Answer }[] } | { kind: "cancel" };
 
-export function useClarification(sdk: PanelSdk, session: () => string | null, chinese: () => boolean, notify: (result: string) => void) {
+export function useClarification(sdk: PanelSdk, session: () => string | null, t: Translator, notify: (result: string | MessageRef) => void) {
   const pending = signal<Pending | undefined>(undefined);
   const drafts = signal(new Map<string, Draft>());
   const cursor = signal(0);
   const ready = signal(false);
   const writing = signal(false);
   const refreshFailed = signal(false);
-  const writeMessage = signal<string | undefined>(undefined);
-  const message = () => refreshFailed() ? "Could not refresh questions." : writeMessage();
+  const writeMessage = messageSignal(t);
+  const message = () => refreshFailed() ? t("chat.panel.questions_refresh_failed") : writeMessage();
   let read = 0;
   let disposed = false;
 
@@ -79,7 +80,7 @@ export function useClarification(sdk: PanelSdk, session: () => string | null, ch
       batch(() => {
         clear();
         refreshFailed.set(false);
-        writeMessage.set(undefined);
+        writeMessage.set("");
       });
       void refresh();
     });
@@ -114,7 +115,7 @@ export function useClarification(sdk: PanelSdk, session: () => string | null, ch
     const value = answer();
     if (!id || !value || !canContinue() || blocked()) return;
     if (value.kind === "text" && sdk.active()) {
-      const command = dispatchAppearanceCommand(sdk, value.text, chinese());
+      const command = dispatchAppearanceCommand(sdk, value.text);
       if (command) {
         const request = pending()?.request_id;
         void command.then(result => {
@@ -143,7 +144,7 @@ export function useClarification(sdk: PanelSdk, session: () => string | null, ch
     if (!target || blocked() || disposed || !sdk.active() || session() !== target.session_key ||
       sdk.connection().state !== "connected") return;
     const stillHere = () => !disposed && sdk.active() && session() === target.session_key;
-    batch(() => { writing.set(true); writeMessage.set(undefined); });
+    batch(() => { writing.set(true); writeMessage.set(""); });
     try {
       const response = await sdk.invoke("clarification.resolve", {
         session_key: target.session_key,
@@ -156,10 +157,10 @@ export function useClarification(sdk: PanelSdk, session: () => string | null, ch
       if (response?.status === (action.kind === "submit" ? "answered" : "cancelled")) {
         if (pending()?.request_id === target.request_id) clear();
       } else {
-        writeMessage.set("Questions changed. Check the current questionnaire before trying again.");
+        writeMessage.set({ key: "chat.panel.questionnaire_changed", args: undefined });
       }
     } catch {
-      if (stillHere()) writeMessage.set("Could not confirm the action. Check the current questionnaire before trying again.");
+      if (stillHere()) writeMessage.set({ key: "chat.panel.questionnaire_unconfirmed", args: undefined });
     } finally {
       if (stillHere()) {
         await refresh();

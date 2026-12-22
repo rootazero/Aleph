@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../../i18n";
 import { cleanup, computed, effect, keymap, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -18,6 +19,7 @@ type Message = {
 };
 
 function TeamMentions(props: {
+  t: Translator;
   sdk: PanelSdk;
   team: () => TeamConversation;
   query: () => string;
@@ -98,18 +100,18 @@ function TeamMentions(props: {
   });
   return <PanelFloat inset class="max-h-40 gap-1 p-2">
     <If when={failed()}>
-      <PanelAction onPress={() => void load(props.team().id)} label="Couldn’t load team members. Retry" />
+      <PanelAction onPress={() => void load(props.team().id)} label={props.t("chat.panel.team_members_load_failed")} />
     </If>
-    <If when={members()} else={<If when={!failed()}><PanelStatus message="Loading team members…" /></If>}>
+    <If when={members()} else={<If when={!failed()}><PanelStatus message={props.t("chat.panel.team_members_loading")} /></If>}>
       <List each={matches()} keyExtractor={(id) => id} ref={(ref) => { list = ref; }}
         style={{ height: Math.max(1, Math.min(4, matches().length)) * 30 }}
-        empty={<Text class="text-sm text-muted-foreground">No matching team members</Text>}>
+        empty={<Text class="text-sm text-muted-foreground">{props.t("chat.panel.team_members_empty")}</Text>}>
         {(member) => {
           const name = () => names().get(member());
           const display = () => name() ? `${name()} (@${member()})` : `@${member()}`;
           const active = () => activeMember() === member();
           return <PanelAction tone="quiet" class="h-[30px] items-start justify-center px-2 selected:bg-sidebar-accent"
-            selected={active()} accessibilityState={{ selected: active() }} accessibilityLabel={`Mention ${display()}`}
+            selected={active()} accessibilityState={{ selected: active() }} accessibilityLabel={props.t("chat.panel.team_mention", { member: String(display()) })}
             onPress={() => props.select(member())}><Text class="text-sm text-foreground">{display()}</Text></PanelAction>;
         }}
       </List>
@@ -118,6 +120,7 @@ function TeamMentions(props: {
 }
 
 export function TeamConversationView(props: {
+  t: Translator;
   sdk: PanelSdk;
   team: () => TeamConversation;
   chinese: () => boolean;
@@ -195,7 +198,7 @@ export function TeamConversationView(props: {
   const pending = signal(false);
   const run = signal<string | null>(null);
   const historyError = signal<string | null>(null);
-  const notice = signal<string | null>(null);
+  const notice = messageSignal(props.t);
   const unknown = signal(false);
   let teamId = "";
   let generation = 0;
@@ -222,7 +225,7 @@ export function TeamConversationView(props: {
     unknownCommand.set("");
     unknownRequest = "";
     changeDraft("");
-    notice.set(null);
+    notice.set("");
     orchestration.set(undefined);
     props.close();
   }
@@ -280,7 +283,7 @@ export function TeamConversationView(props: {
     run.set(null);
     messages.set(null);
     historyError.set(null);
-    notice.set(null);
+    notice.set("");
     unknown.set(false);
     orchestration.set(undefined);
     unknownRequest = "";
@@ -339,7 +342,7 @@ export function TeamConversationView(props: {
     pending.set(false);
     if (resolved) return;
     if (retry) await send(command);
-    else notice.set(props.chinese() ? "暂未查到运行回执" : "Run receipt not yet available");
+    else notice.set({ key: "chat.panel.team_run_receipt_not_yet_available", args: undefined });
   }
 
   async function send(retry?: { body: string; request: string }) {
@@ -348,7 +351,7 @@ export function TeamConversationView(props: {
     const valid = () => current(id) && generation === version;
     if (!valid() || composing()) return;
     const input = retry?.body ?? draft();
-    const appearance = dispatchAppearanceCommand(sdk, input, props.chinese());
+    const appearance = dispatchAppearanceCommand(sdk, input);
     if (appearance) {
       const revision = draftRevision;
       const result = await appearance;
@@ -361,7 +364,7 @@ export function TeamConversationView(props: {
     const body = input.trim();
     if (!body || pending() || (!retry && (unknown() || sdk.teamCommand(id))) || run()) return;
     pending.set(true);
-    notice.set(null);
+    notice.set("");
     settled.clear();
     const request = retry?.request ?? newIdempotencyKey();
     const command = /^\/(workflow|swarm)\b/.test(body);
@@ -390,7 +393,7 @@ export function TeamConversationView(props: {
         unknown.set(true);
         if (command && await checkReceipt(request, body, version)) return;
         if (!valid()) return;
-        notice.set("The message may have reached the team. Check the transcript before sending again.");
+        notice.set({ key: "chat.panel.team_send_unknown", args: undefined });
         void load();
       } else {
         // Only the send RPC can reject the command. A status lookup cannot
@@ -419,7 +422,7 @@ export function TeamConversationView(props: {
     const runId = run();
     if (pending() || !runId || !valid()) return;
     pending.set(true);
-    notice.set(null);
+    notice.set("");
     try {
       await sdk.invokeOnConnection("teams.chat.cancel", { run_id: runId, idempotency_key: newIdempotencyKey() });
       if (valid() && run() === runId) run.set(null);
@@ -431,8 +434,8 @@ export function TeamConversationView(props: {
   }
 
   const workspaceOpen = () => workspace() !== null;
-  const workspaceOpenLabel = () => props.chinese() ? "团队任务" : "Team tasks";
-  const workspaceCloseLabel = () => props.chinese() ? "收起团队任务" : "Collapse team tasks";
+  const workspaceOpenLabel = () => props.t("chat.panel.team_team_tasks");
+  const workspaceCloseLabel = () => props.t("chat.panel.team_collapse_team_tasks");
   const workspaceButtonRef = (node: ViewRef) => { workspaceButton = node; };
   const toggleWorkspace = () => {
     if (workspace()) closeWorkspace();
@@ -452,10 +455,10 @@ export function TeamConversationView(props: {
 
   return (
     <WorkspacePane open={workspaceOpen()} preferredWidth={props.preferredWorkspaceWidth} onCommitWidth={props.onWorkspaceWidth}
-      title={props.chinese() ? "团队工作区" : "Team workspace"}
+      title={props.t("chat.panel.team_team_workspace")}
       closeLabel={workspace() === "deliverables"
-        ? (props.chinese() ? "关闭团队交付物" : "Close team deliverables")
-        : (props.chinese() ? "关闭团队任务" : "Close team tasks")}
+        ? (props.t("chat.panel.team_close_team_deliverables"))
+        : (props.t("chat.panel.team_close_team_tasks"))}
       chinese={props.chinese()} close={closeWorkspace} main={
     <View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
@@ -464,43 +467,43 @@ export function TeamConversationView(props: {
           <WorkspaceToggle buttonRef={workspaceButtonRef} open={workspaceOpen()} chinese={props.chinese()}
             text={workspaceOpenLabel()} openLabel={workspaceOpenLabel()} closeLabel={workspaceCloseLabel()} onPress={toggleWorkspace} />
         </If>
-        <PanelAction disabled={pending()} onPress={props.close} accessibilityLabel="Back to conversation"
-          label={touchLayout() ? (props.chinese() ? "返回" : "Back") : "Back to conversation"} />
+        <PanelAction disabled={pending()} onPress={props.close} accessibilityLabel={props.t("chat.panel.team_back")}
+          label={touchLayout() ? (props.t("chat.panel.directory_back")) : props.t("chat.panel.team_back")} />
       </View>
       <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
       <If when={historyError()}>
         {(error) => <View class="gap-2">
           <PanelStatus error message={error()} />
-          <PanelAction class="self-start" onPress={() => void load()} label="Reload team history" />
+          <PanelAction class="self-start" onPress={() => void load()} label={props.t("chat.panel.team_reload")} />
         </View>}
       </If>
-      <If when={messages()} else={<If when={!historyError()}><PanelStatus message="Loading team conversation…" /></If>}>
+      <If when={messages()} else={<If when={!historyError()}><PanelStatus message={props.t("chat.panel.team_loading")} /></If>}>
         {(rows) => <List class="flex-1" each={rows()} initialScrollAtEnd
-          empty={<PanelEmpty text="No team messages yet" />}>
+          empty={<PanelEmpty text={props.t("chat.panel.team_empty")} />}>
           {(row) => <View class={row().kind === "user" ? "items-end gap-1 p-2" : row().kind === "system" ? "items-center gap-1 p-2" : "gap-1 p-2"}>
-            <Text class="text-xs text-muted-foreground">{row().author_display_name || (row().kind === "system" ? "System" : row().from_agent)}</Text>
+            <Text class="text-xs text-muted-foreground">{row().author_display_name || (row().kind === "system" ? props.t("chat.panel.system") : row().from_agent)}</Text>
             <Text class="text-base text-foreground">{row().content}</Text>
           </View>}
         </List>}
       </If>
-      <RunActivity sdk={sdk} team={props.team()} session={props.team().id} chinese={props.chinese} receipt={orchestration()} revision={revision()} onAnswered={() => void load()} onOpenTask={openTask} />
-      <If when={run()}><PanelAction class="self-start" disabled={pending()} onPress={() => void stop()} label="Stop team reply" /></If>
+      <RunActivity t={props.t} sdk={sdk} team={props.team()} session={props.team().id} chinese={props.chinese} receipt={orchestration()} revision={revision()} onAnswered={() => void load()} onOpenTask={openTask} />
+      <If when={run()}><PanelAction class="self-start" disabled={pending()} onPress={() => void stop()} label={props.t("chat.panel.team_stop")} /></If>
       <If when={unknown()}>
-        <If when={unknownCommand()} else={<PanelAction class="self-start" onPress={() => { unknown.set(false); notice.set(null); }} label="Resume composing" />}>
+        <If when={unknownCommand()} else={<PanelAction class="self-start" onPress={() => { unknown.set(false); notice.set(""); }} label={props.t("chat.panel.resume_composing")} />}>
           <View class="flex-row flex-wrap gap-2">
-            <PanelAction disabled={pending()} label={props.chinese() ? "查询回执" : "Check receipt"} onPress={() => void recover(false)} />
-            <PanelAction disabled={pending()} label={props.chinese() ? "重试原命令" : "Retry original command"} onPress={() => void recover(true)} />
+            <PanelAction disabled={pending()} label={props.t("chat.panel.team_check_receipt")} onPress={() => void recover(false)} />
+            <PanelAction disabled={pending()} label={props.t("chat.panel.team_retry_original_command")} onPress={() => void recover(true)} />
           </View>
         </If>
       </If>
       <If when={mention() !== null}>
-        <TeamMentions sdk={sdk} team={props.team} query={() => mention()?.query ?? ""} focused={focused}
+        <TeamMentions t={props.t} sdk={sdk} team={props.team} query={() => mention()?.query ?? ""} focused={focused}
           dismiss={() => dismissedMention.set(draft())} select={selectMention} />
       </If>
       <If when={salientTask()}>{(task) =>
         <PanelAction tone="quiet" class="self-start flex-row gap-2 max-w-full"
           ref={(node) => { summaryButton = node; }} expanded={workspace() === "tasks"}
-          accessibilityLabel={props.chinese() ? `查看任务状态 ${task().subject}` : `Show task status for ${task().subject}`}
+          accessibilityLabel={props.t("chat.panel.team_show_task_status_for_subject", { subject: String(task().subject) })}
           onPress={() => { taskRequest.set({ id: task().id }); workspace.set("tasks"); }}>
           <Text class="min-w-0 truncate text-foreground">{task().subject}</Text>
           <Text class="shrink-0 text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
@@ -514,17 +517,17 @@ export function TeamConversationView(props: {
           onChange={({ value }) => changeDraft(value)} onSelectionChange={selection.set}
           onFocus={() => focused.set(true)} onBlur={() => focused.set(false)}
           onCompositionChange={({ composing: active }) => composing.set(active)} submitBehavior="submit"
-          accessibilityLabel="Message team" placeholder="Message team" onSubmit={() => { if (!composing()) void send(); }} />
+          accessibilityLabel={props.t("chat.panel.team_message")} placeholder={props.t("chat.panel.team_message")} onSubmit={() => { if (!composing()) void send(); }} />
         <PanelAction tone="primary" disabled={!draft().trim() || (!isAppearanceCommand(draft()) && (pending() || unknown() || Boolean(run())))}
-          onPress={() => void send()} label="Send to team" />
+          onPress={() => void send()} label={props.t("chat.panel.team_send")} />
       </View>
     </View>}>
       <View class="min-h-0 flex-1 gap-2">
         <If when={workspace()}>{(page) =>
-          <PanelTabs<"tasks" | "deliverables"> label={props.chinese() ? "团队工作区视图" : "Team workspace views"}
+          <PanelTabs<"tasks" | "deliverables"> label={props.t("chat.panel.team_team_workspace_views")}
             selected={page()} select={(next) => { taskRequest.set(null); workspace.set(next); }} items={[
-              { key: "tasks", label: props.chinese() ? "任务" : "Tasks", accessibilityLabel: props.chinese() ? "任务" : "Tasks" },
-              { key: "deliverables", label: props.chinese() ? "交付物" : "Deliverables", accessibilityLabel: props.chinese() ? "交付物" : "Deliverables" },
+              { key: "tasks", label: props.t("chat.panel.team_tasks"), accessibilityLabel: props.t("chat.panel.team_tasks") },
+              { key: "deliverables", label: props.t("chat.panel.team_deliverables"), accessibilityLabel: props.t("chat.panel.team_deliverables") },
             ]} />
         }</If>
         <Each of={[props.team()]} key={(team) => team.id}>{(team) => <>

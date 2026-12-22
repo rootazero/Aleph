@@ -1,4 +1,4 @@
-import { terminationReason, type MessageRef, type Translator } from "../i18n";
+import { messageSignal, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import type { CatalogSend } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
@@ -324,9 +324,9 @@ export function Chat(props: {
     return scope && scope.key === sessionKey() ? scope.id : null;
   };
   const projectConversation = () => roomProjectId() !== null || activeProjectId() !== null;
-  const appearanceReceipt = signal<string | null>(null);
+  const appearanceReceipt = messageSignal(props.t);
   const appearanceMenu = signal("");
-  const clarification = useClarification(sdk, sessionKey, props.chinese, result => appearanceReceipt.set(result));
+  const clarification = useClarification(sdk, sessionKey, props.t, result => appearanceReceipt.set(result));
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
   const visibleKeys = signal<string[]>([]);
@@ -438,7 +438,7 @@ export function Chat(props: {
   const firstTurn = observedSession === null ? observedComposer?.firstTurn : undefined;
   const initialDirectory = signal<string | null>(firstTurn?.directory ?? null);
   const directory = createSessionDirectory(sdk, () => historyReady() && !recovering() && !projectConversation() ? sessionKey() : null,
-    draft, props.chinese);
+    draft, props.t);
   const newChatAgent = signal<string | null>(firstTurn?.agent ?? null);
   const sessionMode = signal<string | null>(firstTurn?.mode ?? null);
   const draftTier = signal<{ value: string; submitted: boolean } | null>(firstTurn?.tier ? { value: firstTurn.tier, submitted: false } : null);
@@ -1403,7 +1403,7 @@ export function Chat(props: {
   const canForceInsert = () => canQueue() && (hasFollowUpDraft() || queuedFollowUps().some((entry) => entry.owned));
 
   let draftRevision = 0;
-  effect(() => { draft(); sessionKey(); ++draftRevision; appearanceReceipt.set(null); appearanceMenu.set(""); });
+  effect(() => { draft(); sessionKey(); ++draftRevision; appearanceReceipt.set(""); appearanceMenu.set(""); });
   let recoveryDraftRevision = 0;
   effect(() => { draft(); attachments.files(); team(); ++recoveryDraftRevision; });
   const canRecoverDraft = () => historyReady() && !waitingForAdmission() && !team() && !composing &&
@@ -1974,7 +1974,7 @@ export function Chat(props: {
       if (await thinking.command(thinkingCommand[2]?.trim() ?? "", word === "think") && draft() === input) draft.set("");
       return;
     }
-    const appearance = dispatchAppearanceCommand(sdk, input, chinese());
+    const appearance = dispatchAppearanceCommand(sdk, input);
     if (appearance) {
       const epoch = conversationEpoch;
       const revision = draftRevision;
@@ -2275,7 +2275,7 @@ export function Chat(props: {
   });
   const composersBlocked = () => sending() || directory.busy() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
     (clearing() !== null && clearing() === sessionKey());
-  const thinking = createThinking({ sdk, session: sessionKey, model: selectedModel, agent: newChatAgent, chinese,
+  const thinking = createThinking({ sdk, session: sessionKey, model: selectedModel, agent: newChatAgent, t: props.t,
     focus: focusComposer, notice: text => notice.set(text), disabled: () => composersBlocked() || savingSessionOption(),
     shortcut: () => canSend() && !showCommands() && !voiceOpen() && !workspaceOpen() && !team() && !thoughtTarget() && !appearanceMenu(),
     prepareSession: async (key, current) => {
@@ -2299,7 +2299,7 @@ export function Chat(props: {
   };
   const pickWorkingDirectory = () => <If when={!projectConversation()}>
     <Each of={[sessionKey() ?? ""]}>
-      {(key) => <ComposerProjects sdk={sdk} chinese={chinese()} workingDirectory={{
+      {(key) => <ComposerProjects sdk={sdk} t={props.t} workingDirectory={{
         selected: selectedDirectory(),
         draft: sessionKey() === null, disabled: workingDirectoryDisabled(),
         select: (choice) => {
@@ -2479,7 +2479,7 @@ export function Chat(props: {
   </If>;
   const pickModel = () => <ModelPicker sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
     disabled={composersBlocked()} compact={wideComposer()} chinese={desktop() && chinese()} />;
-  const pickReasoning = () => <ReasoningPicker state={thinking} compact={wideComposer()} chinese={chinese()}
+  const pickReasoning = () => <ReasoningPicker state={thinking} compact={wideComposer()} t={props.t}
     disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} t={props.t} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
@@ -2681,7 +2681,7 @@ export function Chat(props: {
       <If when={!props.projectRoom && !desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <PaneFrame role="navigation" class="w-60">{sessionWorkspace()}</PaneFrame>
       </If>
-      <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} chinese={chinese} initialTask={requestedTask()}
+      <If when={team()}>{(selected) => <TeamConversationView t={props.t} sdk={sdk} team={selected} chinese={chinese} initialTask={requestedTask()}
         preferredWorkspaceWidth={props.workspaceWidth()} onWorkspaceWidth={props.changeWorkspaceWidth}
         unreadRevision={id => unreadTeams().get(id) ?? 0} onHistoryRead={clearTeamUnread}
         close={() => team.set(null)} />}</If>
@@ -2851,7 +2851,7 @@ export function Chat(props: {
         <If when={limited()}><PanelStatus message={props.t("chat.panel.details_missing")} /></If>
         <If when={haltToken()}>{(token) => <PanelStatus message={props.t("errors.run_stopped", { reason: terminationReason(props.t, token()) })} />}</If>
         <If when={!fullscreen() && !projectConversation()}>
-          <DirectoryStatus state={directory} chinese={chinese()} draftPath={sessionKey() ? null : initialDirectory()} disabled={workingDirectoryDisabled()} />
+          <DirectoryStatus state={directory} t={props.t} draftPath={sessionKey() ? null : initialDirectory()} disabled={workingDirectoryDisabled()} />
         </If>
         <If when={providers()}>{current => <View class="gap-1">
           <Scroll class="max-h-40"><Each of={current().ids}>{id => <PanelAction onPress={() => providers.set({ ...current(), selected: id() })} disabled={current().busy}>
@@ -2938,7 +2938,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() ? sessionKey() : null}>
-          {(key) => <RunActivity sdk={sdk} session={key()} chinese={chinese} revision={workflowRevision()} projectId={roomProjectId()} onAnswered={() => void load()} onOpenTask={(runId, id, target) => {
+          {(key) => <RunActivity t={props.t} sdk={sdk} session={key()} chinese={chinese} revision={workflowRevision()} projectId={roomProjectId()} onAnswered={() => void load()} onOpenTask={(runId, id, target) => {
             if (!target) return;
             openTeam(target, { runId, id });
           }} />}
@@ -3051,7 +3051,7 @@ export function Chat(props: {
           </If>
         </View>
       </View>} render={{
-        catalog: () => <CatalogPanel sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        catalog: () => <CatalogPanel t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride}
           send={(request, recovery) => {
@@ -3060,7 +3060,7 @@ export function Chat(props: {
             return recovery ? recoverCatalogSend(request)
               : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
           }} />,
-        trade: () => <TradePanel sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
+        trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
         sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
@@ -3084,12 +3084,12 @@ export function Chat(props: {
         tray: () => <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
           attach={attachments.addEncoded} attached={closeWorkspace} />,
-        design_draft: () => <CanvasLibrary sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
+        design_draft: () => <CanvasLibrary t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
           requestedCanvas={workbench.resource()?.key.id}
           canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
           initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "design_draft", session: sessionKey()!, id }) : workbench.directory("design_draft")} />,
-        canvas: () => <CanvasLibrary sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
+        canvas: () => <CanvasLibrary t={props.t} sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
           draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
           initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,

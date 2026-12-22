@@ -17144,14 +17144,14 @@ test("appearance_config forwards raw queries and local errors only for complete 
   } };
   for (const ordinary of ["/configuration", "/config/theme", "explain /config", "`/config`", "\r/config", "/config\n",
     "/config\u0085font", "/config\u2028font", "/config\u2029font", "/themes", "/theme\ndark", "/theme\n"]) {
-    expect(dispatchAppearanceCommand(sdk, ordinary, false)).toBe(null);
+    expect(dispatchAppearanceCommand(sdk, ordinary)).toBe(null);
   }
   const query = "  /config font desktop  ";
   const invalid = "/config font desktop size 73";
-  expect(await dispatchAppearanceCommand(sdk, query, false)).toBe("Desktop font");
-  expect(await dispatchAppearanceCommand(sdk, invalid, false)).toBe("Invalid size");
+  expect(await dispatchAppearanceCommand(sdk, query)).toBe("Desktop font");
+  expect(await dispatchAppearanceCommand(sdk, invalid)).toBe("Invalid size");
   expect(calls).toEqual([query, invalid]);
-  expect(await dispatchAppearanceCommand({}, "/config", false)).toBe("Appearance commands are unavailable.");
+  expect(await dispatchAppearanceCommand({}, "/config")).toEqual({ key: "chat.panel.appearance_appearance_commands_are_unavailable", args: undefined });
 });
 
 test("appearance_config queries stay out of team messages", async () => {
