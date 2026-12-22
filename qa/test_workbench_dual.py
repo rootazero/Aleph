@@ -4,6 +4,23 @@ from workbench_dual import queue_matches, require_abort, require_live_peers
 
 
 class WorkbenchDualTest(unittest.TestCase):
+    def test_export_counter_includes_refusals_without_replaying(self):
+        from workbench_dual import counted_peer, Refused
+        run = {}
+        calls = []
+
+        def reject(method, params):
+            calls.append(method)
+            raise Refused({'code': -32002})
+
+        reject.hello = {'connection_id': 'export'}
+        peer = counted_peer(reject, run, 'gateway:network')
+        self.assertEqual(peer.hello, reject.hello)
+        with self.assertRaises(Refused):
+            peer('workbench.apply', {})
+        self.assertEqual(calls, ['workbench.apply'])
+        self.assertEqual(run['peer_requests']['gateway:network'], {'system.hello': 1, 'workbench.apply': 1})
+
     def test_baseline_requires_two_live_peers(self):
         ipc = dict(channel='desktop_ipc', connection_id='ipc-1', server_id=100, subject='owner')
         web = dict(ipc, channel='gateway:network', connection_id='web-1')

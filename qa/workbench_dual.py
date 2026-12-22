@@ -9,7 +9,8 @@ import tempfile
 import time
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
+from functools import wraps
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -1350,6 +1351,19 @@ def verify_legacy(calls, run, connect, home, turn, canvas, output):
     verify_browser(calls, run, connect, output)
 
 
+def counted_peer(call, run, side):
+    # Count actual calls, including refusals. No replay or backoff in the probe.
+    counts = run.setdefault('peer_requests', {}).setdefault(side, {})
+    counts['system.hello'] = counts.get('system.hello', 0) + 1
+
+    @wraps(call)
+    def counted(method, params):
+        counts[method] = counts.get(method, 0) + 1
+        return call(method, params)
+
+    return counted
+
+
 def exercise(binary, output, receipt, *, new_core=None, client=None):
     gates = {side: HeldTurn() for side in ('desktop_ipc', 'gateway:network')}
 
@@ -1385,7 +1399,9 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
         if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
             # Both connection orders and the reconnect probes share a single rate window.
             with config.open('a') as fixture:
-                fixture.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 500\n'
+                # Export also uploads boundary files and reopens a 4,097-row legacy sheet.
+                limit = 650 if receipt['case'] == 'export' else 500
+                fixture.write(f'\n[gateway.rate_limit.rpc_default]\nmax_requests = {limit}\n'
                               '[gateway.rate_limit.auth]\nmax_requests = 50\n')
         # Keep the generated Unix socket under macOS's 104-byte path limit.
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
@@ -1434,6 +1450,8 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                         else:
                             calls[side] = stack.enter_context(paired_web_rpc(
                                 binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features, observe_event=observer))
+                    if receipt['case'] == 'export':
+                        calls = {side: counted_peer(call, run, side) for side, call in calls.items()}
                     ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
@@ -1470,10 +1488,12 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                     run['session_key'] = key
                     run['assertions'].append('bidirectional_history')
                     if receipt['case'] in ('legacy', 'editing', 'sheet', 'report', 'export', 'design', 'trade-mode', 'trade'):
+                        @contextmanager
                         def connect(side):
-                            if side == 'desktop_ipc':
-                                return desktop_rpc(endpoint, features=features)
-                            return paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features)
+                            connection = (desktop_rpc(endpoint, features=features) if side == 'desktop_ipc' else
+                                          paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features))
+                            with connection as peer:
+                                yield counted_peer(peer, run, side) if run.get('export_client') else peer
 
                         if legacy_turn:
                             canvas = calls[order[0]]('canvas.create', dict(title=markers[0], idempotency_key=str(uuid4())))['canvas']
@@ -1490,6 +1510,8 @@ def exercise(binary, output, receipt, *, new_core=None, client=None):
                             old_events = []
                             old_features = [name for name in features if name != 'workspace_document_v1']
                             with desktop_rpc(endpoint, features=old_features, observe_event=old_events.append) as legacy:
+                                if run.get('export_client'):
+                                    legacy = counted_peer(legacy, run, 'desktop_ipc')
                                 verify_editing(calls, run, sessions, connect, home, traces)
                                 listing = legacy('workbench.list', dict(session=key, presentation='editor'))
                                 assert listing['keys'] and all(k['kind'] == 'sheet' for k in listing['keys'])
