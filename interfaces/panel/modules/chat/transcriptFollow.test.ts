@@ -193,6 +193,40 @@ test("opposite anchor corrections after an acknowledged step keep moving to the 
   expect(writes.at(-1)).toBe(231);
 });
 
+function reopenNarrowWorkspace(write: (offset: number) => void = () => {}) {
+  const follow = createTranscriptFollow(write);
+  follow.resume(196);
+  follow.layout(1009, 813);
+  follow.layout(1063, 813);
+  follow.layout(1036, 813);
+  follow.observe(scroll(223, 223), false);
+  return follow;
+}
+
+test("a revised height estimate on workspace reopen preserves the tail through both native corrections", () => {
+  const writes: number[] = [];
+  const follow = reopenNarrowWorkspace(y => writes.push(y));
+  follow.observe(scroll(196, 223), false);
+  expect(follow.following()).toBe(true);
+  for (let now = 0; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(223);
+});
+
+test("a revised height estimate on workspace reopen only excuses one exact return without input", () => {
+  const different = reopenNarrowWorkspace();
+  different.observe(scroll(190, 223), false);
+  expect(different.following()).toBe(false);
+  const repeated = reopenNarrowWorkspace();
+  repeated.observe(scroll(196, 223), false);
+  repeated.observe(scroll(223, 223), false);
+  repeated.observe(scroll(196, 223), false);
+  expect(repeated.following()).toBe(false);
+  const wheel = reopenNarrowWorkspace();
+  wheel.interrupt();
+  wheel.observe(scroll(196, 223), false);
+  expect(wheel.following()).toBe(false);
+});
+
 function afterAnchorShift(shift = 40) {
   const follow = createTranscriptFollow(() => {});
   follow.resume(100);

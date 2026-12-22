@@ -20345,6 +20345,50 @@ test("desktop light messages keep short prompts on the right and replies signed 
   expect(app.shows("text:Retry last prompt")).toBe(true);
 });
 
+test("reopening the workspace at 980 keeps a wrapping transcript at its tail across window restore", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", messages: [
+      { role: "user", content: "First question", timestamp: "t1" },
+      { role: "assistant", content: "Which route?", timestamp: "t2" },
+      { role: "user", content: "By the lake", timestamp: "t3" },
+      { role: "assistant", content: "An early walk along the lake gives us time to stop for tea. ".repeat(18), timestamp: "t4" },
+    ] }),
+  });
+  const app = await openPanel({ storage: {}, platform: "web", width: 1200, height: 815, reducedMotion: false, clock: {}, host: { handlers } });
+  await openModuleTab(app, "Sessions");
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("id:chat-pinned-prompt");
+  const clock = app.clock!;
+  clock.pause();
+  try {
+    await app.press("label:Open workspace");
+    await clock.runFor(800);
+    for (const width of [980, 1600]) {
+      await app.setViewport(width, 815);
+      await clock.runFor(800);
+      for (const action of ["Collapse", "Open"]) {
+        await app.press(`label:${action} workspace`);
+        await clock.runFor(1000);
+        expect(app.shows("Jump to bottom")).toBe(false);
+      }
+    }
+    for (const height of [1050, 815]) {
+      await app.setViewport(1600, height);
+      await clock.runFor(1000);
+    }
+    await app.press("label:Collapse workspace");
+    await app.setViewport(1200, 815);
+    await clock.runFor(1000);
+    expect(app.shows("Jump to bottom")).toBe(false);
+    expect(app.shows("id:chat-pinned-prompt")).toBe(true);
+    await app.scroll("id:chat-transcript", -100000);
+    await clock.runFor(500);
+    expect(app.shows("Jump to bottom")).toBe(true);
+  } finally {
+    clock.resume();
+  }
+});
+
 test("desktop light pinned prompt yields to restart notices and returns after dismissal", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", messages: [

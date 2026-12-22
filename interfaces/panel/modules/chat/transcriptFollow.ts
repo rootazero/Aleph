@@ -49,7 +49,11 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       const recoveringClamp = pendingAnchor?.end === offset && target < offset;
       if (lastWrite === undefined && end !== target && end !== pendingAnchor?.end && !recoveringClamp) {
         if (end > target) pendingAnchor = { end: target, next: offset + (end - target), returnTo: offset };
-        else pendingAnchor = target === offset ? { end: target, next: end } : undefined;
+        else if (end > offset && pendingAnchor?.end === offset && pendingAnchor.returnTo === offset) {
+          // A wrapping row grew, then its estimate shrank before the list reported either offset.
+          // The native anchor can visit the revised end and return once to the original bottom.
+          pendingAnchor = { end, next: end, returnTo: offset };
+        } else pendingAnchor = target === offset ? { end: target, next: end } : undefined;
       }
       target = end;
       return target !== (lastWrite ?? offset);
