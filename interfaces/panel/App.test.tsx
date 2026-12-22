@@ -18313,6 +18313,23 @@ for (const viewport of [
   });
 }
 
+test("desktop Context remains available without Files when the capability snapshot fails", async () => {
+  const app = await openChat(chatGateway({
+    "panel.capabilities.snapshot": () => new FixtureRefusal("snapshot unavailable"),
+    "context.breakdown": () => ({ session_key: "s-1", turn: 7, dynamic_bytes_sent: 0, layers: [], tools: [],
+      messages: { tool_results: 0, reasoning: 0, other: 0 } }),
+  }).handlers);
+  expect(rpcCalls(app, "context.breakdown")).toBe(0);
+  await submitLocal(app, "/context");
+  await app.waitFor("Last measured request · turn 7");
+  expect(app.shows("label:Workspace views")).toBe(false);
+  await app.press("Close Context");
+  await app.press("label:Context");
+  await app.waitFor("Last measured request · turn 7");
+  expect(rpcParams(app, "context.breakdown")).toEqual([{ session_key: "s-1" }, { session_key: "s-1" }]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("context separates sent prompt, pre-trim skill and estimated tool results", async () => {
   const { handlers } = chatGateway({
     "context.breakdown": () => ({
@@ -18907,6 +18924,52 @@ async function openLiveCanvasChat(platform: "macos" | "web") {
   };
   return { app, canvas, complete, run };
 }
+
+test("desktop light Canvas ignores a pending automatic read after connection loss", async () => {
+  const run = workspaceRun();
+  const read = deferredReply<void>();
+  const recovery = deferredReply<void>();
+  let stale = false;
+  const app = await openChat(chatGateway({
+    "chat.history": async () => {
+      if (!stale) return run.history();
+      await recovery.wait();
+      return { session_key: "s-1", active_run: null, messages: [{ role: "assistant", content: "Finished work", run_id: "r-1" }] };
+    },
+    "canvas.get": async () => {
+      await read.wait();
+      return { canvas: { id: "drawing", title: "Drawing", revision: 1, shapes: [], created_at_ms: 1, updated_at_ms: 1 }, selection: [] };
+    },
+  }).handlers, { platform: "macos", reducedMotion: true });
+  await openChatView(app, "Files");
+  const offering = app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", seq: 1,
+    event: { kind: "tool_call_completed", call: { tool_name: "canvas", tool_id: "call-1" },
+      result: { Success: { output: JSON.stringify({ action: "create", canvas_id: "drawing" }) } } } } });
+  await read.started;
+  stale = true;
+  const loading = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await recovery.started;
+  read.resolve();
+  await offering;
+  await app.wait(50);
+  const hintedDuringRecovery = app.shows("Open Canvas · drawing");
+  recovery.resolve();
+  await loading;
+  await app.waitFor("Finished work");
+  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("Open Canvas · drawing")).toBe(false);
+  expect(hintedDuringRecovery).toBe(false);
+});
+
+test("desktop light Canvas keeps the open editor across connection loss", async () => {
+  const { app, complete } = await openLiveCanvasChat("macos");
+  await complete(1, { action: "create" });
+  await app.waitFor("Back to canvases");
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitUntil(() => rpcCalls(app, "chat.history") >= 2);
+  expect(app.shows("Back to canvases")).toBe(true);
+  expect(rpcCalls(app, "canvas.get")).toBe(1);
+});
 
 test("desktop light completed run reopens the notified canvas after returning to the library", async () => {
   const { app, complete, run } = await openLiveCanvasChat("macos");

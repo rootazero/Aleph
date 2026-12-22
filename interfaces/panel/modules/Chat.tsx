@@ -1215,7 +1215,7 @@ export function Chat(props: {
       ++childNavigation;
       invalidateHistory();
       recovering.set(true);
-      workbench.hint.set(null);
+      workbench.invalidateOffers();
       pendingSendEvents?.forEach((events) => { delete events.canvas; delete events.context; delete events.window; });
       requestWindow.update((prior) => prior && { ...prior, omitted: [] });
       contextProgress.update(interruptContextProgress);
@@ -2108,7 +2108,7 @@ export function Chat(props: {
       }
       case "context":
         if (!sessionKey()) throw new Error("No session attached.");
-        if (!fullTranscript()) showContext.set(true);
+        if (!workbench.contextAvailable()) showContext.set(true);
         else if (!workbench.directory("context")) throw new Error("Context unavailable");
         break;
       case "requests":
@@ -3035,6 +3035,14 @@ export function Chat(props: {
     !desktop() || sessionKey() || touchLayout();
   const showConversationTools = () => resyncingConversation() || trayAvailable() || awaitingApproval() || replying() ||
     (sessionKey() && (showNewConversation() || showHistoryTools())) || showDesignOpener() || browserAvailable();
+  const showContextFallback = () => !!sessionKey() && showHistoryTools() && !workbench.contextAvailable();
+  const contextButton = () => (
+    <PanelAction ref={(node) => { contextTrigger = node; }} class="shrink-0 flex-row gap-1.5"
+      accessibilityLabel={chinese() ? "上下文" : "Context"} accessibilityDescription={contextDescription()} tooltip={contextDescription()}
+      expanded={showContext()} onPress={() => showContext.set(!showContext())}>
+      <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} chinese={chinese} />
+    </PanelAction>
+  );
   const contextPanel = (close: () => void) => (
     <If when={sessionKey()}>
       <View class="gap-1">
@@ -3174,11 +3182,7 @@ export function Chat(props: {
                     onPress={startConversation} label="New conversation" />
                 </If>
                 <If when={showHistoryTools()}>
-                  <PanelAction ref={(node) => { contextTrigger = node; }} class="shrink-0 flex-row gap-1.5"
-                    accessibilityLabel={chinese() ? "上下文" : "Context"} accessibilityDescription={contextDescription()} tooltip={contextDescription()}
-                    expanded={showContext()} onPress={() => showContext.set(!showContext())}>
-                    <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} chinese={chinese} />
-                  </PanelAction>
+                  {contextButton()}
                   <If when={filesAvailable()}>
                     <PanelAction tone="quiet" ref={rememberOpener("files")}
                       onPress={() => openWorkspaceFrom("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
@@ -3302,7 +3306,7 @@ export function Chat(props: {
               {conversationActions()}{composerActions()}
             </View>
           }>{composerActions}</If>}>
-        <If when={fullTranscript() && (resyncingConversation() || awaitingApproval() || replying() || currentProgress() || hasOmissions())}>
+        <If when={fullTranscript() && (resyncingConversation() || awaitingApproval() || replying() || showContextFallback() || currentProgress() || hasOmissions())}>
           <View class="flex-row flex-wrap items-center gap-2">
             <If when={resyncingConversation()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
             <If when={awaitingApproval()}>
@@ -3311,9 +3315,11 @@ export function Chat(props: {
               </PanelAction>
             </If>
             <If when={replying()}><ReplyStatus foreground={sdk.chatForeground} label={replyLabel()} /></If>
-            <If when={currentProgress() || hasOmissions()}>
-              <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} chinese={chinese} />
-            </If>
+            <If when={showContextFallback()} else={
+              <If when={currentProgress() || hasOmissions()}>
+                <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} chinese={chinese} />
+              </If>
+            }>{contextButton}</If>
           </View>
         </If>
         <If when={!fullscreen() && activeRun()}>

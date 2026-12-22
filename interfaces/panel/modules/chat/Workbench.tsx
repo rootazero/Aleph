@@ -123,6 +123,7 @@ export function createWorkbench(ctx: Context) {
   let scope: Scope | null = null;
   const activation = signal<Scope | null>(null);
   let generation = 0;
+  let offerEpoch = 0;
   let revision = 0;
   let frame = 0;
   let viewport: Viewport | null = null;
@@ -220,8 +221,13 @@ export function createWorkbench(ctx: Context) {
     });
     return true;
   }
+  function invalidateOffers() {
+    ++offerEpoch;
+    hint.set(null);
+  }
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read) {
     const origin = scope;
+    const epoch = offerEpoch;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
     const view = key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
     if (!available(view)) return;
@@ -236,6 +242,8 @@ export function createWorkbench(ctx: Context) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
     if (!sdk.active() || scope !== origin || !available(view)) return;
+    // Recovery can retain the same run. Discard stale offers before they update the model, but still apply access denials.
+    if (run !== undefined && epoch !== offerEpoch && status === "granted") return;
     save();
     const cache = key.kind === "design_draft" ? sdk.sheetMemory?.(key.session, JSON.stringify([origin.project, key.kind, key.id])) : null;
     const writable = views().some(row => row.id === "design_draft" && row.permissions?.includes("workbench.create"));
@@ -342,7 +350,7 @@ export function createWorkbench(ctx: Context) {
     });
     cleanup(() => { snapshot(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
   }
-  return { activate, instance, rememberBrowser, openBrowser, openResource, offerResource, visible, available, views, select, directory, toggle, close, reset, hide,
+  return { activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close, reset, hide,
     hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open: () => current() !== null, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },
