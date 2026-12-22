@@ -3,6 +3,8 @@ import json
 import sys
 from pathlib import Path
 
+from baseline_evidence import collapsed_schema, conversation_messages
+
 MESSAGE = '读取 example/app 的 PR 412 当前检查状态'
 DESCRIPTIONS = {'pr_checks': 'Read pull request checks for a repository',
                 'send_report': 'Send a report', 'list_branches': 'List branches'}
@@ -94,12 +96,12 @@ class Model:
                 return call('tool_search', {'query': query, 'limit': 1})
             require(target in tools, 'missing direct tool')
             schema = tools[target]
-            if schema == {'type': 'object', 'additionalProperties': True}:
+            if collapsed_schema(schema):
                 return call('get_tool_schema', {'tool_name': target})
         elif previous['name'] == target or self.case['kind'] == 'miss':
             return None
         else:
-            result, = body['messages'][-1]['content']
+            result, = conversation_messages(body)[-1]['content']
             require(result['type'] == 'tool_result' and result['tool_use_id'] == previous['id']
                     and not result.get('is_error'), 'missing discovery result')
             output = json.loads(result['content'])

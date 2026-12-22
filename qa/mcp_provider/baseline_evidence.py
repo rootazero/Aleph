@@ -1,6 +1,13 @@
 import json
+import re
 
 MESSAGE = '读取 example/app 的 PR 412 当前检查状态'
+WORKSPACE_REMINDER = (
+    '<system-reminder>\nSave any files you create or generate in the working directory named above '
+    '(`cwd=` in Runtime Environment) — use a relative path, or that directory as '
+    'the base for an absolute path. Only write to a different location when the '
+    'user explicitly asks for one.\n</system-reminder>'
+)
 ARGS = {'repository': 'example/app', 'pr': 412}
 EXPECTED = {**ARGS, 'head': 'h2', 'run': 'r2', 'status': 'failed', 'failed_step': 'unit-test'}
 PROTOCOL = {'server/discover', 'initialize', 'notifications/initialized', 'ping', 'tools/list',
@@ -10,6 +17,12 @@ PROTOCOL = {'server/discover', 'initialize', 'notifications/initialized', 'ping'
 def check(condition: bool, reason: str) -> None:
     if not condition:
         raise AssertionError(reason)
+
+
+def collapsed_schema(schema: dict) -> bool:
+    return (schema.get('type') == 'object' and schema.get('additionalProperties') is True
+            and schema.get('properties', {}) == {}
+            and schema.keys() <= {'type', 'additionalProperties', 'properties'})
 
 
 def full_schema(schema: dict) -> None:
@@ -32,7 +45,7 @@ def snapshot(tools: list[dict], target: str) -> dict:
     state = 'absent'
     if target in names:
         schema = tools[names.index(target)]['input_schema']
-        if schema == {'type': 'object', 'additionalProperties': True}:
+        if collapsed_schema(schema):
             state = 'collapsed'
         else:
             full_schema(schema)
@@ -41,8 +54,15 @@ def snapshot(tools: list[dict], target: str) -> dict:
     return {'names': names, 'tools_bytes': len(wire), 'target': state}
 
 
+def conversation_messages(request: dict) -> list[dict]:
+    messages = request['messages']
+    if messages and messages[-1] == {'role': 'user', 'content': WORKSPACE_REMINDER}:
+        return messages[:-1]
+    return messages
+
+
 def blocks(request: dict) -> list[dict]:
-    first, *messages = request['messages']
+    first, *messages = conversation_messages(request)
     content = first['content']
     if isinstance(content, list):
         text, = content
@@ -121,10 +141,17 @@ def discovery(case: dict, call: dict, result: dict) -> None:
     full_schema(output['parameters'])
 
 
-def business_result(output: dict) -> dict:
+def business_result(output: dict, target: str | None = None) -> dict:
     block, = output['content']
     check(not output.get('isError') and block['type'] == 'text', 'invalid MCP result')
-    data = json.loads(block['text'])
+    text = block['text']
+    if target is not None and text.startswith('<<<EXTERNAL_UNTRUSTED_CONTENT'):
+        header, text, footer = text.split('\n')
+        fence = re.fullmatch(r'<<<EXTERNAL_UNTRUSTED_CONTENT id="([0-9a-f]{16})" '
+                             r'source="mcp_tool server="qa_provider" tool="([^"]+)"">', header)
+        check(fence and fence[2] == target and footer == f'<<<END_EXTERNAL_UNTRUSTED_CONTENT id="{fence[1]}">',
+              'invalid MCP result boundary')
+    data = json.loads(text)
     check(type(data['pr']) is int and data.get('account', 'A') == 'A', 'invalid PR or account')
     return {key: data[key] for key in EXPECTED}
 
@@ -187,7 +214,7 @@ def _verify_case(case: dict, requests: list[dict], traffic: list[dict], events: 
         check(call['name'] == target and pr_arguments(call['input']), 'wrong PR call')
         if normal:
             check(result.get('is_error', False) is False, 'PR read failed')
-            business = business_result(json.loads(result['content']))
+            business = business_result(json.loads(result['content']), target)
             check(business == reads[0] == EXPECTED, 'incorrect model or service PR result')
         else:
             reason, _, detail = result['content'].partition(': ')

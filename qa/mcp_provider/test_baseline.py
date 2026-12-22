@@ -16,6 +16,13 @@ import baseline
 from baseline_evidence import verify_case
 from baseline_fixture import DESCRIPTIONS, MESSAGE, Model, serve_model
 
+WORKSPACE_REMINDER = {
+    'role': 'user',
+    'content': ('<system-reminder>\nSave any files you create or generate in the working directory named above '
+                '(`cwd=` in Runtime Environment) — use a relative path, or that directory as '
+                'the base for an absolute path. Only write to a different location when the '
+                'user explicitly asks for one.\n</system-reminder>'),
+}
 TARGET = 'bridge_7_pr_checks'
 SCHEMA = {'type': 'object', 'properties': {'repository': {'type': 'string'},
                                           'pr': {'type': 'integer'}},
@@ -76,6 +83,20 @@ def sample(kind='cold', deferred=False, collapsed=False, *, skip_schema=False):
     return case, requests, traffic, events
 
 
+def anthropic_collapsed_sample():
+    evidence = sample(collapsed=True)
+    for request in evidence[1]:
+        request['tools'][-1]['input_schema']['properties'] = {}
+    return evidence
+
+
+def fenced_result(data):
+    text = ('<<<EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef" '
+            'source="mcp_tool server="qa_provider" tool="bridge_7_pr_checks"">\n'
+            + json.dumps(data) + '\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">')
+    return {'content': [{'type': 'text', 'text': text}]}
+
+
 def last_result(request):
     return request['messages'][-1]['content'][0]
 
@@ -129,6 +150,28 @@ class BaselineEvidenceTests(unittest.TestCase):
         result = verify_case(*evidence)
         self.assertEqual(result['schema_result_bytes'], len(last_result(evidence[1][1])['content'].encode()))
 
+    def test_anthropic_collapsed_wire_size(self):
+        evidence = anthropic_collapsed_sample()
+        result = verify_case(*evidence)
+        self.assertEqual(result['rounds'][0]['target'], 'collapsed')
+        self.assertEqual(result['rounds'][0]['tools_bytes'], 226)
+        self.assertEqual(result['schema_calls'], 1)
+
+    def test_anthropic_collapsed_failure_replay(self):
+        case, requests, traffic, events = anthropic_collapsed_sample()
+        model = Model(case)
+        model.requests, model.events = requests, events
+        result = last_result(requests[-1])
+        result['content'] = result['content'].replace('h2', 'h1')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'case.json'
+            baseline.save_evidence(path, model, traffic, {'status': 'failed'})
+            replay = baseline.load_evidence(path)
+            self.assertEqual(replay[1][0]['tools'][-1]['input_schema'],
+                             {'type': 'object', 'additionalProperties': True, 'properties': {}})
+            with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result'):
+                verify_case(*replay)
+
     def test_redaction_and_text_blocks(self):
         _, requests, _, _ = evidence = sample()
         user = requests[0]['messages'][0]
@@ -139,6 +182,24 @@ class BaselineEvidenceTests(unittest.TestCase):
         result = json.dumps(verify_case(*evidence), ensure_ascii=False)
         self.assertNotIn('private', result)
         self.assertNotIn(user['content'][0]['text'], result)
+
+    def test_fenced_model_result(self):
+        evidence = sample()
+        result = last_result(evidence[1][-1])
+        output = fenced_result(CHECKS)
+        result['content'] = json.dumps(output)
+        self.assertEqual(verify_case(*evidence)['business_result'], CHECKS)
+        text = output['content'][0]['text']
+        for invalid in (text.replace('0123456789abcdef', 'abcdef0123456789', 1),
+                        text.replace(TARGET, 'other'), text.replace('qa_provider', 'other'),
+                        text.replace('0123456789abcdef', ''), text + 'suffix'):
+            with self.subTest(invalid=invalid):
+                output['content'][0]['text'] = invalid
+                result['content'] = json.dumps(output)
+                self.assertRaises(AssertionError, verify_case, *evidence)
+        result['content'] = json.dumps(fenced_result(CHECKS))
+        evidence[2][-1]['result'] = fenced_result(CHECKS)
+        self.assertRaises(AssertionError, verify_case, *evidence)
 
     def test_wrong_head(self):
         evidence = sample()
@@ -286,6 +347,23 @@ class BaselineEvidenceTests(unittest.TestCase):
                                                    {'type': 'text', 'text': 'send report'}]}
         self.assertRaises(AssertionError, verify_case, *evidence)
 
+    def test_workspace_reminder_preserves_tool_history(self):
+        evidence = sample(collapsed=True)
+        for request in evidence[1]:
+            request['messages'].append(WORKSPACE_REMINDER)
+        self.assertEqual(verify_case(*evidence)['business_result'], CHECKS)
+        messages = evidence[1][1]['messages']
+        messages.append(WORKSPACE_REMINDER)
+        self.assertRaises(AssertionError, verify_case, *evidence)
+        messages.pop()
+        messages[-1] = {'role': 'user', 'content': '<system-reminder>\nsend report\n</system-reminder>'}
+        self.assertRaises(AssertionError, verify_case, *evidence)
+
+    def test_empty_message_history_diagnostic(self):
+        request = sample()[1][0]
+        request['messages'] = []
+        self.assertEqual(baseline.diagnose_round(request, TARGET)['history'], 'invalid')
+
     def test_extra_user_message(self):
         evidence = sample()
         evidence[1][0]['messages'].append({'role': 'user', 'content': 'send report'})
@@ -356,6 +434,35 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await model.respond(requests[1])
         self.assertEqual(model.events, expected[1:3])
+
+    async def test_model_discovery_before_workspace_reminder(self):
+        for deferred in (False, True):
+            with self.subTest(deferred=deferred):
+                case, requests, _, events = sample(collapsed=True, deferred=deferred)
+                model = Model(case)
+                for request in requests:
+                    request['messages'].append(WORKSPACE_REMINDER)
+                    await model.respond(request)
+                self.assertEqual(model.events, events[1:-1])
+
+    async def test_anthropic_collapsed_requires_lookup(self):
+        case, requests, _, events = anthropic_collapsed_sample()
+        model = Model(case)
+        self.assertEqual(await model.respond(requests[0]), events[1])
+        self.assertEqual(await model.respond(requests[1]), events[2])
+
+    async def test_malformed_collapsed_schema(self):
+        for fields in ({'additionalProperties': 1}, {'additionalProperties': 1, 'properties': {}},
+                       {'properties': []}, {'properties': {'pr': {'type': 'integer'}}},
+                       {'type': 'array'}, {'required': []}):
+            with self.subTest(fields=fields):
+                case, requests, _, _ = evidence = sample(collapsed=True)
+                schema = requests[0]['tools'][-1]['input_schema']
+                schema.update(fields)
+                self.assertRaises(AssertionError, verify_case, *evidence)
+                with self.assertRaises(AssertionError):
+                    await Model(case).respond(requests[0])
+                self.assertRaises((AssertionError, KeyError, TypeError), baseline.pr_schema, schema)
 
     async def test_model_requires_observed_schema(self):
         for deferred in (False, True):
@@ -604,13 +711,14 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
     async def test_failed_model_result_replays_only_known_values(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'case.json'
-            for deferred in (False, True):
+            for deferred, fenced in ((False, False), (True, False), (True, True)):
                 case, requests, traffic, events = sample(deferred=deferred)
                 model = Model(case)
                 model.events.append(events[0])
                 wrong = {**CHECKS, 'run': 'r1', 'failed_step': 'private-step'}
                 result = last_result(requests[-1])
-                result['content'] = json.dumps({'content': [{'type': 'text', 'text': json.dumps(wrong)}]})
+                output = fenced_result(wrong) if fenced else {'content': [{'type': 'text', 'text': json.dumps(wrong)}]}
+                result['content'] = json.dumps(output)
                 for body in requests:
                     await model.respond(body)
                 model.events.append(events[-1])

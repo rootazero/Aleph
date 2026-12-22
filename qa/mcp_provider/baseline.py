@@ -18,6 +18,7 @@ from baseline_evidence import (
     PROTOCOL,
     blocks,
     business_result,
+    collapsed_schema,
     snapshot,
     verify_case,
 )
@@ -104,8 +105,8 @@ def fingerprint(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def pr_result(output):
-    data = business_result(output)
+def pr_result(output, target=None):
+    data = business_result(output, target)
     known = {**EXPECTED, 'head': 'h1', 'run': 'r1'}
     for key, value in data.items():
         if value not in (EXPECTED[key], known[key]):
@@ -114,7 +115,7 @@ def pr_result(output):
 
 
 def pr_schema(schema):
-    if schema == {'type': 'object', 'additionalProperties': True}:
+    if collapsed_schema(schema):
         return schema
     fields = {key: {'type': schema['properties'][key]['type']} for key in ('repository', 'pr')}
     return {'type': schema['type'], 'required': schema['required'], 'properties': fields}
@@ -128,7 +129,7 @@ def replay_result(name, content):
                 'results': [{'name': hit['name'], 'parameters': pr_schema(hit['parameters'])}]}
     if name == 'get_tool_schema':
         return {'name': output['name'], 'found': output['found'], 'parameters': pr_schema(output['parameters'])}
-    return pr_result(output)
+    return pr_result(output, name)
 
 
 def save_evidence(path, model, traffic, summary):
