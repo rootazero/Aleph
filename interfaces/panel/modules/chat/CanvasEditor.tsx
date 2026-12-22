@@ -146,7 +146,7 @@ export function CanvasEditor(props: {
   const loaded = signal(false);
   const ready = () => loaded() && !props.readOnly;
   const saving = signal(false);
-  const editingText = signal<string | null>(null);
+  const editingText = signal<{ id: string; type: Shape["type"]; text: string } | null>(null);
   const offset = signal({ x: 0, y: 0 });
   const presentation = signal<{ deck: string; index: number } | null>(null);
   const viewport = signal({ width: 400, height: 300 });
@@ -167,7 +167,7 @@ export function CanvasEditor(props: {
     if (!design || state.instance === instance) {
       pending = state.pending ?? null;
       unconfirmed.set(state.unconfirmed ?? null);
-      editingText.set(state.text);
+      editingText.set(state.text ?? null);
       generationDraft.set(state.generation);
     }
   }
@@ -205,6 +205,16 @@ export function CanvasEditor(props: {
     void loadAssets();
   };
   const selected = () => document()?.canvas.shapes.find((shape) => shape.id === selection()) ?? null;
+  function textTarget() {
+    const shape = selected(), draft = editingText();
+    return shape && draft && shape.id === draft.id && shape.type === draft.type && shape.text !== undefined ? shape : null;
+  }
+  function preserveText() {
+    const draft = editingText();
+    if (!draft) return;
+    unconfirmed.set({ description: draft.text || "(empty text)", content: draft.text });
+    editingText.set(null);
+  }
   const annotationTarget = () => {
     const image = selected();
     return image?.type === "image" ? model.annotationTarget(image.id) as AnnotationTarget | null : null;
@@ -329,6 +339,9 @@ export function CanvasEditor(props: {
               unconfirmed.set({ description: describeDraft(pending.ops), content: JSON.stringify(pending.ops) });
               notice.set("Save unconfirmed. Check the latest version before editing.");
             }
+          } else if (design && editingText() && !textTarget()) {
+            preserveText();
+            notice.set("The text target changed. Copy or discard your draft.");
           } else if (saved?.draft) {
             const revision = document()?.canvas.revision;
             const prompt = generationDraft();
@@ -766,10 +779,7 @@ export function CanvasEditor(props: {
       publish();
     }
     if ((loaded() || pending) && model.needsRefresh()) {
-      if (design && editingText() !== null) {
-        unconfirmed.set({ description: editingText() || "(empty text)", content: editingText() ?? "" });
-        editingText.set(null);
-      }
+      if (design) preserveText();
       void refresh(true);
     }
   });
@@ -822,7 +832,10 @@ export function CanvasEditor(props: {
           selection.set(null);
           editingText.set(null);
         }} label="Delete selected shape" />
-        <PanelAction disabled={!ready() || selected()?.text === undefined} onPress={() => editingText.set(selected()?.text ?? null)} label="Edit shape text" />
+        <PanelAction disabled={!ready() || selected()?.text === undefined} onPress={() => {
+          const shape = selected();
+          if (shape?.text !== undefined) editingText.set({ id: shape.id, type: shape.type, text: shape.text });
+        }} label="Edit shape text" />
         <If when={selected()?.type === "geo" || selected()?.type === "path" || selected()?.type === "note"}>
           <PanelAction disabled={!ready() || saving()} selected={selected()?.style?.stroke === "sketch"} onPress={() => {
             const shape = selected();
@@ -881,17 +894,17 @@ export function CanvasEditor(props: {
           <If when={frame().status === "pending"}><Text>Waiting for image</Text></If>
         </View>
       }</If>
-      <If when={editingText() !== null}>
+      <If when={editingText()}>{draft =>
         <View class="flex-row items-center gap-2">
-          <PanelInput accessibilityLabel="Shape text" value={editingText() ?? ""} onChange={({ value }) => editingText.set(value)} />
-          <PanelAction disabled={!ready()} onPress={() => {
-            const shape = selected();
-            const text = editingText();
-            if (shape && text !== null) upsert({ ...shape, text });
+          <PanelInput accessibilityLabel="Shape text" value={draft().text} onChange={({ value }) => editingText.set({ ...draft(), text: value })} />
+          <PanelAction disabled={!ready() || !textTarget() || saving()} onPress={() => {
+            const shape = textTarget();
+            if (!shape || !ready() || saving()) return;
+            upsert({ ...shape, text: draft().text });
             editingText.set(null);
           }} label="Save shape text" />
           <PanelAction onPress={() => editingText.set(null)} label="Cancel" />
-        </View>
+        </View>}
       </If>
       </If>
       <If when={slide()}>{current => <View class="flex-row flex-wrap items-center gap-2">

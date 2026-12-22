@@ -511,15 +511,10 @@ test("Design draft cancels a text edit without changing the saved shape", async 
   expect(writes.length).toBe(1);
 });
 
-for (const input of ["Shape text", "Image prompt"] as const) test(`design keeps ${input} through a Shell reconnect`, async () => {
-  const { app, writes } = await designFixture("edit", input === "Shape text" ? "Add text" : "Add image frame");
-  if (input === "Shape text") await app.press("Edit shape text");
-  const label = "label:" + input;
-  await app.type(label, "本地未提交");
-  const original = app.value(label);
-  await app.compose(label, "zhong");
+async function reconnectDesign(app: App, offline?: () => void) {
   const connected = { ...CONNECTION, workspace_v1: true, native_browser_workspace: false };
   await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
+  offline?.();
   await app.host.send("aleph.connection", connected);
   await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("Studio ready"));
   if (!app.shows("Studio ready")) {
@@ -531,7 +526,44 @@ for (const input of ["Shape text", "Image prompt"] as const) test(`design keeps 
   await app.press("label:Open workspace");
   await app.press("label:Open canvas Banner");
   await app.waitFor("label:Canvas drawing");
+}
+
+for (const input of ["Shape text", "Image prompt"] as const) test(`design keeps ${input} through a Shell reconnect`, async () => {
+  const { app, writes, canvas } = await designFixture("edit", input === "Shape text" ? "Add text" : "Add image frame");
+  if (input === "Shape text") await app.press("Edit shape text");
+  const label = "label:" + input;
+  await app.type(label, "本地未提交");
+  const original = app.value(label);
+  await app.compose(label, "zhong");
+  await reconnectDesign(app);
   expect(app.shows(label)).toBe(true);
   expect(app.value(label)).toBe(original);
   expect(writes.length).toBe(1);
+  if (input === "Shape text") {
+    const target = canvas.shapes[0].id;
+    await app.press("Save shape text");
+    expect(writes).toHaveLength(2);
+    expect(canvas.shapes[0]).toMatchObject({ id: target, text: original });
+  }
+});
+
+for (const change of ["deleted", "replaced", "changed type"]) test(`design keeps text if the target was ${change} during Shell reconnect`, async () => {
+  const { app, writes, canvas } = await designFixture();
+  await app.press("Edit shape text");
+  await app.type("label:Shape text", "未提交的本地草稿");
+  const text = app.value("label:Shape text");
+  await reconnectDesign(app, () => {
+    canvas.revision++;
+    const shape = canvas.shapes[0];
+    canvas.shapes = change === "deleted" ? [] : [change === "replaced" ? { ...shape, id: "other" } : { ...shape, type: "note" }];
+  });
+  expect(app.shows("Save shape text")).toBe(false);
+  expect(app.shows("Copy draft")).toBe(true);
+  expect(app.texts()).toContain(`Your draft: ${text}`);
+  await reconnectDesign(app);
+  expect(app.texts()).toContain(`Your draft: ${text}`);
+  await app.press("Discard draft and reload");
+  expect(app.shows("Copy draft")).toBe(false);
+  expect(app.enabled("Add text")).toBe(true);
+  expect(writes).toHaveLength(1);
 });
