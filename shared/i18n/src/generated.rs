@@ -101,7 +101,29 @@ mod fixtures {
     }
 
     #[test]
-    fn fixture_order_2() {
+    fn fixture_separators_2() {
+        pub fn translate(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "A\u{2028}B\u{2029}C".to_owned(),
+                crate::Locale::ZhHans => "A\u{2028}B\u{2029}C".to_owned(),
+            }
+        }
+        assert_eq!(translate(crate::Locale::resolve("en")), "A\u{2028}B\u{2029}C");
+    }
+
+    #[test]
+    fn fixture_controls_3() {
+        pub fn translate(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "A\u{8}B\u{c}C\\b\\f".to_owned(),
+                crate::Locale::ZhHans => "A\u{8}B\u{c}C\\b\\f".to_owned(),
+            }
+        }
+        assert_eq!(translate(crate::Locale::resolve("en")), "A\u{8}B\u{c}C\\b\\f");
+    }
+
+    #[test]
+    fn fixture_order_4() {
         pub fn translate(locale: crate::Locale, arg_name: &str, arg_text: &str) -> String {
             match locale {
                 crate::Locale::En => format!("{{{}}} {}", arg_name, arg_text),

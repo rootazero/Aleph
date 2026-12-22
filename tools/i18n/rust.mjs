@@ -1,8 +1,14 @@
 import { compile } from './catalog.mjs';
 import { parsePluralRule } from './plural.mjs';
 
-const quote = text => JSON.stringify(text).replace(/(\\\\)|\\u([0-9a-f]{4})/g,
-  (_, slash, code) => slash ?? `\\u{${code}}`);
+function quote(text) {
+  // Preserve escaped backslashes and protect line separators from indentation.
+  return JSON.stringify(text).replace(/\\\\|\\[bf]|\\u[0-9a-f]{4}|[\u2028\u2029]/g, token => {
+    if (token === '\\\\') return token;
+    const code = JSON.parse(`"${token}"`).codePointAt(0);
+    return `\\u{${code.toString(16)}}`;
+  });
+}
 const variant = tag => tag.split('-').map(part => part[0].toUpperCase() + part.slice(1)).join('');
 const indent = (text, depth = 1) => text.replace(/^./gm, c => '    '.repeat(depth) + c);
 
