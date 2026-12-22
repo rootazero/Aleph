@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { readCatalog } from './catalog.mjs';
 
 const excluded = /(?:^|\/)(?:archives?|vendor|third_party|out-[^/]+|generated|tests?|fixtures?|examples?|mocks?|benches|nsh-spike|tui|cli)(?:\/|\.)|(?:\.test|\.spec|\.generated|_tests?|_fixtures?|Fixture)\.|\/generated\./i;
@@ -27,21 +28,47 @@ function domainOf(path) {
     : /canvas/i.test(path) ? 'canvas' : /\/ui\//.test(path) ? 'common' : 'shell';
 }
 
+// Record literal positions inside language choices, never their JSX siblings.
+function localeLiterals(path, source) {
+  const positions = new Set();
+  if (!/\.[cm]?[jt]sx?$/.test(path)) return positions;
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+  function visit(node, inChoice) {
+    if (ts.isJsxAttribute(node) && /^(class|style|key|id|name|color)$/.test(node.name.getText(file))) return;
+    if (ts.isConditionalExpression(node)) {
+      const locale = /chinese|isZh|\bzh\b|\bzhHans\b/i.test(node.condition.getText(file));
+      visit(node.whenTrue, inChoice || locale);
+      visit(node.whenFalse, inChoice || locale);
+      return;
+    }
+    if (inChoice && (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node))) {
+      positions.add(node.getStart(file));
+    }
+    ts.forEachChild(node, child => visit(child, inChoice));
+  }
+  visit(file, false);
+  return positions;
+}
+
 export function scan(path, source) {
   if (excluded.test(path)) return [];
   if (/^#!\[cfg\(test\)\]/m.test(source) || /\/resource_matrix\.rs$/.test(path)) return [];
   const rust = path.endsWith('.rs');
   const domain = domainOf(path);
   const results = [];
-  const lines = source.replaceAll('\r\n', '\n').split('\n');
+  const normalized = source.replaceAll('\r\n', '\n');
+  const lines = normalized.split('\n');
+  const choices = localeLiterals(path, normalized);
+  let nextLine = 0;
   let tests = null;
   let catalog = false;
   let prompt = false;
   let continuation = 0;
   let previous = '';
-  let localeChoice = false;
   let comment = false;
   for (const [index, raw] of lines.entries()) {
+    const lineStart = nextLine + raw.search(/\S/);
+    nextLine += raw.length + 1;
     if (index < continuation) continue;
     let line = raw.trim();
     if (rust) {
@@ -63,11 +90,6 @@ export function scan(path, source) {
       results.push({path, line:index + 1, column:raw.search(/\S/) + offset + 1, position, domain, copy, fingerprint});
     };
     const prefix = previous + ' ';
-    // Carry a locale condition only into the continuation of its ternary.
-    const localePrefix = /^\?/.test(line) || /[?:]$/.test(previous) ? prefix : '';
-    const localePattern = /(?:chinese|isZh|isChinese|\bzh\b|\bzhHans\b)[^;]*\?[^;]*$/i;
-    const alternate = localeChoice && line.startsWith(':');
-    localeChoice = localePattern.test(localePrefix + line);
     if (!rust && /^<(?:Text|Button|Heading|Label)\b[^>]*>$/.test(previous) && /^[\p{L}][^{}<>]*$/u.test(line)) found('element', line, 0);
     previous = line;
     if (/^(?:(?:tracing|log)::)?(?:debug|trace|error|warn|info|println|eprintln|assert\w*)!\(|^console\./.test(line)) continue;
@@ -106,7 +128,7 @@ export function scan(path, source) {
       else if (/\b(?:title|body|label|caption|subtitle|placeholder|tooltip|description|hint|alt|textContent|innerText|innerHTML|buttonText|emptyText|confirmText|cancelText)\s*[:=]\s*(?:\{\s*|format!\(\s*|Some\(\s*|&\s*)*$/.test(before)) position = 'display';
       else if (!rust && /\bfailure\([^();]*$/.test(before)) position = 'mixed-diagnostic';
       else if (/\b(?:notify|notification|send_notification|show_notification|show_error|send_text|send_message|toast|alert|confirm|prompt|setError|setStatus|setNotice|setMessage|reply|button|title|body|placeholder|tooltip|heading)\s*!?\([^();]*$/.test(before)) position = 'call';
-      else if (!rust && (alternate || localePattern.test(localePrefix + line.slice(0, m.index))) && !/\b(?:class|style|key|id)=[^>]*$/.test(line.slice(0, m.index))) position = 'locale-branch';
+      else if (choices.has(lineStart + m.index)) position = 'locale-branch';
       else if (!rust && /(?:\b(?:label|copy|t|tr|text|l)\(\s*|<(?:Text|Button|Label|Heading)\b[^>]*>\s*\{[^}]*|\b(?:label|title|placeholder|aria-label)=\{[^}]*)$/.test(before)) position = 'expression';
       else if (rust && ['tasks','channels','approval','host'].includes(domain) && /\b(?:OutboundMessage::text|send_reply|reply_text|send_to_channel|send_direct|send_notification|respond|notify_user|send_proactive|show_message|MessageDialog::new|set_title|set_description)\([^;]*$/.test(before)) position = 'delivery';
       if (position) found(position, copy, m.index);
@@ -141,28 +163,58 @@ export function additions(findings, baseline) {
 
 // Web host translations use literal keys and plain named argument objects.
 export function checkCalls(source, keys) {
-  const names = new Set(['t']);
-  for (const m of source.matchAll(/\b(\w+)\s*=\s*createTranslator\s*\(/g)) names.add(m[1]);
-  for (const [, alias, original] of source.matchAll(/\b(\w+)\s*=\s*(\w+)\s*(?=[;,]|$)/gm)) {
-    if (names.has(original)) names.add(alias);
+  const options = {allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.Latest};
+  const file = ts.createSourceFile('host.js', source, options.target, true);
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = name => name === file.fileName ? file : undefined;
+  const program = ts.createProgram([file.fileName], options, host);
+  const checker = program.getTypeChecker();
+  const assigned = new Set();
+
+  // Resolve the declaration at each use, so a parameter or local can shadow an alias.
+  function isTranslator(expr, seen = new Set()) {
+    if (ts.isParenthesizedExpression(expr)) return isTranslator(expr.expression, seen);
+    if (ts.isCallExpression(expr)) return ts.isIdentifier(expr.expression) && expr.expression.text === 'createTranslator';
+    if (!ts.isIdentifier(expr)) return false;
+    const symbol = checker.getSymbolAtLocation(expr);
+    if (assigned.has(symbol)) return true;
+    const declaration = symbol?.valueDeclaration;
+    if (!declaration) return expr.text === 't';
+    if (!ts.isVariableDeclaration(declaration) || !declaration.initializer || seen.has(declaration)) return false;
+    seen.add(declaration);
+    return isTranslator(declaration.initializer, seen);
   }
-  for (const m of source.matchAll(/\b(\w+)\s*\(/g)) {
-    if (!names.has(m[1])) continue;
-    const call = source.slice(m.index + m[0].length).match(/^\s*(['"])([\w.]+)\1\s*(?:,\s*\{([^{}]*)\}\s*)?\)/);
-    const invalid = () => { throw new Error(`Invalid translation at ${source.slice(m.index, m.index+90)}`); };
-    if (!call || !Object.hasOwn(keys, call[2])) invalid();
-    const params = keys[call[2]];
+
+  function check(call) {
+    const invalid = () => { throw new Error('Invalid translation at ' + call.getText(file)); };
+    const [key, args] = call.arguments;
+    if (!key || !ts.isStringLiteralLike(key) || !Object.hasOwn(keys, key.text)) invalid();
+    const params = keys[key.text];
     const required = new Set(Object.keys(params));
-    if (Boolean(required.size) !== (call[3] !== undefined)) invalid();
-    for (const field of (call[3] ?? '').split(',').filter(s => s.trim())) {
-      const [, name, value] = /^\s*(\w+)\s*(?::\s*(.+?))?\s*$/.exec(field) ?? [];
+    if (call.arguments.length !== (required.size ? 2 : 1)) invalid();
+    if (!args) return;
+    if (!ts.isObjectLiteralExpression(args)) invalid();
+    for (const field of args.properties) {
+      if (!ts.isPropertyAssignment(field) && !ts.isShorthandPropertyAssignment(field)) invalid();
+      const name = field.name.text;
       if (!required.delete(name)) invalid();
-      if (value && /^(?:true|false|null|undefined|NaN|Infinity)$/.test(value)) invalid();
-      if (value && !/^[a-zA-Z_$][\w$.]*$/.test(value) && (params[name] === 'integer'
-        ? !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) : !/^(['"`]).*\1$/.test(value))) invalid();
+      const value = field.initializer;
+      if (!value || ts.isPropertyAccessExpression(value)) continue;
+      if (ts.isIdentifier(value) && !/^(undefined|NaN|Infinity)$/.test(value.text)) continue;
+      if (params[name] === 'integer' ? !ts.isNumericLiteral(value) || !Number.isSafeInteger(Number(value.text))
+        : !ts.isStringLiteralLike(value) && !ts.isTemplateExpression(value)) invalid();
     }
     if (required.size) invalid();
   }
+  function visit(node) {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
+      const symbol = checker.getSymbolAtLocation(node.left);
+      if (symbol && isTranslator(node.right)) assigned.add(symbol);
+    }
+    if (ts.isCallExpression(node) && isTranslator(node.expression)) check(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

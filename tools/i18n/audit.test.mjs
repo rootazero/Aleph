@@ -88,9 +88,28 @@ test('Web failure diagnostics are marked for manual review', () => {
 });
 
 test('nested JSX and continued language choices remain visible', () => {
-  const rows = scan(panel, `<If when={safe} else={<Text>Invalid preview</Text>}>
+  const rows = scan(panel, `<If when={safe} else={<Text>Invalid preview</Text>} />;
     const detail = chinese()
       ? "需要重试"
       : "Try again";`);
   assert.deepEqual(rows.map(row => row.copy), ['Invalid preview', '需要重试', 'Try again']);
+});
+
+test('same-line JSX locale branches end at their attribute boundary', () => {
+  const rows = scan(panel, '<PanelAction accessibilityLabel={chinese() ? "操作" : "Actions"}><WorkbenchIcon name="more" /></PanelAction>');
+  assert.deepEqual(rows.map(row => row.copy), ['操作', 'Actions']);
+});
+
+test('translator aliases follow lexical bindings through shadowed parameters and blocks', () => {
+  const keys = {'chat.send': {}};
+  const source = 'const alias = t; function f(alias){ alias(1) }';
+  assert.doesNotThrow(() => checkCalls(source, keys));
+  assert.doesNotThrow(() => checkCalls(`${source} { const alias = other; alias(2); } alias("chat.send");`, keys));
+  assert.throws(() => checkCalls(`${source} function g(){ alias("chat.unknown"); }`, keys), /Invalid translation/);
+});
+
+test('assigned translator retains its binding across a shadowing function', () => {
+  const source = 'let tr; tr = createTranslator(current); function f(tr) { tr(1); }';
+  assert.doesNotThrow(() => checkCalls(source, {}));
+  assert.throws(() => checkCalls(`${source} tr("chat.unknown");`, {}), /Invalid translation/);
 });
