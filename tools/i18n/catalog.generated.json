@@ -1,0 +1,28 @@
+{
+  "locales": [
+    {
+      "tag": "en",
+      "published": true,
+      "pluralRule": "en",
+      "missing": []
+    },
+    {
+      "tag": "zh-Hans",
+      "published": true,
+      "pluralRule": "zh",
+      "missing": []
+    }
+  ],
+  "keys": {
+    "chat.message_count": {
+      "count": "integer"
+    },
+    "chat.send": {},
+    "common.cancel": {},
+    "settings.language": {}
+  },
+  "rules": [
+    "en",
+    "zh"
+  ]
+}

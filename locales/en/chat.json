@@ -1,0 +1,8 @@
+{
+  "send": "Send",
+  "message_count": {
+    "$plural": "count",
+    "one": "{count} message",
+    "other": "{count} messages"
+  }
+}

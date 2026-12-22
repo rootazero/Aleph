@@ -1,0 +1,7 @@
+{
+  "send": "发送",
+  "message_count": {
+    "$plural": "count",
+    "other": "{count} 条消息"
+  }
+}

@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { readCatalog } from './catalog.mjs';
+
+function mirror(t) {
+  const root = mkdtempSync('tools/i18n/test-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync('locales', join(root, 'locales'), { recursive: true });
+  cpSync('tools/i18n/cldr', join(root, 'tools/i18n/cldr'), { recursive: true });
+  return root;
+}
+
+function change(root, path, mutate) {
+  const file = join(root, 'locales', path);
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  mutate(data);
+  writeFileSync(file, JSON.stringify(data));
+}
+
+test('rejects_invalid_catalog', t => {
+  const chat = 'zh-Hans/chat.json';
+  const locale = mutate => root => change(root, 'manifest.json', m => mutate(m.locales[1]));
+  const translation = mutate => root => change(root, chat, mutate);
+  const cases = [
+    root => {
+      const file = join(root, 'locales', chat);
+      writeFileSync(file, readFileSync(file, 'utf8').replace('{', String.raw`{"s\u0065nd":"a",`));
+    },
+    translation(c => { c['send.label'] = 'x'; }),
+    locale(l => { l.tag = 'bad/tag'; }),
+    locale(l => { l.tag = 'en'; }),
+    locale(l => { l.aliases.push('EN'); }),
+    locale(l => { l.pluralRule = 'unknown'; }),
+    translation(c => { c.send = '{name}'; }),
+    translation(c => { c.message_count = '{count}'; }),
+    translation(c => { c.send = '  '; }),
+    translation(c => { delete c.send; }),
+    translation(c => { c.extra = 'x'; }),
+    translation(c => { delete c.message_count.other; }),
+    translation(c => { c.send = '{oops'; }),
+    translation(c => { c.send = 'oops}'; }),
+  ];
+  for (const mutate of cases) {
+    const root = mirror(t);
+    mutate(root);
+    assert.throws(() => readCatalog(root), /duplicate|collision|alias|placeholder|plural|missing|empty|extra/);
+  }
+});
+
+test('unpublished locales may omit keys for English fallback', t => {
+  const root = mirror(t);
+  change(root, 'manifest.json', m => { m.locales[1].published = false; });
+  change(root, 'zh-Hans/chat.json', c => { delete c.message_count; });
+  writeFileSync(join(root, 'locales/zh-Hans/common.json'), '{}');
+  const { templates, rules } = readCatalog(root);
+  assert.equal(templates['zh-Hans']['common.cancel'], undefined);
+  assert.equal(templates['zh-Hans']['chat.message_count'], undefined);
+  assert.ok(templates.en['chat.message_count']);
+  assert.deepEqual(Object.keys(rules), ['en', 'zh']);
+});
+
+test('compiles escaped braces and reordered placeholders', t => {
+  const root = mirror(t);
+  change(root, 'en/chat.json', c => { c.send = '{{{name}}} {text}'; });
+  change(root, 'zh-Hans/chat.json', c => { c.send = '{text} {name}'; });
+  assert.deepEqual(readCatalog(root).templates.en['chat.send'], ['{', { arg: 'name' }, '} ', { arg: 'text' }]);
+});
+
+test('generation is deterministic and check is read-only', t => {
+  const root = mirror(t);
+  const file = join(root, 'tools/i18n/catalog.generated.json');
+  function run(expected, ...flags) {
+    const result = spawnSync(process.execPath, ['tools/i18n/generate.mjs', '--root', root, ...flags]);
+    assert.equal(result.status, expected, result.stderr.toString());
+  }
+  run(1, '--check');
+  run(0);
+  const first = readFileSync(file, 'utf8');
+  assert.ok(first.includes('chat.send') && !first.includes('发送'));
+  run(0);
+  assert.equal(readFileSync(file, 'utf8'), first);
+  run(0, '--check');
+  writeFileSync(file, 'stale');
+  run(1, '--check');
+  assert.equal(readFileSync(file, 'utf8'), 'stale');
+});

@@ -1,0 +1,21 @@
+{
+  "base": "en",
+  "locales": [
+    {
+      "tag": "en",
+      "aliases": [],
+      "configValue": "en",
+      "nativeName": "English",
+      "pluralRule": "en",
+      "published": true
+    },
+    {
+      "tag": "zh-Hans",
+      "aliases": ["zh", "zh-CN"],
+      "configValue": "zh",
+      "nativeName": "简体中文",
+      "pluralRule": "zh",
+      "published": true
+    }
+  ]
+}
