@@ -523,3 +523,14 @@ python3 qa/workbench_dual.py "$server" "$out/all" --case all
 - `5271b46c292281945b5b7b251e867ded43f06e44/all/result.json` 使用上述新发行服务器和新测试脚本。13 场景、36 轮，84 项真实 RPC 和 11 项 Panel 夹具通过，3 项不适用，0 失败、0 未验证。复核 172 条证据。导出夹具两序分别调用 321 和 323 次。此前 `export-smoke/` 只在旧服务 `ec9320fba8` 上预检协议，单独存档。
 - `cargo test --locked -p alephcore --lib workbench` 101/101，含新建和导入拒绝对照。`just panel-tsx-test` 的 NSH 测试 1,089/1,089，类型检查通过，Web 测试 59/59。QA 四组 44/44，文档与双端检查 33/33。未重测 E1 至 E6、跨平台 GUI 或安装包，前文范围限制保留。
 - 仍需单独处理独立 `--connected-only` 阶段的运行来源绑定。未推送，CI 远端触发未验证。`all2.log` 留有 7 次连接重置和 2 次断管，未确认逐项原因。`panel.log` 保留 16,477 条 signal 写入警告。`release.log` 记录 sccache 服务意外退出并自动切回本地编译。
+
+## 2026-12-22 专项 59 · 恢复后连续提交单元格
+
+在 `8d939b4585` 上用整页 Shell 从 v1 同时恢复 A1 和 B1。先提交 B1 后，界面显示 v2，但 A1 仍使用组件挂载时记住的 v1。直接提交、继续输入后提交和粘贴三条路径均误报远端冲突，只发出第一笔写入。
+
+`1dad497df9` 让独立单元格在清除草稿前和继续输入时读取该格缓存中的修订。本地回执将基准推进到 v2 后，三条路径均按 v1、v2 依次写入，最终两格内容保留并显示已保存 v3。若另一客户端在 B1 提交后推进到 v3，A1 仍显示冲突并允许复制，未发出第二笔写入。
+
+- `target/cell-revision/` 独立保留本轮证据。`red.log` 0/3、`green.log` 3/3，归档加入远端对照后 `client.log` 4/4。`WorkbenchEditing.test.tsx` 全文件 71/71，`nsh check interfaces/panel` 通过。
+- `just panel-tsx-test` 首轮 1,092/1,093，仅设计稿切换视图时恢复待确认图片提示词一项在 30 秒超时。该项单独复跑 6.1 秒通过。未修改代码或超时设置，第二轮 `panel2.log` 记录该项 5.7 秒通过，NSH 1,093/1,093、类型检查通过、Web 59/59。首轮超时原因未定，保留两轮日志和每轮 16,785 条 signal 写入警告。
+- 从 `1dad497df9` 重建发行服务器和桌面宿主。`served-all/compared.json` 记录隔离启动后从 `/v1/panel/` 读取的 124 个文件，入口仅归一动态引导 nonce，全部匹配。`embedded.json` 记录宿主内嵌的 `bundle.js` 和 `capabilities.json` 均与新包逐字节相同。两端脚本均核对了修订读取逻辑。
+- 本轮只改共享 Panel 和测试。上节的全量 RPC 结果属于 `07fefa621c` 发行服务和 `5271b46c29` 测试脚本。本次未重跑全量 RPC、Core、独立桌面 GUI 或安装包。
