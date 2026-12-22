@@ -13,8 +13,14 @@ from pathlib import Path
 from time import monotonic
 from unittest.mock import patch
 
-import drive
-from baseline_evidence import blocks, snapshot, verify_case
+from baseline_evidence import (
+    EXPECTED,
+    PROTOCOL,
+    blocks,
+    business_result,
+    snapshot,
+    verify_case,
+)
 from baseline_fixture import (
     DESCRIPTIONS,
     MESSAGE,
@@ -24,6 +30,15 @@ from baseline_fixture import (
     require,
     serve_model,
 )
+
+try:
+    import drive
+except ModuleNotFoundError as error:
+    if error.name != 'websockets':
+        raise
+    drive = None
+
+HERE = Path(__file__).resolve().parent
 
 
 def matrix() -> list[dict]:
@@ -36,7 +51,7 @@ def matrix() -> list[dict]:
 
 
 def fixture_config(root):
-    return {'command': sys.executable, 'args': ['-B', str(drive.HERE / 'baseline_fixture.py'),
+    return {'command': sys.executable, 'args': ['-B', str(HERE / 'baseline_fixture.py'),
                                                 str(root / 'traffic.jsonl')],
             'enabled': True, 'timeout_seconds': 12}
 
@@ -89,7 +104,36 @@ def fingerprint(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def pr_result(output):
+    data = business_result(output)
+    known = {**EXPECTED, 'head': 'h1', 'run': 'r1'}
+    for key, value in data.items():
+        if value not in (EXPECTED[key], known[key]):
+            data[key] = '[redacted]'
+    return {'content': [{'type': 'text', 'text': json.dumps(data)}]}
+
+
+def pr_schema(schema):
+    if schema == {'type': 'object', 'additionalProperties': True}:
+        return schema
+    fields = {key: {'type': schema['properties'][key]['type']} for key in ('repository', 'pr')}
+    return {'type': schema['type'], 'required': schema['required'], 'properties': fields}
+
+
+def replay_result(name, content):
+    output = json.loads(content)
+    if name == 'tool_search':
+        hit, = output['results']
+        return {'query': output['query'], 'count': output['count'],
+                'results': [{'name': hit['name'], 'parameters': pr_schema(hit['parameters'])}]}
+    if name == 'get_tool_schema':
+        return {'name': output['name'], 'found': output['found'], 'parameters': pr_schema(output['parameters'])}
+    return pr_result(output)
+
+
 def save_evidence(path, model, traffic, summary):
+    failed = summary.get('status') == 'failed'
+    calls = {event['id']: event['name'] for event in model.events if event['type'] == 'tool_use'}
     case = {**model.case, 'session': fingerprint(model.case['session'])}
     events = [{k: fingerprint(v) if k in ('session_key', 'run_id') else v for k, v in event.items()}
               for event in model.events]
@@ -101,14 +145,20 @@ def save_evidence(path, model, traffic, summary):
             fields = ('type', 'id', 'name', 'input') if role == 'assistant' else (
                 'type', 'tool_use_id', 'content', 'is_error')
             safe = {key: block[key] for key in fields if key in block}
+            if failed and role == 'user':
+                safe['content'] = json.dumps(replay_result(calls[block['tool_use_id']], block['content']))
             messages.append({'role': role, 'content': [safe]})
-        rounds.append({'tools': body['tools'], 'messages': messages})
+        tools = body['tools']
+        if failed:
+            tools = [{'name': t['name'], 'input_schema': pr_schema(t['input_schema'])
+                      if t['name'] == case['target'] else {}} for t in tools if t['name'] in calls.values()]
+        rounds.append({'tools': tools, 'messages': messages})
     service = []
     for row in traffic:
         item = {'method': row['method']}
         if row['method'] == 'tools/call':
             item['params'] = {key: row['params'][key] for key in ('name', 'arguments')}
-            item['result'] = row['result']
+            item['result'] = pr_result(row['result']) if failed else row['result']
         service.append(item)
     data = {'summary': summary, 'case': case, 'requests': rounds, 'traffic': service, 'events': events}
     path.write_text(json.dumps(data, ensure_ascii=False))
@@ -127,6 +177,7 @@ def load_evidence(path):
 def diagnose_round(body, target):
     try:
         row = snapshot(body['tools'], target)
+        row['names'] = [n for n in row['names'] if n in (target, 'tool_search', 'get_tool_schema')]
     except (AssertionError, KeyError, TypeError, ValueError):
         row = {'target': 'invalid'}
     try:
@@ -138,6 +189,14 @@ def diagnose_round(body, target):
     return row
 
 
+def service_name(row):
+    method = row['method']
+    if method == 'tools/call':
+        name = row['params'].get('name')
+        return name if name in DESCRIPTIONS else '[redacted]'
+    return method if method in PROTOCOL else '[redacted]'
+
+
 def failure(model, stage, error, traffic):
     while isinstance(error, ExceptionGroup):
         error = error.exceptions[0]
@@ -145,8 +204,7 @@ def failure(model, stage, error, traffic):
     row.update(status='failed', stage=stage, error=type(error).__name__,
                events=[event['type'] for event in model.events],
                rounds=[diagnose_round(body, row.get('target')) for body in model.requests],
-               service=[t['params'].get('name') if t['method'] == 'tools/call' else t['method']
-                        for t in traffic])
+               service=[service_name(t) for t in traffic])
     if isinstance(error, ScenarioError) or (stage == 'verify' and isinstance(error, AssertionError)):
         row['reason'] = str(error)
     return row
@@ -210,8 +268,14 @@ async def run_pair(root, gateway, provider, cases) -> list[dict]:
     except (ExceptionGroup, OSError, AssertionError) as error:
         if stage == 'shutdown':
             rows.pop()
-        row = failure(model, stage, error, drive.read_traffic(runtime)[offset:])
-        (root / f'{row["id"]}.json').write_text(json.dumps({'summary': row}))
+        if stage != 'verify':
+            traffic = drive.read_traffic(runtime)[offset:]
+        row = failure(model, stage, error, traffic)
+        path = root / f'{row["id"]}.json'
+        if stage == 'verify' and row.get('reason') == 'incorrect model or service PR result':
+            save_evidence(path, model, traffic, row)
+        else:
+            path.write_text(json.dumps({'summary': row}))
         rows.append(row)
     return rows
 
@@ -234,7 +298,7 @@ def launch(root, gateway, provider):
                '--bind', str(root), str(root), '--tmpfs', str(runtime), '--clearenv',
                '--setenv', 'HOME', str(runtime), '--setenv', 'TMPDIR', str(runtime),
                '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'PATH', os.defpath,
-               '--chdir', str(drive.HERE), '--', sys.executable, '-B', '-c',
+               '--chdir', str(HERE), '--', sys.executable, '-B', '-c',
                ('import asyncio, sys, baseline; from pathlib import Path; '
                 'sys.exit(asyncio.run(baseline.run(*map(Path, sys.argv[1:]))))'),
                str(root), str(gateway), str(provider)]
@@ -249,22 +313,27 @@ def main():
     parser.add_argument('--keep', action='store_true', help='retain redacted evidence after success')
     args = parser.parse_args()
     work = args.work_dir.resolve()
-    if not work.is_relative_to(drive.HERE.parents[1]):
+    if not work.is_relative_to(HERE.parents[1]):
         parser.error('--work-dir must be in the checkout')
     work.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='pr-baseline-', dir=work))
     install = root / 'install'
     reason = 'prerequisite'
     try:
+        if drive is None:
+            raise ModuleNotFoundError('websockets')
+        source = drive.executable(args.provider)
+        if not isinstance(json.loads(source.with_name('manifest.json').read_text()), dict):
+            raise TypeError('expected a provider manifest object')
         if not shutil.which('bwrap') or not hasattr(os, 'pidfd_open'):
             raise RuntimeError('requires Linux pidfd and bubblewrap')
         gateway = drive.stage_gateway(args.gateway, install)
         provider_root = install / 'aleph-providers/mcp'
-        provider = drive.stage_provider(args.provider, provider_root)
+        provider = drive.stage_provider(source, provider_root)
         (provider_root / 'default-revision').write_text(provider.parent.name + '\n')
         code = launch(root, gateway, provider)
         reason = 'earlier_failure' if any(root.glob('pr-*.json')) else 'sandbox'
-    except (OSError, ValueError, RuntimeError) as error:
+    except (ModuleNotFoundError, OSError, TypeError, ValueError, RuntimeError) as error:
         reason = type(error).__name__
         code = 2
     finally:

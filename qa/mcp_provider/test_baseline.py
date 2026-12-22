@@ -1,5 +1,7 @@
 import asyncio
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -463,7 +465,16 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                     await model.respond(body)
                 model.events.append(events[-1])
                 if kind == 'hot':
-                    traffic[-1]['result']['content'][0]['text'] = json.dumps({**CHECKS, 'head': 'h1'})
+                    secret = {'extra': 'private-data'}
+                    traffic[-1]['result'].update(secret)
+                    traffic[-1]['result']['content'][0]['text'] = json.dumps({**CHECKS, 'head': 'h1', **secret})
+                    result = last_result(requests[-1])
+                    output = json.loads(result['content'])
+                    output['content'][0]['text'] = json.dumps({**CHECKS, **secret})
+                    result['content'] = json.dumps({**output, **secret})
+                    discovery = last_result(requests[1])
+                    discovery['content'] = json.dumps({**json.loads(discovery['content']), **secret})
+                    requests[0]['tools'][0]['description'] = 'private-data'
                 with (runtime / 'traffic.jsonl').open('a') as log:
                     for row in traffic:
                         print(json.dumps(row), file=log)
@@ -484,11 +495,44 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
             for row in rows:
                 text = (root / f'{row["id"]}.json').read_text()
                 self.assertEqual(json.loads(text)['summary'], row)
-                for secret in ('private-header', MESSAGE, 'run-1', 'qa-not-a-real-key'):
+                for secret in ('private-header', 'private-data', MESSAGE, 'run-1', 'qa-not-a-real-key'):
                     self.assertNotIn(secret, text)
+            evidence = baseline.load_evidence(root / 'pr-02.json')
+            _, replay, service, _ = evidence
+            model_output = json.loads(last_result(replay[-1])['content'])
+            self.assertEqual(json.loads(model_output['content'][0]['text']), CHECKS)
+            self.assertEqual(json.loads(service[-1]['result']['content'][0]['text']), {**CHECKS, 'head': 'h1'})
+            with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result'):
+                verify_case(*evidence)
+            service[-1]['result'] = model_output
+            self.assertEqual(verify_case(*evidence)['business_result'], CHECKS)
             config = baseline.drive.policy_on_disk(runtime)
             self.assertEqual(config['tools'], {'truncate_tool_descriptions': False, 'defer_mcp_tools': False})
             self.assertEqual(config['unified_tools']['mcp']['qa_provider'], baseline.fixture_config(runtime))
+
+    async def test_failed_model_result_replays_only_known_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'case.json'
+            for deferred in (False, True):
+                case, requests, traffic, events = sample(deferred=deferred)
+                model = Model(case)
+                model.events.append(events[0])
+                wrong = {**CHECKS, 'run': 'r1', 'failed_step': 'private-step'}
+                result = last_result(requests[-1])
+                result['content'] = json.dumps({'content': [{'type': 'text', 'text': json.dumps(wrong)}]})
+                for body in requests:
+                    await model.respond(body)
+                model.events.append(events[-1])
+                with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result') as error:
+                    verify_case(case, requests, traffic, events)
+                summary = baseline.failure(model, 'verify', error.exception, traffic)
+                baseline.save_evidence(path, model, traffic, summary)
+                self.assertNotIn('private-step', path.read_text())
+                evidence = baseline.load_evidence(path)
+                replay = json.loads(last_result(evidence[1][-1])['content'])
+                self.assertEqual(json.loads(replay['content'][0]['text'])['run'], 'r1')
+                with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result'):
+                    verify_case(*evidence)
 
     async def test_stop_waits_for_retired_tree_and_catalog(self):
         owner = AsyncMock()
@@ -504,6 +548,26 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([args.args[0] for args in owner.result.await_args_list],
                          ['mcp_config.provider_stop', 'tools.catalog'])
 
+    def test_cli_reports_missing_websockets_and_array_manifest(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('W', Path(__file__).resolve().parents[2])) as directory:
+            provider = Path(directory) / 'aleph-mcp-provider'
+            provider.write_bytes(b'fixture')
+            provider.chmod(0o755)
+            provider.with_name('manifest.json').write_text('[]')
+            for flags, reason in ((['-S'], 'ModuleNotFoundError'), ([], 'TypeError')):
+                with self.subTest(reason=reason):
+                    options = ['-O'] if sys.flags.optimize else []
+                    result = subprocess.run([sys.executable, '-B', *options, *flags, baseline.__file__,
+                                             '--gateway', sys.executable, '--provider', provider,
+                                             '--work-dir', directory], check=False, capture_output=True,
+                                            text=True, env={k: v for k, v in os.environ.items()
+                                                            if k != 'PYTHONPATH' or not flags})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual([json.loads(line) for line in result.stdout.splitlines()],
+                                     [{'id': case['id'], 'status': 'not_run', 'reason': reason}
+                                      for case in baseline.matrix()])
+                    self.assertNotIn('Traceback', result.stderr)
+
     def test_cli_cleanup_and_missing_prerequisite(self):
         def launch(root, gateway, provider):
             for case in baseline.matrix():
@@ -518,13 +582,17 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             args = ['baseline.py', '--work-dir', directory, '--gateway', 'missing', '--provider', 'missing']
-            with (patch.object(sys, 'argv', args), patch.object(baseline.drive, 'HERE', root / 'qa/mcp_provider'),
+            with (patch.object(sys, 'argv', args), patch.object(baseline, 'HERE', root / 'qa/mcp_provider'),
                   redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()),
                   patch.object(baseline.shutil, 'which', return_value='bwrap'),
                   patch.object(baseline.os, 'pidfd_open', create=True)):
                 self.assertNotEqual(baseline.main(), 0)
                 self.assertEqual([json.loads(line)['status'] for line in output.getvalue().splitlines()],
                                  ['not_run'] * 20)
+                provider = root / 'aleph-mcp-provider'
+                provider.touch(mode=0o755)
+                provider.with_name('manifest.json').write_text('{}')
+                args[-1] = str(provider)
                 before = set(root.iterdir())
                 with (patch.object(baseline.drive, 'stage_gateway', side_effect=stage),
                       patch.object(baseline.drive, 'stage_provider', side_effect=stage),
