@@ -20366,11 +20366,14 @@ test("reopening the workspace at 980 keeps a wrapping transcript at its tail acr
     for (const width of [980, 1600]) {
       await app.setViewport(width, 815);
       await clock.runFor(800);
+      const lastPromptY = () => app.layout("id:chat-user-bubble >> text:By the lake")!.y;
+      const before = lastPromptY();
       for (const action of ["Collapse", "Open"]) {
         await app.press(`label:${action} workspace`);
         await clock.runFor(1000);
         expect(app.shows("Jump to bottom")).toBe(false);
       }
+      expect(Math.abs(lastPromptY() - before)).toBeLessThanOrEqual(2);
     }
     for (const height of [1050, 815]) {
       await app.setViewport(1600, height);
