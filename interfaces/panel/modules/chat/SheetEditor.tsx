@@ -55,7 +55,7 @@ function Cell(props: Editor & { row: string; column: string; label: string; high
   }
   function submit(text: string, base = compositionBase) {
     if (props.readOnly || !draft.writable()) return;
-    if ("rememberInput" in draft) draft.rememberInput(undefined);
+    if ("forgetInput" in draft) draft.forgetInput(row, column);
     draft.stage([operation(text)], base);
     if ("flush" in draft) void draft.flush();
   }
@@ -79,7 +79,7 @@ function Cell(props: Editor & { row: string; column: string; label: string; high
     const bindings = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape"].map(key =>
       keymap.bind(key.toLowerCase(), () => {
         if (!navigating() || props.readOnly) return;
-        if (key === "Escape") { if ("rememberInput" in draft) draft.rememberInput(undefined); editing.set(undefined); base = undefined; input.focus(draft.text(row, column)); }
+        if (key === "Escape") { if ("forgetInput" in draft) draft.forgetInput(row, column); editing.set(undefined); base = undefined; input.focus(draft.text(row, column)); }
         else { finish(); props.move(key); }
       }, { when: "always" }));
     return () => { for (const unbind of bindings) unbind(); };
@@ -329,7 +329,7 @@ export function SheetPane(props: Props) {
       ++update; preview.set(null); void draft.recover(false);
     }
   }));
-  const labels = { loading: t("Loading", "读取中"), saving: report ? t("Unsaved", "未保存") : t("Saving", "保存中"), saved: t("Saved", "已保存"),
+  const labels = { unsaved: t("Unsaved", "未保存"), loading: t("Loading", "读取中"), saving: report ? t("Unsaved", "未保存") : t("Saving", "保存中"), saved: t("Saved", "已保存"),
     rejected: t("Rejected. Edit or discard the draft.", "修改被拒绝，请修正或放弃草稿"),
     replaced: t("Session replaced. Copy or discard the old draft.", "会话已重建，请复制或放弃旧草稿"),
     unknown: t("Unconfirmed", "结果待确认"), denied: t("Access denied", "访问已拒绝"), conflict: t("Conflict · remote version", "冲突 · 对方版本") };

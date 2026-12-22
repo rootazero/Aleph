@@ -245,9 +245,8 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
   await app.press("label:Open workspace");
   await app.press("New sheet");
   await app.waitFor("label:A 1");
-  if (width === 1300) {
-    await app.type("label:A 1", "unsaved");
-    const connected = { state: "connected", endpoint, subject, pairing: false, workspace_v1: true };
+  const connected = { state: "connected", endpoint, subject, pairing: false, workspace_v1: true };
+  async function reconnect() {
     await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
     await app.host.send("aleph.connection", connected);
     await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("Sheet ready"));
@@ -260,11 +259,25 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
     await app.press("label:Open workspace");
     await app.press(doc!.key.id);
     await app.waitFor("label:A 1");
+  }
+  if (width === 1300) {
+    await app.type("label:A 1", "unsaved");
+    await reconnect();
+    await app.type("label:B 1", "second");
+    await reconnect();
+    expect(app.value("label:B 1")).toBe("second");
+    expect(app.value("label:A 1")).toBe("unsaved");
+    await app.compose("label:B 1", "");
+    await app.keyboard.press("Escape");
+    await reconnect();
+    expect(app.value("label:B 1")).toBe("");
+    expect(app.shows("Unsaved v1")).toBe(true);
     expect(app.value("label:A 1")).toBe("unsaved");
     expect(attempted).toBe(0);
     await app.compose("label:A 1", "");
     await app.keyboard.press("Escape");
     expect(app.value("label:A 1")).toBe("");
+    expect(app.shows("Saved v1")).toBe(true);
   }
   await app.compose("label:A 1", "zhong");
   expect(writes.length).toBe(0);
@@ -362,6 +375,21 @@ for (const width of [1300, 540]) test(`native sheet from chat at ${width}`, asyn
   await app.waitFor("label:Message");
   expect(JSON.parse(app.value("label:Message")!)).toEqual({ key: doc!.key, revision: String(revision), selection: { row_id: "1", column_id: "A" }, note: "Review" });
   expect(writes).toEqual(width === 1300 ? ["中国", "", "中国"] : ["中国"]);
+  if (width === 1300) {
+    await app.press("label:Open workspace");
+    await app.waitFor("label:A 1");
+    await app.type("label:A 1", "unsubmitted");
+    const before = attempted;
+    doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, rows: ["new"], cells: {} } };
+    await reconnect();
+    expect(app.shows("Copy draft")).toBe(true);
+    expect(app.enabled("Reapply")).toBe(false);
+    instance = "recreated";
+    await reconnect();
+    expect(app.shows("Copy draft")).toBe(false);
+    expect(app.value("label:A 1")).toBe("");
+    expect(attempted).toBe(before);
+  }
 });
 
 test("unconfirmed request is checked before identical retry, different session stays isolated", async () => {
@@ -1520,6 +1548,9 @@ for (const change of ["row removed", "revoked", "recreated"] as const) test(`unf
   const original = createDraft(sdk, key);
   await original.recover();
   original.rememberInput({ row: "r", column: "c", base: "1", text: "private", op: op("private") });
+  const other = { ...op("second"), row_id: "new" };
+  original.rememberInput({ row: "new", column: "c", base: "1", text: "second", op: other });
+  expect(original.status()).toBe("unsaved");
   changed = true;
   const next = createDraft(sdk, key);
   await next.recover(false);
@@ -1527,10 +1558,10 @@ for (const change of ["row removed", "revoked", "recreated"] as const) test(`unf
   expect(next.canReapply()).toBe(false);
   if (change === "row removed") {
     expect(next.status()).toBe("conflict");
-    expect(next.local()).toEqual([op("private")]);
+    expect(next.local()).toEqual([op("private"), other]);
     next.resolve(false);
   }
-  expect(memory.input).toBe(undefined);
+  expect(memory.inputs).toBe(undefined);
 });
 
 test("legacy sheet reassembles all row groups before display and text edits", async () => {
