@@ -50,6 +50,14 @@ test('rejects_invalid_catalog', t => {
   }
 });
 
+for (const pluralRule of [['zh'], '', '  ', null]) {
+  test(`rejects invalid pluralRule ${JSON.stringify(pluralRule)}`, t => {
+    const root = mirror(t);
+    change(root, 'manifest.json', m => { m.locales[1].pluralRule = pluralRule; });
+    assert.throws(() => readCatalog(root), /plural/);
+  });
+}
+
 test('unpublished locales may omit keys for English fallback', t => {
   const root = mirror(t);
   change(root, 'manifest.json', m => { m.locales[1].published = false; });

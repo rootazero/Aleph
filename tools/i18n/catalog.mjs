@@ -116,7 +116,10 @@ export function readCatalog(root) {
   const locales = validateLocales(readJson(join(dir, 'manifest.json')));
   const data = readJson(join(root, 'tools/i18n/cldr/plurals.json')).supplemental['plurals-type-cardinal'];
   const rules = new Map();
-  for (const { pluralRule } of locales) {
+  for (const { tag, pluralRule } of locales) {
+    if (typeof pluralRule !== 'string' || !pluralRule.trim()) {
+      throw new Error(`${tag}: pluralRule must be a non-empty string`);
+    }
     const source = data[pluralRule];
     if (!source?.['pluralRule-count-other']) throw new Error(`missing plural rule ${pluralRule}`);
     rules.set(pluralRule, Object.fromEntries(Object.entries(source).map(([name, rule]) =>
