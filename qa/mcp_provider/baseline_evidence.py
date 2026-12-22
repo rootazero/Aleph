@@ -145,7 +145,8 @@ def business_result(output: dict, target: str | None = None) -> dict:
     block, = output['content']
     check(not output.get('isError') and block['type'] == 'text', 'invalid MCP result')
     text = block['text']
-    if target is not None and text.startswith('<<<EXTERNAL_UNTRUSTED_CONTENT'):
+    if target is not None:
+        check(text.count('\n') == 2, 'invalid MCP result boundary')
         header, text, footer = text.split('\n')
         fence = re.fullmatch(r'<<<EXTERNAL_UNTRUSTED_CONTENT id="([0-9a-f]{16})" '
                              r'source="mcp_tool server="qa_provider" tool="([^"]+)"">', header)
@@ -176,9 +177,24 @@ def service_reads(traffic: list[dict], expected: int) -> list[dict]:
     return reads
 
 
-def verify_case(case: dict, requests: list[dict], traffic: list[dict], events: list[dict]) -> dict:
+def restore_wire_sizes(summary, measurements):
+    for turn, size in zip(summary['rounds'], measurements['tools_bytes'], strict=True):
+        check(type(size) is int and size > 0, 'invalid tool measurement')
+        turn['tools_bytes'] = size
+    for field in ('search_result_bytes', 'schema_result_bytes', 'target_result_bytes'):
+        size = measurements[field]
+        check(type(size) is int and (size > 0 if summary[field] else size == 0),
+              'invalid result measurement')
+        summary[field] = size
+
+
+def verify_case(case: dict, requests: list[dict], traffic: list[dict], events: list[dict],
+                measurements: dict | None = None) -> dict:
     try:
-        return _verify_case(case, requests, traffic, events)
+        summary = _verify_case(case, requests, traffic, events)
+        if measurements is not None:
+            restore_wire_sizes(summary, measurements)
+        return summary
     except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
         raise AssertionError('missing or malformed baseline evidence') from error
 
@@ -224,10 +240,48 @@ def _verify_case(case: dict, requests: list[dict], traffic: list[dict], events: 
     size = len(results[0]['content'].encode()) if discover else 0
     return {
         'id': case['id'], 'kind': kind, 'deferred': deferred, 'collapsed': collapsed, 'target': target,
-        'rounds': rounds, 'model_requests': len(requests), 'terminal': events[-1]['type'],
+        'rounds': rounds, 'decision_requests': len(requests), 'terminal': events[-1]['type'],
         'search_calls': names.count('tool_search'), 'schema_calls': names.count('get_tool_schema'),
         'target_calls': names.count(target),
+        'target_result_bytes': len(results[-1]['content'].encode()) if kind != 'miss' else 0,
         'search_result_bytes': size if deferred else 0, 'schema_result_bytes': size if lookup else 0,
         'protocol_requests': len(traffic) - len(reads), 'business_reads': len(reads), 'decoy_calls': 0,
         'business_result': business,
     }
+
+
+def same_record(left, right) -> bool:
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
+def verify_process(entries, parsed, rows):
+    check(type(parsed) is int and parsed == len(entries) > 0, 'missing model entries')
+    counts = dict.fromkeys(('planner', 'mode', 'title', 'decision', 'unknown'), 0)
+    decisions = []
+    for seq, entry in enumerate(entries, 1):
+        check(type(entry['seq']) is int and entry['seq'] == seq, 'wrong model sequence')
+        role = entry['role']
+        check(role in counts and role != 'unknown', 'unclassified model entry')
+        counts[role] += 1
+        if role == 'decision':
+            decisions.append(entry)
+        else:
+            check(entry['phase'] in ('startup', 'directory', 'chat', 'between', 'shutdown')
+                  and entry['tools'] in ('empty', 'missing')
+                  and entry['tools_bytes'] == (2 if entry['tools'] == 'empty' else 0)
+                  and entry.keys() == {'seq', 'phase', 'role', 'tools', 'tools_bytes'},
+                  'invalid auxiliary entry')
+    check(len(decisions) == sum(row['decision_requests'] for row in rows), 'wrong decision count')
+    index = 0
+    for row in rows:
+        sizes = [0] + [row[key] for key in ('search_result_bytes', 'schema_result_bytes', 'target_result_bytes')
+                       if row[key]]
+        for number, (turn, size) in enumerate(zip(row['rounds'], sizes, strict=True), 1):
+            observed = decisions[index]
+            expected = dict(turn, seq=observed['seq'], phase='chat', role='decision', tools='present',
+                            case=row['id'], round=number, result_bytes=size)
+            check(same_record(observed, expected), 'wrong decision entry')
+            index += 1
+    return {'parsed': parsed, 'roles': counts, 'with_tools': len(decisions), 'without_tools': parsed - len(decisions),
+            'first_role': entries[0]['role'], 'first_tools': entries[0]['tools'],
+            'first_decision': decisions[0]['seq']}

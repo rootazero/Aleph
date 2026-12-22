@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import baseline
 from baseline_evidence import verify_case
-from baseline_fixture import DESCRIPTIONS, MESSAGE, Model, serve_model
+from baseline_fixture import DESCRIPTIONS, MESSAGE, Ingress, Model, serve_model
 
 WORKSPACE_REMINDER = {
     'role': 'user',
@@ -78,7 +78,7 @@ def sample(kind='cold', deferred=False, collapsed=False, *, skip_schema=False):
         result = {'content': [{'type': 'text', 'text': json.dumps(CHECKS)}]}
         traffic.append({'method': 'tools/call', 'params': {'name': 'pr_checks', 'arguments': ARGS.copy()},
                         'result': result})
-        turn(TARGET, ARGS.copy(), result)
+        turn(TARGET, ARGS.copy(), fenced_result(CHECKS))
     events.append({'type': 'stream.run_complete', 'run_id': 'run-1'})
     return case, requests, traffic, events
 
@@ -119,6 +119,18 @@ async def post_model(address, **body):
         await writer.wait_closed()
 
 
+def auxiliary(role):
+    system, prompt = {
+        'planner': ('You are a strategist planning a long task before any work begins.', 'Task objective:'),
+        'mode': (None, 'Select the mode for the primary requested outcome. Use recent context for follow-ups.'),
+        'title': ('You are a title generator. Output ONLY the title, nothing else.', 'Generate a concise topic title'),
+    }[role]
+    body = {'messages': [{'role': 'user', 'content': f'{prompt}\n{MESSAGE}'}]}
+    if system:
+        body['system'] = [{'type': 'text', 'text': system}]
+    return body
+
+
 class BaselineEvidenceTests(unittest.TestCase):
     def test_configurations(self):
         for kind in ('cold', 'hot', 'miss', 'revoked'):
@@ -132,7 +144,7 @@ class BaselineEvidenceTests(unittest.TestCase):
                         self.assertEqual(result['target_calls'], int(kind != 'miss'))
                         self.assertEqual(result['search_calls'], int(deferred))
                         self.assertEqual(result['schema_calls'], int(collapsed and not deferred))
-                        self.assertEqual(result['model_requests'], len(evidence[1]))
+                        self.assertEqual(result['decision_requests'], len(evidence[1]))
                         self.assertEqual(result['terminal'], 'stream.run_complete')
                         self.assertNotIn('private-session', json.dumps(result))
                         if expected:
@@ -183,6 +195,34 @@ class BaselineEvidenceTests(unittest.TestCase):
         self.assertNotIn('private', result)
         self.assertNotIn(user['content'][0]['text'], result)
 
+    def test_success_file_drops_extra_fields_but_keeps_wire_sizes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'case.json'
+            for kind in ('cold', 'revoked'):
+                case, requests, traffic, events = sample(kind, deferred=True)
+                secret = {'note': 'private data'}
+                requests[0]['tools'][0].update(secret, description='private description')
+                requests[1]['tools'][-1]['input_schema'].update(secret)
+                discovery = last_result(requests[1])
+                hit = json.loads(discovery['content'])
+                hit['results'][0].update(secret)
+                discovery['content'] = json.dumps({**hit, **secret})
+                result = last_result(requests[-1])
+                if kind == 'cold':
+                    result['content'] = json.dumps({**fenced_result({**CHECKS, **secret}), **secret})
+                    service = traffic[-1]['result']
+                    service.update(secret)
+                    service['content'][0]['text'] = json.dumps({**CHECKS, **secret})
+                else:
+                    result['content'] += ' private data'
+                events[0]['signature'] = 'private signature'
+                summary = verify_case(case, requests, traffic, events)
+                model = Model(case)
+                model.requests, model.events = requests, events
+                baseline.save_evidence(path, model, traffic, summary)
+                self.assertNotIn('private', path.read_text())
+                self.assertEqual(verify_case(*baseline.load_evidence(path)), summary)
+
     def test_fenced_model_result(self):
         evidence = sample()
         result = last_result(evidence[1][-1])
@@ -192,7 +232,7 @@ class BaselineEvidenceTests(unittest.TestCase):
         text = output['content'][0]['text']
         for invalid in (text.replace('0123456789abcdef', 'abcdef0123456789', 1),
                         text.replace(TARGET, 'other'), text.replace('qa_provider', 'other'),
-                        text.replace('0123456789abcdef', ''), text + 'suffix'):
+                        text.replace('0123456789abcdef', ''), text + 'suffix', json.dumps(CHECKS)):
             with self.subTest(invalid=invalid):
                 output['content'][0]['text'] = invalid
                 result['content'] = json.dumps(output)
@@ -218,8 +258,8 @@ class BaselineEvidenceTests(unittest.TestCase):
         _, requests, traffic, _ = evidence = sample()
         output = traffic[-1]['result']
         output['content'][0]['text'] = json.dumps(dict(CHECKS, head='h1', run='r1'))
-        last_result(requests[-1])['content'] = json.dumps(output)
-        with self.assertRaises(AssertionError):
+        last_result(requests[-1])['content'] = json.dumps(fenced_result(dict(CHECKS, head='h1', run='r1')))
+        with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result'):
             verify_case(*evidence)
 
     def test_duplicate_read(self):
@@ -394,6 +434,99 @@ class BaselineEvidenceTests(unittest.TestCase):
 
 
 class BaselineScenario(unittest.IsolatedAsyncioTestCase):
+    async def test_replay_matrix_rejects_missing_duplicate_misplaced_and_edited_cases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for group in baseline.process_groups():
+                rows = []
+                ingress = Ingress()
+                await ingress.respond(auxiliary('planner'))
+                for row in group:
+                    case, requests, traffic, events = sample(row['kind'], row['deferred'], row['collapsed'])
+                    case.update(row)
+                    events[0]['session_key'] = case['session']
+                    stop = AsyncMock(return_value={'state': 'stopped', 'enabled': True, 'error': None})
+                    ingress.phase = 'chat'
+                    model = ingress.model = Model(case, stop)
+                    model.events.append(events[0])
+                    for request in requests:
+                        await ingress.respond(request)
+                    model.events.append(events[-1])
+                    summary = verify_case(case, requests, traffic, model.events)
+                    summary.update(status='passed', bridge=baseline.bridge_names(provider_catalog()['groups'][0]['tools']))
+                    if not rows:
+                        summary.update(startup_s=1.2, warmup_s=0.3)
+                    rows.append(summary)
+                    baseline.save_evidence(root / f'{case["id"]}.json', model, traffic, summary)
+                    ingress.phase = 'between'
+                    ingress.model = None
+                    await ingress.respond(auxiliary('mode'))
+                ingress.phase = 'shutdown'
+                await ingress.respond(auxiliary('title'))
+                baseline.save_process(root, ingress, rows)
+            self.assertEqual(len(baseline.replay_matrix(root)), 20)
+            first, last = root / 'pr-01.json', root / 'pr-18.json'
+            original = last.read_text()
+            for edit in ('missing', 'duplicate', 'misplaced', 'session', 'kind', 'requests', 'bytes', 'status',
+                         'timing', 'measurement', 'deleted_summary'):
+                with self.subTest(edit=edit):
+                    data = json.loads(original)
+                    if edit == 'missing':
+                        last.unlink()
+                    elif edit == 'duplicate':
+                        last.write_text(first.read_text())
+                    elif edit == 'misplaced':
+                        last.write_text((root / 'pr-20.json').read_text())
+                    else:
+                        if edit == 'session':
+                            data['case']['session'] = data['events'][0]['session_key'] = 'other'
+                        elif edit == 'kind':
+                            data['case']['collapsed'] = 1
+                        elif edit == 'requests':
+                            data['summary']['decision_requests'] += 1
+                        elif edit == 'status':
+                            data['summary']['status'] = 'failed'
+                        elif edit == 'timing':
+                            del data['summary']['warmup_s']
+                        elif edit == 'deleted_summary':
+                            del data['summary']
+                        elif edit == 'measurement':
+                            data['summary']['target_result_bytes'] += 1
+                            data['measurements']['target_result_bytes'] += 1
+                        else:
+                            data['summary']['rounds'][0]['tools_bytes'] += 1
+                        last.write_text(json.dumps(data))
+                    with self.assertRaises(AssertionError):
+                        baseline.replay_matrix(root)
+                last.write_text(original)
+            path = root / 'ingress-pr-01.json'
+            original = path.read_text()
+            for edit in ('late', 'repeat', 'sequence', 'count', 'case', 'result', 'names', 'first'):
+                with self.subTest(edit=edit):
+                    data = json.loads(original)
+                    entries = data['entries']
+                    if edit == 'late':
+                        entries.pop()
+                    elif edit == 'repeat':
+                        entries[-1] = entries[0]
+                    elif edit == 'sequence':
+                        entries[1]['seq'] = 4
+                    elif edit == 'count':
+                        data['summary']['roles']['mode'] += 1
+                    elif edit == 'case':
+                        entries[1]['case'] = 'pr-02'
+                    elif edit == 'result':
+                        entries[3]['result_bytes'] += 1
+                    elif edit == 'names':
+                        entries[1]['names'].pop()
+                    else:
+                        data['summary']['first_decision'] = 1
+                    path.write_text(json.dumps(data))
+                    with self.assertRaises(AssertionError):
+                        baseline.replay_matrix(root)
+            path.write_text(original)
+            self.assertEqual(len(baseline.replay_matrix(root)), 20)
+
     def test_matrix(self):
         cases = baseline.matrix()
         self.assertEqual(len(cases), 20)
@@ -544,17 +677,55 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                 await server.wait()
             self.assertEqual(server.returncode, 0)
 
+    async def test_missing_main_tools_cannot_be_ignored(self):
+        case, requests, _, _ = sample()
+        for fields in ({}, {'tools': []}, {'tools': None}, {'tools': {}}):
+            with self.subTest(fields=fields), self.assertRaises(AssertionError):
+                await Model(case).respond({'messages': requests[0]['messages'], **fields})
+
+    async def test_ingress_classifies_by_prompt_before_tool_validation(self):
+        for role in ('planner', 'mode', 'title'):
+            ingress = Ingress()
+            body = auxiliary(role)
+            message = body['messages'][0]
+            message['content'] = [{'type': 'text', 'text': message['content']}]
+            await ingress.respond(body)
+            await ingress.respond({**body, 'tools': []})
+            self.assertEqual([entry['tools'] for entry in ingress.entries], ['missing', 'empty'])
+            self.assertEqual([entry['role'] for entry in ingress.entries], [role, role])
+            with self.assertRaisesRegex(AssertionError, 'tools on auxiliary request'):
+                await ingress.respond({**body, 'tools': sample()[1][0]['tools']})
+            for bad in ({**body, 'messages': [message, message]}, {**body, 'system': 'other'},
+                        {'messages': [{'role': 'user', 'content': 'unknown ' + MESSAGE}]}):
+                with self.assertRaisesRegex(AssertionError, 'unknown model request'):
+                    await ingress.respond(bad)
+            self.assertEqual(ingress.parsed, len(ingress.entries))
+            self.assertNotIn(MESSAGE, json.dumps(ingress.entries, ensure_ascii=False))
+
+    async def test_ingress_keeps_malformed_and_missing_decision_entries(self):
+        case, requests, _, _ = sample()
+        ingress = Ingress()
+        ingress.model = Model(case)
+        for fields in ({}, {'tools': []}, {'tools': None}, {'tools': [None]}):
+            with self.assertRaises(AssertionError):
+                await ingress.respond({'messages': requests[0]['messages'], **fields})
+        self.assertEqual([e['tools'] for e in ingress.entries], ['missing', 'empty', 'invalid', 'invalid'])
+        self.assertEqual(ingress.parsed, 4)
+
     async def test_model_loopback(self):
         case, requests, _, events = sample(deferred=True)
-        model = Model(case)
+        ingress = Ingress()
+        ingress.phase = 'chat'
+        ingress.model = Model(case)
         async with asyncio.TaskGroup() as tasks:
             def handle(reader, writer):
-                tasks.create_task(serve_model(reader, writer, model))
+                tasks.create_task(serve_model(reader, writer, ingress))
 
             async with await asyncio.start_server(handle, '127.0.0.1', 0) as server:
                 address = server.sockets[0].getsockname()
-                self.assertEqual(json.loads(await post_model(address))['stop_reason'], 'end_turn')
-                self.assertFalse(model.requests)
+                self.assertEqual(json.loads(await post_model(address, **auxiliary('planner')))['stop_reason'], 'end_turn')
+                self.assertEqual(ingress.entries[0]['role'], 'planner')
+                self.assertNotIn('case', ingress.entries[0])
                 data = await post_model(address, stream=True, **requests[0])
                 frames = [json.loads(line[6:]) for line in data.splitlines() if line.startswith('data: ')]
                 self.assertEqual(frames[1]['content_block'], {**events[1], 'input': {}})
@@ -621,26 +792,38 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                 _, requests, traffic, events = sample(kind, collapsed=True)
                 events[0]['session_key'] = model.case['session']
                 model.events.append(events[0])
-                for body in requests:
-                    body['system'] = 'private-header'
-                    await model.respond(body)
-                model.events.append(events[-1])
                 if kind == 'hot':
                     secret = {'extra': 'private-data'}
                     traffic[-1]['result'].update(secret)
                     traffic[-1]['result']['content'][0]['text'] = json.dumps({**CHECKS, 'head': 'h1', **secret})
                     result = last_result(requests[-1])
-                    output = json.loads(result['content'])
-                    output['content'][0]['text'] = json.dumps({**CHECKS, **secret})
+                    output = fenced_result({**CHECKS, **secret})
                     result['content'] = json.dumps({**output, **secret})
                     discovery = last_result(requests[1])
                     discovery['content'] = json.dumps({**json.loads(discovery['content']), **secret})
                     requests[0]['tools'][0]['description'] = 'private-data'
+                address = model_address()
+                await post_model(address, **auxiliary('planner' if kind == 'cold' else 'title'))
+                for body in requests:
+                    await post_model(address, system='private-header', **body)
+                model.events.append(events[-1])
                 with (runtime / 'traffic.jsonl').open('a') as log:
                     for row in traffic:
                         print(json.dumps(row), file=log)
 
-            with (patch.object(baseline.drive, 'gateway', return_value=nullcontext(1)) as gateway,
+            def model_address():
+                config = baseline.drive.policy_on_disk(runtime)
+                url = urlsplit(config['providers']['qa-local']['base_url'])
+                return url.hostname, url.port
+
+            async def shutdown(*args):
+                self.assertFalse((root / 'pr-01.json').exists())
+                await post_model(model_address(), **auxiliary('title'))
+
+            process = AsyncMock()
+            process.__aenter__.return_value = 1
+            process.__aexit__.side_effect = shutdown
+            with (patch.object(baseline.drive, 'gateway', return_value=process) as gateway,
                   patch.object(baseline.drive, 'connected', return_value=nullcontext(owner)),
                   patch.object(baseline.drive, 'start'), patch.object(baseline.drive, 'Tree') as tree,
                   patch.object(baseline.drive, 'clean_orphans') as cleanup, patch.object(baseline, 'chat', chat)):
@@ -648,6 +831,12 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                 rows = await baseline.run_pair(root, root / 'server', root / 'provider', cases)
             gateway.assert_called_once()
             cleanup.assert_awaited_once()
+            ingress = json.loads((root / 'ingress-pr-01.json').read_text())
+            self.assertEqual(ingress['parsed'], 9)
+            aux = [e for e in ingress['entries'] if e['role'] != 'decision']
+            self.assertEqual([(e['role'], e['phase']) for e in aux],
+                             [('planner', 'chat'), ('title', 'chat'), ('title', 'shutdown')])
+            self.assertTrue(all('case' not in e for e in aux))
             self.assertEqual([row['status'] for row in rows], ['passed', 'failed'])
             self.assertEqual(rows[1]['reason'], 'incorrect model or service PR result')
             self.assertEqual(rows[1]['service'], ['pr_checks'])
@@ -659,17 +848,33 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                 for secret in ('private-header', 'private-data', MESSAGE, 'run-1', 'qa-not-a-real-key'):
                     self.assertNotIn(secret, text)
             evidence = baseline.load_evidence(root / 'pr-02.json')
-            _, replay, service, _ = evidence
+            _, replay, service, _, _ = evidence
             model_output = json.loads(last_result(replay[-1])['content'])
-            self.assertEqual(json.loads(model_output['content'][0]['text']), CHECKS)
+            self.assertEqual(baseline.business_result(model_output, TARGET), CHECKS)
             self.assertEqual(json.loads(service[-1]['result']['content'][0]['text']), {**CHECKS, 'head': 'h1'})
             with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result'):
                 verify_case(*evidence)
-            service[-1]['result'] = model_output
+            service[-1]['result']['content'][0]['text'] = json.dumps(CHECKS)
             self.assertEqual(verify_case(*evidence)['business_result'], CHECKS)
             config = baseline.drive.policy_on_disk(runtime)
             self.assertEqual(config['tools'], {'truncate_tool_descriptions': False, 'defer_mcp_tools': False})
             self.assertEqual(config['unified_tools']['mcp']['qa_provider'], baseline.fixture_config(runtime))
+
+            async def fail_hot(port, model):
+                if model.case['kind'] == 'hot':
+                    raise baseline.ScenarioError('hot chat failed')
+                await chat(port, model)
+
+            root = root / 'interrupted'
+            runtime = root / 'runtime' / cases[0]['id']
+            with (patch.object(baseline.drive, 'gateway', return_value=process),
+                  patch.object(baseline.drive, 'connected', return_value=nullcontext(owner)),
+                  patch.object(baseline.drive, 'start'), patch.object(baseline.drive, 'Tree') as tree,
+                  patch.object(baseline.drive, 'clean_orphans'), patch.object(baseline, 'chat', fail_hot)):
+                tree.return_value.owned.return_value = {123: 'provider'}
+                rows = await baseline.run_pair(root, root / 'server', root / 'provider', cases)
+            self.assertEqual([row['status'] for row in rows], ['passed', 'failed'])
+            self.assertEqual(rows[1]['reason'], 'hot chat failed')
 
     def test_wrong_integer_pr_replays_same_failure_without_original_number(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -681,7 +886,7 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                     model.requests, model.events = requests, events
                     wrong = {'content': [{'type': 'text', 'text': json.dumps(dict(CHECKS, pr=number))}]}
                     if source == 'model':
-                        last_result(requests[-1])['content'] = json.dumps(wrong)
+                        last_result(requests[-1])['content'] = json.dumps(fenced_result(dict(CHECKS, pr=number)))
                     else:
                         traffic[-1]['result'] = wrong
                     with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result') as original:
@@ -695,9 +900,18 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(str(replay.exception), str(original.exception))
                     outputs = {'model': json.loads(last_result(evidence[1][-1])['content']),
                                'service': evidence[2][-1]['result']}
-                    pr = json.loads(outputs[source]['content'][0]['text'])['pr']
+                    pr = baseline.business_result(outputs[source], TARGET if source == 'model' else None)['pr']
                     self.assertIs(type(pr), int)
                     self.assertEqual(pr, 0)
+
+    def test_failed_result_projection_preserves_json_types(self):
+        for value in (123456789, 12345.67, True, None, ['private'], {'private': 'item'}):
+            output = fenced_result(dict(CHECKS, head=value))
+            safe = baseline.pr_result(output, TARGET)
+            data = baseline.business_result(safe, TARGET)
+            self.assertIs(type(data['head']), type(value))
+            self.assertNotIn('private', json.dumps(safe))
+            self.assertNotIn('12345', json.dumps(data))
 
     def test_invalid_pr_result_types_are_rejected_before_redaction(self):
         for number in (True, False, 412.0, '412'):
@@ -711,13 +925,13 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
     async def test_failed_model_result_replays_only_known_values(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'case.json'
-            for deferred, fenced in ((False, False), (True, False), (True, True)):
+            for deferred in (False, True):
                 case, requests, traffic, events = sample(deferred=deferred)
                 model = Model(case)
                 model.events.append(events[0])
                 wrong = {**CHECKS, 'run': 'r1', 'failed_step': 'private-step'}
                 result = last_result(requests[-1])
-                output = fenced_result(wrong) if fenced else {'content': [{'type': 'text', 'text': json.dumps(wrong)}]}
+                output = fenced_result(wrong)
                 result['content'] = json.dumps(output)
                 for body in requests:
                     await model.respond(body)
@@ -729,7 +943,7 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('private-step', path.read_text())
                 evidence = baseline.load_evidence(path)
                 replay = json.loads(last_result(evidence[1][-1])['content'])
-                self.assertEqual(json.loads(replay['content'][0]['text'])['run'], 'r1')
+                self.assertEqual(baseline.business_result(replay, TARGET)['run'], 'r1')
                 with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result'):
                     verify_case(*evidence)
 

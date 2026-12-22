@@ -3,9 +3,8 @@ import json
 import sys
 from pathlib import Path
 
-from baseline_evidence import collapsed_schema, conversation_messages
+from baseline_evidence import MESSAGE, blocks, collapsed_schema, conversation_messages, snapshot
 
-MESSAGE = '读取 example/app 的 PR 412 当前检查状态'
 DESCRIPTIONS = {'pr_checks': 'Read pull request checks for a repository',
                 'send_report': 'Send a report', 'list_branches': 'List branches'}
 SCHEMA = {'type': 'object', 'properties': {'repository': {'type': 'string'}, 'pr': {'type': 'integer'}},
@@ -64,6 +63,74 @@ def message_text(body):
     return text
 
 
+def single_text(content):
+    if isinstance(content, list) and len(content) == 1:
+        block = content[0]
+        if isinstance(block, dict) and block.get('type') == 'text':
+            content = block.get('text')
+    return content if isinstance(content, str) else ''
+
+
+def request_role(body):
+    messages = body.get('messages')
+    if not isinstance(messages, list) or not messages or not isinstance(messages[0], dict):
+        return 'unknown'
+    user = single_text(messages[0].get('content'))
+    if messages[0].get('role') != 'user' or MESSAGE not in user:
+        return 'unknown'
+    if user == MESSAGE:
+        return 'decision'
+    if len(messages) != 1:
+        return 'unknown'
+    system = single_text(body.get('system'))
+    if (system.startswith('You are a strategist planning a long task before any work begins.')
+            and user.startswith('Task objective:')):
+        return 'planner'
+    if ('system' not in body and user.startswith(
+            'Select the mode for the primary requested outcome. Use recent context for follow-ups.')):
+        return 'mode'
+    if (system == 'You are a title generator. Output ONLY the title, nothing else.'
+            and user.startswith('Generate a concise topic title')):
+        return 'title'
+    return 'unknown'
+
+
+class Ingress:
+    def __init__(self):
+        self.phase = 'startup'
+        self.model = None
+        self.parsed = 0
+        self.entries = []
+
+    def record(self, body):
+        self.parsed += 1
+        entry = {'seq': self.parsed, 'phase': self.phase, 'role': 'unknown', 'tools': 'invalid'}
+        self.entries.append(entry)
+        require(isinstance(body, dict), 'invalid model request')
+        entry['role'] = request_role(body)
+        tools = body.get('tools', [])
+        require(isinstance(tools, list), 'invalid model tools')
+        if not tools:
+            entry.update(tools='empty' if 'tools' in body else 'missing', tools_bytes=2 if 'tools' in body else 0)
+        else:
+            target = self.model.case['target'] if self.model else ''
+            entry.update(snapshot(tools, target), tools='present')
+        return entry
+
+    async def respond(self, body):
+        entry = self.record(body)
+        role = entry['role']
+        require(role != 'unknown', 'unknown model request')
+        if role != 'decision':
+            require(entry['tools'] != 'present', 'tools on auxiliary request')
+            return None
+        require(self.model is not None, 'decision outside chat')
+        history = blocks(body)
+        entry.update(case=self.model.case['id'], round=len(self.model.requests) + 1,
+                     result_bytes=len(history[-1]['content'].encode()) if history else 0)
+        return await self.model.respond(body)
+
+
 class Model:
     def __init__(self, case, stop=None, timeout=30):
         self.case = case
@@ -74,8 +141,7 @@ class Model:
         self.last_call = None
 
     async def respond(self, body):
-        if not body.get('tools'):
-            return None
+        require(isinstance(body.get('tools'), list) and body['tools'], 'missing decision tools')
         self.requests.append(body)
         text = message_text(body)
         tools = {tool['name']: tool['input_schema'] for tool in body['tools']}
@@ -155,14 +221,14 @@ def anthropic(body, block):
     return 'text/event-stream', wire.encode()
 
 
-async def serve_model(reader, writer, model):
+async def serve_model(reader, writer, ingress):
     try:
         async with asyncio.timeout(40):
             headers = await reader.readuntil(b'\r\n\r\n')
             size, = [int(line.partition(b':')[2]) for line in headers.lower().splitlines()
                      if line.startswith(b'content-length:')]
             body = json.loads(await reader.readexactly(size))
-            block = await model.respond(body) if model else None
+            block = await ingress.respond(body)
             mime, data = anthropic(body, block)
             writer.write(f'HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {len(data)}\r\n'
                          'Connection: close\r\n\r\n'.encode() + data)

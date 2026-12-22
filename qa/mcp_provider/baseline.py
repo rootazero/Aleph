@@ -19,12 +19,15 @@ from baseline_evidence import (
     blocks,
     business_result,
     collapsed_schema,
+    same_record,
     snapshot,
     verify_case,
+    verify_process,
 )
 from baseline_fixture import (
     DESCRIPTIONS,
     MESSAGE,
+    Ingress,
     Model,
     ScenarioError,
     message_text,
@@ -110,8 +113,12 @@ def pr_result(output, target=None):
     known = {**EXPECTED, 'head': 'h1', 'run': 'r1'}
     for key, value in data.items():
         if value not in (EXPECTED[key], known[key]):
-            data[key] = 0 if key == 'pr' else '[redacted]'
-    return {'content': [{'type': 'text', 'text': json.dumps(data)}]}
+            data[key] = '[redacted]' if isinstance(value, str) else type(value)()
+    text = json.dumps(data)
+    if target is not None:
+        header, _, footer = output['content'][0]['text'].split('\n')
+        text = '\n'.join((header, text, footer))
+    return {'content': [{'type': 'text', 'text': text}]}
 
 
 def pr_schema(schema):
@@ -124,20 +131,35 @@ def pr_schema(schema):
 def replay_result(name, content):
     output = json.loads(content)
     if name == 'tool_search':
-        hit, = output['results']
         return {'query': output['query'], 'count': output['count'],
-                'results': [{'name': hit['name'], 'parameters': pr_schema(hit['parameters'])}]}
+                'results': [{'name': hit['name'], 'parameters': pr_schema(hit['parameters'])}
+                            for hit in output['results']]}
     if name == 'get_tool_schema':
         return {'name': output['name'], 'found': output['found'], 'parameters': pr_schema(output['parameters'])}
     return pr_result(output, name)
 
 
+def projected_event(event):
+    kind = event['type']
+    fields = {
+        'chat.send': ('session_key', 'run_id'),
+        'stream.run_complete': ('run_id',),
+        'tool_use': ('id', 'name', 'input'),
+        'barrier': ('request',),
+        'stopped': ('settled',),
+    }[kind]
+    projected = {'type': kind}
+    for key in fields:
+        projected[key] = fingerprint(event[key]) if key in ('session_key', 'run_id') else event[key]
+    if kind == 'stopped':
+        projected['result'] = {key: event['result'][key] for key in ('state', 'enabled', 'error')}
+    return projected
+
+
 def save_evidence(path, model, traffic, summary):
-    failed = summary.get('status') == 'failed'
     calls = {event['id']: event['name'] for event in model.events if event['type'] == 'tool_use'}
     case = {**model.case, 'session': fingerprint(model.case['session'])}
-    events = [{k: fingerprint(v) if k in ('session_key', 'run_id') else v for k, v in event.items()}
-              for event in model.events]
+    events = [projected_event(event) for event in model.events]
     rounds = []
     for body in model.requests:
         messages = [{'role': 'user', 'text_sha256': fingerprint(message_text(body))}]
@@ -146,33 +168,96 @@ def save_evidence(path, model, traffic, summary):
             fields = ('type', 'id', 'name', 'input') if role == 'assistant' else (
                 'type', 'tool_use_id', 'content', 'is_error')
             safe = {key: block[key] for key in fields if key in block}
-            if failed and role == 'user':
-                safe['content'] = json.dumps(replay_result(calls[block['tool_use_id']], block['content']))
+            if role == 'user':
+                name = calls[block['tool_use_id']]
+                if block.get('is_error'):
+                    safe['content'] = block['content'].partition(': ')[0] + ': ' + name
+                else:
+                    safe['content'] = json.dumps(replay_result(name, block['content']))
             messages.append({'role': role, 'content': [safe]})
-        tools = body['tools']
-        if failed:
-            tools = [{'name': t['name'], 'input_schema': pr_schema(t['input_schema'])
-                      if t['name'] == case['target'] else {}} for t in tools if t['name'] in calls.values()]
+        tools = [{'name': t['name'], 'input_schema': pr_schema(t['input_schema'])
+                  if t['name'] == case['target'] else {}} for t in body['tools']]
         rounds.append({'tools': tools, 'messages': messages})
     service = []
     for row in traffic:
         item = {'method': row['method']}
         if row['method'] == 'tools/call':
             item['params'] = {key: row['params'][key] for key in ('name', 'arguments')}
-            item['result'] = pr_result(row['result']) if failed else row['result']
+            item['result'] = pr_result(row['result'])
         service.append(item)
     data = {'summary': summary, 'case': case, 'requests': rounds, 'traffic': service, 'events': events}
+    if summary.get('status') != 'failed':
+        fields = {'tool_search': 'search_result_bytes', 'get_tool_schema': 'schema_result_bytes',
+                  case['target']: 'target_result_bytes'}
+        measured = data['measurements'] = dict.fromkeys(fields.values(), 0)
+        measured['tools_bytes'] = [snapshot(body['tools'], case['target'])['tools_bytes'] for body in model.requests]
+        for block in blocks(model.requests[-1]):
+            if block['type'] == 'tool_result':
+                measured[fields[calls[block['tool_use_id']]]] = len(block['content'].encode())
     path.write_text(json.dumps(data, ensure_ascii=False))
 
 
 def load_evidence(path):
-    data = json.loads(path.read_text())
+    return unpack_evidence(json.loads(path.read_text()))
+
+
+def unpack_evidence(data):
     for request in data['requests']:
         messages = request['messages']
         require(messages and messages[0] == {'role': 'user', 'text_sha256': fingerprint(MESSAGE)},
                 'missing fixed message digest')
         messages[0] = {'role': 'user', 'content': MESSAGE}
-    return data['case'], data['requests'], data['traffic'], data['events']
+    return data['case'], data['requests'], data['traffic'], data['events'], data.get('measurements')
+
+
+def save_process(root, ingress, rows):
+    first = rows[0]
+    process = {'parsed': ingress.parsed, 'entries': ingress.entries,
+               'summary': verify_process(ingress.entries, ingress.parsed, rows),
+               **{key: first[key] for key in ('bridge', 'startup_s', 'warmup_s')}}
+    (root / f'ingress-{first["id"]}.json').write_text(json.dumps(process))
+
+
+def process_groups():
+    cases = matrix()
+    while cases:
+        count = 2 if cases[0]['kind'] == 'cold' else 1
+        yield cases[:count]
+        cases = cases[count:]
+
+
+def replay_matrix(root):
+    try:
+        return _replay_matrix(root)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
+        raise AssertionError('missing or malformed matrix evidence') from error
+
+
+def _replay_matrix(root):
+    rows = []
+    require({p.stem for p in root.glob('pr-*.json')} == {case['id'] for case in matrix()},
+            'missing or unexpected case file')
+    require({p.stem for p in root.glob('ingress-*.json')} == {f'ingress-{g[0]["id"]}' for g in process_groups()},
+            'missing or unexpected process file')
+    for group in process_groups():
+        process = json.loads((root / f'ingress-{group[0]["id"]}.json').read_text())
+        bridge = process['bridge']
+        require(bridge.keys() == DESCRIPTIONS.keys() and len(set(bridge.values())) == len(bridge),
+                'invalid bridge names')
+        for case in group:
+            data = json.loads((root / f'{case["id"]}.json').read_text())
+            expected = {**case, 'session': fingerprint(case['session']), 'target': bridge['pr_checks']}
+            require(same_record(data['case'], expected), 'wrong matrix case or session')
+            require(isinstance(data.get('measurements'), dict), 'missing wire measurements')
+            row = verify_case(*unpack_evidence(data))
+            row.update(status='passed', bridge=bridge)
+            if case['kind'] != 'hot':
+                row.update(startup_s=process['startup_s'], warmup_s=process['warmup_s'])
+            require(same_record(row, data['summary']), 'wrong case summary')
+            rows.append(row)
+        totals = verify_process(process['entries'], process['parsed'], rows[-len(group):])
+        require(same_record(totals, process['summary']), 'wrong process summary')
+    return rows
 
 
 def diagnose_round(body, target):
@@ -214,6 +299,9 @@ def failure(model, stage, error, traffic):
 async def run_pair(root, gateway, provider, cases) -> list[dict]:
     rows = []
     model = Model(cases[0])
+    ingress = Ingress()
+    completed = []
+    interrupted = None
     stage = 'startup'
     offset = 0
     runtime = root / 'runtime' / cases[0]['id']
@@ -225,7 +313,7 @@ async def run_pair(root, gateway, provider, cases) -> list[dict]:
             handlers = await stack.enter_async_context(asyncio.TaskGroup())
 
             def handle(reader, writer):
-                handlers.create_task(serve_model(reader, writer, model))
+                handlers.create_task(serve_model(reader, writer, ingress))
 
             server = await stack.enter_async_context(await asyncio.start_server(handle, drive.HOST, 0))
             port = drive.free_port()
@@ -233,7 +321,7 @@ async def run_pair(root, gateway, provider, cases) -> list[dict]:
             pid = await stack.enter_async_context(drive.gateway(runtime, gateway, port, os.devnull))
             owner = await stack.enter_async_context(drive.connected(drive.HOST, port, {'client_type': 'cli'}))
             warmup = monotonic()
-            stage = 'directory'
+            stage = ingress.phase = 'directory'
             tree = drive.Tree(runtime, pid, [provider])
             await drive.start(owner, provider)
             names = bridge_names(await catalog(owner))
@@ -246,31 +334,46 @@ async def run_pair(root, gateway, provider, cases) -> list[dict]:
                 return await stop_provider(owner, tree, identities)
 
             for case in cases:
-                stage = 'chat'
-                model = Model({**case, 'target': names['pr_checks']}, stop)
+                stage = ingress.phase = 'chat'
+                model = ingress.model = Model({**case, 'target': names['pr_checks']}, stop)
                 await chat(port, model)
+                ingress.model = None
+                ingress.phase = 'between'
                 traffic = drive.read_traffic(runtime)[offset:]
                 if case['kind'] == 'revoked':
                     require(tree.cold(), 'stale call reactivated provider')
                 else:
                     require(tree.owned(provider) == identities, 'provider generation changed')
-                stage = 'verify'
-                summary = verify_case(model.case, model.requests, traffic, model.events)
-                summary.update(status='passed', bridge=names)
-                if not rows:
-                    summary.update(startup_s=warmup - started, warmup_s=ready - warmup)
-                stage = 'evidence'
-                save_evidence(root / f'{case["id"]}.json', model, traffic, summary)
-                rows.append(summary)
+                completed.append((model, traffic))
                 offset += len(traffic)
-            stage = 'shutdown'
+            stage = ingress.phase = 'shutdown'
         require(not any(t['method'] == 'tools/call' for t in drive.read_traffic(runtime)[offset:]),
                 'business call after completion')
     except (ExceptionGroup, OSError, AssertionError) as error:
-        if stage == 'shutdown':
+        traffic = drive.read_traffic(runtime)[offset:]
+        if completed and completed[-1][0] is model:
+            traffic = completed.pop()[1] + traffic
+        interrupted = stage, model, traffic, error
+    try:
+        for model, traffic in completed:
+            stage = 'verify'
+            summary = verify_case(model.case, model.requests, traffic, model.events)
+            summary.update(status='passed', bridge=names)
+            if not rows:
+                summary.update(startup_s=warmup - started, warmup_s=ready - warmup)
+            stage = 'evidence'
+            save_evidence(root / f'{model.case["id"]}.json', model, traffic, summary)
+            rows.append(summary)
+        if interrupted:
+            stage, model, traffic, error = interrupted
+            raise error
+        stage = 'ingress'
+        save_process(root, ingress, rows)
+    except (ExceptionGroup, OSError, AssertionError) as error:
+        if stage == 'ingress':
             rows.pop()
-        if stage != 'verify':
-            traffic = drive.read_traffic(runtime)[offset:]
+        (root / f'ingress-{cases[0]["id"]}.json').write_text(json.dumps({
+            'parsed': ingress.parsed, 'entries': ingress.entries}))
         row = failure(model, stage, error, traffic)
         path = root / f'{row["id"]}.json'
         if stage == 'verify' and row.get('reason') == 'incorrect model or service PR result':
@@ -282,13 +385,11 @@ async def run_pair(root, gateway, provider, cases) -> list[dict]:
 
 
 async def run(root, gateway, provider):
-    cases = matrix()
-    while cases:
-        count = 2 if cases[0]['kind'] == 'cold' else 1
-        rows = await run_pair(root, gateway, provider, cases[:count])
+    for group in process_groups():
+        rows = await run_pair(root, gateway, provider, group)
         if rows[-1]['status'] != 'passed':
             return 1
-        cases = cases[count:]
+    replay_matrix(root)
     return 0
 
 
