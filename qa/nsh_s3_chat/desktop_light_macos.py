@@ -238,7 +238,7 @@ def capture(server, shell, out, scene, theme):
             desktop.session_ax = root / 'session_restart_ax'
             gateway = CaptureGateway(server, root, env, port, log)
             try:
-                gateway.start('gw.sock')
+                gateway.start('gw.sock', graceful_shutdown=True)
                 check_cancelled()
                 ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
                 desktop.run('initial', ipc, settle=4, capture_screen=False)

@@ -22,11 +22,14 @@ def headless_capture(root, cancel_at):
     from desktop_light_macos import capture, s2
 
     server, shell = root / 'aleph-server', root / 'aleph-nsh-shell'
+    server.write_text('#!/bin/sh\ncase " $* " in\n'
+                      '  *" --desktop-shutdown-stdin "*) read -r line && : > gateway.stopped ;;\n'
+                      '  *) exec /bin/sleep 30 ;;\nesac\n')
+    shell.write_text('#!/bin/sh\nexec /bin/sleep 30\n')
     for binary in (server, shell):
-        binary.write_text('#!/bin/sh\nexec /bin/sleep 30\n')
         binary.chmod(0o700)
 
-    popen, stop = subprocess.Popen, s2.stop
+    popen, stop, gateway_stop = subprocess.Popen, s2.stop, s2.Gateway.stop
 
     def cancel(point):
         if cancel_at == point:
@@ -45,6 +48,10 @@ def headless_capture(root, cancel_at):
     def stop_child(child):
         cancel(f'{child_name(child)}-stop')
         return stop(child)
+
+    def stop_gateway(gateway):
+        cancel('gateway-stop')
+        return gateway_stop(gateway)
 
     def ready(gateway, certificate):
         if cancel_at == 'gateway-launch':
@@ -66,6 +73,7 @@ def headless_capture(root, cancel_at):
           patch('subprocess.run'), patch('tempfile.TemporaryDirectory', return_value=nullcontext(root)),
           patch('desktop_light_macos.seed_scene'), patch.object(s2.Gateway, 'https_ready', ready),
           patch('subprocess.Popen', launch), patch.object(s2, 'stop', stop_child),
+          patch.object(s2.Gateway, 'stop', stop_gateway),
           patch.object(s2.Desktop, 'main_window', interrupt),
           patch.object(s2.Desktop, 'bring_to_front') as bring_to_front):
         try:
@@ -109,6 +117,7 @@ class DesktopCaptureTest(unittest.TestCase):
                         os.kill(pid, signal.SIGKILL)
                 self.assertEqual(survivors, [], result.stderr)
                 self.assertTrue((root / 'gateway.pid').exists(), result.stderr)
+                self.assertTrue((root / 'gateway.stopped').exists(), result.stderr)
                 self.assertEqual((root / 'desktop.pid').exists(), cancel_at != 'gateway-launch', result.stderr)
                 self.assertEqual(result.returncode, 128 + signal.SIGTERM if cancel_at else 0, result.stderr)
 
