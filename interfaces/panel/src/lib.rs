@@ -192,15 +192,15 @@ impl ChatModel {
         }
     }
 
-    /// Render the detailed halt token using the same precedence as the terminal surfaces.
-    pub fn halt_label(&self, summary: JsonValue) -> Option<String> {
-        use aleph_protocol::terminate::{effective_token, label, UiLocale};
+    /// Keep the effective token until the Panel renders it in its current locale.
+    pub fn halt_token(&self, summary: JsonValue) -> Option<String> {
+        use aleph_protocol::terminate::effective_token;
 
         effective_token(
             summary["terminate_reason"].as_str(),
             summary["terminate_detail"].as_str(),
         )
-        .map(|token| label(token, UiLocale::En).to_owned())
+        .map(str::to_owned)
     }
 
     pub fn cache_percentage(&self, event: JsonValue) -> Option<u64> {

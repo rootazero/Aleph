@@ -284,6 +284,118 @@ export function createTranslator(current) {
           case "zh-Hans": return "欢迎使用 Aleph";
         }
         throw new RangeError("Unknown locale");
+      case "errors.run_stopped":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run stopped: " + String(args["reason"]);
+          case "zh-Hans": return "运行已停止：" + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.budget_exhausted_partial_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "budget exhausted (partial result)";
+          case "zh-Hans": return "预算耗尽（保留了部分结果）";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "cancelled";
+          case "zh-Hans": return "已取消";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "completed";
+          case "zh-Hans": return "完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.consecutive_failure_cap":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "repeated tool failures";
+          case "zh-Hans": return "连续工具调用失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.context_budget_exhausted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "context budget exhausted";
+          case "zh-Hans": return "上下文预算耗尽";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.diminishing_returns":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "no further progress";
+          case "zh-Hans": return "进展递减";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.empty_response_exhausted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "empty model responses";
+          case "zh-Hans": return "模型连续返回空响应";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "failed";
+          case "zh-Hans": return "运行失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.hit_max_iterations":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "hit max iterations";
+          case "zh-Hans": return "已达迭代上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.max_output_tokens_exhausted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "max output tokens reached";
+          case "zh-Hans": return "输出 token 上限耗尽";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.reactive_compact_exhausted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "context overflow, compaction failed";
+          case "zh-Hans": return "上下文超窗，自动压缩未能恢复";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.stall_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "stalled";
+          case "zh-Hans": return "长时间无进展，已熔断";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.stop_hook_halt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "halted by stop hook";
+          case "zh-Hans": return "被 Stop hook 拦截";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.turn_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "turn timed out";
+          case "zh-Hans": return "单轮超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.terminate.verifier_veto":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "verifier blocked";
+          case "zh-Hans": return "被验证器否决";
+        }
+        throw new RangeError("Unknown locale");
       case "settings.automatic":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {

@@ -26,6 +26,9 @@ function types(locales, keys) {
     const fields = Object.entries(params).map(([name, kind]) => `${quote(name)}: ${kind === 'integer' ? 'number' : 'string'}`);
     return `  ${quote(key)}: ${fields.length ? `{ ${fields.join(', ')} }` : 'undefined'};`;
   });
+  const prefix = 'errors.terminate.';
+  const labels = Object.keys(keys).filter(key => key.startsWith(prefix)).map(key =>
+    `    case ${quote(key.slice(prefix.length))}: return t(${quote(key)});`);
   return `export type Locale = ${locales.map(l => quote(l.tag)).join(' | ')};
 export const localeOptions = ${quote(options)};
 export type Args = {
@@ -33,7 +36,13 @@ ${fields.join('\n')}
 };
 export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
 export type Translator = (...call: { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string;
-`;
+${labels.length ? `export function terminationReason(t: Translator, token: string): string {
+  switch (token) {
+${labels.join('\n')}
+    default: return token;
+  }
+}
+` : ''}`;
 }
 
 export function generateJavascript({ locales, keys, templates, rules }, ts = false) {

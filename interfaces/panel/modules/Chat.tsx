@@ -1,3 +1,4 @@
+import { terminationReason, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import type { CatalogSend } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
@@ -163,6 +164,7 @@ type Snapshot = RunState & Scrollback & {
 type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
 export function Chat(props: {
+  t: Translator;
   welcome?: () => "chat" | "tools" | undefined;
   dismissWelcome?: () => void;
   openProviderSettings?: () => void;
@@ -221,7 +223,7 @@ export function Chat(props: {
   const currentProgress = () => contextProgress()?.current ?? null;
   const turnTokens = signal<number | null>(null);
   const cachePercentage = signal<number | null>(null);
-  const haltLabel = signal<string | null>(null);
+  const haltToken = signal<string | null>(null);
   const queuedFollowUps = signal<QueuedFollowUp[]>([]);
   const recoverableDrafts = signal<RecoverableDraft[]>([]);
   const draftQueueBusy = signal(false);
@@ -965,7 +967,7 @@ export function Chat(props: {
         notice.set(data?.error ?? (chinese() ? "队列消息发送失败。" : "A queued message failed."));
       }
     }
-    const halt = terminal && data?.summary ? model.haltLabel(data.summary) ?? null : null;
+    const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;
     if (event.topic === "stream.agent_trace" && data?.run_id && data.event?.kind === "tool_call_completed" &&
         data.event.call?.tool_name === "canvas" && typeof data.seq === "number" && Number.isSafeInteger(data.seq) &&
         (data.run_id === run || pendingSendEvents) && (!data.session_key || !sessionKey() || data.session_key === sessionKey())) {
@@ -996,7 +998,7 @@ export function Chat(props: {
     if (run && data?.run_id === run) {
       if (terminal) {
         companionComplete.set(true);
-        haltLabel.set(halt);
+        haltToken.set(halt);
         const total = data.summary?.total_tokens;
         turnTokens.set(typeof total === "number" && (total > 0 || data.summary?.token_breakdown) ? total : null);
       }
@@ -1033,7 +1035,7 @@ export function Chat(props: {
         }
       }
       if (admitted) {
-        haltLabel.set(null);
+        haltToken.set(null);
         companionComplete.set(false);
         if (settling()) flushReveal();
         else void load();
@@ -1127,7 +1129,7 @@ export function Chat(props: {
       requestWindow.set(null);
       turnTokens.set(null);
       cachePercentage.set(null);
-      haltLabel.set(null);
+      haltToken.set(null);
       queuedFollowUps.set([]);
       recoverableDrafts.set([]);
       queueControls.set(false);
@@ -1568,7 +1570,7 @@ export function Chat(props: {
     const room = roomProjectId();
     if (room && !retry?.catalogRequest) params.project_id = room;
     ++childNavigation;
-    haltLabel.set(null);
+    haltToken.set(null);
     notice.set(null);
     if (canvasAttachments) {
       if (canvasAttachments.length) params.attachments = canvasAttachments;
@@ -2838,7 +2840,7 @@ export function Chat(props: {
         </If>
         <If when={droppedUnconfirmed()}><PanelStatus message="The oldest unconfirmed turn exceeded the preview limit." /></If>
         <If when={limited()}><PanelStatus message="Some earlier tool details are unavailable." /></If>
-        <If when={haltLabel()}>{(label) => <PanelStatus message={"Run ended: " + label()} />}</If>
+        <If when={haltToken()}>{(token) => <PanelStatus message={props.t("errors.run_stopped", { reason: terminationReason(props.t, token()) })} />}</If>
         <If when={!fullscreen() && !projectConversation()}>
           <DirectoryStatus state={directory} chinese={chinese()} draftPath={sessionKey() ? null : initialDirectory()} disabled={workingDirectoryDisabled()} />
         </If>

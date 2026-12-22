@@ -10,6 +10,7 @@ readme = "README.md"
 # Clients in any language can use these type definitions as a reference
 
 [dependencies]
+aleph-i18n = { path = "../i18n" }
 aleph-framing = { path = "../../crates/aleph-framing" }
 base64 = { workspace = true }
 chrono = { workspace = true }

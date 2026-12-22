@@ -11655,6 +11655,38 @@ const toolEvent = (delta: { tool_call_id: string; change: object }, seq: number)
   topic: "stream.chat_tool", data: { type: "chat_tool", run_id: "r-1", ...delta, seq },
 });
 
+test("i18n_same_stop_event", async () => {
+  const token = "hit_max_iterations";
+  const reason = "已达迭代上限";
+  const { handlers, complete } = chatGateway({ "general_config.get": () => ({ language: "zh" }) });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:消息");
+  await app.type("label:消息", "hello");
+  await app.submit("label:消息");
+  await app.waitFor("label:停止");
+  complete("中文模型原文");
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: {
+    run_id: "r-1", seq: 1, summary: { terminate_reason: "budget_exhausted_partial_result", terminate_detail: token },
+  } });
+  await app.waitFor("中文模型原文");
+  expect(app.shows("运行已停止：" + reason)).toBe(true);
+});
+
+test("i18n_same_stop_event preserves unknown tokens as plain text", async () => {
+  const { handlers, complete } = chatGateway({ "general_config.get": () => ({ language: "en" }) });
+  const app = await openPanel({ storage: {}, locale: "zh-CN", host: { handlers } });
+  await app.waitFor("label:Message");
+  await app.type("label:Message", "hello");
+  await app.submit("label:Message");
+  await app.waitFor("label:Stop");
+  complete("中文模型原文");
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: {
+    run_id: "r-1", seq: 1, summary: { terminate_reason: "quota_{reason}_v9" },
+  } });
+  await app.waitFor("中文模型原文");
+  expect(app.shows("Run stopped: quota_{reason}_v9")).toBe(true);
+});
+
 test("fresh desktop workbench restores its draft after opening session history", async () => {
   const { handlers } = chatGateway();
   const app = await openPanel({ storage: {}, host: { handlers } });

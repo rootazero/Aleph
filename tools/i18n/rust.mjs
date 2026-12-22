@@ -93,6 +93,18 @@ function translation(catalog, name, params, translations) {
 
 function modules(catalog, keys, prefix = '') {
   const groups = Map.groupBy(keys, key => key.slice(prefix.length).split('.')[0]);
+  // Protocol labels borrow static strings and fall back to the caller's token.
+  if (prefix === 'errors.terminate.') {
+    const rows = keys.map(key => {
+      if (Object.keys(catalog.keys[key]).length) throw new Error(`Expected a static label: ${key}`);
+      const arms = catalog.locales.map(({ tag }) => {
+        const parts = catalog.templates[tag][key] ?? catalog.templates.en[key];
+        return `crate::Locale::${variant(tag)} => ${quote(parts.join(''))},`;
+      });
+      return `(${quote(key.slice(prefix.length))}, |locale| match locale {\n${indent(arms.join('\n'))}\n}),`;
+    });
+    return `type Label = fn(crate::Locale) -> &'static str;\npub const LABELS: &[(&str, Label)] = &[\n${indent(rows.join('\n'))}\n];`;
+  }
   return [...groups].map(([name, group]) => {
     const key = prefix + name;
     if (!Object.hasOwn(catalog.keys, key)) return `pub mod ${name} {\n${indent(modules(catalog, group, `${key}.`))}\n}`;

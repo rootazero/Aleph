@@ -150,40 +150,30 @@ fn live_run_has_one_reducer_owned_step_and_recursive_tool_lookup() {
     )));
 }
 
-/// The lead-in and the label have to move together — a localised label under an
-/// English lead-in is a sentence in neither language.
 #[test]
-fn a_halt_notice_is_written_in_one_language() {
+fn i18n_same_stop_event() {
     use super::events::halt_notice;
-    let en = halt_notice("hit_max_iterations", Some(UiLocale::En));
-    assert_eq!(en, "Run stopped: hit max iterations");
-    let zh = halt_notice("hit_max_iterations", Some(UiLocale::Zh));
-    assert_eq!(zh, "运行已停止：已达迭代上限");
-    // An unrecognised token still says something true.
-    assert!(halt_notice("quota_exceeded_v9", Some(UiLocale::En)).contains("quota_exceeded_v9"));
+    let token = "hit_max_iterations";
+    let mut state = AppState::new("s".into(), "m".into());
+    assert!(halt_notice(token).starts_with("Run stopped: "));
+    assert_eq!(halt_notice(token), "Run stopped: hit max iterations");
+    assert_eq!(halt_notice("halt-token-x"), "Run stopped: halt-token-x");
+    assert_eq!(
+        shared_ui_logic::transcript::verb(state.locale(), 0),
+        "Thinking"
+    );
+    state.current_run = Some("run-1".into());
+    state.handle_gateway_event(StreamEvent::ResponseChunk {
+        run_id: "run-1".into(),
+        seq: 1,
+        content: "中文模型原文".into(),
+        chunk_index: 0,
+        is_final: false,
+        is_intermediate: false,
+    });
+    assert_eq!(assistant_text(&state), "中文模型原文");
 }
 
-/// Before locale is resolved (the first frame a TUI may paint while the
-/// environment read is still settling), the surface must not flash a raw
-/// token. It defaults to English — which has a row for every known token
-/// — so an unrecognised token falls through the label verbatim inside a
-/// localised sentence rather than appearing naked.
-#[test]
-fn halt_notice_falls_back_when_locale_is_unset() {
-    use super::events::halt_notice;
-    let token = "halt-token-x";
-    let notice = halt_notice(token, None);
-    assert!(!notice.is_empty());
-    assert!(notice.contains("halt-token-x") || notice.contains(token));
-}
-
-/// The arm fires, and it reads `terminate_detail` before `terminate_reason`.
-///
-/// Deliberately asserted against `terminate::label(.., from_env())` rather than
-/// against a fixed string: the notice is written in whatever language the
-/// developer's shell asks for, and pinning one of them would make this test
-/// pass or fail on `LANG`. What is being pinned here is *which token* was
-/// rendered, which is the thing the surface used to get wrong.
 #[test]
 fn a_capped_run_names_the_cap_under_the_umbrella_token() {
     let mut state = AppState::new("s".into(), "m".into());
@@ -204,9 +194,9 @@ fn a_capped_run_names_the_cap_under_the_umbrella_token() {
             TranscriptEntry::SystemNotice { text: content, .. } => Some(content.clone()),
             _ => None,
         })
-        .find(|c| c.contains("stopped") || c.contains("已停止"))
+        .find(|c| c.starts_with("Run stopped: "))
         .expect("a non-clean run must leave a system line");
-    let locale = UiLocale::from_env();
+    let locale = UiLocale::En;
     assert!(
         notice.contains(terminate::label("hit_max_iterations", locale)),
         "{notice}",

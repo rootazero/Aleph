@@ -1,0 +1,20 @@
+{
+  "run_stopped": "Run stopped: {reason}",
+  "terminate": {
+    "completed": "completed",
+    "hit_max_iterations": "hit max iterations",
+    "context_budget_exhausted": "context budget exhausted",
+    "max_output_tokens_exhausted": "max output tokens reached",
+    "budget_exhausted_partial_result": "budget exhausted (partial result)",
+    "consecutive_failure_cap": "repeated tool failures",
+    "empty_response_exhausted": "empty model responses",
+    "reactive_compact_exhausted": "context overflow, compaction failed",
+    "stall_timeout": "stalled",
+    "turn_timeout": "turn timed out",
+    "verifier_veto": "verifier blocked",
+    "stop_hook_halt": "halted by stop hook",
+    "cancelled": "cancelled",
+    "failed": "failed",
+    "diminishing_returns": "no further progress"
+  }
+}

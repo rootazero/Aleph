@@ -1259,7 +1259,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                           else workbenchSidebarContent.update((current) => current === previous ? null : current);
                         };
                         cleanup(() => { setSidebarContent(null); sdk.dispose(); });
-                        return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
+                        return <ModuleSlot t={i18n.t} slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           voiceAvailable={() => view()?.voiceAvailable === true}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} density={() => current().density} traceAlertCount={() => traceWarnings().length}
@@ -1384,6 +1384,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
 // Only live slots mount (`PanelModel` never makes an unavailable tab active);
 // a slot's key and renderer are fixed for its row.
 function ModuleSlot(props: {
+  t: import("../i18n").Translator;
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
   voiceAvailable: () => boolean;
   revision: number; projectGeneration: number;
@@ -1438,7 +1439,7 @@ function ModuleSlot(props: {
         setSidebarContent={props.setSidebarContent} registerFilterFocus={props.registerFilterFocus}
         route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:chat":
-      return <Chat sdk={sdk} chinese={props.chinese} welcome={props.welcome} dismissWelcome={props.dismissWelcome} openProviderSettings={props.openProviderSettings} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
+      return <Chat t={props.t} sdk={sdk} chinese={props.chinese} welcome={props.welcome} dismissWelcome={props.dismissWelcome} openProviderSettings={props.openProviderSettings} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         voiceAvailable={props.voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} canvasRoute={() => {
@@ -1459,7 +1460,7 @@ function ModuleSlot(props: {
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);
           cleanup(() => roomSdk.dispose());
-          return <Chat sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode} voiceAvailable={props.voiceAvailable}
+          return <Chat t={props.t} sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode} voiceAvailable={props.voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;

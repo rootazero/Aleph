@@ -595,6 +595,7 @@ name = "aleph-protocol"
 version = "0.1.0"
 dependencies = [
  "aleph-framing",
+ "aleph-i18n",
  "base64 0.23.1",
  "chrono",
  "schemars 1.2.3",
@@ -767,6 +768,7 @@ name = "aleph-tui"
 version = "26.9.1"
 dependencies = [
  "aleph-client",
+ "aleph-i18n",
  "aleph-logging",
  "aleph-protocol",
  "chrono",

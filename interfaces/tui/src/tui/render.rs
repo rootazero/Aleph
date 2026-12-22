@@ -339,11 +339,7 @@ mod tests {
         assert!(!state.tasks_panel.expanded);
         task_mouse(&mut state, click, 19, y);
         term.draw(|f| render(f, &mut state, &input)).unwrap();
-        let header = match state.locale() {
-            // TestBackend pads the second cell of each wide character.
-            shared_ui_logic::transcript::Locale::Zh => "1/7  收 起",
-            shared_ui_logic::transcript::Locale::En => "1/7  Collapse",
-        };
+        let header = "1/7  Collapse";
         let screen = buffer_text(&term);
         let top = exact_row(&screen, header);
         assert_eq!(screen.matches("Check 2").count(), 1);

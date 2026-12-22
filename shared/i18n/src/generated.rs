@@ -306,6 +306,81 @@ pub mod common {
     }
 }
 
+pub mod errors {
+    pub fn run_stopped(locale: crate::Locale, arg_reason: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Run stopped: {}", arg_reason),
+            crate::Locale::ZhHans => format!("运行已停止：{}", arg_reason),
+        }
+    }
+
+    pub mod terminate {
+        type Label = fn(crate::Locale) -> &'static str;
+        pub const LABELS: &[(&str, Label)] = &[
+            ("budget_exhausted_partial_result", |locale| match locale {
+                crate::Locale::En => "budget exhausted (partial result)",
+                crate::Locale::ZhHans => "预算耗尽（保留了部分结果）",
+            }),
+            ("cancelled", |locale| match locale {
+                crate::Locale::En => "cancelled",
+                crate::Locale::ZhHans => "已取消",
+            }),
+            ("completed", |locale| match locale {
+                crate::Locale::En => "completed",
+                crate::Locale::ZhHans => "完成",
+            }),
+            ("consecutive_failure_cap", |locale| match locale {
+                crate::Locale::En => "repeated tool failures",
+                crate::Locale::ZhHans => "连续工具调用失败",
+            }),
+            ("context_budget_exhausted", |locale| match locale {
+                crate::Locale::En => "context budget exhausted",
+                crate::Locale::ZhHans => "上下文预算耗尽",
+            }),
+            ("diminishing_returns", |locale| match locale {
+                crate::Locale::En => "no further progress",
+                crate::Locale::ZhHans => "进展递减",
+            }),
+            ("empty_response_exhausted", |locale| match locale {
+                crate::Locale::En => "empty model responses",
+                crate::Locale::ZhHans => "模型连续返回空响应",
+            }),
+            ("failed", |locale| match locale {
+                crate::Locale::En => "failed",
+                crate::Locale::ZhHans => "运行失败",
+            }),
+            ("hit_max_iterations", |locale| match locale {
+                crate::Locale::En => "hit max iterations",
+                crate::Locale::ZhHans => "已达迭代上限",
+            }),
+            ("max_output_tokens_exhausted", |locale| match locale {
+                crate::Locale::En => "max output tokens reached",
+                crate::Locale::ZhHans => "输出 token 上限耗尽",
+            }),
+            ("reactive_compact_exhausted", |locale| match locale {
+                crate::Locale::En => "context overflow, compaction failed",
+                crate::Locale::ZhHans => "上下文超窗，自动压缩未能恢复",
+            }),
+            ("stall_timeout", |locale| match locale {
+                crate::Locale::En => "stalled",
+                crate::Locale::ZhHans => "长时间无进展，已熔断",
+            }),
+            ("stop_hook_halt", |locale| match locale {
+                crate::Locale::En => "halted by stop hook",
+                crate::Locale::ZhHans => "被 Stop hook 拦截",
+            }),
+            ("turn_timeout", |locale| match locale {
+                crate::Locale::En => "turn timed out",
+                crate::Locale::ZhHans => "单轮超时",
+            }),
+            ("verifier_veto", |locale| match locale {
+                crate::Locale::En => "verifier blocked",
+                crate::Locale::ZhHans => "被验证器否决",
+            }),
+        ];
+    }
+}
+
 pub mod settings {
     pub fn automatic(locale: crate::Locale) -> String {
         match locale {
