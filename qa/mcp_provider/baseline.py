@@ -109,7 +109,7 @@ def pr_result(output):
     known = {**EXPECTED, 'head': 'h1', 'run': 'r1'}
     for key, value in data.items():
         if value not in (EXPECTED[key], known[key]):
-            data[key] = '[redacted]'
+            data[key] = 0 if key == 'pr' else '[redacted]'
     return {'content': [{'type': 'text', 'text': json.dumps(data)}]}
 
 

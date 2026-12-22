@@ -10,6 +10,7 @@ from copy import deepcopy
 from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import urlsplit
 
 import baseline
 from baseline_evidence import verify_case
@@ -77,6 +78,24 @@ def sample(kind='cold', deferred=False, collapsed=False, *, skip_schema=False):
 
 def last_result(request):
     return request['messages'][-1]['content'][0]
+
+
+def provider_catalog():
+    return {'groups': [{'id': 'mcp:qa_provider', 'tools': [
+        {'name': TARGET if key == 'pr_checks' else key, 'description': value}
+        for key, value in DESCRIPTIONS.items()]}]}
+
+
+async def post_model(address, **body):
+    reader, writer = await asyncio.open_connection(*address)
+    try:
+        data = json.dumps({'model': 'qa-model', **body}).encode()
+        writer.write(f'POST /v1/messages HTTP/1.1\r\nContent-Length: {len(data)}\r\n\r\n'.encode() + data)
+        response = await asyncio.wait_for(reader.read(), 5)
+        return response.partition(b'\r\n\r\n')[2].decode()
+    finally:
+        writer.close()
+        await writer.wait_closed()
 
 
 class BaselineEvidenceTests(unittest.TestCase):
@@ -426,31 +445,66 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
                 tasks.create_task(serve_model(reader, writer, model))
 
             async with await asyncio.start_server(handle, '127.0.0.1', 0) as server:
-                async def post(**body):
-                    reader, writer = await asyncio.open_connection(*server.sockets[0].getsockname())
-                    data = json.dumps({'model': 'qa-model', **body}).encode()
-                    writer.write(f'POST /v1/messages HTTP/1.1\r\nContent-Length: {len(data)}\r\n\r\n'.encode() + data)
-                    response = await asyncio.wait_for(reader.read(), 5)
-                    writer.close()
-                    await writer.wait_closed()
-                    return response.split(b'\r\n\r\n')[1].decode()
-
-                self.assertEqual(json.loads(await post())['stop_reason'], 'end_turn')
+                address = server.sockets[0].getsockname()
+                self.assertEqual(json.loads(await post_model(address))['stop_reason'], 'end_turn')
                 self.assertFalse(model.requests)
-                data = await post(stream=True, **requests[0])
+                data = await post_model(address, stream=True, **requests[0])
                 frames = [json.loads(line[6:]) for line in data.splitlines() if line.startswith('data: ')]
                 self.assertEqual(frames[1]['content_block'], {**events[1], 'input': {}})
                 self.assertEqual(json.loads(frames[2]['delta']['partial_json']), events[1]['input'])
                 self.assertEqual(frames[-2]['delta']['stop_reason'], 'tool_use')
-                self.assertEqual(json.loads(await post(**requests[1]))['content'], [events[2]])
-                self.assertEqual(json.loads(await post(**requests[2]))['stop_reason'], 'end_turn')
+                self.assertEqual(json.loads(await post_model(address, **requests[1]))['content'], [events[2]])
+                self.assertEqual(json.loads(await post_model(address, **requests[2]))['stop_reason'], 'end_turn')
+
+    async def test_run_pair_revocation_timeout_cleans_up_without_stale_call(self):
+        case, requests, _, events = sample('revoked', deferred=True)
+        stopping, release = asyncio.Event(), asyncio.Event()
+        owner = AsyncMock()
+        gateway = AsyncMock()
+        gateway.__aenter__.return_value = 1
+
+        async def result(method, *args):
+            if method == 'tools.catalog':
+                return provider_catalog()
+            self.assertEqual(method, 'mcp_config.provider_stop')
+            stopping.set()
+            await release.wait()
+
+        owner.result.side_effect = result
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / 'runtime' / case['id']
+            provider = root / 'provider'
+
+            async def chat(port, model):
+                config = baseline.drive.policy_on_disk(runtime)
+                url = urlsplit(config['providers']['qa-local']['base_url'])
+                address = (url.hostname, url.port)
+                model.timeout = 0
+                model.events.append(events[0])
+                search = await post_model(address, **requests[0])
+                self.assertEqual(json.loads(search)['content'], [events[1]])
+                self.assertFalse(await post_model(address, **requests[1]))
+                await release.wait()
+
+            with (patch.object(baseline.drive, 'gateway', return_value=gateway),
+                  patch.object(baseline.drive, 'connected', return_value=nullcontext(owner)),
+                  patch.object(baseline.drive, 'start'), patch.object(baseline.drive, 'Tree') as tree,
+                  patch.object(baseline.drive, 'clean_orphans') as cleanup, patch.object(baseline, 'chat', chat)):
+                tree.return_value.owned.return_value = {123: 'provider'}
+                row, = await asyncio.wait_for(baseline.run_pair(root, root / 'server', provider, [case]), 5)
+            self.assertTrue(stopping.is_set())
+            self.assertEqual((row['status'], row['stage'], row['error']), ('failed', 'chat', 'TimeoutError'))
+            self.assertEqual(row['events'], ['chat.send', 'tool_use', 'barrier'])
+            self.assertEqual(row['service'], [])
+            self.assertEqual(json.loads((root / 'case-1.json').read_text()), {'summary': row})
+            gateway.__aexit__.assert_awaited_once()
+            cleanup.assert_awaited_once_with([(runtime, {str(provider)})])
 
     async def test_run_pair_preserves_cold_and_failed_hot(self):
         cases = baseline.matrix()[:2]
         owner = AsyncMock()
-        owner.result.return_value = {'groups': [{'id': 'mcp:qa_provider', 'tools': [
-            {'name': TARGET if key == 'pr_checks' else key, 'description': value}
-            for key, value in DESCRIPTIONS.items()]}]}
+        owner.result.return_value = provider_catalog()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             runtime = root / 'runtime' / cases[0]['id']
@@ -509,6 +563,43 @@ class BaselineScenario(unittest.IsolatedAsyncioTestCase):
             config = baseline.drive.policy_on_disk(runtime)
             self.assertEqual(config['tools'], {'truncate_tool_descriptions': False, 'defer_mcp_tools': False})
             self.assertEqual(config['unified_tools']['mcp']['qa_provider'], baseline.fixture_config(runtime))
+
+    def test_wrong_integer_pr_replays_same_failure_without_original_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'case.json'
+            for source, number in (('model', 987654321), ('service', 876543210)):
+                with self.subTest(source=source):
+                    case, requests, traffic, events = sample()
+                    model = Model(case)
+                    model.requests, model.events = requests, events
+                    wrong = {'content': [{'type': 'text', 'text': json.dumps(dict(CHECKS, pr=number))}]}
+                    if source == 'model':
+                        last_result(requests[-1])['content'] = json.dumps(wrong)
+                    else:
+                        traffic[-1]['result'] = wrong
+                    with self.assertRaisesRegex(AssertionError, 'incorrect model or service PR result') as original:
+                        verify_case(case, requests, traffic, events)
+                    summary = baseline.failure(model, 'verify', original.exception, traffic)
+                    baseline.save_evidence(path, model, traffic, summary)
+                    self.assertNotIn(str(number), path.read_text())
+                    evidence = baseline.load_evidence(path)
+                    with self.assertRaises(AssertionError) as replay:
+                        verify_case(*evidence)
+                    self.assertEqual(str(replay.exception), str(original.exception))
+                    outputs = {'model': json.loads(last_result(evidence[1][-1])['content']),
+                               'service': evidence[2][-1]['result']}
+                    pr = json.loads(outputs[source]['content'][0]['text'])['pr']
+                    self.assertIs(type(pr), int)
+                    self.assertEqual(pr, 0)
+
+    def test_invalid_pr_result_types_are_rejected_before_redaction(self):
+        for number in (True, False, 412.0, '412'):
+            with self.subTest(number=number):
+                evidence = sample()
+                output = evidence[2][-1]['result']
+                output['content'][0]['text'] = json.dumps(dict(CHECKS, pr=number))
+                self.assertRaisesRegex(AssertionError, 'invalid PR or account', verify_case, *evidence)
+                self.assertRaisesRegex(AssertionError, 'invalid PR or account', baseline.pr_result, output)
 
     async def test_failed_model_result_replays_only_known_values(self):
         with tempfile.TemporaryDirectory() as directory:

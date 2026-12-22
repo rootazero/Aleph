@@ -25,6 +25,13 @@ jobs:
       - run: python3 scripts/test_agent_text_ablation.py
       - run: python3 -m unittest discover -s scripts -p 'test_measure_*.py'
       - run: python3 qa/test_zahir_provider_dual.py
+      - name: Check MCP provider baseline evidence
+        shell: bash
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/mcp-qa-deps" 'websockets>=15,<17'
+          export PYTHONPATH="$RUNNER_TEMP/mcp-qa-deps"
+          python3 -B -m unittest discover -s qa/mcp_provider -p test_baseline.py
+          python3 -B -O -m unittest discover -s qa/mcp_provider -p test_baseline.py
       - run: python3 scripts/capability_wiring_audit.py
       - name: Check Harness inventory, line budget and dependencies
         run: |
