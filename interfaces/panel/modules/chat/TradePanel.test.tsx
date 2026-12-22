@@ -56,8 +56,8 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
   const dispatched = new Promise<void>(resolve => { start = resolve; });
   const response = new Promise(resolve => { finish = () => resolve({ error: { code: -32090, message: "connection lost" } }); });
   const calls: string[] = [];
-  const state = { revision: "1", instance: "one", editable: !readOnly, receipt: false, absent: false, busy: false, limited: "", subject, endpoint };
-  const submitted: unknown[] = [];
+  const state = { revision: "1", instance: "one", editable: !readOnly, receipt: false, absent: false, conflict: "", busy: false, limited: "", subject, endpoint };
+  const submitted: { base_revision: string; request_id: string }[] = [];
   const requests: { request_id: string; key: typeof key }[] = [], queries: unknown[] = [];
   const connection = () => ({ state: "connected", endpoint: state.endpoint, subject: state.subject, pairing: false, workspace_v1: true });
   const body = { source: "sample", cursor: 3, playing: false, initial_cash: "100", cash: { total: "100", frozen: "0" },
@@ -81,6 +81,7 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
           case "workbench.get": return ok({ session_instance: state.instance, document: { key, body, revision: state.revision }, can_edit: state.editable });
           case "workbench.receipt":
             queries.push(params);
+            if (state.conflict === "receipt") return { error: { code: -32031, message: "receipt failed" } };
             if (state.absent) return ok(null);
             if (state.limited === "receipt") return { error: { code: -32002, message: "rate limited" } };
             return state.receipt ? ok({ ...params, revision: "2" }) : { error: { code: -32090, message: "offline" } };
@@ -90,6 +91,7 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
             if (params.request_id) submitted.push(params);
             if (state.busy) return { error: { code: -32099, message: "busy", data: { outcome: "not_executed" } } };
             if (params.request_id) requests.push({ request_id: params.request_id, key: params.key });
+            if (state.conflict === type) return { error: { code: -32031, message: "revision conflict" } };
             if (state.limited === type) return { error: { code: -32002, message: "rate limited" } };
             if (type === "place" && failure === "delayed") { start(); return response; }
             if (failure === type && calls.filter(c => c === type).length === 1) return { error: { code: -32090, message: "lost" } };
@@ -494,4 +496,36 @@ test("trade clears only a known pre-execution busy outcome", async () => {
     }, request, memory);
   } catch { /* No receipt yet. */ }
   expect(memory.pending).toEqual(request);
+});
+
+test("only a confirmed trade retry conflict unlocks the record across reopening", async () => {
+  const { app, state, submitted, reconnect } = await tradeApp(1300, false, "place");
+  state.conflict = "receipt";
+  await app.press("a");
+  await app.press("限价 ⇄");
+  await app.press("核对委托");
+  await app.press("确认模拟委托");
+  await reconnect();
+  await app.press("a");
+  await app.waitFor("核对原回执");
+  expect(app.enabled("核对委托")).toBe(false);
+  state.revision = "2";
+  state.conflict = "place";
+  await app.press("确认重试原操作");
+  expect(submitted).toEqual([submitted[0], submitted[0]]);
+  expect(app.shows("核对原回执")).toBe(false);
+  expect(app.shows("已查到原操作回执")).toBe(false);
+  expect(app.shows("原操作版本冲突，请核对最新记录后重新确认")).toBe(true);
+  state.conflict = "";
+  await app.press("核对委托");
+  expect(submitted).toHaveLength(2);
+  await app.press("确认模拟委托");
+  expect(submitted).toHaveLength(3);
+  expect(submitted[2].base_revision).toBe("2");
+  expect(submitted[2].request_id).not.toBe(submitted[0].request_id);
+  await reconnect();
+  await app.press("a");
+  expect(app.shows("核对原回执")).toBe(false);
+  expect(app.enabled("核对委托")).toBe(true);
+  expect(submitted).toHaveLength(3);
 });

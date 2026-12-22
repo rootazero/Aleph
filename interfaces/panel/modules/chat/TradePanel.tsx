@@ -94,41 +94,51 @@ export async function sendTrade(invoke: Invoke, request: Request, memory: Recove
 
 // Reopening only checks receipts. Explicit retries keep the original instance, payload and ID.
 function recovery(invoke: Invoke, active: () => boolean, reload: () => Promise<void>) {
-  const pending = signal<Pending | null>(null), checking = signal(false), found = signal(false);
+  const pending = signal<Pending | null>(null), checking = signal(false), outcome = signal("");
   const message = signal("");
   let memory: Recovery | undefined;
   function sync(next: Recovery) {
     memory = next;
     pending.set(next.pending ?? null);
-    found.set(false); message.set("");
+    outcome.set(""); message.set("");
   }
   async function check(retry = false) {
     const owner = memory, original = pending();
     if (!owner || !original || !active() || checking()) return;
     checking.set(true);
     try {
-      if (retry) await invoke("workbench.trade", original);
-      else await receipt(invoke, original);
+      let conflict = false;
+      try {
+        if (retry) await invoke("workbench.trade", original);
+        else await receipt(invoke, original);
+      } catch (error) {
+        if (!active() || owner !== memory || original !== pending()) return;
+        // Only a retry reaches Core's revision check after the receipt lookup.
+        if (!retry || (error as { code?: number })?.code !== -32031) {
+          message.set(String(error));
+          return;
+        }
+        conflict = true;
+      }
       if (!active() || owner !== memory || original !== pending()) return;
       if (owner.pending === original) owner.pending = undefined;
-      pending.set(null); found.set(true);
+      pending.set(null);
+      outcome.set(conflict ? "原操作版本冲突，请核对最新记录后重新确认" : "已查到原操作回执");
       await reload();
-    } catch (error) {
-      if (active() && owner === memory) message.set(String(error));
     } finally { checking.set(false); }
   }
   function Notice() {
-    return <If when={pending() || found()}>
+    return <If when={pending() || outcome()}>
       <If when={pending()}>{item => <View class="gap-1">
         <Text class="text-foreground">结果待核实 · {item().request_id}</Text>
         <If when={message()}>{text => <Text class="text-xs text-foreground">{text()}</Text>}</If>
         <PanelAction label="核对原回执" disabled={checking()} onPress={() => void check()} />
         <PanelAction label="确认重试原操作" disabled={checking()} onPress={() => void check(true)} />
       </View>}</If>
-      <If when={found()}><Text class="text-foreground">已查到原操作回执</Text></If>
+      <If when={outcome()}>{text => <Text class="text-foreground">{text()}</Text>}</If>
     </If>;
   }
-  return { pending, sync, check, Notice };
+  return { pending, checking, sync, check, Notice };
 }
 
 export function TradePanel(props: { sdk: PanelSdk; key: string; readOnly: boolean }) {
@@ -140,7 +150,7 @@ export function TradePanel(props: { sdk: PanelSdk; key: string; readOnly: boolea
   let disposed = false, generation = 0;
   let memory: TradeMemory | undefined;
   const createRecovery = recovery(invoke, () => !disposed && !props.readOnly, directory);
-  const disabled = () => props.readOnly || busy() || !instance() || disposed || !!createRecovery.pending();
+  const disabled = () => props.readOnly || busy() || !instance() || disposed || createRecovery.checking() || !!createRecovery.pending();
   async function directory() {
     const token = ++generation;
     try {
@@ -218,7 +228,7 @@ function RecordView(props: { sdk: PanelSdk; record: Key; instance: string; readO
   let record: RecordMemory | undefined;
   let editableRecord: RecordMemory | undefined;
   const operation = recovery(invoke, () => !disposed && !readOnly(), refresh);
-  const disabled = () => disposed || busy() || readOnly() || !!operation.pending();
+  const disabled = () => disposed || busy() || readOnly() || operation.checking() || !!operation.pending();
   const base = (): Base => ({ key, session_instance, base_revision: editor()!.document.revision, cursor: body().cursor, dataset_id: body().source });
   let disposed = false, sequence = 0;
   const close = sdk.tradeViewerCloser(key.session);
