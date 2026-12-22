@@ -4,7 +4,7 @@ import { BrowserViewer } from "./modules/BrowserViewer";
 import { FirstAIWizard } from "./shell/FirstAIWizard";
 import { Shell } from "./shell/Shell";
 
-type StartupConnection = { state: string; first_ai_required?: boolean; native_browser_workspace?: boolean };
+type StartupConnection = { state: string; pairing?: boolean; first_ai_required?: boolean; native_browser_workspace?: boolean };
 
 function NativeStartup() {
   const stage = signal<"connecting" | "unavailable" | "wizard" | "panel">("connecting");
@@ -16,7 +16,8 @@ function NativeStartup() {
     ++revision;
     if (stage() === "panel") return;
     initial = connection;
-    if (connection.state === "connecting") stage.set("connecting");
+    if (connection.pairing) stage.set("panel");
+    else if (connection.state === "connecting") stage.set("connecting");
     else if (connection.state === "unavailable" || (connection.state !== "connected" && (connection.native_browser_workspace || stage() === "wizard"))) stage.set("unavailable");
     else if (connection.first_ai_required) stage.set("wizard");
     else stage.set("panel");
