@@ -4,7 +4,7 @@ import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -32,6 +32,7 @@ import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
+import type { createPanelI18n } from "../i18n";
 import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
@@ -96,7 +97,7 @@ const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
   envelope.voice_binding !== undefined && envelope.method === "voice.turn.capture"
     ? { timeout: VOICE_CAPTURE_HOST_TIMEOUT_MS } : undefined));
 
-export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "tools" }) {
+export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initialConnection?: unknown; welcome?: "chat" | "tools" }) {
   const welcome = signal(props.welcome);
   type FilterLocation = "module" | "settings" | "navigation";
   const mountedFilters = new Map<FilterLocation, () => boolean>();
@@ -153,9 +154,9 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   const view = signal<PanelView | null>(null);
   const notice = signal<string | null>(null);
   const settingsSection = signal<SettingsSection | null>(null);
-  const gatewayLanguage = signal<string | null>(null);
-  const chinese = () => (gatewayLanguage() ?? locale()).toLowerCase().startsWith("zh");
-  const general = createGatewayGeneral(chinese, (language) => gatewayLanguage.set(language));
+  const i18n = props.i18n;
+  const chinese = () => i18n.locale() === "zh-Hans";
+  const general = createGatewayGeneral(i18n);
   cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);

@@ -39,11 +39,354 @@ export function createTranslator(current) {
           case "zh-Hans": return "取消";
         }
         throw new RangeError("Unknown locale");
+      case "common.reconnect":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reconnect";
+          case "zh-Hans": return "重新连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cannot reach Aleph. Check the configuration file and its read permissions.";
+          case "zh-Hans": return "无法连接本机 Aleph。请检查配置文件及其读取权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.administrator":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reconnect to the local Aleph service as an administrator.";
+          case "zh-Hans": return "请以管理员身份重新连接本机 Aleph 服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.back":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to search";
+          case "zh-Hans": return "返回并重新查找";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.chat_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This AI answered, but we could not verify that it can change settings.";
+          case "zh-Hans": return "这个 AI 能回答问题，但还没确认它能帮你修改设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.checking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking the connection and saving your choice…";
+          case "zh-Hans": return "正在测试连接并保存你的选择…";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.choose_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a model to test on this computer.";
+          case "zh-Hans": return "找到本机 AI 了。选一个模型，试试它能不能帮你做事。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.choose_service":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a service. It will receive your messages and may charge for the test and later use.";
+          case "zh-Hans": return "选择在线服务。测试和后续对话会发送给该服务，可能产生费用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.conflict":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Settings changed. Go back and try again.";
+          case "zh-Hans": return "设置已有变化，请返回重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.credentials":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check your access key or sign in again.";
+          case "zh-Hans": return "请检查访问密钥或重新登录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.get_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Get an access key ↗";
+          case "zh-Hans": return "获取访问密钥 ↗";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.introduction":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect one AI. Then tell it what you want to do in your own words.";
+          case "zh-Hans": return "先接入一个 AI，以后就可以直接告诉它你想做什么。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Access key (API key)";
+          case "zh-Hans": return "访问密钥（API Key）";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.key_hint":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create a key on your service’s website. Keep it private, like a password.";
+          case "zh-Hans": return "在服务商网站创建密钥。它像密码一样，请只粘贴在这里。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.loading_services":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading services…";
+          case "zh-Hans": return "正在获取在线服务…";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.local_setup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The local service needs a model.";
+          case "zh-Hans": return "本机服务已经启动，还需要下载或加载一个模型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.looking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Looking for AI on this computer…";
+          case "zh-Hans": return "正在查找这台电脑上的 AI…";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model name";
+          case "zh-Hans": return "模型名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.model_error":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check the model name or choose another model.";
+          case "zh-Hans": return "请核对模型名称，或换一个模型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.model_hint":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "You can keep the suggested model.";
+          case "zh-Hans": return "可以直接使用推荐的模型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.no_local":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No running AI found. You can connect online or run one here.";
+          case "zh-Hans": return "暂时没找到正在运行的 AI。你可以使用在线服务，或在电脑上运行 AI。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.ollama":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install Ollama, choose and download a model that fits your computer, then send it a greeting. Leave Ollama open and come back here.";
+          case "zh-Hans": return "安装并打开 Ollama，选择适合这台电脑的模型下载。试着发一句“你好”，收到回复后保持软件打开，回到这里。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.online":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use an online AI";
+          case "zh-Hans": return "使用在线 AI";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.quota":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check your balance or choose another service.";
+          case "zh-Hans": return "请查看账户余额，或换一个服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.run_local":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run AI on this computer";
+          case "zh-Hans": return "在电脑上运行 AI";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.save_error":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not finish saving. Check file permissions and restart Aleph.";
+          case "zh-Hans": return "保存未完成，请检查文件权限并重新启动 Aleph。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.search_again":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search again";
+          case "zh-Hans": return "重新查找";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.sign_in":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sign in with your browser. Your account will stay signed in.";
+          case "zh-Hans": return "请在浏览器登录。登录后将保留账号连接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.sign_in_connect":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sign in and connect";
+          case "zh-Hans": return "登录并连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.start_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start chatting anyway";
+          case "zh-Hans": return "先开始聊天";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.studio":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "In LM Studio, download and load a model. Start the local server in Developer, then return here.";
+          case "zh-Hans": return "在 LM Studio 中下载并加载模型，在开发者页面启动本地服务，然后回到这里。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.test_connect":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Test and connect";
+          case "zh-Hans": return "测试并连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No reply yet. The model may still be loading. Try again.";
+          case "zh-Hans": return "还没收到回复，模型可能仍在加载，请稍后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to connect. Check the service and try again.";
+          case "zh-Hans": return "暂时无法连接，请检查服务后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "common.wizard.welcome":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Welcome to Aleph";
+          case "zh-Hans": return "欢迎使用 Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.automatic":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Automatic (unspecified)";
+          case "zh-Hans": return "自动（不指定）";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.chinese":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chinese";
+          case "zh-Hans": return "简体中文";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.english":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "English";
+          case "zh-Hans": return "英语";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.failed":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "names") || typeof args["names"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subsystems that failed to reload " + String(args["names"]);
+          case "zh-Hans": return "重载失败的子系统 " + String(args["names"]);
+        }
+        throw new RangeError("Unknown locale");
       case "settings.language":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return "Interface language";
           case "zh-Hans": return "界面语言";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh general settings";
+          case "zh-Hans": return "刷新通用设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.reload":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload configuration";
+          case "zh-Hans": return "重载配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.reloaded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configuration reloaded";
+          case "zh-Hans": return "配置已重载";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.reply_option":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply language " + String(args["name"]);
+          case "zh-Hans": return "回复语言 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.reply_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply language saved";
+          case "zh-Hans": return "回复语言已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.response_language":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model reply language";
+          case "zh-Hans": return "模型回复语言";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.restart":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart the service for the reply language to take effect.";
+          case "zh-Hans": return "重启服务后，模型回复语言设置才会生效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Language saved";
+          case "zh-Hans": return "语言已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.system":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "System language";
+          case "zh-Hans": return "系统语言";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The outcome is unknown. Refresh before retrying.";
+          case "zh-Hans": return "操作结果未知，请先刷新再重试。";
         }
         throw new RangeError("Unknown locale");
       default: throw new RangeError("Unknown translation " + key);

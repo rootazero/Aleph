@@ -138,7 +138,7 @@ export function Settings(props: FontStatusProps & {
             : "This device could not save your settings. They will be lost when the Panel restarts."}</Text>
         </If>
         <If when={sdk && shows("general")}>
-          <GatewayGeneral model={props.gatewayGeneral} chinese={props.chinese} />
+          <GatewayGeneral model={props.gatewayGeneral} />
         </If>
         <If when={shows("general")}>
           <LaunchAtLogin chinese={props.chinese} />

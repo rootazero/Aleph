@@ -1,49 +1,32 @@
 import { batch, signal, Text } from "nsh";
+import { localeOptions, type createPanelI18n, type Translator } from "../i18n";
 import { PanelAction, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
-const options = [
-  { value: null, en: "System language", zh: "系统语言" },
-  { value: "en", en: "English", zh: "英语" },
-  { value: "zh", en: "Chinese", zh: "简体中文" },
-] as const;
-
 type Language = string | null;
-type GeneralConfig = { language?: Language };
+type GeneralConfig = { language?: Language; response_language?: Language };
+type LanguagePatch = { language: Language } | { response_language: string };
 type ConfigReload = { ok: boolean; reloaded: string[]; failed: { subsystem: string }[] };
+type Notice = "settings.saved" | "settings.reply_saved" | "settings.reloaded";
+type Failure = { key: "settings.unknown" } | { key: "settings.failed"; names: string } | { message: string };
 
-function languageOption(value: Language): Language {
-  if (value?.toLowerCase().startsWith("zh")) return "zh";
-  if (value?.toLowerCase().startsWith("en")) return "en";
-  return null;
-}
-
-export function createGatewayGeneral(chinese: () => boolean, onLanguage: (language: Language) => void) {
+export function createGatewayGeneral({ t, setGatewayLanguage }: ReturnType<typeof createPanelI18n>) {
   let sdk: PanelSdk | null = null;
   const config = signal<GeneralConfig | null>(null);
   const pending = signal(false);
   const readRequired = signal(false);
-  const error = signal<string | null>(null);
-  const notice = signal<string | null>(null);
-  const text = (en: string, zh: string) => chinese() ? zh : en;
+  const error = signal<Failure | null>(null);
+  const notice = signal<Notice | null>(null);
 
   async function read(current: PanelSdk) {
-    try {
-      const result = await current.invoke("general_config.get") as GeneralConfig;
-      if (!current.active()) return;
-      batch(() => {
-        config.set(result);
-        onLanguage(result.language ?? null);
-        readRequired.set(false);
-      });
-    } catch (failure) {
-      if (current.active()) batch(() => {
-        config.set(null);
-        onLanguage(null);
-      });
-      throw failure;
-    }
+    const result = await current.invoke("general_config.get") as GeneralConfig;
+    if (!current.active()) return;
+    batch(() => {
+      config.set(result);
+      setGatewayLanguage(result.language ?? null);
+      readRequired.set(false);
+    });
   }
 
   async function perform(operation: (current: PanelSdk) => Promise<void>, writing = false) {
@@ -58,22 +41,22 @@ export function createGatewayGeneral(chinese: () => boolean, onLanguage: (langua
       if (!current.active()) return;
       if (writing && failure instanceof RpcError && failure.code === HOST_UNAVAILABLE) {
         readRequired.set(true);
-        error.set(text("The outcome is unknown. Refresh before retrying.", "操作结果未知，请先刷新再重试。"));
+        error.set({ key: "settings.unknown" });
       } else {
-        error.set((failure as Error).message);
+        error.set({ message: (failure as Error).message });
       }
     } finally {
       if (current.active()) pending.set(false);
     }
   }
 
-  function choose(language: Language) {
+  function choose(patch: LanguagePatch) {
     void perform(async (current) => {
-      await current.invoke("general_config.update", { language, idempotency_key: newIdempotencyKey() });
+      await current.invoke("general_config.update", { ...patch, idempotency_key: newIdempotencyKey() });
       if (!current.active()) return;
       readRequired.set(true);
       await read(current);
-      if (current.active()) notice.set(text("Language saved", "语言已保存"));
+      if (current.active()) notice.set("language" in patch ? "settings.saved" : "settings.reply_saved");
     }, true);
   }
 
@@ -84,8 +67,8 @@ export function createGatewayGeneral(chinese: () => boolean, onLanguage: (langua
       readRequired.set(true);
       await read(current);
       if (!current.active()) return;
-      if (result.ok) notice.set(text("Configuration reloaded", "配置已重载"));
-      else error.set(`${text("Subsystems that failed to reload", "重载失败的子系统")} ${result.failed.map((row) => row.subsystem).join(", ")}`);
+      if (result.ok) notice.set("settings.reloaded");
+      else error.set({ key: "settings.failed", names: result.failed.map(row => row.subsystem).join(", ") });
     }, true);
   }
 
@@ -98,44 +81,77 @@ export function createGatewayGeneral(chinese: () => boolean, onLanguage: (langua
       readRequired.set(false);
       error.set(null);
       notice.set(null);
-      onLanguage(null);
+      setGatewayLanguage(null);
     });
     if (next) void perform(read);
   }
 
-  return { connect, config, pending, readRequired, error, notice, choose, reload, refresh: () => void perform(read) };
+  return { t, connect, config, pending, readRequired, error, notice, choose, reload, refresh: () => void perform(read) };
 }
 
 export type GatewayGeneralState = ReturnType<typeof createGatewayGeneral>;
 
-export function GatewayGeneral(props: { model: GatewayGeneralState; chinese: () => boolean }) {
-  const { config, pending, readRequired, error, notice, choose, reload, refresh } = props.model;
-  const text = (en: string, zh: string) => props.chinese() ? zh : en;
+function languageOption(value: Language) {
+  const normalized = value?.toLowerCase().replaceAll("_", "-");
+  return localeOptions.find(option => [option.tag, ...option.aliases].some(tag => tag.toLowerCase() === normalized));
+}
 
+function languageName(t: Translator, option: typeof localeOptions[number]) {
+  if (option.tag === "en") return t("settings.english");
+  if (option.tag === "zh-Hans") return t("settings.chinese");
+  return option.nativeName;
+}
+
+function LanguageOptions(props: { model: GatewayGeneralState; reply: boolean }) {
+  const { t, config, pending, readRequired, choose } = props.model;
+  const value = () => props.reply ? config()?.response_language ?? config()?.language ?? "auto" : config()?.language ?? null;
+  const selected = () => languageOption(value())?.configValue ?? value();
+  const fallback = () => props.reply ? "auto" : null;
+  const label = () => props.reply ? t("settings.automatic") : t("settings.system");
+  const disabled = () => pending() || readRequired();
+  const select = (language: Language) => choose(props.reply ? { response_language: language ?? "auto" } : { language });
+  return <PanelRow>
+    <PanelAction accessibilityLabel={label()} label={selected() === fallback() ? `${label()} ✓` : label()}
+      selected={selected() === fallback()} disabled={disabled() || selected() === fallback()} onPress={() => select(fallback())} />
+    <Each of={localeOptions} key={option => option.tag}>
+      {option => {
+        const chosen = () => selected() === option().configValue;
+        const name = () => languageName(t, option());
+        return <PanelAction accessibilityLabel={props.reply ? t("settings.reply_option", { name: name() }) : name()}
+          label={chosen() ? `${name()} ✓` : name()} selected={chosen()} class={chosen() ? "border-primary" : ""}
+          disabled={disabled() || chosen()} onPress={() => select(option().configValue)} />;
+      }}
+    </Each>
+    <If when={value() !== fallback() && !languageOption(value())}>
+      <PanelAction label={`${value()} ✓`} selected disabled />
+    </If>
+  </PanelRow>;
+}
+
+export function GatewayGeneral(props: { model: GatewayGeneralState }) {
+  const { t, config, pending, readRequired, error, notice, reload, refresh } = props.model;
+  const failureMessage = (failure: Failure) => {
+    if ("message" in failure) return failure.message;
+    if (failure.key === "settings.failed") return t(failure.key, { names: failure.names });
+    return t(failure.key);
+  };
   return (
     <PanelSection gap="gap-3">
       <If when={config()}>
-        <Text class="text-sm text-muted-foreground">{text("Language", "语言")}</Text>
-        <PanelRow>
-          <Each of={options} key={(option) => option.en}>
-            {(option) => {
-              const chosen = () => languageOption(config()?.language ?? null) === option().value;
-              const label = () => text(option().en, option().zh);
-              return <PanelAction accessibilityLabel={label()} label={chosen() ? `${label()} ✓` : label()} selected={chosen()}
-                class={chosen() ? "border-primary" : ""} disabled={pending() || readRequired() || chosen()}
-                onPress={() => choose(option().value)} />;
-            }}
-          </Each>
-        </PanelRow>
+        <Text class="text-sm text-muted-foreground">{t("settings.language")}</Text>
+        <LanguageOptions model={props.model} reply={false} />
+        <Text class="text-sm text-muted-foreground">{t("settings.response_language")}</Text>
+        <LanguageOptions model={props.model} reply />
+        <Text class="text-sm text-muted-foreground">{t("settings.restart")}</Text>
       </If>
       <PanelRow>
         <If when={config()}>
-          <PanelAction label={text("Reload configuration", "重载配置")} disabled={pending() || readRequired()} onPress={reload} />
+          <PanelAction label={t("settings.reload")} disabled={pending() || readRequired()} onPress={reload} />
         </If>
-        <PanelAction label={text("Refresh general settings", "刷新通用设置")} disabled={pending()} onPress={refresh} />
+        <PanelAction label={t("settings.refresh")} disabled={pending()} onPress={refresh} />
       </PanelRow>
-      <If when={notice()}>{(message) => <PanelStatus message={message()} />}</If>
-      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+      <If when={notice()}>{key => <PanelStatus message={t(key())} />}</If>
+      <If when={error()}>{failure => <PanelStatus error message={failureMessage(failure())} />}</If>
     </PanelSection>
   );
 }

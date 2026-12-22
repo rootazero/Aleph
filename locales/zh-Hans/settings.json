@@ -1,3 +1,17 @@
 {
-  "language": "界面语言"
+  "language": "界面语言",
+  "response_language": "模型回复语言",
+  "system": "系统语言",
+  "automatic": "自动（不指定）",
+  "restart": "重启服务后，模型回复语言设置才会生效。",
+  "reply_option": "回复语言 {name}",
+  "english": "英语",
+  "chinese": "简体中文",
+  "unknown": "操作结果未知，请先刷新再重试。",
+  "saved": "语言已保存",
+  "reply_saved": "回复语言已保存",
+  "reloaded": "配置已重载",
+  "failed": "重载失败的子系统 {names}",
+  "reload": "重载配置",
+  "refresh": "刷新通用设置"
 }

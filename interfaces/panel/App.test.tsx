@@ -2679,20 +2679,25 @@ test("General applies the Gateway language before opening Settings and confirms 
   denied = true;
   await app.press("Refresh general settings");
   await app.waitFor("Permission denied");
-  expect(app.shows("System language ✓")).toBe(false);
+  expect(app.shows("System language ✓")).toBe(true);
   expect(app.enabled("Refresh general settings")).toBe(true);
 });
 
-test("General ignores a delayed startup language from a replaced connection", async () => {
+test("i18n_settings_isolation", async () => {
   const held = deferredReply<void>();
   let reads = 0;
   const newSubject = "new-subject";
   const handlers = {
-    ...gateway({ "general_config.get": async () => {
-      if (++reads !== 1) return { language: "zh" };
-      await held.wait();
-      return { language: "en" };
-    } }),
+    ...gateway({
+      "search_config.get": () => ({ supports_patch_v1: true, enabled: true, default_provider: "", max_results: 5, timeout_seconds: 10, backends: [] }),
+      "fetch_config.get": () => ({ supports_patch_v1: true, backends: [] }),
+      "general_config.get": async () => {
+        if (++reads !== 1) return { language: "zh" };
+        await held.wait();
+        return { language: "en" };
+      },
+    }),
+    "aleph.updateStatus": () => desktopOffer,
     "aleph.connection": () => ({ ...CONNECTED, state: "disconnected", subject: null }),
   };
   const app = await openPanel({ locale: "en-US", storage: {
@@ -2700,19 +2705,101 @@ test("General ignores a delayed startup language from a replaced connection", as
     [`aleph.panel.layout.v1:${ENDPOINT}:${newSubject}`]: OVERVIEW_LAYOUT,
   }, host: { handlers } });
   const first = app.host.send("aleph.connection", CONNECTED);
+  const steps: Promise<unknown>[] = [first];
+  const press = async (label: string, next: string) => {
+    steps.push(app.press(label));
+    await waitForView(next, () => app.shows(next));
+  };
   try {
     await held.started;
     expect(reads).toBe(1);
     await app.host.send("aleph.connection", { ...CONNECTED, subject: newSubject });
-    await app.waitFor("label:外观与设置");
+    await waitForView("Chinese settings", () => app.shows("label:外观与设置"));
     expect(reads).toBe(2);
+    await press("label:外观与设置", "label:设置页：常规");
+    await press("label:设置页：常规", "简体中文 ✓");
+    expect(app.shows("界面语言")).toBe(true);
+    expect(app.shows("模型回复语言")).toBe(true);
+    await press("label:设置页：搜索", "label:添加自定义搜索服务");
+    await press("label:添加自定义搜索服务", "id:Provider type searxng");
+    await press("id:Provider type searxng", "label:服务名称");
+    steps.push(app.type("label:服务名称", "office"));
+    await waitForView("draft", () => app.value("label:服务名称") === "office");
+    await press("label:更新", "更新到 Aleph 2.0.0？");
   } finally {
     held.resolve();
-    await first;
+    await Promise.all(steps);
   }
+  expect(app.shows("更新到 Aleph 2.0.0？")).toBe(true);
+  await app.press("取消");
+  expect(app.shows("label:保存")).toBe(true);
+  expect(app.value("label:服务名称")).toBe("office");
+});
+
+test("i18n_settings keeps confirmed language on failure and updates one preference at a time", async () => {
+  let language: string | null = "zh_CN";
+  let response_language = "fr-CA";
+  const patches: unknown[] = [];
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "general_config.get": () => ({ language, response_language }),
+    "general_config.update": params => {
+      const { idempotency_key, ...patch } = params as { idempotency_key: string; language?: string | null; response_language?: string };
+      patches.push(patch);
+      if (!idempotency_key) return new FixtureRefusal("Missing key");
+      if (patches.length === 1) return new FixtureRefusal("Permission denied");
+      if (patch.language !== undefined) language = patch.language;
+      if (patch.response_language) response_language = patch.response_language;
+      return { success: true };
+    },
+  }) } });
   await app.press("label:外观与设置");
   await app.press("label:设置页：常规");
-  await app.waitFor("简体中文 ✓");
+  expect(app.shows("fr-CA ✓")).toBe(true);
+  await app.press("label:系统语言");
+  await app.waitFor("Permission denied");
+  expect(app.shows("简体中文 ✓")).toBe(true);
+  await app.press("label:系统语言");
+  await app.waitFor("System language ✓");
+  expect(app.shows("fr-CA ✓")).toBe(true);
+  await app.press("label:Automatic (unspecified)");
+  await app.waitFor("Automatic (unspecified) ✓");
+  expect(app.shows("Restart the service for the reply language to take effect.")).toBe(true);
+  expect(patches).toEqual([{ language: null }, { language: null }, { response_language: "auto" }]);
+});
+
+test("i18n_settings waits for confirmed readback and preserves an unknown explicit locale", async () => {
+  let reads = 0;
+  const app = await openPanel({ locale: "zh-CN", host: { handlers: gateway({
+    "general_config.get": () => {
+      if (++reads === 2) return new FixtureRefusal("Read failed");
+      return { language: reads === 1 ? "fr-CA" : null, response_language: "en" };
+    },
+    "general_config.update": () => ({ success: true }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  expect(app.shows("fr-CA ✓")).toBe(true);
+  await app.press("label:System language");
+  await app.waitFor("Read failed");
+  expect(app.shows("fr-CA ✓")).toBe(true);
+  expect(app.enabled("label:System language")).toBe(false);
+  await app.press("Refresh general settings");
+  await app.waitFor("系统语言 ✓");
+  expect(rpcCalls(app, "general_config.update")).toBe(1);
+});
+
+test("i18n_settings offline and first AI wizard use the host locale", async () => {
+  const app = await openPanel({ locale: "zh_TW", host: { handlers: {
+    ...gateway({
+      "wizard.firstAIStatus": () => ({ status: "Eligible", local: true, version: "1" }),
+      "wizard.discoverLocal": () => ({ services: [] }),
+    }),
+    "aleph.connection": () => ({ state: "unavailable" }),
+  } } });
+  await app.waitFor("重新连接");
+  await app.host.send("aleph.connection", { ...CONNECTED, first_ai_required: true });
+  await app.waitFor("欢迎使用 Aleph");
+  expect(rpcCalls(app, "general_config.get")).toBe(0);
 });
 
 const startingPolicies = {

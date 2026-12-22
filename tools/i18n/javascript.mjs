@@ -21,11 +21,13 @@ function render(template, rules) {
 }
 
 function types(locales, keys) {
+  const options = locales.map(({ tag, configValue, nativeName, aliases }) => ({ tag, configValue, nativeName, aliases }));
   const fields = Object.entries(keys).map(([key, params]) => {
     const fields = Object.entries(params).map(([name, kind]) => `${quote(name)}: ${kind === 'integer' ? 'number' : 'string'}`);
     return `  ${quote(key)}: ${fields.length ? `{ ${fields.join(', ')} }` : 'undefined'};`;
   });
   return `export type Locale = ${locales.map(l => quote(l.tag)).join(' | ')};
+export const localeOptions = ${quote(options)};
 export type Args = {
 ${fields.join('\n')}
 };

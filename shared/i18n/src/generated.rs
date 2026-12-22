@@ -57,13 +57,358 @@ pub mod common {
             crate::Locale::ZhHans => "取消".to_owned(),
         }
     }
+
+    pub fn reconnect(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reconnect".to_owned(),
+            crate::Locale::ZhHans => "重新连接".to_owned(),
+        }
+    }
+
+    pub fn unavailable(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Cannot reach Aleph. Check the configuration file and its read permissions.".to_owned(),
+            crate::Locale::ZhHans => "无法连接本机 Aleph。请检查配置文件及其读取权限。".to_owned(),
+        }
+    }
+
+    pub mod wizard {
+        pub fn administrator(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Reconnect to the local Aleph service as an administrator.".to_owned(),
+                crate::Locale::ZhHans => "请以管理员身份重新连接本机 Aleph 服务。".to_owned(),
+            }
+        }
+
+        pub fn back(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Back to search".to_owned(),
+                crate::Locale::ZhHans => "返回并重新查找".to_owned(),
+            }
+        }
+
+        pub fn chat_only(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "This AI answered, but we could not verify that it can change settings.".to_owned(),
+                crate::Locale::ZhHans => "这个 AI 能回答问题，但还没确认它能帮你修改设置。".to_owned(),
+            }
+        }
+
+        pub fn checking(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Checking the connection and saving your choice…".to_owned(),
+                crate::Locale::ZhHans => "正在测试连接并保存你的选择…".to_owned(),
+            }
+        }
+
+        pub fn choose_model(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Choose a model to test on this computer.".to_owned(),
+                crate::Locale::ZhHans => "找到本机 AI 了。选一个模型，试试它能不能帮你做事。".to_owned(),
+            }
+        }
+
+        pub fn choose_service(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Choose a service. It will receive your messages and may charge for the test and later use.".to_owned(),
+                crate::Locale::ZhHans => "选择在线服务。测试和后续对话会发送给该服务，可能产生费用。".to_owned(),
+            }
+        }
+
+        pub fn conflict(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Settings changed. Go back and try again.".to_owned(),
+                crate::Locale::ZhHans => "设置已有变化，请返回重试。".to_owned(),
+            }
+        }
+
+        pub fn credentials(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Check your access key or sign in again.".to_owned(),
+                crate::Locale::ZhHans => "请检查访问密钥或重新登录。".to_owned(),
+            }
+        }
+
+        pub fn get_key(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Get an access key ↗".to_owned(),
+                crate::Locale::ZhHans => "获取访问密钥 ↗".to_owned(),
+            }
+        }
+
+        pub fn introduction(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Connect one AI. Then tell it what you want to do in your own words.".to_owned(),
+                crate::Locale::ZhHans => "先接入一个 AI，以后就可以直接告诉它你想做什么。".to_owned(),
+            }
+        }
+
+        pub fn key(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Access key (API key)".to_owned(),
+                crate::Locale::ZhHans => "访问密钥（API Key）".to_owned(),
+            }
+        }
+
+        pub fn key_hint(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Create a key on your service’s website. Keep it private, like a password.".to_owned(),
+                crate::Locale::ZhHans => "在服务商网站创建密钥。它像密码一样，请只粘贴在这里。".to_owned(),
+            }
+        }
+
+        pub fn loading_services(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Loading services…".to_owned(),
+                crate::Locale::ZhHans => "正在获取在线服务…".to_owned(),
+            }
+        }
+
+        pub fn local_setup(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "The local service needs a model.".to_owned(),
+                crate::Locale::ZhHans => "本机服务已经启动，还需要下载或加载一个模型。".to_owned(),
+            }
+        }
+
+        pub fn looking(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Looking for AI on this computer…".to_owned(),
+                crate::Locale::ZhHans => "正在查找这台电脑上的 AI…".to_owned(),
+            }
+        }
+
+        pub fn model(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Model name".to_owned(),
+                crate::Locale::ZhHans => "模型名称".to_owned(),
+            }
+        }
+
+        pub fn model_error(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Check the model name or choose another model.".to_owned(),
+                crate::Locale::ZhHans => "请核对模型名称，或换一个模型。".to_owned(),
+            }
+        }
+
+        pub fn model_hint(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "You can keep the suggested model.".to_owned(),
+                crate::Locale::ZhHans => "可以直接使用推荐的模型。".to_owned(),
+            }
+        }
+
+        pub fn no_local(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "No running AI found. You can connect online or run one here.".to_owned(),
+                crate::Locale::ZhHans => "暂时没找到正在运行的 AI。你可以使用在线服务，或在电脑上运行 AI。".to_owned(),
+            }
+        }
+
+        pub fn ollama(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Install Ollama, choose and download a model that fits your computer, then send it a greeting. Leave Ollama open and come back here.".to_owned(),
+                crate::Locale::ZhHans => "安装并打开 Ollama，选择适合这台电脑的模型下载。试着发一句“你好”，收到回复后保持软件打开，回到这里。".to_owned(),
+            }
+        }
+
+        pub fn online(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Use an online AI".to_owned(),
+                crate::Locale::ZhHans => "使用在线 AI".to_owned(),
+            }
+        }
+
+        pub fn quota(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Check your balance or choose another service.".to_owned(),
+                crate::Locale::ZhHans => "请查看账户余额，或换一个服务。".to_owned(),
+            }
+        }
+
+        pub fn run_local(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Run AI on this computer".to_owned(),
+                crate::Locale::ZhHans => "在电脑上运行 AI".to_owned(),
+            }
+        }
+
+        pub fn save_error(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Could not finish saving. Check file permissions and restart Aleph.".to_owned(),
+                crate::Locale::ZhHans => "保存未完成，请检查文件权限并重新启动 Aleph。".to_owned(),
+            }
+        }
+
+        pub fn search_again(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Search again".to_owned(),
+                crate::Locale::ZhHans => "重新查找".to_owned(),
+            }
+        }
+
+        pub fn sign_in(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Sign in with your browser. Your account will stay signed in.".to_owned(),
+                crate::Locale::ZhHans => "请在浏览器登录。登录后将保留账号连接。".to_owned(),
+            }
+        }
+
+        pub fn sign_in_connect(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Sign in and connect".to_owned(),
+                crate::Locale::ZhHans => "登录并连接".to_owned(),
+            }
+        }
+
+        pub fn start_chat(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Start chatting anyway".to_owned(),
+                crate::Locale::ZhHans => "先开始聊天".to_owned(),
+            }
+        }
+
+        pub fn studio(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "In LM Studio, download and load a model. Start the local server in Developer, then return here.".to_owned(),
+                crate::Locale::ZhHans => "在 LM Studio 中下载并加载模型，在开发者页面启动本地服务，然后回到这里。".to_owned(),
+            }
+        }
+
+        pub fn test_connect(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Test and connect".to_owned(),
+                crate::Locale::ZhHans => "测试并连接".to_owned(),
+            }
+        }
+
+        pub fn timeout(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "No reply yet. The model may still be loading. Try again.".to_owned(),
+                crate::Locale::ZhHans => "还没收到回复，模型可能仍在加载，请稍后重试。".to_owned(),
+            }
+        }
+
+        pub fn unavailable(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Unable to connect. Check the service and try again.".to_owned(),
+                crate::Locale::ZhHans => "暂时无法连接，请检查服务后重试。".to_owned(),
+            }
+        }
+
+        pub fn welcome(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Welcome to Aleph".to_owned(),
+                crate::Locale::ZhHans => "欢迎使用 Aleph".to_owned(),
+            }
+        }
+    }
 }
 
 pub mod settings {
+    pub fn automatic(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Automatic (unspecified)".to_owned(),
+            crate::Locale::ZhHans => "自动（不指定）".to_owned(),
+        }
+    }
+
+    pub fn chinese(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Chinese".to_owned(),
+            crate::Locale::ZhHans => "简体中文".to_owned(),
+        }
+    }
+
+    pub fn english(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "English".to_owned(),
+            crate::Locale::ZhHans => "英语".to_owned(),
+        }
+    }
+
+    pub fn failed(locale: crate::Locale, arg_names: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Subsystems that failed to reload {}", arg_names),
+            crate::Locale::ZhHans => format!("重载失败的子系统 {}", arg_names),
+        }
+    }
+
     pub fn language(locale: crate::Locale) -> String {
         match locale {
             crate::Locale::En => "Interface language".to_owned(),
             crate::Locale::ZhHans => "界面语言".to_owned(),
+        }
+    }
+
+    pub fn refresh(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Refresh general settings".to_owned(),
+            crate::Locale::ZhHans => "刷新通用设置".to_owned(),
+        }
+    }
+
+    pub fn reload(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reload configuration".to_owned(),
+            crate::Locale::ZhHans => "重载配置".to_owned(),
+        }
+    }
+
+    pub fn reloaded(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Configuration reloaded".to_owned(),
+            crate::Locale::ZhHans => "配置已重载".to_owned(),
+        }
+    }
+
+    pub fn reply_option(locale: crate::Locale, arg_name: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Reply language {}", arg_name),
+            crate::Locale::ZhHans => format!("回复语言 {}", arg_name),
+        }
+    }
+
+    pub fn reply_saved(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reply language saved".to_owned(),
+            crate::Locale::ZhHans => "回复语言已保存".to_owned(),
+        }
+    }
+
+    pub fn response_language(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Model reply language".to_owned(),
+            crate::Locale::ZhHans => "模型回复语言".to_owned(),
+        }
+    }
+
+    pub fn restart(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Restart the service for the reply language to take effect.".to_owned(),
+            crate::Locale::ZhHans => "重启服务后，模型回复语言设置才会生效。".to_owned(),
+        }
+    }
+
+    pub fn saved(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Language saved".to_owned(),
+            crate::Locale::ZhHans => "语言已保存".to_owned(),
+        }
+    }
+
+    pub fn system(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "System language".to_owned(),
+            crate::Locale::ZhHans => "系统语言".to_owned(),
+        }
+    }
+
+    pub fn unknown(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "The outcome is unknown. Refresh before retrying.".to_owned(),
+            crate::Locale::ZhHans => "操作结果未知，请先刷新再重试。".to_owned(),
         }
     }
 }
