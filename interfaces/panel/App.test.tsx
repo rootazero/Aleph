@@ -3436,6 +3436,8 @@ test("workspace title leaves the keyboard path to resize, reset and close intact
   await app.keyboard.press("shift+tab");
   await app.keyboard.press("left");
   expect(app.layout("id:panel-workspace-pane")!.width).toBe(424);
+  await app.keyboard.press("right");
+  expect(app.layout("id:panel-workspace-pane")!.width).toBe(400);
   await app.keyboard.press("home");
   expect(app.layout("id:panel-workspace-pane")!.width).toBe(280);
   await app.keyboard.press("enter");
@@ -16494,6 +16496,92 @@ function workspaceRun() {
   return { history, finish };
 }
 
+test("desktop light resource hint ignores research discovery across connection loss", async () => {
+  const listing = deferredReply<void>();
+  const recovery = deferredReply<void>();
+  const run = workspaceRun();
+  let stale = false;
+  let study = "";
+  const app = await openChat(researchGateway("research", {
+    "chat.history": async () => {
+      if (stale) await recovery.wait();
+      return { ...run.history(), session: { mode: "research" } };
+    },
+    "research.list": async () => {
+      if (!study) return { items: [] };
+      const item = { ...researchSnapshot(), study_id: study };
+      if (!stale) await listing.wait();
+      return { items: [item] };
+    },
+  }), { reducedMotion: true });
+  await openChatView(app, "Files");
+  study = "old";
+  const notify = () => app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "old", revision: "2" } });
+  const discovering = notify();
+  await listing.started;
+  const before = rpcCalls(app, "research.list");
+  stale = true;
+  const loading = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await recovery.started;
+  listing.resolve();
+  await app.wait(50);
+  const hinted = app.shows("Open Research · old");
+  const during = notify();
+  await app.wait(50);
+  const reads = rpcCalls(app, "research.list");
+  study = "current";
+  recovery.resolve();
+  await Promise.all([discovering, loading, during]);
+  expect(hinted).toBe(false);
+  expect(reads).toBe(before);
+  await app.waitFor("Open Research · current");
+  expect(app.shows("Open Research · old")).toBe(false);
+  expect(app.shows("label:Close conversation files")).toBe(true);
+});
+
+test("desktop light resource hint survives denied access to a different study", async () => {
+  let study = "";
+  let reads = 0;
+  const app = await openChat(researchGateway("research", {
+    "research.list": () => {
+      if (!study) return { items: [] };
+      if (study === "other" && ++reads === 2) return new FixtureRefusal("Access denied", -32008);
+      return { items: [{ ...researchSnapshot(), study_id: study }] };
+    },
+  }), { reducedMotion: true });
+  await openChatView(app, "Files");
+  const notify = () => app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: study, revision: "1" } });
+  study = "first";
+  await notify();
+  await app.waitFor("Open Research · first");
+  study = "other";
+  await notify();
+  await app.waitUntil(() => reads === 2);
+  expect(app.shows("Open Research · first")).toBe(true);
+  expect(app.shows("label:Close conversation files")).toBe(true);
+});
+
+test("desktop light resource hint disappears on denied access after run completion", async () => {
+  const run = workspaceRun();
+  let available = false;
+  let denied = false;
+  const app = await openChat(researchGateway("research", {
+    "chat.history": () => ({ ...run.history(), session: { mode: "research" } }),
+    "research.list": () => denied ? new FixtureRefusal("Access denied", -32008) : { items: available ? [researchSnapshot()] : [] },
+  }), { reducedMotion: true });
+  await openChatView(app, "Files");
+  available = true;
+  await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "1" } });
+  await app.waitFor("Open Research · study");
+  await run.finish(app, 1);
+  denied = true;
+  await app.press("Open Research · study");
+  await app.waitFor("Cannot open this resource");
+  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("Open Research · study")).toBe(false);
+  expect(rpcCalls(app, "research.get")).toBe(0);
+});
+
 test("desktop light completed run keeps the new research result over an older selection", async () => {
   const run = workspaceRun();
   let study = "prior-study";
@@ -18328,6 +18416,33 @@ test("desktop Context remains available without Files when the capability snapsh
   await app.waitFor("Last measured request · turn 7");
   expect(rpcParams(app, "context.breakdown")).toEqual([{ session_key: "s-1" }, { session_key: "s-1" }]);
   expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("desktop Context mounts only one sheet after Files recovers", async () => {
+  let available = false;
+  let turn = 0;
+  const app = await openChat(chatGateway({
+    "panel.capabilities.snapshot": () => available
+      ? { revision: 4, declarations: [], project_context: { project_id: null, generation: 0 } }
+      : new FixtureRefusal("snapshot unavailable"),
+    "context.breakdown": () => ({ session_key: "s-1", turn: ++turn, dynamic_bytes_sent: 0, layers: [], tools: [],
+      messages: { tool_results: 0, reasoning: 0, other: 0 } }),
+  }).handlers);
+  await app.press("label:Context");
+  await app.waitFor("Last measured request · turn 1");
+  available = true;
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("label:Open workspace");
+  await openChatView(app, "Context");
+  await app.waitFor("Last measured request · turn 2");
+  expect(app.count("text:Close Context")).toBe(1);
+  expect(app.shows("Last measured request · turn 1")).toBe(false);
+  await app.press("Close Context");
+  available = false;
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("label:Context");
+  expect(app.shows("Close Context")).toBe(false);
+  expect(rpcParams(app, "context.breakdown")).toEqual([{ session_key: "s-1" }, { session_key: "s-1" }]);
 });
 
 test("context separates sent prompt, pre-trim skill and estimated tool results", async () => {
@@ -22718,6 +22833,7 @@ for (const platform of ["macos", "web"] as const) test(`${platform === "macos" ?
     ["Execution permissions · Default", "label:Execution permissions Ask", "Execution permissions · Ask"],
     ["label:Choose reasoning depth", "label:Reasoning High", "Reasoning · High"],
   ]) {
+    await app.waitFor(trigger);
     const anchor = app.layout(trigger)!;
     await app.press(trigger);
     await app.waitFor(choice);

@@ -25,23 +25,14 @@ export async function readActivity(
   let failed = false;
   let teamsUnknown = false;
   const unread = new Set<string | undefined>();
-  if (!room) {
-    try {
-      const result = await invoke("teams.list") as { teams: Target[] };
-      if (!Array.isArray(result.teams)) throw new Error("Missing team snapshot");
-      teams = result.teams;
-    } catch (error) { failed = true; teamsUnknown = classify(error) === "transient"; }
-  }
-  if (!current()) return;
-  const order = new Map(teams.map((team, i) => [team.id, i + 1]));
   const next: Activity[] = [];
-  const aggregate = !room && teams.length > 0;
+  const targets: (string | undefined)[] = [room?.id];
   let requests = reads;
   // Only successful legacy responses without the marker require per-team reads.
-  for (const id of room ? [room.id] : [undefined, ...order.keys()]) {
+  for (const id of targets) {
     if (!current()) return;
     if (!requests.length) break;
-    const combined = aggregate && !id;
+    const combined = !room && id === undefined;
     const params = { ...(room ? {} : { session }), ...(id ? { team_id: id } : {}),
       ...(combined ? { include_teams: true } : {}) };
     const snapshots = await Promise.all(requests.map(async ({ kind, op }) => {
@@ -51,7 +42,7 @@ export async function readActivity(
         if (!Array.isArray(items)) throw new Error("Missing activity snapshot");
         const all = combined && result.includes_teams === true;
         const rows = items.filter(row => row.kind === kind &&
-          (all ? row.team_id == null || order.has(row.team_id) : (row.team_id ?? undefined) === id) &&
+          (all || (row.team_id ?? undefined) === id) &&
           (room ? /^agent:[^:]+:team_chat:[^:]+$/.test(row.session) : row.session === session) &&
           (op === "pending" ? !!row.pending_id : !!row.run_id));
         return { rows, legacy: combined && !all };
@@ -59,17 +50,35 @@ export async function readActivity(
         const reason = classify(error);
         if (kind === "workflow" && op === "list_runs" && reason === "transient") {
           unread.add(id);
-          if (combined) for (const team of teams) unread.add(team.id);
+          if (combined) teamsUnknown = true;
         }
         if (reason !== "missing") failed = true;
         return { rows: [], legacy: false };
       }
     }));
+    if (!current()) return;
+    if (combined) {
+      requests = requests.filter((_, i) => snapshots[i].legacy);
+      // Personal-only results need no directory. Confirm every team before exposing its rows.
+      if (requests.length || snapshots.some(snapshot => snapshot.rows.some(row => row.team_id != null))) {
+        try {
+          const result = await invoke("teams.list") as { teams: Target[] };
+          if (!Array.isArray(result.teams)) throw new Error("Missing team snapshot");
+          teams = result.teams;
+          if (requests.length) targets.push(...new Set(teams.map(team => team.id)));
+        } catch (error) {
+          failed = true;
+          teamsUnknown ||= classify(error) === "transient";
+        }
+        if (!current()) return;
+      }
+    }
     for (const snapshot of snapshots) next.push(...snapshot.rows);
-    if (combined) requests = requests.filter((_, i) => snapshots[i].legacy);
   }
   // Preserve the previous personal-first, directory-order presentation.
+  const order = new Map(teams.map((team, i) => [team.id, i + 1]));
+  const visible = next.filter(row => row.team_id == null || order.has(row.team_id));
   const rank = (row: Activity) => order.get(row.team_id ?? "") ?? 0;
-  next.sort((a, b) => rank(a) - rank(b));
-  return { teams, next, failed, unread, teamsUnknown };
+  visible.sort((a, b) => rank(a) - rank(b));
+  return { teams, next: visible, failed, unread, teamsUnknown };
 }

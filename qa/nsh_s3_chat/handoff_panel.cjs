@@ -4,7 +4,7 @@ const { createHash, X509Certificate } = require('node:crypto');
 const fs = require('node:fs');
 const { chromium } = require('playwright');
 
-function observe(page) {
+function observe(page, rateLimited) {
   const requests = [];
   const counts = {};
   const errors = new Set();
@@ -25,6 +25,7 @@ function observe(page) {
       if (!entry) return;
       pending.delete(id);
       Object.assign(entry, { error, result });
+      if (error?.code === -32002) rateLimited.push(entry.method);
       if (error && !errors.has(entry.method)) {
         errors.add(entry.method);
         console.log(entry.method, error.code, error.data?.reason || error.message);
@@ -48,7 +49,8 @@ async function switchAgent(page, draft, agent, name) {
 
 async function exercise(context, { origin, ticket, checkNew }) {
   const page = await context.newPage();
-  const { requests, counts } = observe(page);
+  const rateLimited = [];
+  const { requests, counts } = observe(page, rateLimited);
   const chat = `${origin}/v1/panel/#/chat`;
   await page.goto(`${origin}/v1/panel/`);
   await page.getByPlaceholder('Pairing ticket or device token').fill(ticket);
@@ -104,7 +106,7 @@ async function exercise(context, { origin, ticket, checkNew }) {
   console.log('Reopened chat with original authors. Verified six downloaded Markdown sections.');
 
   const peer = await context.newPage();
-  const other = observe(peer).requests;
+  const { requests: other, counts: peerCounts } = observe(peer, rateLimited);
   await peer.goto(chat);
   await row(peer).click();
   await visible(peer, 'explore reply 3');
@@ -134,6 +136,10 @@ async function exercise(context, { origin, ticket, checkNew }) {
     assert.ok(other[1].result.new_session_key);
     assert.notEqual(other[1].result.new_session_key, key);
   }
+  // Include the terminal refresh and reads triggered by the final navigation.
+  await page.waitForTimeout(1200);
+  console.log('Requests per client', JSON.stringify([counts, peerCounts]));
+  assert.deepEqual(rateLimited, [], 'background requests must fit the configured Gateway limits');
 }
 
 async function run(fixture) {

@@ -102,7 +102,7 @@ export function RunActivity(props: {
     terminalRefresh = setTimeout(() => {
       terminalRefresh = undefined;
       void refresh();
-    }, 500);
+    }, 1000);
   });
   const connection = sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();

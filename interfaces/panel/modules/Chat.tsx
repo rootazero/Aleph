@@ -395,6 +395,7 @@ export function Chat(props: {
   const historyError = signal<string | null>(null);
   const historyFailed = () => historyError() !== null;
   const recovering = signal(false);
+  let discovery = 0;
   const activeRun = signal<string | null>(null);
   const plan = signal<Plan | null>(null);
   const planExpanded = signal(false);
@@ -584,6 +585,7 @@ export function Chat(props: {
   effect(() => { designRouteRun(); ++designRouteRevision; });
   let sessionOptionRead = 0;
   let appliedOptionRead = 0;
+  let latestHistoryRead = 0;
   let deferredSessionOptionRefresh: { key: string; epoch: number; run?: string } | null = null;
   let firstMode: { key: string; run: string; value: string; terminalRead?: number } | null = null;
   const applyMode = (key: string, session: NonNullable<History["session"]>, request: number) => {
@@ -940,6 +942,7 @@ export function Chat(props: {
         live_status_stale: liveRevision !== revision,
       }, null) as Snapshot | null;
       if (!snapshot) throw new Error("Unable to read conversation history.");
+      latestHistoryRead = optionRequest;
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) { resetWindowRequests(); authors.clear(); }
       rememberAuthors(messages);
@@ -1214,6 +1217,7 @@ export function Chat(props: {
       childRequest = null;
       ++childNavigation;
       invalidateHistory();
+      ++discovery;
       recovering.set(true);
       workbench.invalidateOffers();
       pendingSendEvents?.forEach((events) => { delete events.canvas; delete events.context; delete events.window; });
@@ -1390,7 +1394,8 @@ export function Chat(props: {
     const generation = optionRefreshGeneration;
     const room = roomProjectId();
     const params = { session_key: key, limit: 1, ...(room ? { room_project_id: room } : {}) };
-    const read = historyRequest?.pending ? sdk.invoke("chat.history", params) : sdk.refreshSession("chat.history", params).result;
+    const needed = () => generation === optionRefreshGeneration && key === sessionKey() && request >= latestHistoryRead;
+    const read = historyRequest?.pending ? sdk.invoke("chat.history", params) : sdk.refreshSession("chat.history", params, needed).result;
     void read.then((raw) => {
       const history = raw as History;
       if (!sdk.active() || generation !== optionRefreshGeneration || key !== sessionKey() || historyFailed() ||
@@ -2976,6 +2981,7 @@ export function Chat(props: {
     if (!workbench.available("design_draft")) designTitle = null;
     if (!workbench.available("canvas")) canvasTitle = null;
     if (!workbench.available("research")) researchHistory = false;
+    if (workbench.contextAvailable() && showContext()) showContext.set(false);
   });
   const filesAvailable = () => workbench.available("files");
   const conversationFiles = createConversationFiles(sdk, () => filesAvailable() ? sessionKey() : null, (count) => {
@@ -3068,8 +3074,8 @@ export function Chat(props: {
     const route = turnRoute();
     return run && (effectiveMode() === "research" || (route?.mode === "research" && route.run_id === run)) ? run : null;
   };
-  let discovery = 0;
   const discoverResearch = async () => {
+    if (recovering()) return;
     const request = ++discovery;
     const run = researchRun();
     const key = sessionKey();
@@ -3078,7 +3084,7 @@ export function Chat(props: {
     try {
       const items = await listResearch(sdk, key);
       const match = items.find(item => item.run_id === run);
-      if (!match || request !== discovery || !sdk.active() || scope !== workbench.scope() || run !== researchRun()) return;
+      if (!match || request !== discovery || recovering() || !sdk.active() || scope !== workbench.scope() || run !== researchRun()) return;
       workbench.offerResource({ kind: "research", session: key, id: match.study_id }, run);
     } catch {
       // Manual selection shows read errors without displacing another workspace.
@@ -3089,7 +3095,7 @@ export function Chat(props: {
     if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
       const event = data as { session_key: string; run_id?: string; kind: string; id: string };
-      if (topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
+      if (recovering() || topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
           !event.run_id || event.run_id !== activeRun() || !event.id || (event.kind === "surface" && workbench.resource()?.key.kind === "surface" && workbench.resource()?.key.id === event.id) || (workbench.loaded()?.sheet?.key.kind === event.kind && workbench.loaded()?.sheet?.key.id === event.id)) return;
       workbench.offerResource({ session: event.session_key, kind: event.kind, id: event.id }, event.run_id);
     });

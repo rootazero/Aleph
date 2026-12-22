@@ -32,6 +32,29 @@ test("Plugin Settings catalog discards older queries and invalidated connections
   expect(host.calls.length).toBe(3);
 });
 
+test("Chat refresh skips superseded reads but retains a shared plan reader and later invalidations", async () => {
+  const host = standIn();
+  const sdk = createSdk("aleph:chat", 1, host.shell);
+  const calls: string[] = [];
+  host.shell.rpc = async method => { calls.push(method); return calls.length; };
+  const params = { session_key: "s", limit: 1 };
+  let needed = true;
+  const options = sdk.refreshSession("chat.history", params, () => needed);
+  const plan = sdk.refreshSession("chat.history", params);
+  const thinking = sdk.refreshSession("thinking.get", { session_key: "s" }, () => needed);
+  needed = false;
+  expect(await thinking.result).toBe(null);
+  expect(await options.result).toBe(1);
+  expect(await plan.result).toBe(1);
+  expect(options.queued).toBe(false);
+  expect(calls.join(",")).toBe("chat.history");
+  const next = sdk.refreshSession("chat.history", params, () => false);
+  const joined = sdk.refreshSession("chat.history", params, () => true);
+  expect(await next.result).toBe(2);
+  expect(await joined.result).toBe(2);
+  expect(calls.join(",")).toBe("chat.history,chat.history");
+});
+
 const queueFull = new RpcError(-32090, "the ordinary RPC queue is full");
 
 test("Chat admission retries only refused reads within the same connection", async () => {

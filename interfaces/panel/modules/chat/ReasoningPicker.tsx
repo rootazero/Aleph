@@ -80,7 +80,7 @@ export function createThinking(opts: {
       ...(key ? { session_key: key } : {}),
       ...(model ? { model_override: { kind: "qualified", provider: model.provider, model: model.model } } : {}),
     };
-    const next = await (refresh ? sdk.refreshSession("thinking.get", params).result : sdk.invoke("thinking.get", params)) as ThinkingView;
+    const next = await (refresh ? sdk.refreshSession("thinking.get", params, () => current(id) && ticket === readId).result : sdk.invoke("thinking.get", params)) as ThinkingView;
     if (!current(id) || ticket !== readId) return null;
     if (!Array.isArray(next?.choices)) throw new Error(unavailable());
     accept(next);

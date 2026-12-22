@@ -355,7 +355,7 @@ export type PanelSdk = {
   workspaceGeneration(): number;
   workspaceViews(): readonly WorkspaceViewSpec[];
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
-  refreshSession(method: "sessions.list" | "thinking.get" | "chat.history", params?: Record<string, unknown>): SessionRefresh;
+  refreshSession(method: "sessions.list" | "thinking.get" | "chat.history", params?: Record<string, unknown>, needed?: () => boolean): SessionRefresh;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
   connectionScope(): object;
   teamCommand(team: string): TeamCommand | undefined;
@@ -447,7 +447,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     return release;
   };
 
-  const pendingReads = new Map<string, SessionRefresh>();
+  const pendingReads = new Map<string, SessionRefresh & { readers: (() => boolean)[] }>();
   const sdk: PanelSdk = {
     key,
     generation,
@@ -482,19 +482,24 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       if (command) shell.teamCommands.set(team, command);
       else shell.teamCommands.delete(team);
     },
-    refreshSession(method, params = {}) {
+    refreshSession(method, params = {}, needed = () => true) {
       const id = JSON.stringify([method, params]);
       const pending = pendingReads.get(id);
-      if (pending) return pending;
+      if (pending) {
+        pending.readers.push(needed);
+        return pending;
+      }
       // A turn can invalidate the same snapshot across several animation frames.
       // Bound the wait from the first event and retain invalidations after dispatch.
       const read = {
+        readers: [needed],
         queued: true,
         result: new Promise<unknown>(resolve => setTimeout(() => {
           read.queued = false;
           pendingReads.delete(id);
-          resolve(sdk.invoke(method, params));
-        }, 100)),
+          // A later snapshot or a conversation change may supersede every reader.
+          resolve(read.readers.some(wants => wants()) ? sdk.invoke(method, params) : null);
+        }, 400)),
       };
       pendingReads.set(id, read);
       return read;

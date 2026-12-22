@@ -151,10 +151,9 @@ export function WorkspacePane(props: {
                   <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
                 </If>
                 <If when={!compact()}>
-                  <View focusable ref={node => { resizer = node; }}
-                    accessibilityLabel={props.chinese ? "键盘调整工作区宽度" : "Resize workspace with keyboard"}
-                    onFocus={() => adjusting.set(true)} onBlur={() => adjusting.set(false)}>
-                    <PanelAction tone="quiet" accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
+                  <View onFocusIn={() => adjusting.set(true)} onFocusOut={() => adjusting.set(false)}>
+                    <PanelAction ref={node => { resizer = node; }} tone="quiet"
+                      accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
                       accessibilityHint={props.chinese ? "用左右方向键调宽" : "Use the left and right arrow keys to resize"}
                       onPress={() => { resizer?.focus(); props.onCommitWidth(null); }}>
                       <Text class="text-muted-foreground">{props.chinese ? "重置宽度" : "Reset width"}</Text>

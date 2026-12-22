@@ -258,7 +258,11 @@ export function createWorkbench(ctx: Context) {
     if (result.effect === "hint") hint.set(result.resource);
     if (result.effect === "close" || result.effect === "explain") {
       if (result.effect === "close") closeUnavailable();
-      if (status === "denied") remembered.delete(view);
+      if (status === "denied") {
+        remembered.delete(view);
+        const pending = hint()?.key;
+        if (pending?.session === key.session && pending.kind === key.kind && pending.id === key.id) hint.set(null);
+      }
       if (!run) {
         error.set(ctx.chinese() ? "无法打开此资源" : "Cannot open this resource");
         retry.set(status === "failed" ? key : null);
