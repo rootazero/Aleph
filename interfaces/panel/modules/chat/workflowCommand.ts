@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import type { CommandGroup } from "./ChatCommands";
 
 // The command word only decides whether to skip the mode-alias lookup.
@@ -10,16 +11,16 @@ export function chatTurnInput(message: string, receipt?: string) {
   return typeof receipt === "string" && receipt ? { message, retry_message_id: receipt } : { message };
 }
 
-export function gatewayChoices(group: CommandGroup, chinese: boolean) {
+export function gatewayChoices(group: CommandGroup, t: Translator) {
   if (group.is_namespace) {
     return (group.children ?? []).map(({ name, ...choice }) => ({ syntax: `/${group.name} ${name}`, ...choice }));
   }
   if (group.name === "workflow") {
     return [
-      { syntax: "/workflow", param_hint: chinese ? "[请求]" : "[request]",
-        hint: chinese ? "不带参数查看用法、模板和本会话运行，或描述要启动的工作流" : "Show usage, templates and session runs, or describe a workflow to start" },
-      { syntax: "/workflow run", param_hint: chinese ? "<名称> [输入]" : "<name> [input]",
-        hint: chinese ? "运行已保存的模板，无需团队" : "Start a saved template without a team" },
+      { syntax: "/workflow", param_hint: t("chat.panel.workflow_command_request"),
+        hint: t("chat.panel.workflow_command_show_usage_templates_and_session_runs") },
+      { syntax: "/workflow run", param_hint: t("chat.panel.workflow_command_name_input"),
+        hint: t("chat.panel.workflow_command_start_a_saved_template_without_a") },
     ];
   }
   const { name, hint, param_hint, internal_id, source_type } = group;

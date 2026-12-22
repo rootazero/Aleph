@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../../i18n";
 import { cleanup, Image, signal, Text, View } from "nsh";
 import { PanelAction, PanelStatus } from "../../ui";
 import { ViewerModel } from "aleph/panel";
@@ -30,7 +31,7 @@ type Frame = {
 export function DesignPreview(props: {
   sdk: PanelSdk;
   sessionKey: string;
-  chinese: () => boolean;
+  t: Translator;
   beginCapture: () => ((capture: DesignCapture) => boolean) | null;
 }) {
   const model = new ViewerModel();
@@ -40,13 +41,12 @@ export function DesignPreview(props: {
   const displayed = signal<Frame | null>(null);
   const pendingDetails = signal<{ capture: DesignCapture; finish: (capture: DesignCapture) => boolean } | null>(null);
   const busy = signal(false);
-  const notice = signal("");
+  const notice = messageSignal(props.t);
   const box = signal({ width: 0, height: 0 });
   let viewer: string | null = null;
   let selectedResource: string | null = null;
   let disposed = false;
   const current = () => !disposed && props.sdk.active();
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const rpc = <T,>(operation: Record<string, unknown>) => props.sdk.invokeOnConnection("browser.design_preview", {
     session_key: props.sessionKey, operation,
   }) as Promise<T>;
@@ -71,7 +71,7 @@ export function DesignPreview(props: {
     try {
       await action();
     } catch (error) {
-      if (current()) notice.set(error instanceof Error ? error.message : label("预览暂不可用。", "Preview unavailable."));
+      if (current()) notice.set(error instanceof Error ? error.message : { key: "chat.panel.design_preview_preview_unavailable", args: undefined });
     } finally {
       if (current()) busy.set(false);
     }
@@ -102,7 +102,7 @@ export function DesignPreview(props: {
     const result = await rpc<{ frame: string }>({ action: "frame", viewer_id: id });
     if (!current() || id !== viewer) return;
     const frame = model.selectionFrame(result.frame) as Frame | null;
-    if (!frame || frame.resource_id !== resourceId) throw new Error(label("预览画面无效。", "Invalid preview frame."));
+    if (!frame || frame.resource_id !== resourceId) throw new Error(props.t("chat.panel.design_preview_invalid_preview_frame"));
     displayed.set(frame);
   }
 
@@ -189,40 +189,40 @@ export function DesignPreview(props: {
   }
 
   function attach(capture: DesignCapture, finish: (capture: DesignCapture) => boolean) {
-    if (!finish(capture)) notice.set(label("草稿已变更或附件已满，请重新点选。", "The draft changed or is full. Select the element again."));
+    if (!finish(capture)) notice.set({ key: "chat.panel.design_preview_the_draft_changed_or_is_full", args: undefined });
   }
 
   void run(list);
   return (
     <View class="gap-2 border-b border-border p-2" testID="design-preview">
-      <Text>{label("网页反馈", "Website feedback")}</Text>
+      <Text>{props.t("chat.panel.design_preview_website_feedback")}</Text>
       <View class="flex-row flex-wrap items-center gap-2">
-        <PanelAction disabled={busy()} onPress={() => void run(refresh)} label={label("刷新预览", "Refresh preview")} />
+        <PanelAction disabled={busy()} onPress={() => void run(refresh)} label={props.t("chat.panel.design_preview_refresh_preview")} />
         <Each of={resources()} key={(resource) => resource.resource_id}>{(resource, index) => (
           <PanelAction disabled={busy()} onPress={() => void run(() => open(resource()))}>
             <Text>{() => resource().redaction === "pending"
-              ? label("确认可显示预览", "Confirm preview is safe to display")
-              : label(`打开预览 ${index() + 1}`, `Open preview ${index() + 1}`)}</Text>
+              ? props.t("chat.panel.design_preview_confirm_preview_is_safe_to_display")
+              : props.t("chat.panel.design_preview_open_preview_index", { index: String(index() + 1) })}</Text>
           </PanelAction>
         )}</Each>
       </View>
       <If when={!busy() && !resources().length && !notice()}>
         <PanelStatus message={!managedLaunchSupported()
-          ? label("此平台暂不支持启动受管原型。", "This platform cannot start managed prototypes.")
+          ? props.t("chat.panel.design_preview_this_platform_cannot_start_managed_prototypes")
           : runtimeAvailable()
-            ? label("本会话暂无受管原型预览。", "This conversation has no managed prototype preview.")
-            : label("原型预览运行时不可用。", "The prototype preview runtime is unavailable.")} />
+            ? props.t("chat.panel.design_preview_this_conversation_has_no_managed_prototype")
+            : props.t("chat.panel.design_preview_the_prototype_preview_runtime_is_unavailable")} />
       </If>
       <If when={notice()}><PanelStatus message={notice()} /></If>
       <If when={pendingDetails()}>{(pending) => (
         <View class="flex-row flex-wrap items-center gap-2">
-          <PanelStatus message={label("截图不可用。", "Screenshot unavailable.")} />
+          <PanelStatus message={props.t("chat.panel.design_preview_screenshot_unavailable")} />
           <PanelAction onPress={() => {
             const { capture, finish } = pending();
             pendingDetails.set(null);
             attach(capture, finish);
-          }} label={label("保留元素描述", "Keep element details")} />
-          <PanelAction onPress={() => pendingDetails.set(null)} label={label("重新点选", "Select again")} />
+          }} label={props.t("chat.panel.design_preview_keep_element_details")} />
+          <PanelAction onPress={() => pendingDetails.set(null)} label={props.t("chat.panel.design_preview_select_again")} />
         </View>
       )}</If>
       <If when={displayed()}>{(frame) => (
@@ -230,7 +230,7 @@ export function DesignPreview(props: {
           onLayout={({ bounds }) => box.set(bounds.size)}
           onPress={(event) => { if (event.clickCount > 0) pick(event.position); }}>
           <Image class="flex-1 w-full" style={{ objectFit: "contain" }} src={frame().src}
-            accessibilityLabel={label("点选原型元素以附加到反馈", "Select a prototype element to attach it to feedback")} />
+            accessibilityLabel={props.t("chat.panel.design_preview_select_a_prototype_element_to_attach")} />
         </View>
       )}</If>
     </View>

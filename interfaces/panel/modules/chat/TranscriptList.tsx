@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../../i18n";
 import { cleanup, Clipboard, effect, keymap, lifecycle, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
 import { defaultKey } from "../../shell/commands";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
@@ -15,6 +16,7 @@ import { createTranscriptFollow } from "./transcriptFollow";
 type Reader = ReturnType<typeof outputReader>;
 
 function TranscriptItem(props: {
+  t: Translator;
   sdk: PanelSdk;
   session: () => string | null;
   verbose?: () => boolean;
@@ -35,12 +37,12 @@ function TranscriptItem(props: {
   retryLastPrompt?: () => void;
   canRetryLastPrompt: boolean;
 }) {
-  const copyStatus = signal<string | null>(null);
+  const copyStatus = messageSignal(props.t);
   const body = () => {
     const row = props.row();
     return row?.kind === "text" ? row : null;
   };
-  const thoughts = signal("");
+  const thoughts = messageSignal(props.t);
   effect(() => {
     thoughts.set("");
     if (!props.verbose?.()) return;
@@ -51,7 +53,7 @@ function TranscriptItem(props: {
     cleanup(() => { active = false; });
     void readThoughtBlocks(props.sdk, { session, run }).then(blocks => {
       if (active && props.sdk.active()) thoughts.set(blocks.map(block => block.text).join("\n"));
-    }, () => { if (active) thoughts.set("Thought blocks unavailable."); });
+    }, () => { if (active) thoughts.set({ key: "chat.panel.thoughts_unavailable", args: undefined }); });
   });
   const tool = () => props.row() as ToolRow;
   const bodyRef = signal<ViewRef | undefined>(undefined);
@@ -75,12 +77,12 @@ function TranscriptItem(props: {
       <If when={body()?.role === "notice"} else={
           <View class="gap-1 py-2">
             <View class="flex-row items-center justify-between">
-              <Text class="text-xs text-muted-foreground">{body()?.role === "user" ? "You" : "Aleph"}</Text>
+              <Text class="text-xs text-muted-foreground">{body()?.role === "user" ? props.t("chat.panel.you") : "Aleph"}</Text>
               <View class="flex-row items-center gap-2">
-                <PanelAction tone="quiet" accessibilityLabel="Copy message" label="Copy"
-                  onPress={() => { const text = body()?.text ?? ""; void Clipboard.writeText(text).then(result => copyStatus.set(result === "written" ? "Copied." : "Check the system clipboard prompt."), () => copyStatus.set("Unable to copy.")); }} />
+                <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.copy_message")} label={props.t("chat.panel.copy")}
+                  onPress={() => { const text = body()?.text ?? ""; void Clipboard.writeText(text).then(result => copyStatus.set(result === "written" ? { key: "chat.panel.copied", args: undefined } : { key: "chat.panel.clipboard_prompt", args: undefined }), () => copyStatus.set({ key: "chat.panel.copy_failed", args: undefined })); }} />
                 <If when={body()?.role === "assistant" && !body()?.streaming && props.canRetryLastPrompt && props.retryLastPrompt}>
-                  <PanelAction tone="quiet" accessibilityLabel="Retry last prompt" label="Retry last prompt"
+                  <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.retry_prompt")} label={props.t("chat.panel.retry_prompt")}
                     onPress={() => props.retryLastPrompt?.()} />
                 </If>
               </View>
@@ -94,7 +96,7 @@ function TranscriptItem(props: {
             <If when={body()?.settled_run_id}>
               {(run) => <View class="gap-1">
                 <If when={thoughts()}><Text class="text-xs text-muted-foreground">{thoughts()}</Text></If>
-                <PanelAction tone="quiet" class="self-start" onPress={() => props.onThoughts(run())} label="Thought blocks" />
+                <PanelAction tone="quiet" class="self-start" onPress={() => props.onThoughts(run())} label={props.t("chat.panel.thoughts")} />
               </View>}
             </If>
           </If>
@@ -127,7 +129,7 @@ export function TranscriptList(props: {
   outcome: () => (SessionOutcome & { row: string | null }) | null;
   canViewOutcome: () => boolean;
   onOutcomeVisible: (key: string, result: OutcomeRef) => void;
-  chinese: () => boolean;
+  t: Translator;
   revealPhase: (key: string) => RevealPhase;
   typingSpeed: () => number;
   onRevealPending: (key: string, pending: boolean) => void;
@@ -169,8 +171,8 @@ export function TranscriptList(props: {
       const row = props.row(key)?.();
       if (row?.kind === "tool") counts[row.status]++;
     }
-    return [counts.error && `${counts.error} failed`, counts.pending && `${counts.pending} unknown`,
-      counts.running && `${counts.running} running`].filter(Boolean).join(" · ");
+    return [counts.error && props.t("chat.panel.group_error", { count: String(counts.error) }), counts.pending && props.t("chat.panel.group_pending", { count: String(counts.pending) }),
+      counts.running && props.t("chat.panel.group_running", { count: String(counts.running) })].filter(Boolean).join(" · ");
   };
   let list: ListRef | undefined;
   const bodies = new Map<string, ViewRef>();
@@ -429,7 +431,7 @@ export function TranscriptList(props: {
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
-  const renderItem = (key: () => string) => <TranscriptItem bindBody={bindBody} layoutBody={layoutBody} row={() => {
+  const renderItem = (key: () => string) => <TranscriptItem t={props.t} bindBody={bindBody} layoutBody={layoutBody} row={() => {
     const row = props.row(key())?.();
     return row?.kind === "tool" && row.working && !props.showProgress() ? { ...row, working: false } : row;
   }}
@@ -446,33 +448,33 @@ export function TranscriptList(props: {
   return (
     <View class="flex-1 gap-2">
       <If when={props.fullscreen()}>
-        <PanelAction onPress={leaveFullscreen} class="self-start" label="Close reader" />
+        <PanelAction onPress={leaveFullscreen} class="self-start" label={props.t("chat.panel.close_reader")} />
       </If>
       <If when={!props.fullscreen() && props.scrollback().scrollbackSupported}>
         <View class="h-10 flex-row items-center gap-2" testID="chat-scrollback">
           <If when={props.scrollback().needsLatest} else={
             <If when={props.scrollback().nextBefore} else={
               <PanelStatus message={props.scrollback().continuationUnavailable
-                ? "More history exists, but Aleph cannot provide the next page."
-                : "No earlier messages"} />
+                ? props.t("chat.panel.history_page_missing")
+                : props.t("chat.panel.no_earlier")} />
             }>
               <PanelAction onPress={props.loadOlder} disabled={props.loadingOlder() || !props.canLoadOlder()}
-                label={props.loadingOlder() ? "Loading older messages…" : props.olderFailed() ? "Retry older messages" : "Load older messages"} />
-              <If when={props.olderFailed()}><PanelStatus error message="Older messages could not be loaded." /></If>
+                label={props.loadingOlder() ? props.t("chat.panel.loading_older") : props.olderFailed() ? props.t("chat.panel.retry_older") : props.t("chat.panel.load_older")} />
+              <If when={props.olderFailed()}><PanelStatus error message={props.t("chat.panel.older_failed")} /></If>
             </If>
           }>
-            <PanelStatus message="History changed. Reload the latest messages to continue." />
-            <PanelAction onPress={props.reloadLatest} label="Reload latest messages" />
+            <PanelStatus message={props.t("chat.panel.history_changed")} />
+            <PanelAction onPress={props.reloadLatest} label={props.t("chat.panel.reload_latest")} />
           </If>
           <If when={props.scrollback().scrollbackReset && !props.scrollback().needsLatest}>
-            <PanelStatus message="History changed. Showing the latest messages." />
+            <PanelStatus message={props.t("chat.panel.showing_latest")} />
           </If>
         </View>
       </If>
       {/* NSH only pins the oldest visible row at offset zero when start-loading
           is enabled. Keep network reads explicit: only the button fetches. */}
       <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
-        empty={<PanelEmpty text="No messages yet" />}
+        empty={<PanelEmpty text={props.t("chat.panel.empty")} />}
         onLayout={({ bounds }) => {
           measureOutcome();
           viewportHeight = bounds.size.height;
@@ -481,8 +483,8 @@ export function TranscriptList(props: {
         onContentSizeChange={({ size }) => { contentHeight = size.height; layout(); }}
         footer={() => <If when={props.outcome()?.row === null}>
           <View ref={(node) => { notice = node; }} onLayout={measureOutcome} testID={`chat-outcome-${props.outcome()?.kind}`}>
-            <If when={props.outcome()?.kind === "failed"} else={<PanelStatus message={props.chinese() ? "本轮已完成。" : "This turn completed."} />}>
-              <PanelStatus error message={props.chinese() ? "本轮执行失败。" : "This turn failed."} />
+            <If when={props.outcome()?.kind === "failed"} else={<PanelStatus message={props.t("chat.panel.this_turn_completed")} />}>
+              <PanelStatus error message={props.t("chat.panel.this_turn_failed")} />
             </If>
           </View>
         </If>}
@@ -513,7 +515,7 @@ export function TranscriptList(props: {
                   testID={`chat-tool-group-${item()}`}
                   onPress={() => toggleGroup(members())}
                   class="self-start items-start">
-                  <Text class="text-sm text-foreground">{groupOpen(members()) ? "▾" : "▸"} Explored {members().length} calls</Text>
+                  <Text class="text-sm text-foreground">{groupOpen(members()) ? "▾" : "▸"} {props.t("chat.panel.explored_calls", { count: members().length })}</Text>
                   <If when={groupStatus(members())}>{(status) => <Text class="text-xs text-muted-foreground">{status()}</Text>}</If>
                 </PanelAction>
                 <If when={groupOpen(members()) || members().includes(props.fullscreen() ?? "")}>
@@ -526,8 +528,8 @@ export function TranscriptList(props: {
       </List>
       <If when={!following() && props.canJump()}>
         <PanelAction onPress={jump} class="self-end flex-row items-center gap-2">
-          <Text class="text-sm text-foreground">Jump to bottom</Text>
-          <If when={newRows() > 0}><Text class="text-xs tabular-nums text-foreground" accessibilityLiveRegion="polite">{newRows()} new</Text></If>
+          <Text class="text-sm text-foreground">{props.t("chat.panel.jump_bottom")}</Text>
+          <If when={newRows() > 0}><Text class="text-xs tabular-nums text-foreground" accessibilityLiveRegion="polite">{props.t("chat.panel.new_messages", { count: String(newRows()) })}</Text></If>
           <Text class="text-xs text-muted-foreground">{keymap.label(defaultKey("chat.bottom")!)}</Text>
         </PanelAction>
       </If>

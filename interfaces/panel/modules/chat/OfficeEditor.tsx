@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelInput, panelInputClass } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
@@ -5,7 +6,7 @@ import { newIdempotencyKey } from "../chatIdempotency";
 import { SheetEditor, cellInput } from "./SheetEditor";
 import { readSheet, type Block, type Draft, type ResourceKey } from "./workbenchDraft";
 
-type Props = { sdk: PanelSdk; draft: Draft; chinese: boolean; readOnly: boolean };
+type Props = { sdk: PanelSdk; draft: Draft; t: Translator; readOnly: boolean };
 type Prose = Exclude<Block, { kind: "grid" }>;
 function ProseInput(props: { block: Prose; label: string; draft: Draft; readOnly: boolean }) {
   const { draft } = props;
@@ -35,14 +36,14 @@ function ProseInput(props: { block: Prose; label: string; draft: Draft; readOnly
 
 export function OfficeEditor(props: Props) {
   const { draft, sdk } = props;
-  const t = (en: string, zh: string) => props.chinese ? zh : en;
+  const { t } = props;
   const blocks = () => {
     const body = draft.document()?.body;
     return body?.kind === "document" ? body.blocks : [];
   };
   const choices = signal<ResourceKey[]>([]);
   const choice = signal<{ source: ResourceKey; revision: string } | null>(null);
-  const message = signal("");
+  const message = messageSignal(props.t);
   const cannotAdd = () => props.readOnly || draft.status() === "rejected";
   let request = 0;
   cleanup(() => { ++request; });
@@ -62,9 +63,9 @@ export function OfficeEditor(props: Props) {
         if (token !== request || !draft.current() || cannotAdd()) return;
         if (result.session_instance !== draft.instance()) throw new Error("Session changed");
         choices.set(result.keys.filter(k => k.kind === "sheet" && k.session === session));
-        if (!choices().length) message.set(t("No sheets", "暂无表格"));
+        if (!choices().length) message.set({ key: "chat.panel.office_editor_no_sheets", args: undefined });
       }
-    } catch { if (token === request) message.set(t("Cannot read sheet", "无法读取表格")); }
+    } catch { if (token === request) message.set({ key: "chat.panel.office_editor_cannot_read_sheet", args: undefined }); }
   }
   function add(kind: Block["kind"]) {
     if (cannotAdd()) return;
@@ -83,22 +84,21 @@ export function OfficeEditor(props: Props) {
   }
   return <Scroll class="flex-1 min-h-0" scrollbar><View class="gap-3">
     <View class="flex-row flex-wrap gap-1">
-      <PanelAction label={t("Title", "标题")} disabled={cannotAdd()} onPress={() => add("title")} />
-      <PanelAction label={t("Paragraph", "段落")} disabled={cannotAdd()} onPress={() => add("paragraph")} />
-      <PanelAction label={t("List", "列表")} disabled={cannotAdd()} onPress={() => add("list")} />
-      <PanelAction label={t("New table", "新建表格")} disabled={cannotAdd()} onPress={() => add("grid")} />
-      <PanelAction label={t("From sheet", "从已有表格插入")} disabled={cannotAdd()} onPress={() => void choose()} />
+      <PanelAction label={t("chat.panel.office_editor_title")} disabled={cannotAdd()} onPress={() => add("title")} />
+      <PanelAction label={t("chat.panel.office_editor_paragraph")} disabled={cannotAdd()} onPress={() => add("paragraph")} />
+      <PanelAction label={t("chat.panel.office_editor_list")} disabled={cannotAdd()} onPress={() => add("list")} />
+      <PanelAction label={t("chat.panel.office_editor_new_table")} disabled={cannotAdd()} onPress={() => add("grid")} />
+      <PanelAction label={t("chat.panel.office_editor_from_sheet")} disabled={cannotAdd()} onPress={() => void choose()} />
     </View>
     <Each of={choices()} key={key => key.id}>{key => <PanelAction label={key().id} disabled={cannotAdd()} onPress={() => void choose(key())} />}</Each>
-    <If when={choice()}>{item => <PanelAction label={`${t("Insert independent copy", "插入独立副本")} · ${item().source.id} v${item().revision}`} disabled={cannotAdd()} onPress={insert} />}</If>
-    <If when={draft.status() === "rejected"}><Text>{t("Correct or remove the rejected edit before adding a block. To replace a copy, choose Cancel copy.",
-      "请先修正或移除被拒绝的操作，再新增内容。如需替换副本，请先点「取消此次复制」。")}</Text></If>
+    <If when={choice()}>{item => <PanelAction label={t("chat.panel.insert_copy_version", { id: String(item().source.id), revision: String(item().revision) })} disabled={cannotAdd()} onPress={insert} />}</If>
+    <If when={draft.status() === "rejected"}><Text>{t("chat.panel.office_editor_correct_or_remove_the_rejected_edit")}</Text></If>
     <If when={message()}><Text>{message()}</Text></If>
-    <If when={draft.blocked() === "size"}><Text>{t("Edit or undo exceeds the connection limit. Nothing sent.", "编辑或撤销超出连接限额，未发送。")}</Text></If>
+    <If when={draft.blocked() === "size"}><Text>{t("chat.panel.sheet_editor_edit_or_undo_exceeds_the_connection")}</Text></If>
     <Each of={blocks()} key={block => block.id}>{block => <View class="gap-1">
       <If when={block().kind === "grid"} else={<ProseInput block={block() as Prose} draft={draft} readOnly={props.readOnly}
-        label={block().kind === "title" ? t("Title", "标题") : block().kind === "list" ? t("List · one item per line", "列表 · 每行一项") : t("Paragraph", "段落")} />}>
-        <View class="h-72"><SheetEditor grid={{ ...(block() as Extract<Block, {kind:"grid"}>).grid, kind:"sheet" }} draft={draft.grid(block().id)} readOnly={props.readOnly} chinese={props.chinese} /></View>
+        label={block().kind === "title" ? t("chat.panel.office_editor_title") : block().kind === "list" ? t("chat.panel.office_editor_list_one_item_per_line") : t("chat.panel.office_editor_paragraph")} />}>
+        <View class="h-72"><SheetEditor grid={{ ...(block() as Extract<Block, {kind:"grid"}>).grid, kind:"sheet" }} draft={draft.grid(block().id)} readOnly={props.readOnly} t={props.t} /></View>
       </If>
     </View>}</Each>
   </View></Scroll>;

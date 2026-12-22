@@ -9,7 +9,7 @@ export type Args = {
   "fixture.order": { "name": string, "text": string };
 };
 export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
-export type Translator = (...call: { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string;
+export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string);
 
 export function resolveLocale(tag: string): Locale {
   const label = tag.toLowerCase().replaceAll("_", "-");
@@ -27,7 +27,11 @@ export function resolveLocale(tag: string): Locale {
 }
 
 export function createTranslator(current: () => Locale): Translator {
-  return function translate(key: string, args?: Record<string, string | number>) {
+  function translate(key: string | MessageRef, args?: Record<string, string | number>) {
+    if (typeof key !== "string") {
+      args = key.args;
+      key = key.key;
+    }
     switch (key) {
       case "chat.message_count":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
@@ -66,7 +70,8 @@ export function createTranslator(current: () => Locale): Translator {
         throw new RangeError("Unknown locale");
       default: throw new RangeError("Unknown translation " + key);
     }
-  };
+  }
+  return Object.assign(translate, { locale: current });
 }
 
 import { createTranslator as production } from './generated';

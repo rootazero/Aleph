@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
@@ -7,7 +8,7 @@ type Roster = { agents: Agent[]; default_id?: string | null };
 
 export function ChatAgentPicker(props: {
   sdk: PanelSdk;
-  chinese: () => boolean;
+  t: Translator;
   selected: () => string | null;
   disabled: () => boolean;
   onDefault: (id: string | null) => void;
@@ -17,10 +18,9 @@ export function ChatAgentPicker(props: {
   const open = signal(false);
   const error = signal<string | null>(null);
   const loading = signal(false);
-  const copy = (zh: string, en: string) => props.chinese() ? zh : en;
   const defaultName = () => {
     const entry = roster()?.agents.find((agent) => agent.id === roster()?.default_id);
-    return entry?.name || entry?.id || copy("默认代理", "Default agent");
+    return entry?.name || entry?.id || props.t("chat.panel.chat_agent_picker_default_agent");
   };
   const name = () => {
     const id = props.selected();
@@ -55,7 +55,7 @@ export function ChatAgentPicker(props: {
   void load();
   return (
     <View class="min-w-0 flex-1 gap-1">
-      <PanelAction accessibilityLabel={`${copy("新对话代理", "Agent for new conversations")}: ${name()}`}
+      <PanelAction accessibilityLabel={`${props.t("chat.panel.chat_agent_picker_agent_for_new_conversations")}: ${name()}`}
         disabled={props.disabled()} onPress={() => {
           open.update((value) => !value);
           if (open()) void load();
@@ -66,11 +66,11 @@ export function ChatAgentPicker(props: {
       <If when={open()}>
         <PanelFloat inset class="max-h-44 gap-1 p-1">
           <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
-          <If when={loading() && !roster()}><PanelStatus message={copy("正在加载…", "Loading…")} /></If>
+          <If when={loading() && !roster()}><PanelStatus message={props.t("chat.panel.chat_agent_picker_loading")} /></If>
           <Scroll>
             <PanelAction tone="quiet" class="justify-start" disabled={props.disabled()}
               accessibilityState={{ selected: props.selected() === null }} onPress={() => choose(null)}>
-              <Text class="text-sm text-foreground">{copy("使用默认代理", "Use default agent")}</Text>
+              <Text class="text-sm text-foreground">{props.t("chat.panel.chat_agent_picker_use_default_agent")}</Text>
             </PanelAction>
             <Each of={roster()?.agents ?? []} key={(agent) => agent.id}>{(agent) => (
               <PanelAction tone="quiet" class="justify-start" disabled={props.disabled()}

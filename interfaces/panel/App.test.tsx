@@ -15177,14 +15177,14 @@ test("Chat plan localizes controls without disturbing the subagent disclosure", 
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openPanel({ storage: {}, host: { handlers } });
   await app.press("label:Open chat Release notes");
-  await app.waitFor("5 more");
+  await app.waitFor("另外 5 条");
   await app.waitFor(`label:进行中 #6 ${plan.items[5].text}`);
-  await app.press("label:Show subagents");
+  await app.press("label:显示子智能体");
   await app.waitFor("独立校对");
   await app.press("label:再显示 5 条任务");
   await app.waitFor("收起");
   await app.press("label:收起任务");
-  await app.waitFor("5 more");
+  await app.waitFor("另外 5 条");
   expect(app.shows("独立校对")).toBe(true);
 });
 
@@ -19990,4 +19990,24 @@ test("i18n_startup_switch keeps the offline reconnect control accessible", async
   await app.waitFor("Disconnected from Aleph");
   await app.press("label:Reconnect");
   expect(app.host.calls().filter(call => call.name === "aleph.connect").length).toBe(1);
+});
+
+test("i18n_chat_switch keeps the narrow composer draft and send action", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { locale: "en-US" });
+  await app.setViewport(390, 640);
+  const draft = "Draft <b>{count}</b>";
+  await app.type("label:Message", draft);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("发送");
+  await app.waitFor("label:复制消息");
+  expect(app.shows("Send")).toBe(false);
+  expect(app.layout("label:发送")!.clipped).toBe(false);
+  expect(app.shows(draft)).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Send");
+  await app.waitFor("label:Copy message");
+  expect(app.layout("label:Send")!.clipped).toBe(false);
+  await app.press("label:Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ message: draft });
 });

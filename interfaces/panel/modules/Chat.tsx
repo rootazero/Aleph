@@ -1,4 +1,4 @@
-import { terminationReason, type Translator } from "../i18n";
+import { terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import type { CatalogSend } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
@@ -67,6 +67,14 @@ import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
+
+class ChatError extends Error {
+  readonly ref: MessageRef;
+  constructor(t: Translator, ref: MessageRef) {
+    super(t(ref));
+    this.ref = ref;
+  }
+}
 
 const HISTORY_LIMIT = 200;
 const COMMIT_REREAD_MS = 350;
@@ -414,7 +422,11 @@ export function Chat(props: {
   const droppedUnconfirmed = signal(false);
   const canResume = signal(false);
   const limited = signal(false);
-  const notice = signal<string | null>(null);
+  const notice = signal<string | MessageRef | null>(null);
+  const noticeText = () => {
+    const value = notice();
+    return value && typeof value !== "string" ? props.t(value) : value;
+  };
   const retryProvenance = signal<{ session: string; run: string; text: string; attachments: boolean; receipt?: string } | null>(null);
   const lastCommittedPrompt = signal<{ run: string; text: string } | null>(null);
   const draft = props.projectRoom?.draft ?? signal("");
@@ -505,7 +517,7 @@ export function Chat(props: {
     if (pending && stored === pending.value) firstMode = null;
     if (pending?.finished) {
       firstMode = null;
-      if (stored !== pending.value) notice.set(`Could not persist ${pending.value} mode. Choose the mode again for the next turn.`);
+      if (stored !== pending.value) notice.set({ key: "chat.panel.mode_save_failed", args: { mode: String(pending.value) } });
     }
     if (session.default_mode) {
       ++defaultModeRevision;
@@ -525,7 +537,15 @@ export function Chat(props: {
     });
   };
   const modeCatalog = signal<ModeCatalog | null>(null);
-  const modeHelp = signal<string | null>(null);
+  const modeHelp = signal<{ current: string | null; ids: readonly string[] | null } | null>(null);
+  const modeHelpText = () => {
+    const help = modeHelp();
+    if (!help) return null;
+    if (!help.ids) return props.t("chat.panel.mode_read_failed");
+    const current = help.current ? modeLabel(help.current, props.t) : props.t("chat.panel.default");
+    const modes = help.ids.map(id => modeLabel(id, props.t)).join(", ") || "—";
+    return props.t("chat.panel.mode_help", { current: String(current), modes: String(modes) });
+  };
   const savingSessionOption = signal(false);
   let hasSessionRecord = false;
   const sending = () => sdk.chatSendPending(sessionKey());
@@ -586,7 +606,7 @@ export function Chat(props: {
   };
   const report = (failure: unknown) => {
     const error = failure as Error;
-    if (error.message !== "disposed") notice.set(error.message);
+    if (error.message !== "disposed") notice.set(error instanceof ChatError ? error.ref : error.message);
   };
   const planEvent = (generation: number, event: object) =>
     model.acceptPlanEvent(generation, event) as PlanPatch | null;
@@ -743,7 +763,7 @@ export function Chat(props: {
       ...(room ? { room_project_id: room } : {}),
       run_observation: cursor ? { cursor } : {},
     })) as History;
-    if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Unable to read conversation history.");
+    if (history?.session_key !== key || !Array.isArray(history.messages)) throw new ChatError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
     return history;
   };
 
@@ -794,7 +814,7 @@ export function Chat(props: {
         ...history,
         live_status_stale: liveRevision !== revision,
       }, null) as Snapshot | null;
-      if (!snapshot) throw new Error("Unable to read conversation history.");
+      if (!snapshot) throw new ChatError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) resetWindowRequests();
       batch(() => {
@@ -875,9 +895,9 @@ export function Chat(props: {
         ...(room ? { room_project_id: room } : {}),
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
-      if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Invalid history page");
+      if (history?.session_key !== key || !Array.isArray(history.messages)) throw new ChatError(props.t, { key: "chat.panel.history_invalid", args: undefined });
       const snapshot = model.prependHistory(history, before) as Snapshot | null;
-      if (!snapshot) throw new Error("Unmatched history page");
+      if (!snapshot) throw new ChatError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       replace(snapshot);
       if (!snapshot.needsLatest) void loadDetails(key, history.messages, false);
     } catch (failure) {
@@ -930,7 +950,7 @@ export function Chat(props: {
     }
     runState(patch);
     renderPlan(patch);
-    if (patch.error) notice.set(`The reply failed: ${patch.error}`);
+    if (patch.error) notice.set({ key: "chat.panel.the_reply_failed_error", args: { error: String(patch.error) } });
     if (patch.reconcile) void load(patch.terminalRun, undefined, patch.planRequest);
   };
 
@@ -964,7 +984,7 @@ export function Chat(props: {
       ++queueRevision;
       queuedFollowUps.update((entries) => entries.filter((entry) => entry !== queued));
       if (failed && data?.error_code !== "CANCELLED" && data?.run_id !== run && queued.owned) {
-        notice.set(data?.error ?? (chinese() ? "队列消息发送失败。" : "A queued message failed."));
+        notice.set(data?.error ?? ({ key: "chat.panel.queued_failed", args: undefined }));
       }
     }
     const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;
@@ -1184,7 +1204,7 @@ export function Chat(props: {
       if (result.sessions.some((row) => typeof row?.key !== "string" || row.key.length === 0)) return;
       const row = result.sessions.find((session) => session.key === key);
       if (row) sessionTitle.set(title(row));
-      else if (checkDeletion && switchConversation(null, true)) notice.set("This conversation was deleted in another window.");
+      else if (checkDeletion && switchConversation(null, true)) notice.set({ key: "chat.panel.deleted_elsewhere", args: undefined });
     } catch {
       // A failed read cannot confirm a rename or deletion.
     }
@@ -1206,7 +1226,7 @@ export function Chat(props: {
       const history = await readLatestHistory(key, null, null);
       if (current() && switchConversation(key, false, { preparedHistory: history }) && changed) retryPlan();
     } catch {
-      if (current()) notice.set("Subagent history is unavailable.");
+      if (current()) notice.set({ key: "chat.panel.subagent_unavailable", args: undefined });
     } finally {
       stop();
     }
@@ -1333,16 +1353,16 @@ export function Chat(props: {
       epoch === conversationEpoch && submittedDraft === draft();
     modeHelp.set(null);
     if (attachments.files().length) {
-      notice.set(chinese() ? "请单独提交模式命令，草稿和附件已保留。" : "Submit the mode command on its own. Your draft and attachments were kept.");
+      notice.set({ key: "chat.panel.mode_separate", args: undefined });
       return;
     }
     const fixed = fixedMode();
     if (fixed && command.kind === "select") {
-      notice.set(chinese() ? `此会话固定为 ${modeLabel(fixed, true)}模式。` : `This conversation is fixed to ${fixed} mode.`);
+      notice.set({ key: "chat.panel.fixed_mode", args: { mode: String(fixed) } });
       return;
     }
     if (command.kind === "invalid") {
-      notice.set(chinese() ? "用法：/mode <id> 或 /mode default" : "Use /mode <id> or /mode default.");
+      notice.set({ key: "chat.panel.mode_usage", args: undefined });
       return;
     }
     const catalog = command.kind === "select" && command.value === "default"
@@ -1351,16 +1371,12 @@ export function Chat(props: {
     if (command.kind === "help") {
       const ids = catalog?.ids ?? [];
       const current = fixedMode() ?? sessionMode() ?? catalog?.defaultId ?? null;
-      modeHelp.set(catalog
-        ? `Mode: ${current ? modeLabel(current, chinese()) : (chinese() ? "默认" : "Default")}. ` +
-          `${chinese() ? "可用模式" : "Modes"}: ${ids.map((id) => modeLabel(id, chinese())).join(", ") || "—"}. ` +
-          (chinese() ? "用法：/mode <id> 或 /mode default" : "Use /mode <id> or /mode default.")
-        : (chinese() ? "无法读取模式目录。" : "Could not read the mode catalogue."));
+      modeHelp.set(catalog ? { current, ids } : { current: null, ids: null });
       draft.set("");
       return;
     }
     if (!catalog && command.value !== "default") {
-      notice.set(chinese() ? "无法读取模式目录。" : "Could not read the mode catalogue.");
+      notice.set({ key: "chat.panel.mode_read_failed", args: undefined });
       return;
     }
     const resolved = resolveModeValue(command.value, catalog);
@@ -1369,7 +1385,7 @@ export function Chat(props: {
       return;
     }
     if (!canSend()) {
-      notice.set(chinese() ? "请等待当前操作结束后再切换模式。" : "Wait for the current operation to finish before changing the mode.");
+      notice.set({ key: "chat.panel.mode_busy", args: undefined });
       return;
     }
     // A refused patch keeps the draft, so the user can try again.
@@ -1403,7 +1419,7 @@ export function Chat(props: {
     const reply = await sdk.invoke("chat.queue.recovery.ack", {
       session_key: key, recovery_id: id, idempotency_key: idempotencyKey,
     }) as { status?: string } | null;
-    if (reply?.status !== "acknowledged") throw new Error("Draft recovery could not be confirmed.");
+    if (reply?.status !== "acknowledged") throw new ChatError(props.t, { key: "chat.panel.draft_missing", args: undefined });
     if (!sdk.active()) return;
     pendingAcknowledgements.update(entries => {
       const next = new Map(entries);
@@ -1449,10 +1465,10 @@ export function Chat(props: {
         session_key: key, run_id: entry.run_id, action, idempotency_key: idempotencyKey,
       }) as ({ status?: string } & Partial<RecoverableDraft>) | null;
       if (action === "remove" ? reply?.status !== "removed" : reply?.status !== "recoverable") {
-        throw new Error(chinese() ? "无法确认排队条目已撤回。" : "Could not confirm the queued draft was withdrawn.");
+        throw new ChatError(props.t, { key: "chat.panel.withdraw_unconfirmed", args: undefined });
       }
       const item = { ...reply, run_id: entry.run_id };
-      if (action === "edit" && !isRecoverableDraft(item)) throw new Error("Invalid draft recovery receipt.");
+      if (action === "edit" && !isRecoverableDraft(item)) throw new ChatError(props.t, { key: "chat.panel.invalid_recovery", args: undefined });
       withdrawalKeys.delete(attempt);
       if (!current()) {
         if (sdk.active() && key === sessionKey()) void load();
@@ -1589,7 +1605,7 @@ export function Chat(props: {
         }
         params.attachments = payload;
       } catch {
-        if (attachments.active() && !sendIsStale()) notice.set("Could not read the selected attachments.");
+        if (attachments.active() && !sendIsStale()) notice.set({ key: "chat.panel.attachment_read_failed", args: undefined });
         lease.finish("refused");
         return "refused";
       }
@@ -1786,14 +1802,14 @@ export function Chat(props: {
     const files = attachments.files();
     const isCurrent = () => sdk.active() && epoch === conversationEpoch && revision === draftRevision && files === attachments.files();
     if (files.length) {
-      notice.set(chinese() ? "请单独提交权限档位命令，草稿和附件已保留。" : "Submit the tier command on its own. Your draft and attachments were kept.");
+      notice.set({ key: "chat.panel.tier_separate", args: undefined });
       return;
     }
     if (value && /\s/.test(value)) {
-      notice.set(chinese() ? "用法：/tier <id> 或 /tier default" : "Use /tier <id> or /tier default.");
+      notice.set({ key: "chat.panel.tier_usage", args: undefined });
       return;
     }
-    const waitForIdle = () => notice.set(chinese() ? "请等待当前操作结束后再切换执行权限。" : "Wait for the current operation to finish before changing execution permissions.");
+    const waitForIdle = () => notice.set({ key: "chat.panel.tier_busy", args: undefined });
     if (!canSend()) return waitForIdle();
     if (value === undefined) {
       notice.set(null);
@@ -1805,13 +1821,12 @@ export function Chat(props: {
       const catalog = await readExecutionTierCatalog(sdk).catch(() => null);
       if (!isCurrent()) return;
       if (!catalog) {
-        notice.set(chinese() ? "无法读取执行权限目录。" : "Could not read the execution tier catalogue.");
+        notice.set({ key: "chat.panel.tier_read_failed", args: undefined });
         return;
       }
       if (!catalog.choices.some(({ id }) => id === value)) {
         const ids = catalog.choices.map(({ id }) => id).join(", ");
-        notice.set(chinese() ? `未知执行档位：${value}。可用档位：${ids || "无"}。`
-          : `Unknown execution tier: ${value}. ${ids ? `Choose ${ids}.` : "No execution tiers are available."}`);
+        notice.set(ids ? { key: "chat.panel.tier_unknown", args: { tier: String(value), choices: String(ids) } } : { key: "chat.panel.tier_no_choices", args: { tier: String(value) } });
         return;
       }
       if (!canSend()) return waitForIdle();
@@ -1843,11 +1858,11 @@ export function Chat(props: {
       const result = await sdk.invoke("providers.modelsRefresh", { provider: current.selected }) as { providers: {provider: string; ok: boolean; stale: boolean; error?: string}[] };
       if (!valid()) return;
       const row = result.providers.find(item => item.provider === current.selected);
-      notice.set(!row ? `No refresh result for ${current.selected}` : !row.ok ? row.error || "Refresh failed" : row.stale ? "Showing cached models" : "Models refreshed");
+      notice.set(!row ? { key: "chat.panel.refresh_missing", args: { provider: String(current.selected) } } : !row.ok ? row.error || { key: "chat.panel.refresh_failed", args: undefined } : row.stale ? { key: "chat.panel.showing_cached_models", args: undefined } : { key: "chat.panel.models_refreshed", args: undefined });
       const catalog = await sdk.invoke("providers.catalog", { view: "all" });
       if (!valid()) return;
       const ids = PanelModel.matchingChatProviders(catalog, current.query) as string[] | null;
-      if (!ids?.length) { providers.set(null); notice.set("No matching providers"); return; }
+      if (!ids?.length) { providers.set(null); notice.set({ key: "chat.panel.no_matching_providers", args: undefined }); return; }
       providers.set({ ...current, ids, selected: ids.includes(current.selected) ? current.selected : ids[0] });
     } catch (error) {
       if (valid()) { providers.set(current); report(error); }
@@ -1867,22 +1882,22 @@ export function Chat(props: {
       case "new": startConversation(); break;
       case "clear": cleared.set(new Set(visibleKeys())); break;
       case "detail":
-        if (!arg) { notice.set(`Detail: ${detail} (usage: /detail brief|full)`); break; }
+        if (!arg) { notice.set({ key: "chat.panel.detail_usage", args: { detail: String(detail) } }); break; }
         detail = option(["brief", "full"]);
         expandedTools.set({ value: detail === "full" });
-        notice.set(`Detail: ${detail}`);
+        notice.set({ key: "chat.panel.detail_detail", args: { detail: String(detail) } });
         break;
       case "diff": layoutOverride.set(option(["auto", "unified", "split"])); break;
       case "verbose":
         verbose.update(value => !value);
-        notice.set(`Verbose mode: ${verbose() ? "on" : "off"}`);
+        notice.set(verbose() ? { key: "chat.panel.verbose_mode_on", args: undefined } : { key: "chat.panel.verbose_mode_off", args: undefined });
         break;
       case "tools":
         if (arg) {
           toolMode.set(option(["off", "new", "all", "verbose"]));
           expandedTools.set({ value: arg === "verbose" });
         }
-        notice.set(`tools ${toolMode()}`);
+        notice.set({ key: "chat.panel.tools_mode", args: { mode: String(toolMode()) } });
         break;
       case "sessions":
         if (!showAndFocusSessions(true)) sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
@@ -1892,31 +1907,31 @@ export function Chat(props: {
         openModelPicker(arg); break;
       case "agents": {
         const key = sessionKey();
-        if (!key) throw new Error("No session attached.");
+        if (!key) throw new ChatError(props.t, { key: "chat.panel.no_session", args: undefined });
         void loadChildren(key);
         openWorkspaceFrom("activity");
         break;
       }
       case "context":
-        if (!sessionKey()) throw new Error("No session attached.");
+        if (!sessionKey()) throw new ChatError(props.t, { key: "chat.panel.no_session", args: undefined });
         showContext.set(true); break;
       case "requests":
-        if (!approvals.pendingCount() && !clarification.pending()) throw new Error("No pending requests.");
+        if (!approvals.pendingCount() && !clarification.pending()) throw new ChatError(props.t, { key: "chat.panel.no_requests", args: undefined });
         if (approvals.pendingCount()) openWorkspaceFrom("approvals");
         else focusComposer();
         break;
       case "browser":
-        if (!browserAvailable()) throw new Error("Browser workspace unavailable on this host");
+        if (!browserAvailable()) throw new ChatError(props.t, { key: "chat.panel.browser_unavailable", args: undefined });
         browserTab.set(null); openWorkspaceFrom("browser"); break;
       case "todo": {
         const tasks = plan()?.plan?.items ?? [];
         if (!arg) {
           tasksVisible.update(value => !value);
-          notice.set(tasksVisible() ? "Tasks panel shown." : "Tasks panel hidden. /todo to bring it back.");
+          notice.set(tasksVisible() ? { key: "chat.panel.tasks_panel_shown", args: undefined } : { key: "chat.panel.tasks_hidden", args: undefined });
           break;
         }
         if (arg === "retry") return retryPlan();
-        if (!tasks.length) throw new Error("No tasks in this session.");
+        if (!tasks.length) throw new ChatError(props.t, { key: "chat.panel.no_tasks", args: undefined });
         if (arg === "next" || arg === "prev") {
           taskIndex = Math.min(tasks.length - 1, Math.max(0, taskIndex + (arg === "next" ? 1 : -1)));
           notice.set(`${taskIndex + 1}. ${tasks[taskIndex].text}`);
@@ -1930,7 +1945,7 @@ export function Chat(props: {
           const row = rows.get(key)?.();
           return name === "jump-user" ? row?.kind === "text" && row.role === "user" : row?.kind === "tool" && row.tool_call_id === arg;
         });
-        if (!key) throw new Error("No matching message in this conversation.");
+        if (!key) throw new ChatError(props.t, { key: "chat.panel.no_message", args: undefined });
         cleared.set(new Set());
         if (name === "jump-user") jumpUser.set({ key });
         else { toolMode.set("all"); inspectTool.set({ key }); }
@@ -1953,7 +1968,7 @@ export function Chat(props: {
       const entries = await commands().catch(() => []);
       if (epoch !== conversationEpoch || draft() !== input || selected !== selectedModel() || !sdk.active()) return;
       if (!entries.some(c => c.name === word && c.internal_id === "thinking.select" && c.source_type === "builtin")) {
-        notice.set(chinese() ? "推理命令不可用。" : "Thinking command unavailable.");
+        notice.set({ key: "chat.panel.thinking_unavailable", args: undefined });
         return;
       }
       if (await thinking.command(thinkingCommand[2]?.trim() ?? "", word === "think") && draft() === input) draft.set("");
@@ -1978,20 +1993,20 @@ export function Chat(props: {
     if (cwdArgument !== null) {
       if (!canSubmit()) return;
       if (projectConversation()) {
-        notice.set(chinese() ? "项目对话使用固定目录。" : "Project chats use a fixed directory.");
+        notice.set({ key: "chat.panel.project_directory_fixed", args: undefined });
         return;
       }
       if (!cwdArgument) {
         notice.set(null);
         if (sessionKey()) return directory.request({ action: "inspect" }, input);
-        if (!initialDirectory()) notice.set(chinese() ? "智能体默认目录" : "Agent default directory");
+        if (!initialDirectory()) notice.set({ key: "chat.panel.agent_directory", args: undefined });
         draft.set("");
         return;
       }
       if (cwdArgument === "--reset") return chooseDirectory({ action: "reset" }, input);
       const path = directoryPath(cwdArgument);
       if (path) return chooseDirectory({ action: "switch", path }, input);
-      notice.set(chinese() ? "请输入 Core 主机上的绝对路径，或使用 /cwd --reset。" : "Enter an absolute path on the Core host or use /cwd --reset.");
+      notice.set({ key: "chat.panel.cwd_usage", args: undefined });
       return;
     }
     const text = input.trim();
@@ -2018,7 +2033,7 @@ export function Chat(props: {
     try {
       entries = isLocal ? mergeActions(word === "help" ? await commands() : [], deviceActions) : await commands();
     } catch {
-      if (unchanged()) notice.set(chinese() ? "无法读取命令，请重试。" : "Could not read commands. Try again.");
+      if (unchanged()) notice.set({ key: "chat.panel.commands_failed", args: undefined });
       return;
     }
     if (!unchanged()) return;
@@ -2026,23 +2041,23 @@ export function Chat(props: {
     const entry = rootEntries.find(c => c.children?.some(item => item.name.toLowerCase() === child)) ?? rootEntries.find(c => !c.is_namespace) ?? rootEntries[0];
     const selectedChild = entry?.children?.find(c => c.name.toLowerCase() === child);
     if (pinned && (pinned.word !== (selectedChild ? `${word} ${child}` : word) || !entry || pinned.identity !== commandIdentity(selectedChild ?? entry))) {
-      notice.set(`Unavailable command /${match[1]}`); return;
+      notice.set({ key: "chat.panel.command_unavailable", args: { command: String(match[1]) } }); return;
     }
     const action = entry?.action;
     if (action) {
       const name = action.names[0];
       if (attachments.files().length || composing || thinking.open() || actionPending) {
-        notice.set("Submit the command on its own. Your draft and attachments were kept.");
+        notice.set({ key: "chat.panel.command_separate", args: undefined });
         return;
       }
       if (["new", "undo", "retry", "compress", "memory-mode", "pick-model", "quit"].includes(name) && !canSend()) {
-        notice.set("Wait for the current operation to finish."); return;
+        notice.set({ key: "chat.panel.busy", args: undefined }); return;
       }
       if (name === "replay" && match[2]?.trim() && activeRun()) {
-        notice.set("Wait for this run to settle before opening a replay."); return;
+        notice.set({ key: "chat.panel.replay_busy", args: undefined }); return;
       }
       if ((name === "new" || name === "sessions") && projectConversation()) {
-        notice.set("Project conversation is fixed."); return;
+        notice.set({ key: "chat.panel.project_fixed", args: undefined }); return;
       }
       actionPending = true;
       const session = sessionKey();
@@ -2054,7 +2069,7 @@ export function Chat(props: {
           if (!unchanged() || origin !== workbench.scope()) return;
           if (result?.type === "tabs" && result.tabs?.some(tab => tab.id === id)) {
             const opened = await workbench.openBrowser(origin, id, result.tabs);
-            if (!opened) throw new Error("Browser resource unavailable.");
+            if (!opened) throw new ChatError(props.t, { key: "chat.panel.browser_resource", args: undefined });
             if (unchanged()) draft.set("");
             return;
           } else {
@@ -2068,16 +2083,16 @@ export function Chat(props: {
           providers: (query, ids) => providers.set({ query, ids, selected: ids[0], busy: false }),
           view: (word, argument) => actionView(word, argument, entries),
           checkedPrompt,
-          stop: async () => { if (!activeRun()) throw new Error("No active run."); await stop(true); },
+          stop: async () => { if (!activeRun()) throw new ChatError(props.t, { key: "chat.panel.no_run", args: undefined }); await stop(true); },
           quit: async () => {
-            if (!sdk.quitClient) throw new Error("Disconnect unavailable");
+            if (!sdk.quitClient) throw new ChatError(props.t, { key: "chat.panel.disconnect_unavailable", args: undefined });
             draft.set("");
             try { await sdk.quitClient(); } catch (failure) {
               if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
               throw failure;
             }
           },
-          select: key => { draft.set(""); if (!switchConversation(key)) throw new Error("Could not open session"); },
+          select: key => { draft.set(""); if (!switchConversation(key)) throw new ChatError(props.t, { key: "chat.panel.open_failed", args: undefined }); },
           retryReceipt: () => retryProvenance()?.receipt,
           retry: async (text, receipt) => {
             if (receipt) await sendMessageInternal(text, undefined, undefined, { receipt });
@@ -2093,7 +2108,7 @@ export function Chat(props: {
     if (!pinned && ((previous && !selectedChild && (!entry || previous !== commandIdentity(entry))) ||
         (previousChild && (!selectedChild || previousChild !== commandIdentity(selectedChild))))) {
       selectedCommand = previousChild ? {word: `${word} ${child}`, identity: previousChild} : {word, identity: previous!};
-      notice.set(`Unavailable command /${match[1]}`); return;
+      notice.set({ key: "chat.panel.command_unavailable", args: { command: String(match[1]) } }); return;
     }
     const mode = entry?.mode_action;
     if (mode?.kind !== "set") return sendDraftMessage(text, insert);
@@ -2101,21 +2116,20 @@ export function Chat(props: {
     const modes = entries.flatMap((entry) => entry.mode_action?.kind === "set" ? [entry.mode_action.id] : []);
     const usage = `/mode ${[...modes, "default"].join(" | ")}`;
     if (attachments.files().length) {
-      notice.set(chinese() ? `请单独提交模式命令，草稿和附件已保留。${usage}`
-        : `Submit the mode command on its own. Your draft and attachments were kept. ${usage}`);
+      notice.set({ key: "chat.panel.mode_command_with_usage", args: { usage: String(usage) } });
       return;
     }
     const fixed = fixedMode();
     if (fixed) {
-      notice.set(chinese() ? `此会话固定为 ${modeLabel(fixed, true)}模式。` : `This conversation is fixed to ${fixed} mode.`);
+      notice.set({ key: "chat.panel.fixed_mode", args: { mode: String(fixed) } });
       return;
     }
     if (argument) {
-      notice.set(chinese() ? `模式命令用法 ${usage}` : `Mode command usage ${usage}`);
+      notice.set({ key: "chat.panel.mode_syntax", args: { usage: String(usage) } });
       return;
     }
     if (!canSend()) {
-      notice.set(chinese() ? "当前轮次结束后可切换模式。" : "Change mode after the current turn finishes.");
+      notice.set({ key: "chat.panel.mode_wait", args: undefined });
       return;
     }
     if (await selectSessionOption("session_mode", mode.id) && unchanged()) draft.set("");
@@ -2137,7 +2151,7 @@ export function Chat(props: {
     }
   };
   const canShortcut = () => sdk.chatForeground() && !composing && !thinking.open() && !thinking.busy() && !voiceOpen() && !appearanceMenu() && !tierPickerOpen() && !fullscreen() && !team() && !thoughtTarget() && !workspaceOpen() && !showContext();
-  sdk.commands.register({ id: "stop", label: "Stop reply", run: () => { if (canShortcut()) void stop(); } });
+  sdk.commands.register({ id: "stop", label: props.t("chat.panel.stop_reply"), run: () => { if (canShortcut()) void stop(); } });
   for (const action of deviceActions) {
     const name = action.names[0];
     if (!name || ["stop", "sessions"].includes(name)) continue;
@@ -2173,14 +2187,14 @@ export function Chat(props: {
       if (canShortcut() && thinking.focused()) draft.set(`${draft()}\n`);
     }, { when: "always", overFocused: true }));
   });
-  sdk.commands.register({ id: "expand", label: "Toggle tool groups", defaultKey: defaultKey("chat.expand"), run: () => {
+  sdk.commands.register({ id: "expand", label: props.t("chat.panel.toggle_tool_groups"), defaultKey: defaultKey("chat.expand"), run: () => {
     if (canShortcut()) expandedTools.set({ value: !expandedTools()?.value });
   } });
 
-  const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
+  const conversationName = () => sessionTitle() ?? sessionKey() ?? props.t("chat.panel.new_conversation");
   const contextLevel = () => vialLevel(occupancy());
-  const contextStatus = () => vialStatus(occupancy(), props.chinese());
-  const progressDetail = () => [contextDetail(currentProgress(), props.chinese()), windowDetail(requestWindow(), props.chinese())].filter(Boolean).join(" · ");
+  const contextStatus = () => vialStatus(occupancy(), props.t);
+  const progressDetail = () => [contextDetail(currentProgress(), props.t), windowDetail(requestWindow(), props.t)].filter(Boolean).join(" · ");
   const contextDescription = () => [contextStatus(), progressDetail()].filter(Boolean).join(" · ");
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
@@ -2193,16 +2207,16 @@ export function Chat(props: {
   const chinese = props.chinese;
   const appearanceChoices = () => {
     const menu = appearanceMenu();
-    const choice = (en: string, zh: string, next: string) => ({ label: chinese() ? zh : en, next });
-    if (menu === "root") return [choice("Configure font", "设置字体", "font"), choice("Configure theme", "设置主题", "theme")];
-    if (menu === "font" || menu === "theme") return [choice("Configure Desktop", "设置桌面", menu + " desktop"),
-      ...(platform.os === "web" ? [] : [choice("Configure TUI", "设置 TUI", menu + " tui")])];
+    const choice = (label: string, next: string) => ({ label, next });
+    if (menu === "root") return [choice(props.t("chat.panel.configure_font"), "font"), choice(props.t("chat.panel.configure_theme"), "theme")];
+    if (menu === "font" || menu === "theme") return [choice(props.t("chat.panel.configure_desktop"), menu + " desktop"),
+      ...(platform.os === "web" ? [] : [choice(props.t("chat.panel.configure_tui"), menu + " tui")])];
     const prefix = "/config " + menu + " ";
-    if (menu.startsWith("font ")) return [choice("Font family", "字族", prefix + "family "),
-      choice("Font size", "字号", prefix + "size "), choice("Reset font", "重置字体", prefix + "reset")];
-    if (menu === "theme tui") return [choice("Theme name", "主题名", prefix), choice("Reset theme", "重置主题", prefix + "reset")];
-    return [choice("System", "系统", "/theme system"), choice("Light", "浅色", "/theme light"),
-      choice("Dark", "深色", "/theme dark"), choice("Reset theme", "重置主题", "/theme reset")];
+    if (menu.startsWith("font ")) return [choice(props.t("chat.panel.font_family"), prefix + "family "),
+      choice(props.t("chat.panel.font_size"), prefix + "size "), choice(props.t("chat.panel.reset_font"), prefix + "reset")];
+    if (menu === "theme tui") return [choice(props.t("chat.panel.theme_name"), prefix), choice(props.t("chat.panel.reset_theme"), prefix + "reset")];
+    return [choice(props.t("chat.panel.system"), "/theme system"), choice(props.t("chat.panel.light"), "/theme light"),
+      choice(props.t("chat.panel.dark"), "/theme dark"), choice(props.t("chat.panel.reset_theme"), "/theme reset")];
   };
   const requestedTask = signal<{ id: string; runId: string } | undefined>(undefined);
   const openTeam = (selected: TeamConversation, task?: { id: string; runId: string }) => {
@@ -2237,7 +2251,7 @@ export function Chat(props: {
     deleted: (key) => {
       desktopDrafts.delete(key);
       sdk.dropSheets?.(key);
-      if (key === sessionKey() && switchConversation(null, true)) notice.set("Conversation deleted.");
+      if (key === sessionKey() && switchConversation(null, true)) notice.set({ key: "chat.panel.conversation_deleted", args: undefined });
     },
     openTeam,
   }} />;
@@ -2268,10 +2282,10 @@ export function Chat(props: {
       const path = initialDirectory();
       if (!path || projectConversation()) return;
       await directory.prepareSession(key, path, current);
-      if (initialDirectory() !== path) throw new Error(chinese() ? "工作目录已变更，请重试。" : "Working directory changed. Try again.");
+      if (initialDirectory() !== path) throw new ChatError(props.t, { key: "chat.panel.cwd_changed", args: undefined });
     },
     bind: key => {
-      if (!sdk.rememberChat(key)) throw new Error("Could not bind the new session");
+      if (!sdk.rememberChat(key)) throw new ChatError(props.t, { key: "chat.panel.bind_failed", args: undefined });
       ++conversationEpoch;
       model.reset(key);
       sessionKey.set(key);
@@ -2322,7 +2336,7 @@ export function Chat(props: {
       },
     };
   };
-  const voiceLabel = () => chinese() ? "语音对话" : "Voice conversation";
+  const voiceLabel = () => props.t("chat.panel.voice_conversation");
   // Toolbar glyph buttons: the narrow composer row keeps its larger press target.
   const composerToolbarIconClass = () => wideComposer() ? "shrink-0" : "size-10 shrink-0";
   const startVoiceHold = () => {
@@ -2364,10 +2378,10 @@ export function Chat(props: {
     <If when={voiceOpen()}>
       <If when={props.voiceAvailable()} else={<View class="gap-1">
         <Text class="text-xs text-muted-foreground">{
-          chinese() ? "语音服务不可用" : "Voice service is unavailable"
+          props.t("chat.panel.voice_unavailable")
         }</Text>
         <Text class="text-xs text-muted-foreground">{
-          chinese() ? "请前往「设置 → 执行」开启语音。" : "Turn on Voice in Settings → Execution."
+          props.t("chat.panel.voice_enable")
         }</Text>
       </View>}>
         <Voice sdk={sdk} compact composerScope={composerVoiceScope} chinese={chinese()} hold={voiceHold} onStatus={voiceStatus.set} />
@@ -2383,10 +2397,10 @@ export function Chat(props: {
     notice.set(null);
     try {
       const filename = await exportConversationArtifact(sdk, key, "markdown");
-      if (current()) notice.set(chinese() ? `已导出 ${filename}` : `Exported ${filename}`);
+      if (current()) notice.set({ key: "chat.panel.exported_filename", args: { filename: String(filename) } });
     } catch (error) {
       if (current()) notice.set(error instanceof RpcError ? error.message
-        : chinese() ? "无法确认导出结果，请检查对话文件。" : "Could not confirm the export. Check conversation files.");
+        : { key: "chat.panel.export_unconfirmed", args: undefined });
     } finally {
       exporting.set(null);
     }
@@ -2403,11 +2417,11 @@ export function Chat(props: {
     try {
       const result = await sdk.invoke("chat.clear", { session_key: key }) as { session_key?: string; cleared?: boolean } | null;
       if (!current()) return;
-      if (result?.session_key !== key || typeof result.cleared !== "boolean") throw new Error("Invalid clear receipt");
+      if (result?.session_key !== key || typeof result.cleared !== "boolean") throw new ChatError(props.t, { key: "chat.panel.clear_receipt", args: undefined });
       await load();
     } catch (error) {
       if (current()) notice.set(error instanceof RpcError ? error.message
-        : chinese() ? "无法确认清空结果，请重新加载会话。" : "Could not confirm the clear. Reload the conversation.");
+        : { key: "chat.panel.clear_unconfirmed", args: undefined });
     } finally {
       clearing.set(null);
     }
@@ -2421,10 +2435,10 @@ export function Chat(props: {
   const checkedPrompt = (prompt: { run: string; text: string } | null): string => {
     const provenance = retryProvenance();
     if (!provenance || provenance.session !== sessionKey() || !prompt?.text.trim() || provenance.run !== prompt.run || provenance.text !== prompt.text) {
-      throw new Error(chinese() ? "无法确认上次提示的完整输入来源。" : "The previous prompt input provenance is unavailable.");
+      throw new ChatError(props.t, { key: "chat.panel.prompt_source_missing", args: undefined });
     }
     if (provenance.attachments) {
-      throw new Error(chinese() ? "无法重建上次提示所需的附件。" : "The attachments required by the previous prompt cannot be reconstructed.");
+      throw new ChatError(props.t, { key: "chat.panel.prompt_files_missing", args: undefined });
     }
     return prompt.text;
   };
@@ -2439,26 +2453,24 @@ export function Chat(props: {
       confirmingClear.set(false);
     }} trigger={
       <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
-        accessibilityLabel={chinese() ? "会话操作" : "Conversation actions"}>
+        accessibilityLabel={props.t("chat.panel.conversation_actions")}>
         <WorkbenchIcon name="more" color="muted-foreground" />
       </PanelAction>
     }>
       <View class="gap-1">
         <If when={confirmingClear()} else={<>
-          <ComposerChoice title={chinese() ? "导出 Markdown" : "Export Markdown"} disabled={exporting() !== null}
+          <ComposerChoice title={props.t("chat.panel.export_markdown")} disabled={exporting() !== null}
             onPress={() => { conversationActionsOpen.set(false); void exportMarkdown(); }} />
-          <ComposerChoice title={chinese() ? "清除草稿" : "Clear draft"} disabled={!draft() && attachments.files().length === 0}
+          <ComposerChoice title={props.t("chat.panel.clear_draft")} disabled={!draft() && attachments.files().length === 0}
             onPress={() => { conversationActionsOpen.set(false); clearDraft(); }} />
-          <ComposerChoice title={chinese() ? "清空对话记录" : "Clear conversation history"} disabled={!canSend() || clearing() !== null}
+          <ComposerChoice title={props.t("chat.panel.clear_history")} disabled={!canSend() || clearing() !== null}
             onPress={() => confirmingClear.set(true)} />
         </>}>
-          <Text class="px-2 py-1 text-xs text-muted-foreground">{chinese()
-            ? "清空本会话的消息记录。此操作无法撤销。"
-            : "This permanently clears the messages in this conversation."}</Text>
+          <Text class="px-2 py-1 text-xs text-muted-foreground">{props.t("chat.panel.clear_warning")}</Text>
           <View class="flex-row justify-end gap-2">
-            <PanelAction tone="quiet" testID="clear-conversation-cancel" onPress={() => confirmingClear.set(false)}><Text>{chinese() ? "取消" : "Cancel"}</Text></PanelAction>
+            <PanelAction tone="quiet" testID="clear-conversation-cancel" onPress={() => confirmingClear.set(false)}><Text>{props.t("common.cancel")}</Text></PanelAction>
             <PanelAction tone="danger" testID="clear-conversation-confirm" disabled={!canSend()} onPress={() => void clearConversation()}>
-              <Text class="text-destructive">{chinese() ? "确认清空" : "Confirm clear"}</Text>
+              <Text class="text-destructive">{props.t("chat.panel.confirm_clear")}</Text>
             </PanelAction>
           </View>
         </If>
@@ -2470,22 +2482,22 @@ export function Chat(props: {
   const pickReasoning = () => <ReasoningPicker state={thinking} compact={wideComposer()} chinese={chinese()}
     disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
-    fixed={fixedMode() !== null} chinese={chinese()} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
+    fixed={fixedMode() !== null} t={props.t} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const pickTier = () => <ChatSessionOptions sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
-    open={tierPickerOpen} chinese={chinese()} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
+    open={tierPickerOpen} t={props.t} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
   const attach = () => <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
     disabled={savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
-    accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}>
+    accessibilityLabel={props.t("chat.panel.attach_files")} onPress={() => void attachments.choose()}>
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </PanelAction>;
   const submitFollowUp = () => <If when={queueControls() && hasQueuedWork()}>
     <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!localCommand() && (!canSubmit() || !hasFollowUpDraft())}
-      onPress={() => void send()} accessibilityLabel={chinese() ? "加入队列" : "Queue follow-up"}>
+      onPress={() => void send()} accessibilityLabel={props.t("chat.panel.queue_follow_up")}>
       <WorkbenchIcon name="queue" color="foreground" />
     </PanelAction>
     <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!localCommand() && !canForceInsert()}
-      onPress={() => void forceInsert()} accessibilityLabel={chinese() ? "强制插入" : "Force insert"}>
+      onPress={() => void forceInsert()} accessibilityLabel={props.t("chat.panel.force_insert")}>
       <WorkbenchIcon name="forceInsert" color="foreground" />
     </PanelAction>
   </If>;
@@ -2494,14 +2506,14 @@ export function Chat(props: {
       <PanelAction tone="primary" icon={desktop()} class={desktop() ? "rounded-full" : "px-4"}
         disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file)))}
         onPress={() => void send()}
-        accessibilityLabel={chinese() ? "发送" : "Send"}>
-        <Text class="text-sm text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
+        accessibilityLabel={props.t("chat.send")}>
+        <Text class="text-sm text-primary-foreground">{desktop() ? "↑" : props.t("chat.send")}</Text>
       </PanelAction>
     </If>
   }>
     <PanelAction icon={desktop()} class={desktop() ? "rounded-full" : "px-4"}
-      onPress={() => void stop()} accessibilityLabel={chinese() ? "停止" : "Stop"}>
-      <Text class="text-sm text-foreground">{desktop() ? "■" : "Stop"}</Text>
+      onPress={() => void stop()} accessibilityLabel={props.t("chat.panel.stop")}>
+      <Text class="text-sm text-foreground">{desktop() ? "■" : props.t("chat.panel.stop")}</Text>
     </PanelAction>
   </If>;
   const companion = () => <If when={props.showPixelCompanion()}>
@@ -2514,7 +2526,7 @@ export function Chat(props: {
     return true;
   };
   sdk.commands.register({
-    id: "find-conversation", label: chinese() ? "搜索对话" : "Find conversation",
+    id: "find-conversation", label: props.t("chat.panel.find_conversation"),
     defaultKey: defaultKey("chat.sessions"), run: () => {
       if (canShortcut() && !projectConversation() && !showAndFocusSessions(true)) sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
     },
@@ -2532,7 +2544,7 @@ export function Chat(props: {
     desktopControls.setSidebarContent({
       sessions: sessionWorkspace,
       createTeam,
-      agent: () => <ChatAgentPicker sdk={sdk} chinese={chinese} selected={newChatAgent}
+      agent: () => <ChatAgentPicker sdk={sdk} t={props.t} selected={newChatAgent}
         onDefault={(id) => defaultChatAgent.set(id)}
         disabled={() => !canChangeConversation()} select={(id) => {
           if (!canChangeConversation() || (needsNewDraft() && !switchConversation(null))) return;
@@ -2585,7 +2597,7 @@ export function Chat(props: {
       await pinTrayDraft(sdk, payload);
       if (sdk.active() && epoch === conversationEpoch && origin === workbench.scope()) selectWorkspace("tray");
     } catch {
-      if (sdk.active() && epoch === conversationEpoch) notice.set(chinese() ? "无法固定此文件。" : "Could not pin this file.");
+      if (sdk.active() && epoch === conversationEpoch) notice.set({ key: "chat.panel.pin_failed", args: undefined });
     } finally {
       if (sdk.active()) pinningDraft.set(false);
     }
@@ -2597,17 +2609,16 @@ export function Chat(props: {
       await pinTrayArtifact(sdk, session, id);
       if (sdk.active() && epoch === conversationEpoch && origin === workbench.scope() && visibleWorkspace() === "files") selectWorkspace("tray");
     } catch {
-      if (sdk.active() && epoch === conversationEpoch) notice.set(chinese() ? "无法固定此文件。" : "Could not pin this file.");
+      if (sdk.active() && epoch === conversationEpoch) notice.set({ key: "chat.panel.pin_failed", args: undefined });
     }
   }
   const resyncingConversation = () => recovering() && !historyFailed();
   const awaitingApproval = () => approvals.pendingCount() > 0;
   const replying = () => !recovering() && !awaitingApproval() && ((activeRun() && !canResume()) || sending() || !!settling());
   const replyLabel = () => {
-    if (!chinese()) return "Aleph · replying";
     const tail = rows.get(keys().at(-1) ?? "")?.();
-    if (tail?.kind === "tool") return "正在处理…";
-    return settling() || (tail?.kind === "text" && tail.streaming && tail.text) ? "正在回复…" : "正在思考…";
+    if (tail?.kind === "tool") return props.t("chat.panel.processing");
+    return settling() || (tail?.kind === "text" && tail.streaming && tail.text) ? props.t("chat.panel.replying") : props.t("chat.panel.thinking");
   };
   const showNewConversation = () => !props.projectRoom && (!desktop() || !props.desktop?.showSidebar());
   const showHistoryTools = () => historyReady() && !waitingForAdmission();
@@ -2664,9 +2675,7 @@ export function Chat(props: {
     const row = rows.get(key)?.();
     return row?.kind === "tool" ? [row] : [];
   }).slice(0, 20);
-  const toolStatus = (status: ToolRow["status"]) => (chinese()
-    ? { pending: "等待中", running: "运行中", ok: "已完成", error: "失败" }
-    : { pending: "Pending", running: "Running", ok: "Completed", error: "Failed" })[status];
+  const toolStatus = (status: ToolRow["status"]) => ({ pending: props.t("chat.panel.pending"), running: props.t("chat.panel.running"), ok: props.t("chat.panel.completed"), error: props.t("chat.panel.failed") })[status];
   return (
     <View class="flex-1 min-w-0 flex-row bg-background">
       <If when={!props.projectRoom && !desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
@@ -2691,11 +2700,11 @@ export function Chat(props: {
                     if (props.projectRoom) props.projectRoom.back();
                     else sdk.navigate("aleph:projects", { project_id: id() });
                   }}>
-                  <Text>{chinese() ? "返回项目" : "Back to project"}</Text>
+                  <Text>{props.t("chat.panel.back_to_project")}</Text>
                 </PanelAction>
               }</If>
               <If when={horizontalSizeClass() === "compact" && !roomProjectId()}>
-                <PanelAction tone="quiet" accessibilityLabel="Back to sessions" label="Sessions" disabled={!canChangeConversation()}
+                <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.back_to_sessions")} label={props.t("chat.panel.sessions")} disabled={!canChangeConversation()}
                   onPress={() => sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() })} />
               </If>
               <View class="flex-1 min-w-0">
@@ -2714,15 +2723,15 @@ export function Chat(props: {
               </If>
             </View>
             <View class={showConversationTools() ? "flex-row flex-wrap items-center gap-2" : "hidden"}>
-              <If when={resyncingConversation()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
+              <If when={resyncingConversation()}><Text class="text-xs text-muted-foreground">{props.t("chat.panel.resyncing_conversation")}</Text></If>
               <If when={trayAvailable()}>
                 <PanelAction ref={rememberOpener("tray")} onPress={() => openWorkspaceFrom("tray")}
-                  accessibilityLabel={chinese() ? "打开文件托盘" : "Open file tray"} expanded={visibleWorkspace() === "tray"}
-                  label={chinese() ? "托盘" : "Tray"} />
+                  accessibilityLabel={props.t("chat.panel.open_file_tray")} expanded={visibleWorkspace() === "tray"}
+                  label={props.t("chat.panel.tray")} />
               </If>
               <If when={awaitingApproval() && workbench.available("approvals")}>
                 <PanelAction ref={rememberOpener("approvals")} onPress={() => openWorkspaceFrom("approvals")}>
-                  <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{chinese() ? "等待审批" : "Waiting for approval"}</Text>
+                  <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{props.t("chat.panel.waiting_for_approval")}</Text>
                 </PanelAction>
               </If>
               <If when={replying()}>
@@ -2730,34 +2739,34 @@ export function Chat(props: {
               </If>
               <If when={sessionKey()}>
                 <If when={showNewConversation()}>
-                  <PanelAction tone="quiet" accessibilityLabel="Start new conversation" disabled={!canChangeConversation()}
-                    onPress={startConversation} label="New conversation" />
+                  <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.start_new_conversation")} disabled={!canChangeConversation()}
+                    onPress={startConversation} label={props.t("chat.panel.new_conversation")} />
                 </If>
                 <If when={showHistoryTools()}>
                   <PanelAction ref={(node) => { contextTrigger = node; }} class="shrink-0 flex-row gap-1.5"
-                    accessibilityLabel={chinese() ? "上下文" : "Context"} accessibilityDescription={contextDescription()} tooltip={contextDescription()}
+                    accessibilityLabel={props.t("chat.panel.context")} accessibilityDescription={contextDescription()} tooltip={contextDescription()}
                     expanded={showContext()} onPress={() => showContext.set(!showContext())}>
-                    <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} chinese={chinese} />
+                    <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} t={props.t} />
                   </PanelAction>
                   <If when={filesAvailable()}>
                     <PanelAction tone="quiet" ref={rememberOpener("files")}
-                      onPress={() => openWorkspaceFrom("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
-                      expanded={visibleWorkspace() === "files"} label={chinese() ? "文件" : "Files"} />
+                      onPress={() => openWorkspaceFrom("files")} accessibilityLabel={props.t("chat.panel.open_files")}
+                      expanded={visibleWorkspace() === "files"} label={props.t("chat.panel.files")} />
                   </If>
                   <If when={workbench.available("activity")}>
                     <PanelAction ref={rememberOpener("activity")}
                       onPress={() => openWorkspaceFrom("activity")} expanded={visibleWorkspace() === "activity"}
-                      label={chinese() ? "活动" : "Activity"} />
+                      label={props.t("chat.panel.activity")} />
                   </If>
                 </If>
               </If>
               <If when={showDesignOpener()}>
                 <PanelAction ref={rememberOpener("design")} class="self-start" onPress={() => openWorkspaceFrom("design")}
-                  label={chinese() ? "原型预览" : "Prototype preview"} />
+                  label={props.t("chat.panel.prototype_preview")} />
               </If>
               <If when={browserAvailable()}>
                 <PanelAction ref={rememberOpener("browser")} onPress={() => openWorkspaceFrom("browser")}
-                  label={chinese() ? "打开浏览器" : "Browser"} />
+                  label={props.t("chat.panel.browser")} />
               </If>
             </View>
           </View>
@@ -2769,18 +2778,18 @@ export function Chat(props: {
               <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{contextStatus()}</Text>
               <If when={cachePercentage() !== null}>
                 <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
-                  {() => `${chinese() ? "缓存" : "Cache"} ${cachePercentage()}%`}
+                  {() => `${props.t("chat.panel.cache")} ${cachePercentage()}%`}
                 </Text>
               </If>
             </View>
             <If when={currentProgress() || hasOmissions()}>
               <Text class="text-xs text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{progressDetail()}</Text>
             </If>
-            <ContextSheet session={sessionKey} turnTokens={turnTokens} sdk={sdk} chinese={chinese}
+            <ContextSheet session={sessionKey} turnTokens={turnTokens} sdk={sdk} t={props.t}
               project={(raw) => model.contextView(raw)} close={closeContext} />
           </View>
         </If>
-        <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
+        <If when={loading()}><Text class="text-muted-foreground">{props.t("chat.panel.loading_conversation")}</Text></If>
         <If when={!loading() && historyReady()}>
           <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
@@ -2788,7 +2797,7 @@ export function Chat(props: {
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest} recovering={recovering}
             liveTimeline={() => !!activeRun() || !!settling() || sending()}
-            outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}
+            outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} t={props.t}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {
               const session = sessionKey();
@@ -2800,19 +2809,19 @@ export function Chat(props: {
             canLoadOlder={() => !waitingForAdmission()}
             diagram={(source) => model.mermaidView(source) as Diagram}
             diff={diff} />}>
-            <If when={props.welcome?.() && !draft()} else={<ChatHero chinese={chinese} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
+            <If when={props.welcome?.() && !draft()} else={<ChatHero t={props.t} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
               <View class="flex-1 items-center justify-center gap-3 px-4">
-                <Text role="header" class="text-xl font-semibold text-foreground">{chinese() ? "AI 已接通" : "AI connected"}</Text>
-                <Text class="text-muted-foreground">{chinese() ? "点击一句话发送，或直接输入你的想法。" : "Choose a message to send or type your own."}</Text>
+                <Text role="header" class="text-xl font-semibold text-foreground">{props.t("chat.panel.ai_connected")}</Text>
+                <Text class="text-muted-foreground">{props.t("chat.panel.welcome_choice")}</Text>
                 <If when={props.welcome?.() === "tools"}>
-                  <PanelAction label={chinese() ? "帮我设置 Aleph" : "Help me set up Aleph"} onPress={() => {
+                  <PanelAction label={props.t("chat.panel.help_me_set_up_aleph")} onPress={() => {
                     props.dismissWelcome?.();
-                    void sendMessage(chinese() ? "我第一次使用 Aleph，请先问我想做什么，再帮我设置。" : "I'm new to Aleph. Ask what I want to do, then help me set it up.");
+                    void sendMessage(props.t("chat.panel.setup_prompt"));
                   }} />
                 </If>
-                <PanelAction tone="quiet" label={chinese() ? "你能帮我做哪些事？" : "What can you help me with?"} onPress={() => {
+                <PanelAction tone="quiet" label={props.t("chat.panel.help_prompt")} onPress={() => {
                   props.dismissWelcome?.();
-                  void sendMessage(chinese() ? "你能帮我做哪些事？" : "What can you help me with?");
+                  void sendMessage(props.t("chat.panel.help_prompt"));
                 }} />
               </View>
             </If>
@@ -2820,26 +2829,26 @@ export function Chat(props: {
         </If>
         <If when={!fullscreen() && activeRun()}>
           <If when={canResume()}>
-            <PanelStatus message="Aleph reports no active run; the previous outcome is unknown." />
+            <PanelStatus message={props.t("chat.panel.run_unknown")} />
           </If>
           <If when={canResume()} else={
             <If when={missingPrefix()}>
-              <PanelAction tone="quiet" class="self-start" onPress={() => void load()} label="Check live status" />
+              <PanelAction tone="quiet" class="self-start" onPress={() => void load()} label={props.t("chat.panel.check_live_status")} />
             </If>
           }>
             <PanelAction tone="quiet" class="self-start" onPress={() => apply(model.resumeComposing() as Patch)}
-              label="Resume composing" />
+              label={props.t("chat.panel.resume_composing")} />
           </If>
         </If>
-        <If when={missingPrefix()}><PanelStatus message="Earlier live updates may be missing." /></If>
+        <If when={missingPrefix()}><PanelStatus message={props.t("chat.panel.missing_live")} /></If>
         <If when={unconfirmed()}>
           <View class="flex-row flex-wrap items-center gap-2">
-            <Text class="min-w-0 text-sm text-muted-foreground">Some turns are not yet confirmed in history.</Text>
-            <PanelAction class="shrink-0" onPress={() => void load()} label="Refresh history" />
+            <Text class="min-w-0 text-sm text-muted-foreground">{props.t("chat.panel.unconfirmed_turns")}</Text>
+            <PanelAction class="shrink-0" onPress={() => void load()} label={props.t("chat.panel.refresh_history")} />
           </View>
         </If>
-        <If when={droppedUnconfirmed()}><PanelStatus message="The oldest unconfirmed turn exceeded the preview limit." /></If>
-        <If when={limited()}><PanelStatus message="Some earlier tool details are unavailable." /></If>
+        <If when={droppedUnconfirmed()}><PanelStatus message={props.t("chat.panel.turn_preview_limit")} /></If>
+        <If when={limited()}><PanelStatus message={props.t("chat.panel.details_missing")} /></If>
         <If when={haltToken()}>{(token) => <PanelStatus message={props.t("errors.run_stopped", { reason: terminationReason(props.t, token()) })} />}</If>
         <If when={!fullscreen() && !projectConversation()}>
           <DirectoryStatus state={directory} chinese={chinese()} draftPath={sessionKey() ? null : initialDirectory()} disabled={workingDirectoryDisabled()} />
@@ -2849,14 +2858,14 @@ export function Chat(props: {
             <Text class={id() === current().selected ? "font-bold" : ""}>{id()}</Text>
           </PanelAction>}</Each></Scroll>
           <View class="flex-row gap-2">
-            <PanelAction disabled={current().busy} onPress={() => { void refreshProvider(); }}><Text>{chinese() ? "刷新提供方" : "Refresh provider"}</Text></PanelAction>
-            <PanelAction onPress={() => providers.set(null)}><Text>{chinese() ? "关闭" : "Close"}</Text></PanelAction>
+            <PanelAction disabled={current().busy} onPress={() => { void refreshProvider(); }}><Text>{props.t("chat.panel.refresh_provider")}</Text></PanelAction>
+            <PanelAction onPress={() => providers.set(null)}><Text>{props.t("chat.panel.close")}</Text></PanelAction>
           </View>
         </View>}</If>
-        <If when={notice()}>{(text) => <>
+        <If when={noticeText()}>{(text) => <>
           <PanelStatus error message={text()} />
           <If when={props.openProviderSettings && /provider|model[_ ]not[_ ]found|api[_ ]key|quota|authentication|模型|密钥|余额/i.test(text())}>
-            <PanelAction tone="quiet" label={chinese() ? "检查 AI 连接" : "Check AI connection"} onPress={() => props.openProviderSettings?.()} />
+            <PanelAction tone="quiet" label={props.t("chat.panel.check_ai_connection")} onPress={() => props.openProviderSettings?.()} />
           </If>
         </>}</If>
         <If when={appearanceReceipt()}>{(text) => <PanelStatus message={text()} />}</If>
@@ -2870,27 +2879,27 @@ export function Chat(props: {
                 focusComposer();
               }} />
             )}</Each>
-            <PanelAction tone="quiet" label={chinese() ? "关闭设置选项" : "Dismiss choices"} onPress={() => appearanceMenu.set("")} />
+            <PanelAction tone="quiet" label={props.t("chat.panel.dismiss_choices")} onPress={() => appearanceMenu.set("")} />
           </View>
         </If>
         <If when={fullscreen() ? null : turnRoute()}>{(route) =>
-          <PanelStatus message={modeRouteLabel(route(), !!activeRun(), chinese())} />
+          <PanelStatus message={modeRouteLabel(route(), !!activeRun(), props.t)} />
         }</If>
-        <If when={modeHelp()}>{(text) => <PanelStatus message={text()} />}</If>
+        <If when={modeHelpText()}>{(text) => <PanelStatus message={text()} />}</If>
         <If when={!fullscreen() && historyFailed()}>
-          <PanelAction tone="quiet" class="self-start" onPress={() => { notice.set(null); void load(); }} label="Retry history" />
+          <PanelAction tone="quiet" class="self-start" onPress={() => { notice.set(null); void load(); }} label={props.t("chat.panel.retry_history")} />
         </If>
         <Each of={fullscreen() ? [] : sdk.chatDrafts()} key={item => item.draft}>{item => {
-          const label = () => item().status === "unknown" ? (chinese() ? "恢复发送结果未知的草稿" : "Restore unconfirmed draft")
-            : item().status === "failed" ? (chinese() ? "恢复发送失败的草稿" : "Restore failed draft")
-            : (chinese() ? "返回已保留的草稿" : "Return to saved draft");
+          const label = () => item().status === "unknown" ? (props.t("chat.panel.restore_unconfirmed"))
+            : item().status === "failed" ? (props.t("chat.panel.restore_failed_draft"))
+            : (props.t("chat.panel.return_to_saved_draft"));
           return <PanelAction tone="quiet" class="self-start" label={label()} disabled={!canChangeConversation()}
             onPress={() => switchConversation(null, false, { restoreDraft: item().draft })} />;
         }}</Each>
         <If when={!fullscreen() && sdk.chatSendUnknown(sessionKey())}>
           <View class="flex-row items-center gap-2">
-            <PanelStatus message="A send may have reached Aleph. Check Sessions before sending again." />
-            <PanelAction tone="quiet" accessibilityLabel="Dismiss send notice" onPress={() => sdk.dismissChatSendUnknown(sessionKey())} label="Dismiss" />
+            <PanelStatus message={props.t("chat.panel.send_unknown")} />
+            <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.dismiss_send_notice")} onPress={() => sdk.dismissChatSendUnknown(sessionKey())} label={props.t("chat.panel.dismiss")} />
           </View>
         </If>
         <If when={!fullscreen()}>
@@ -2905,23 +2914,23 @@ export function Chat(props: {
           </Scroll>
           <View class="gap-1">
             <If when={attachments.files().length > 0}>
-              <Text class="text-xs text-muted-foreground">512 KiB per message</Text>
+              <Text class="text-xs text-muted-foreground">{props.t("chat.panel.attachment_limit")}</Text>
             </If>
             <Each of={attachments.files()} key={(entry) => entry.id}>
               {(entry) => (
                 <View class="flex-row items-center gap-2">
                   <If when={draftAttachmentImage(entry())}>{(src) => (
                     <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
-                      accessibilityLabel={chinese() ? "已选元素截图" : "Selected element screenshot"} />
+                      accessibilityLabel={props.t("chat.panel.element_screenshot")} />
                   )}</If>
                   <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
                   <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
                     <PanelAction disabled={pinningDraft()}
-                      accessibilityLabel={`${chinese() ? "固定" : "Pin"} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
-                      label={chinese() ? "固定" : "Pin"} />
+                      accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
+                      label={props.t("chat.panel.pin")} />
                   </If>
-                  <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
-                    onPress={() => attachments.remove(entry().id)} label="Remove" />
+                  <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(draftAttachmentName(entry())) })}
+                    onPress={() => attachments.remove(entry().id)} label={props.t("chat.panel.remove")} />
                 </View>
               )}
             </Each>
@@ -2936,31 +2945,31 @@ export function Chat(props: {
         </If>
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
           <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild}
-            chinese={chinese} planExpanded={planExpanded} togglePlan={() => planExpanded.update((open) => !open)} retryPlan={retryPlan} />
+            t={props.t} planExpanded={planExpanded} togglePlan={() => planExpanded.update((open) => !open)} retryPlan={retryPlan} />
         </If>
         <If when={!fullscreen() && (queuedFollowUps().length > 0 || recoverableDrafts().length > 0)}>
           <PanelFloat inset class="px-3 py-1.5"><Scroll class="max-h-36">
             <If when={queuedFollowUps().length > 0}>
               <Text class="text-xs text-muted-foreground" accessibilityLiveRegion="polite">
-                {() => chinese() ? `待发送 ${queuedFollowUps().length} 条` : `Queued follow-ups (${queuedFollowUps().length})`}
+                {() => props.t("chat.panel.queue_size", { count: String(queuedFollowUps().length) })}
               </Text>
             </If>
             <Each of={queuedFollowUps().filter(entry => entry.message || entry.owned)} key={entry => entry.run_id}>
               {entry => <View class="flex-row flex-wrap items-center gap-1">
                 <Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
-                  {entry().message || (chinese() ? "仅附件" : "Attachments only")}
+                  {entry().message || (props.t("chat.panel.attachments_only"))}
                 </Text>
                 <If when={entry().directory}>{(origin) =>
                   <Text class="max-w-48 truncate text-xs text-muted-foreground" accessibilityLabel={origin().cwd}>
-                    {chinese() ? `提交目录 · ${origin().cwd ?? "智能体默认目录"}` : `Queued in ${origin().cwd ?? "agent default folder"}`}
+                    {props.t("chat.panel.queued_in_directory", { directory: String(origin().cwd ?? props.t("chat.panel.agent_default_folder")) })}
                   </Text>
                 }</If>
                 <If when={entry().owned && queueControls()}>
                   <PanelAction tone="quiet" testID={`queued-edit-${entry().run_id}`} disabled={draftQueueBusy()} onPress={() => void changeQueuedDraft(entry(), "edit")}>
-                    <Text>{chinese() ? "取回编辑" : "Edit draft"}</Text>
+                    <Text>{props.t("chat.panel.edit_draft")}</Text>
                   </PanelAction>
                   <PanelAction tone="quiet" testID={`queued-remove-${entry().run_id}`} disabled={draftQueueBusy()} onPress={() => void changeQueuedDraft(entry(), "remove")}>
-                    <Text>{chinese() ? "移除" : "Remove"}</Text>
+                    <Text>{props.t("chat.panel.remove")}</Text>
                   </PanelAction>
                 </If>
               </View>}
@@ -2969,14 +2978,14 @@ export function Chat(props: {
               const confirm = () => pendingAcknowledgements().has(item().recovery_id);
               return <PanelAction tone="quiet" disabled={draftQueueBusy() || (!confirm() && !canRecoverDraft())}
                 onPress={() => void claimRecoveredDraft(item())}>
-                <Text>{confirm() ? (chinese() ? "确认取回" : "Confirm recovery") : (chinese() ? "取回草稿" : "Recover draft")}</Text>
+                <Text>{confirm() ? (props.t("chat.panel.confirm_recovery")) : (props.t("chat.panel.recover_draft"))}</Text>
               </PanelAction>;
             }}</Each>
           </Scroll></PanelFloat>
         </If>
         <If when={showCommands()}>
           <ChatCommands sdk={sdk} draft={draft} load={commands} thinking={thinking.levels}
-            chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
+            t={props.t} modeIds={() => modeCatalog()?.ids ?? []}
             ensureCatalog={() => { void loadModeCatalog(); }}
             select={(text, choice) => {
               selectedCommand = choice.internal_id ? { word: choice.syntax.slice(1).toLowerCase(), identity: commandIdentity(choice) } : null;
@@ -3011,8 +3020,8 @@ export function Chat(props: {
             }}
             multiline
             submitBehavior="submit"
-            placeholder={chinese() ? "发送消息…" : "Message Aleph"}
-            accessibilityLabel={chinese() ? "消息" : "Message"}
+            placeholder={props.t("chat.panel.message_aleph")}
+            accessibilityLabel={props.t("chat.panel.message")}
             autoFocus
             appearance={wideComposer() ? "plain" : undefined}
             class={wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
@@ -3052,9 +3061,9 @@ export function Chat(props: {
               : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
           }} />,
         trade: () => <TradePanel sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
-        document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
+        document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
-        sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} chinese={chinese} draft={workbench.loaded()?.sheet}
+        sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
           feedback={text => {
             if (workbench.loaded()?.sheet?.key.session !== sessionKey() || visibleWorkspace() !== "sheet") return;
@@ -3063,7 +3072,7 @@ export function Chat(props: {
           }} />,
         files: () => <ConversationFiles openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
-        research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} chinese={chinese} run={researchRun}
+        research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} t={props.t} run={researchRun}
           selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} capture={workbench.capture}
           historyOnly={researchHistory} openHistory={explicit => {
             researchHistory = explicit;
@@ -3092,11 +3101,11 @@ export function Chat(props: {
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
               <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation}
-                fontFactor={props.fontFactor} expanded openChild={openChild} chinese={chinese} retryPlan={retryPlan} />
+                fontFactor={props.fontFactor} expanded openChild={openChild} t={props.t} retryPlan={retryPlan} />
               <If when={recentTools().length > 0} else={
-                <PanelEmpty text={chinese() ? "暂无近期工具调用" : "No recent tool calls"} />
+                <PanelEmpty text={props.t("chat.panel.no_recent_tool_calls")} />
               }>
-                <Text class="text-sm font-semibold text-foreground">{chinese() ? "近期工具调用" : "Recent tool calls"}</Text>
+                <Text class="text-sm font-semibold text-foreground">{props.t("chat.panel.recent_tool_calls")}</Text>
                 <Each of={recentTools()} key={(row) => row.key}>
                   {(row) => <PanelAction onPress={() => inspectTool.set({ key: row().key })}
                     label={`${row().display_name} · ${toolStatus(row().status)}`} />}
@@ -3107,7 +3116,7 @@ export function Chat(props: {
         approvals: () => <Scroll class="flex-1 min-h-0" scrollbar>
           <View class="gap-2 p-3"><ExecutionApprovalList state={approvals} showEmpty /></View>
         </Scroll>,
-        design: () => <DesignPreview sdk={sdk} sessionKey={sessionKey()!} chinese={chinese} beginCapture={beginDesignCapture} />,
+        design: () => <DesignPreview sdk={sdk} sessionKey={sessionKey()!} t={props.t} beginCapture={beginDesignCapture} />,
       }} />
     </View>
   );

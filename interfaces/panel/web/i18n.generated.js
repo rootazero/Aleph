@@ -16,7 +16,7 @@ export function resolveLocale(tag) {
 }
 
 export function createTranslator(current) {
-  return function translate(key, args) {
+  function translate(key, args) {
     switch (key) {
       case "chat.message_count":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
@@ -258,5 +258,6 @@ export function createTranslator(current) {
         throw new RangeError("Unknown locale");
       default: throw new RangeError("Unknown translation " + key);
     }
-  };
+  }
+  return Object.assign(translate, { locale: current });
 }

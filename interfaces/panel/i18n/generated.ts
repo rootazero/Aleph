@@ -3,6 +3,489 @@ export type Locale = "en" | "zh-Hans";
 export const localeOptions = [{"tag":"en","configValue":"en","nativeName":"English","aliases":[]},{"tag":"zh-Hans","configValue":"zh","nativeName":"简体中文","aliases":["zh","zh-CN"]}];
 export type Args = {
   "chat.message_count": { "count": number };
+  "chat.panel.activity": undefined;
+  "chat.panel.agent_cancelled": undefined;
+  "chat.panel.agent_completed": undefined;
+  "chat.panel.agent_default_folder": undefined;
+  "chat.panel.agent_directory": undefined;
+  "chat.panel.agent_failed": undefined;
+  "chat.panel.agent_running": undefined;
+  "chat.panel.agent_timed_out": undefined;
+  "chat.panel.ai_connected": undefined;
+  "chat.panel.aleph_mark": undefined;
+  "chat.panel.attach_files": undefined;
+  "chat.panel.attachment_limit": undefined;
+  "chat.panel.attachment_read_failed": undefined;
+  "chat.panel.attachments_only": undefined;
+  "chat.panel.back_to_project": undefined;
+  "chat.panel.back_to_sessions": undefined;
+  "chat.panel.bind_failed": undefined;
+  "chat.panel.browser": undefined;
+  "chat.panel.browser_resource": undefined;
+  "chat.panel.browser_unavailable": undefined;
+  "chat.panel.busy": undefined;
+  "chat.panel.cache": undefined;
+  "chat.panel.chat_agent_picker_agent_for_new_conversations": undefined;
+  "chat.panel.chat_agent_picker_default_agent": undefined;
+  "chat.panel.chat_agent_picker_loading": undefined;
+  "chat.panel.chat_agent_picker_use_default_agent": undefined;
+  "chat.panel.chat_commands_choose_a_desktop_theme": undefined;
+  "chat.panel.chat_commands_configure_font_or_theme": undefined;
+  "chat.panel.chat_commands_couldn_t_load_commands_retry": undefined;
+  "chat.panel.chat_commands_follow_the_default_mode": undefined;
+  "chat.panel.chat_commands_loading_commands": undefined;
+  "chat.panel.chat_commands_reasoning_shift_tab_to_cycle": undefined;
+  "chat.panel.chat_commands_set_the_conversation_mode": undefined;
+  "chat.panel.chat_commands_this_session_only": undefined;
+  "chat.panel.chat_commands_use_the_mode_mode": { "mode": string };
+  "chat.panel.chat_session_options_could_not_load_options_retry": undefined;
+  "chat.panel.chat_session_options_fixed": undefined;
+  "chat.panel.chat_session_options_loading_options": undefined;
+  "chat.panel.chat_session_options_use_default": undefined;
+  "chat.panel.check_ai_connection": undefined;
+  "chat.panel.check_live_status": undefined;
+  "chat.panel.clear_draft": undefined;
+  "chat.panel.clear_history": undefined;
+  "chat.panel.clear_receipt": undefined;
+  "chat.panel.clear_unconfirmed": undefined;
+  "chat.panel.clear_warning": undefined;
+  "chat.panel.clipboard_prompt": undefined;
+  "chat.panel.close": undefined;
+  "chat.panel.close_reader": undefined;
+  "chat.panel.command_separate": undefined;
+  "chat.panel.command_unavailable": { "command": string };
+  "chat.panel.commands_failed": undefined;
+  "chat.panel.completed": undefined;
+  "chat.panel.configure_desktop": undefined;
+  "chat.panel.configure_font": undefined;
+  "chat.panel.configure_theme": undefined;
+  "chat.panel.configure_tui": undefined;
+  "chat.panel.confirm_clear": undefined;
+  "chat.panel.confirm_recovery": undefined;
+  "chat.panel.context": undefined;
+  "chat.panel.context_capacity": { "window": string };
+  "chat.panel.context_compaction": { "phase": string };
+  "chat.panel.context_continued": undefined;
+  "chat.panel.context_estimated_fragment": { "after": string, "before": string };
+  "chat.panel.context_estimated_savings": { "saved": string };
+  "chat.panel.context_fragment": { "after": string, "before": string };
+  "chat.panel.context_overflow": { "percent": string, "usage": string };
+  "chat.panel.context_phases_cancelled": undefined;
+  "chat.panel.context_phases_committed": undefined;
+  "chat.panel.context_phases_failed": undefined;
+  "chat.panel.context_phases_queued": undefined;
+  "chat.panel.context_phases_running": undefined;
+  "chat.panel.context_phases_skipped": undefined;
+  "chat.panel.context_reasons_busy": undefined;
+  "chat.panel.context_reasons_cancelled": undefined;
+  "chat.panel.context_reasons_changed": undefined;
+  "chat.panel.context_reasons_disabled": undefined;
+  "chat.panel.context_reasons_failed": undefined;
+  "chat.panel.context_reasons_fits": undefined;
+  "chat.panel.context_reasons_no_savings": undefined;
+  "chat.panel.context_reasons_unavailable": undefined;
+  "chat.panel.context_recover": { "spans": string };
+  "chat.panel.context_resumed": undefined;
+  "chat.panel.context_savings": { "saved": string };
+  "chat.panel.context_separator": undefined;
+  "chat.panel.context_sheet_bytes_bytes": { "bytes": string };
+  "chat.panel.context_sheet_close_context": undefined;
+  "chat.panel.context_sheet_context_is_unavailable": undefined;
+  "chat.panel.context_sheet_dynamic": undefined;
+  "chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens": { "turn_tokens": string };
+  "chat.panel.context_sheet_last_measured_request_turn_turn": { "turn": string };
+  "chat.panel.context_sheet_loading_context": undefined;
+  "chat.panel.context_sheet_no_request_measured_yet": undefined;
+  "chat.panel.context_sheet_provider_input": undefined;
+  "chat.panel.context_sheet_provider_total_tokens": { "provider_total": string };
+  "chat.panel.context_sheet_refresh_context": undefined;
+  "chat.panel.context_sheet_schema_bytes_schema_bytes_description_bytes": { "description_bytes": string, "schema_bytes": string };
+  "chat.panel.context_sheet_skill_skill_pre_trim_bytes_bytes": { "skill_pre_trim_bytes": string };
+  "chat.panel.context_sheet_stable": undefined;
+  "chat.panel.context_sheet_system_prompt": undefined;
+  "chat.panel.context_sheet_system_prompt_bytes_bytes_sent": { "system_prompt_bytes": string };
+  "chat.panel.context_sheet_system_prompt_layers_before_trimming": undefined;
+  "chat.panel.context_sheet_tool_result_tokens_estimated_tokens": { "tool_result_tokens": string };
+  "chat.panel.context_sheet_tool_results": undefined;
+  "chat.panel.context_sheet_tool_schema_measurements": undefined;
+  "chat.panel.context_sheet_tool_schemas_tool_schema_bytes_bytes": { "tool_schema_bytes": string };
+  "chat.panel.context_sheet_unknown": undefined;
+  "chat.panel.context_unconfirmed": undefined;
+  "chat.panel.context_unknown": undefined;
+  "chat.panel.context_usage": { "percent": string, "usage": string };
+  "chat.panel.context_warning": { "percent": string, "usage": string };
+  "chat.panel.conversation_actions": undefined;
+  "chat.panel.conversation_deleted": undefined;
+  "chat.panel.copied": undefined;
+  "chat.panel.copy": undefined;
+  "chat.panel.copy_failed": undefined;
+  "chat.panel.copy_message": undefined;
+  "chat.panel.cwd_changed": undefined;
+  "chat.panel.cwd_usage": undefined;
+  "chat.panel.dark": undefined;
+  "chat.panel.default": undefined;
+  "chat.panel.deleted_elsewhere": undefined;
+  "chat.panel.descriptions_exec_tier_ask": undefined;
+  "chat.panel.descriptions_exec_tier_auto": undefined;
+  "chat.panel.descriptions_exec_tier_full": undefined;
+  "chat.panel.descriptions_exec_tier_plan": undefined;
+  "chat.panel.descriptions_mode_auto": undefined;
+  "chat.panel.descriptions_mode_chat": undefined;
+  "chat.panel.descriptions_mode_code": undefined;
+  "chat.panel.descriptions_mode_design": undefined;
+  "chat.panel.descriptions_mode_work": undefined;
+  "chat.panel.design_preview_confirm_preview_is_safe_to_display": undefined;
+  "chat.panel.design_preview_invalid_preview_frame": undefined;
+  "chat.panel.design_preview_keep_element_details": undefined;
+  "chat.panel.design_preview_open_preview_index": { "index": string };
+  "chat.panel.design_preview_preview_unavailable": undefined;
+  "chat.panel.design_preview_refresh_preview": undefined;
+  "chat.panel.design_preview_screenshot_unavailable": undefined;
+  "chat.panel.design_preview_select_a_prototype_element_to_attach": undefined;
+  "chat.panel.design_preview_select_again": undefined;
+  "chat.panel.design_preview_the_draft_changed_or_is_full": undefined;
+  "chat.panel.design_preview_the_prototype_preview_runtime_is_unavailable": undefined;
+  "chat.panel.design_preview_this_conversation_has_no_managed_prototype": undefined;
+  "chat.panel.design_preview_this_platform_cannot_start_managed_prototypes": undefined;
+  "chat.panel.design_preview_website_feedback": undefined;
+  "chat.panel.detail_detail": { "detail": string };
+  "chat.panel.detail_usage": { "detail": string };
+  "chat.panel.details_missing": undefined;
+  "chat.panel.disconnect_unavailable": undefined;
+  "chat.panel.dismiss": undefined;
+  "chat.panel.dismiss_choices": undefined;
+  "chat.panel.dismiss_send_notice": undefined;
+  "chat.panel.draft_missing": undefined;
+  "chat.panel.edit_draft": undefined;
+  "chat.panel.element_screenshot": undefined;
+  "chat.panel.empty": undefined;
+  "chat.panel.explored_calls": { "count": number };
+  "chat.panel.export_markdown": undefined;
+  "chat.panel.export_unconfirmed": undefined;
+  "chat.panel.exported_filename": { "filename": string };
+  "chat.panel.failed": undefined;
+  "chat.panel.fallbacklabels_invalid_output": undefined;
+  "chat.panel.fallbacklabels_timeout": undefined;
+  "chat.panel.fallbacklabels_unavailable": undefined;
+  "chat.panel.files": undefined;
+  "chat.panel.find_conversation": undefined;
+  "chat.panel.fixed_mode": { "mode": string };
+  "chat.panel.font_family": undefined;
+  "chat.panel.font_size": undefined;
+  "chat.panel.force_insert": undefined;
+  "chat.panel.group_error": { "count": string };
+  "chat.panel.group_pending": { "count": string };
+  "chat.panel.group_running": { "count": string };
+  "chat.panel.help_me_set_up_aleph": undefined;
+  "chat.panel.help_prompt": undefined;
+  "chat.panel.hide_subagents": undefined;
+  "chat.panel.history_changed": undefined;
+  "chat.panel.history_invalid": undefined;
+  "chat.panel.history_mismatch": undefined;
+  "chat.panel.history_page_missing": undefined;
+  "chat.panel.history_unavailable": undefined;
+  "chat.panel.insert_copy_version": { "id": string, "revision": string };
+  "chat.panel.invalid_recovery": undefined;
+  "chat.panel.jump_bottom": undefined;
+  "chat.panel.light": undefined;
+  "chat.panel.load_older": undefined;
+  "chat.panel.loading_conversation": undefined;
+  "chat.panel.loading_older": undefined;
+  "chat.panel.message": undefined;
+  "chat.panel.message_aleph": undefined;
+  "chat.panel.missing_live": undefined;
+  "chat.panel.mode_busy": undefined;
+  "chat.panel.mode_command_with_usage": { "usage": string };
+  "chat.panel.mode_commands_fallback": undefined;
+  "chat.panel.mode_commands_last_turn": undefined;
+  "chat.panel.mode_commands_this_turn": undefined;
+  "chat.panel.mode_help": { "current": string, "modes": string };
+  "chat.panel.mode_read_failed": undefined;
+  "chat.panel.mode_save_failed": { "mode": string };
+  "chat.panel.mode_separate": undefined;
+  "chat.panel.mode_syntax": { "usage": string };
+  "chat.panel.mode_turn": { "mode": string, "turn": string };
+  "chat.panel.mode_usage": undefined;
+  "chat.panel.mode_wait": undefined;
+  "chat.panel.modelabels_auto": undefined;
+  "chat.panel.modelabels_chat": undefined;
+  "chat.panel.modelabels_code": undefined;
+  "chat.panel.modelabels_design": undefined;
+  "chat.panel.modelabels_research": undefined;
+  "chat.panel.modelabels_trade": undefined;
+  "chat.panel.modelabels_work": undefined;
+  "chat.panel.models_refreshed": undefined;
+  "chat.panel.more_count": { "count": string };
+  "chat.panel.more_tasks": { "count": number };
+  "chat.panel.new_conversation": undefined;
+  "chat.panel.new_messages": { "count": string };
+  "chat.panel.no_earlier": undefined;
+  "chat.panel.no_matching_providers": undefined;
+  "chat.panel.no_message": undefined;
+  "chat.panel.no_recent_tool_calls": undefined;
+  "chat.panel.no_requests": undefined;
+  "chat.panel.no_run": undefined;
+  "chat.panel.no_session": undefined;
+  "chat.panel.no_tasks": undefined;
+  "chat.panel.notes_exec_tier": undefined;
+  "chat.panel.notes_mode": undefined;
+  "chat.panel.office_editor_cannot_read_sheet": undefined;
+  "chat.panel.office_editor_correct_or_remove_the_rejected_edit": undefined;
+  "chat.panel.office_editor_from_sheet": undefined;
+  "chat.panel.office_editor_insert_independent_copy": undefined;
+  "chat.panel.office_editor_list": undefined;
+  "chat.panel.office_editor_list_one_item_per_line": undefined;
+  "chat.panel.office_editor_new_table": undefined;
+  "chat.panel.office_editor_no_sheets": undefined;
+  "chat.panel.office_editor_paragraph": undefined;
+  "chat.panel.office_editor_title": undefined;
+  "chat.panel.older_failed": undefined;
+  "chat.panel.omitted": undefined;
+  "chat.panel.open_failed": undefined;
+  "chat.panel.open_file_tray": undefined;
+  "chat.panel.open_files": undefined;
+  "chat.panel.pending": undefined;
+  "chat.panel.pin": undefined;
+  "chat.panel.pin_failed": undefined;
+  "chat.panel.plan_collapse": undefined;
+  "chat.panel.plan_collapse_tasks": undefined;
+  "chat.panel.plan_in_progress": undefined;
+  "chat.panel.plan_retry": undefined;
+  "chat.panel.plan_retry_plan_sync": undefined;
+  "chat.panel.processing": undefined;
+  "chat.panel.project_directory_fixed": undefined;
+  "chat.panel.project_fixed": undefined;
+  "chat.panel.prompt_files_missing": undefined;
+  "chat.panel.prompt_source_missing": undefined;
+  "chat.panel.prototype_preview": undefined;
+  "chat.panel.queue_follow_up": undefined;
+  "chat.panel.queue_size": { "count": string };
+  "chat.panel.queued_failed": undefined;
+  "chat.panel.queued_in_directory": { "directory": string };
+  "chat.panel.recent_tool_calls": undefined;
+  "chat.panel.recover_draft": undefined;
+  "chat.panel.refresh_failed": undefined;
+  "chat.panel.refresh_history": undefined;
+  "chat.panel.refresh_missing": { "provider": string };
+  "chat.panel.refresh_provider": undefined;
+  "chat.panel.reload_latest": undefined;
+  "chat.panel.remove": undefined;
+  "chat.panel.remove_name": { "name": string };
+  "chat.panel.replay_busy": undefined;
+  "chat.panel.replying": undefined;
+  "chat.panel.research_pane_add_question": undefined;
+  "chat.panel.research_pane_add_source": undefined;
+  "chat.panel.research_pane_affects": undefined;
+  "chat.panel.research_pane_all_findings": undefined;
+  "chat.panel.research_pane_all_sources": undefined;
+  "chat.panel.research_pane_allowed_domains": undefined;
+  "chat.panel.research_pane_allowed_domains_separated_by_commas": undefined;
+  "chat.panel.research_pane_approve_all_queries": undefined;
+  "chat.panel.research_pane_approve_experiment": undefined;
+  "chat.panel.research_pane_approve_query": undefined;
+  "chat.panel.research_pane_approved": undefined;
+  "chat.panel.research_pane_awaiting_approval": undefined;
+  "chat.panel.research_pane_complete": undefined;
+  "chat.panel.research_pane_could_not_save_the_research_report": undefined;
+  "chat.panel.research_pane_counterevidence": undefined;
+  "chat.panel.research_pane_denied": undefined;
+  "chat.panel.research_pane_deny_all_queries": undefined;
+  "chat.panel.research_pane_deny_experiment": undefined;
+  "chat.panel.research_pane_deny_query": undefined;
+  "chat.panel.research_pane_direct_evidence": undefined;
+  "chat.panel.research_pane_disputed": undefined;
+  "chat.panel.research_pane_download_started": undefined;
+  "chat.panel.research_pane_earlier_version": undefined;
+  "chat.panel.research_pane_edit_query": undefined;
+  "chat.panel.research_pane_edit_question": undefined;
+  "chat.panel.research_pane_editing_pauses_research_save_your_changes": undefined;
+  "chat.panel.research_pane_evidence": undefined;
+  "chat.panel.research_pane_exclude_source": undefined;
+  "chat.panel.research_pane_excluded": undefined;
+  "chat.panel.research_pane_experiment_plan": undefined;
+  "chat.panel.research_pane_experiments": undefined;
+  "chat.panel.research_pane_export_canceled": undefined;
+  "chat.panel.research_pane_export_report": undefined;
+  "chat.panel.research_pane_external_query": undefined;
+  "chat.panel.research_pane_fetches": undefined;
+  "chat.panel.research_pane_filter_sources": undefined;
+  "chat.panel.research_pane_findings": undefined;
+  "chat.panel.research_pane_inference": undefined;
+  "chat.panel.research_pane_insufficient_evidence": undefined;
+  "chat.panel.research_pane_lead_only": undefined;
+  "chat.panel.research_pane_loading_research": undefined;
+  "chat.panel.research_pane_local_only": undefined;
+  "chat.panel.research_pane_needs_review": undefined;
+  "chat.panel.research_pane_new_question": undefined;
+  "chat.panel.research_pane_no_findings_yet": undefined;
+  "chat.panel.research_pane_no_matching_sources": undefined;
+  "chat.panel.research_pane_no_research_in_this_conversation_yet": undefined;
+  "chat.panel.research_pane_partial": undefined;
+  "chat.panel.research_pane_pause_research": undefined;
+  "chat.panel.research_pane_paused": undefined;
+  "chat.panel.research_pane_pausing": undefined;
+  "chat.panel.research_pane_pending": undefined;
+  "chat.panel.research_pane_preparing": undefined;
+  "chat.panel.research_pane_private": undefined;
+  "chat.panel.research_pane_private_report": undefined;
+  "chat.panel.research_pane_queries": undefined;
+  "chat.panel.research_pane_questions": undefined;
+  "chat.panel.research_pane_refresh_research": undefined;
+  "chat.panel.research_pane_remove_question": undefined;
+  "chat.panel.research_pane_report_saved": undefined;
+  "chat.panel.research_pane_research_changed_refresh_to_review_it": undefined;
+  "chat.panel.research_pane_research_history": undefined;
+  "chat.panel.research_pane_research_sections": undefined;
+  "chat.panel.research_pane_research_unavailable": undefined;
+  "chat.panel.research_pane_restore_source": undefined;
+  "chat.panel.research_pane_resume_research": undefined;
+  "chat.panel.research_pane_revision": undefined;
+  "chat.panel.research_pane_running": undefined;
+  "chat.panel.research_pane_save_query": undefined;
+  "chat.panel.research_pane_save_question": undefined;
+  "chat.panel.research_pane_save_source_scope": undefined;
+  "chat.panel.research_pane_source": undefined;
+  "chat.panel.research_pane_source_location": undefined;
+  "chat.panel.research_pane_source_scope": undefined;
+  "chat.panel.research_pane_sources": undefined;
+  "chat.panel.research_pane_stop_research": undefined;
+  "chat.panel.research_pane_stopped": undefined;
+  "chat.panel.reset_font": undefined;
+  "chat.panel.reset_theme": undefined;
+  "chat.panel.restore_failed_draft": undefined;
+  "chat.panel.restore_unconfirmed": undefined;
+  "chat.panel.resume_composing": undefined;
+  "chat.panel.resyncing_conversation": undefined;
+  "chat.panel.retry_history": undefined;
+  "chat.panel.retry_older": undefined;
+  "chat.panel.retry_prompt": undefined;
+  "chat.panel.return_to_saved_draft": undefined;
+  "chat.panel.run_unknown": undefined;
+  "chat.panel.running": undefined;
+  "chat.panel.send_unknown": undefined;
+  "chat.panel.sessions": undefined;
+  "chat.panel.setup_prompt": undefined;
+  "chat.panel.sheet_editor_access_denied": undefined;
+  "chat.panel.sheet_editor_all_documents": undefined;
+  "chat.panel.sheet_editor_all_sheets": undefined;
+  "chat.panel.sheet_editor_back_to_editor": undefined;
+  "chat.panel.sheet_editor_back_to_sheet": undefined;
+  "chat.panel.sheet_editor_bold": undefined;
+  "chat.panel.sheet_editor_cancel_copy": undefined;
+  "chat.panel.sheet_editor_cannot_load_list": undefined;
+  "chat.panel.sheet_editor_check_and_retry": undefined;
+  "chat.panel.sheet_editor_conflict_remote_version": undefined;
+  "chat.panel.sheet_editor_copy_draft": undefined;
+  "chat.panel.sheet_editor_creation_unconfirmed_retry": undefined;
+  "chat.panel.sheet_editor_delete_column": undefined;
+  "chat.panel.sheet_editor_delete_row": undefined;
+  "chat.panel.sheet_editor_discard": undefined;
+  "chat.panel.sheet_editor_discard_the_rejected_edit_to_continue": undefined;
+  "chat.panel.sheet_editor_edit_or_undo_exceeds_the_connection": undefined;
+  "chat.panel.sheet_editor_end_format_recovery_for_v_revision": { "format": string, "revision": string };
+  "chat.panel.sheet_editor_end_selection": undefined;
+  "chat.panel.sheet_editor_enter_to_save_esc_to_cancel": undefined;
+  "chat.panel.sheet_editor_export_csv": undefined;
+  "chat.panel.sheet_editor_export_failed_retry_to_check_the": undefined;
+  "chat.panel.sheet_editor_export_html": undefined;
+  "chat.panel.sheet_editor_exported_v_revision_to_files": { "revision": string };
+  "chat.panel.sheet_editor_extend_selection": undefined;
+  "chat.panel.sheet_editor_html_preview": undefined;
+  "chat.panel.sheet_editor_insert_column": undefined;
+  "chat.panel.sheet_editor_insert_row": undefined;
+  "chat.panel.sheet_editor_italic": undefined;
+  "chat.panel.sheet_editor_legacy_sheet_exceeds_editing_limits_text": undefined;
+  "chat.panel.sheet_editor_loading": undefined;
+  "chat.panel.sheet_editor_new_report": undefined;
+  "chat.panel.sheet_editor_new_sheet": undefined;
+  "chat.panel.sheet_editor_paste": undefined;
+  "chat.panel.sheet_editor_read_failed": undefined;
+  "chat.panel.sheet_editor_read_only": undefined;
+  "chat.panel.sheet_editor_reapply": undefined;
+  "chat.panel.sheet_editor_recovery_ended_export_again_to_save": undefined;
+  "chat.panel.sheet_editor_redo": undefined;
+  "chat.panel.sheet_editor_refresh": undefined;
+  "chat.panel.sheet_editor_rejected_edit_or_discard_the_draft": undefined;
+  "chat.panel.sheet_editor_remove_edit": undefined;
+  "chat.panel.sheet_editor_remove_table": undefined;
+  "chat.panel.sheet_editor_retry_creation": undefined;
+  "chat.panel.sheet_editor_return_selection_to_chat": undefined;
+  "chat.panel.sheet_editor_save_report": undefined;
+  "chat.panel.sheet_editor_saved": undefined;
+  "chat.panel.sheet_editor_saving": undefined;
+  "chat.panel.sheet_editor_selection_note": undefined;
+  "chat.panel.sheet_editor_session_replaced_copy_or_discard_the": undefined;
+  "chat.panel.sheet_editor_sheet_changed_refresh_selection": undefined;
+  "chat.panel.sheet_editor_the_original_export_may_already_exist": undefined;
+  "chat.panel.sheet_editor_unconfirmed": undefined;
+  "chat.panel.sheet_editor_undo": undefined;
+  "chat.panel.sheet_editor_unsaved": undefined;
+  "chat.panel.sheet_editor_version_changed_refresh_before_exporting": undefined;
+  "chat.panel.sheet_editor_weekly_report": undefined;
+  "chat.panel.sheet_version": { "revision": string, "status": string };
+  "chat.panel.show_subagents": undefined;
+  "chat.panel.showing_cached_models": undefined;
+  "chat.panel.showing_latest": undefined;
+  "chat.panel.start_new_conversation": undefined;
+  "chat.panel.starter_code": undefined;
+  "chat.panel.starter_code_prompt": undefined;
+  "chat.panel.starter_draft": undefined;
+  "chat.panel.starter_draft_prompt": undefined;
+  "chat.panel.starter_recall": undefined;
+  "chat.panel.starter_recall_prompt": undefined;
+  "chat.panel.starter_search": undefined;
+  "chat.panel.starter_search_prompt": undefined;
+  "chat.panel.stop": undefined;
+  "chat.panel.stop_reply": undefined;
+  "chat.panel.subagent_unavailable": undefined;
+  "chat.panel.subagents_running": { "running": string, "total": string };
+  "chat.panel.system": undefined;
+  "chat.panel.task_current": { "task": string };
+  "chat.panel.task_pending": undefined;
+  "chat.panel.task_row": { "number": string, "status": string, "text": string };
+  "chat.panel.tasks_hidden": undefined;
+  "chat.panel.tasks_panel_shown": undefined;
+  "chat.panel.the_reply_failed_error": { "error": string };
+  "chat.panel.theme_name": undefined;
+  "chat.panel.thinking": undefined;
+  "chat.panel.thinking_unavailable": undefined;
+  "chat.panel.this_turn_completed": undefined;
+  "chat.panel.this_turn_failed": undefined;
+  "chat.panel.thoughts": undefined;
+  "chat.panel.thoughts_unavailable": undefined;
+  "chat.panel.tier_busy": undefined;
+  "chat.panel.tier_labels_ask": undefined;
+  "chat.panel.tier_labels_full": undefined;
+  "chat.panel.tier_labels_plan": undefined;
+  "chat.panel.tier_no_choices": { "tier": string };
+  "chat.panel.tier_read_failed": undefined;
+  "chat.panel.tier_separate": undefined;
+  "chat.panel.tier_unknown": { "choices": string, "tier": string };
+  "chat.panel.tier_usage": undefined;
+  "chat.panel.titles_exec_tier": undefined;
+  "chat.panel.titles_mode": undefined;
+  "chat.panel.toggle_tool_groups": undefined;
+  "chat.panel.tool_calls": { "count": number };
+  "chat.panel.tools_mode": { "mode": string };
+  "chat.panel.tray": undefined;
+  "chat.panel.turn_preview_limit": undefined;
+  "chat.panel.unconfirmed_turns": undefined;
+  "chat.panel.use_default_mode": undefined;
+  "chat.panel.verbose_mode_off": undefined;
+  "chat.panel.verbose_mode_on": undefined;
+  "chat.panel.voice_conversation": undefined;
+  "chat.panel.voice_enable": undefined;
+  "chat.panel.voice_unavailable": undefined;
+  "chat.panel.waiting_for_approval": undefined;
+  "chat.panel.welcome_choice": undefined;
+  "chat.panel.welcome_hint": undefined;
+  "chat.panel.welcome_title": undefined;
+  "chat.panel.withdraw_unconfirmed": undefined;
+  "chat.panel.workflow_command_name_input": undefined;
+  "chat.panel.workflow_command_request": undefined;
+  "chat.panel.workflow_command_show_usage_templates_and_session_runs": undefined;
+  "chat.panel.workflow_command_start_a_saved_template_without_a": undefined;
+  "chat.panel.you": undefined;
   "chat.send": undefined;
   "common.cancel": undefined;
   "common.reconnect": undefined;
@@ -91,7 +574,7 @@ export type Args = {
   "startup.unavailable": undefined;
 };
 export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
-export type Translator = (...call: { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string;
+export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string);
 export function terminationReason(t: Translator, token: string): string {
   switch (token) {
     case "budget_exhausted_partial_result": return t("errors.terminate.budget_exhausted_partial_result");
@@ -129,13 +612,3398 @@ export function resolveLocale(tag: string): Locale {
 }
 
 export function createTranslator(current: () => Locale): Translator {
-  return function translate(key: string, args?: Record<string, string | number>) {
+  function translate(key: string | MessageRef, args?: Record<string, string | number>) {
+    if (typeof key !== "string") {
+      args = key.args;
+      key = key.key;
+    }
     switch (key) {
       case "chat.message_count":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return (args["count"] === 1) ? String(args["count"]) + " message" : String(args["count"]) + " messages";
           case "zh-Hans": return String(args["count"]) + " 条消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.activity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Activity";
+          case "zh-Hans": return "活动";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.agent_cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "cancelled";
+          case "zh-Hans": return "已取消";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.agent_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "completed";
+          case "zh-Hans": return "已完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.agent_default_folder":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "agent default folder";
+          case "zh-Hans": return "智能体默认目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.agent_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent default directory";
+          case "zh-Hans": return "智能体默认目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.agent_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.agent_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.agent_timed_out":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "timed out";
+          case "zh-Hans": return "超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.ai_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "AI connected";
+          case "zh-Hans": return "AI 已接通";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.aleph_mark":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "א";
+          case "zh-Hans": return "א";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.attach_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Attach files";
+          case "zh-Hans": return "添加附件";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.attachment_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "512 KiB per message";
+          case "zh-Hans": return "每条消息限 512 KiB";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.attachment_read_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read the selected attachments.";
+          case "zh-Hans": return "无法读取所选附件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.attachments_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Attachments only";
+          case "zh-Hans": return "仅附件";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.back_to_project":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to project";
+          case "zh-Hans": return "返回项目";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.back_to_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to sessions";
+          case "zh-Hans": return "返回会话列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.bind_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not bind the new session";
+          case "zh-Hans": return "无法绑定新会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.browser":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser";
+          case "zh-Hans": return "打开浏览器";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.browser_resource":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser resource unavailable.";
+          case "zh-Hans": return "浏览器资源不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.browser_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser workspace unavailable on this host";
+          case "zh-Hans": return "此宿主不支持浏览器工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.busy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wait for the current operation to finish.";
+          case "zh-Hans": return "请等待当前操作完成。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.cache":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cache";
+          case "zh-Hans": return "缓存";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_agent_picker_agent_for_new_conversations":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent for new conversations";
+          case "zh-Hans": return "新对话代理";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_agent_picker_default_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default agent";
+          case "zh-Hans": return "默认代理";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_agent_picker_loading":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading…";
+          case "zh-Hans": return "正在加载…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_agent_picker_use_default_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use default agent";
+          case "zh-Hans": return "使用默认代理";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_choose_a_desktop_theme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a Desktop theme";
+          case "zh-Hans": return "选择桌面主题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_configure_font_or_theme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure font or theme";
+          case "zh-Hans": return "设置字体和主题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_couldn_t_load_commands_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Couldn't load commands. Retry";
+          case "zh-Hans": return "命令加载失败。重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_follow_the_default_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Follow the default mode";
+          case "zh-Hans": return "跟随默认模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_loading_commands":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading commands…";
+          case "zh-Hans": return "正在加载命令…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_reasoning_shift_tab_to_cycle":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reasoning · Shift+Tab to cycle";
+          case "zh-Hans": return "推理档位 · Shift+Tab 切换";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_set_the_conversation_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set the conversation mode";
+          case "zh-Hans": return "设置会话模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_this_session_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This session only";
+          case "zh-Hans": return "仅当前会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_commands_use_the_mode_mode":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "mode") || typeof args["mode"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use the " + String(args["mode"]) + " mode";
+          case "zh-Hans": return "使用" + String(args["mode"]) + "模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_session_options_could_not_load_options_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load options. Retry";
+          case "zh-Hans": return "选项读取失败，重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_session_options_fixed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return " (fixed)";
+          case "zh-Hans": return "（固定）";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_session_options_loading_options":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading options…";
+          case "zh-Hans": return "正在读取选项…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.chat_session_options_use_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use default";
+          case "zh-Hans": return "跟随默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.check_ai_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check AI connection";
+          case "zh-Hans": return "检查 AI 连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.check_live_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check live status";
+          case "zh-Hans": return "检查实时状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.clear_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear draft";
+          case "zh-Hans": return "清除草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.clear_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear conversation history";
+          case "zh-Hans": return "清空对话记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.clear_receipt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid clear receipt";
+          case "zh-Hans": return "清空回执无效";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.clear_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the clear. Reload the conversation.";
+          case "zh-Hans": return "无法确认清空结果，请重新加载会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.clear_warning":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This permanently clears the messages in this conversation.";
+          case "zh-Hans": return "清空本会话的消息记录。此操作无法撤销。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.clipboard_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check the system clipboard prompt.";
+          case "zh-Hans": return "请查看系统剪贴板提示。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.close":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.close_reader":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close reader";
+          case "zh-Hans": return "关闭阅读器";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.command_separate":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Submit the command on its own. Your draft and attachments were kept.";
+          case "zh-Hans": return "请单独提交命令，草稿和附件已保留。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.command_unavailable":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "command") || typeof args["command"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unavailable command /" + String(args["command"]);
+          case "zh-Hans": return "命令 /" + String(args["command"]) + " 不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.commands_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read commands. Try again.";
+          case "zh-Hans": return "无法读取命令，请重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Completed";
+          case "zh-Hans": return "已完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.configure_desktop":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure Desktop";
+          case "zh-Hans": return "设置桌面";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.configure_font":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure font";
+          case "zh-Hans": return "设置字体";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.configure_theme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure theme";
+          case "zh-Hans": return "设置主题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.configure_tui":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure TUI";
+          case "zh-Hans": return "设置 TUI";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.confirm_clear":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm clear";
+          case "zh-Hans": return "确认清空";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.confirm_recovery":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm recovery";
+          case "zh-Hans": return "确认取回";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Context";
+          case "zh-Hans": return "上下文";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_capacity":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "window") || typeof args["window"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["window"]) + " token window";
+          case "zh-Hans": return "上下文容量 " + String(args["window"]) + " token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_compaction":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "phase") || typeof args["phase"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Context compaction · " + String(args["phase"]);
+          case "zh-Hans": return "上下文压缩 · " + String(args["phase"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_continued":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Continued";
+          case "zh-Hans": return "已继续";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_estimated_fragment":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "after") || typeof args["after"] !== "string" || !Object.hasOwn(args, "before") || typeof args["before"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Estimated fragment " + String(args["before"]) + " → " + String(args["after"]) + " tokens";
+          case "zh-Hans": return "估算片段 " + String(args["before"]) + " → " + String(args["after"]) + " token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_estimated_savings":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "saved") || typeof args["saved"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Estimated savings " + String(args["saved"]) + " tokens";
+          case "zh-Hans": return "估算节省 " + String(args["saved"]) + " token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_fragment":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "after") || typeof args["after"] !== "string" || !Object.hasOwn(args, "before") || typeof args["before"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "fragment " + String(args["before"]) + " → " + String(args["after"]) + " tokens";
+          case "zh-Hans": return "片段 " + String(args["before"]) + " → " + String(args["after"]) + " token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_overflow":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "percent") || typeof args["percent"] !== "string" || !Object.hasOwn(args, "usage") || typeof args["usage"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["usage"]) + " tokens (" + String(args["percent"]) + "%) — over window";
+          case "zh-Hans": return String(args["usage"]) + " token (" + String(args["percent"]) + "%) — 超出窗口";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_phases_cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancelled";
+          case "zh-Hans": return "已取消";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_phases_committed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compacted";
+          case "zh-Hans": return "已压缩";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_phases_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed";
+          case "zh-Hans": return "压缩失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_phases_queued":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Queued";
+          case "zh-Hans": return "排队中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_phases_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compacting";
+          case "zh-Hans": return "压缩中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_phases_skipped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skipped";
+          case "zh-Hans": return "已跳过";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_reasons_busy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session busy";
+          case "zh-Hans": return "会话繁忙";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_reasons_cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compaction cancelled";
+          case "zh-Hans": return "压缩已取消";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_reasons_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Context changed";
+          case "zh-Hans": return "上下文已变化";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_reasons_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compaction disabled";
+          case "zh-Hans": return "压缩已关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_reasons_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compaction failed";
+          case "zh-Hans": return "压缩失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_reasons_fits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Already fits";
+          case "zh-Hans": return "无需压缩";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_reasons_no_savings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No token savings";
+          case "zh-Hans": return "无法节省 token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_reasons_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compaction unavailable";
+          case "zh-Hans": return "压缩暂不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_recover":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "spans") || typeof args["spans"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This request omitted history rows " + String(args["spans"]) + ". Recover with session_decompress.";
+          case "zh-Hans": return "本次请求省略了历史记录 " + String(args["spans"]) + "，可用 session_decompress 恢复";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_resumed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Same run continued";
+          case "zh-Hans": return "同一运行已继续";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_savings":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "saved") || typeof args["saved"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "savings " + String(args["saved"]) + " tokens";
+          case "zh-Hans": return "节省 " + String(args["saved"]) + " token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_separator":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return ", ";
+          case "zh-Hans": return "、";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_bytes_bytes":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "bytes") || typeof args["bytes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["bytes"]) + " bytes";
+          case "zh-Hans": return String(args["bytes"]) + " 字节";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_close_context":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close Context";
+          case "zh-Hans": return "关闭上下文";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_context_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Context is unavailable.";
+          case "zh-Hans": return "无法获取上下文。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_dynamic":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "dynamic";
+          case "zh-Hans": return "动态";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "turn_tokens") || typeof args["turn_tokens"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last completed turn · " + String(args["turn_tokens"]) + " tokens";
+          case "zh-Hans": return "最近完成的回合累计 · " + String(args["turn_tokens"]) + " 个 token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_last_measured_request_turn_turn":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "turn") || typeof args["turn"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last measured request · turn " + String(args["turn"]);
+          case "zh-Hans": return "最近一次测量的请求 · 第 " + String(args["turn"]) + " 轮";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_loading_context":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading Context…";
+          case "zh-Hans": return "正在加载上下文…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_no_request_measured_yet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No request measured yet.";
+          case "zh-Hans": return "尚未测量任何请求。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_provider_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider input";
+          case "zh-Hans": return "提供商输入";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_provider_total_tokens":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "provider_total") || typeof args["provider_total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["provider_total"]) + " tokens";
+          case "zh-Hans": return String(args["provider_total"]) + " 个 token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_refresh_context":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh Context";
+          case "zh-Hans": return "刷新上下文";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_schema_bytes_schema_bytes_description_bytes":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "description_bytes") || typeof args["description_bytes"] !== "string" || !Object.hasOwn(args, "schema_bytes") || typeof args["schema_bytes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["schema_bytes"]) + " schema bytes · " + String(args["description_bytes"]) + " description bytes";
+          case "zh-Hans": return "定义 " + String(args["schema_bytes"]) + " 字节 · 描述 " + String(args["description_bytes"]) + " 字节";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_skill_skill_pre_trim_bytes_bytes":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "skill_pre_trim_bytes") || typeof args["skill_pre_trim_bytes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skill · " + String(args["skill_pre_trim_bytes"]) + " bytes before trimming (part of System Prompt)";
+          case "zh-Hans": return "技能 · 裁剪前 " + String(args["skill_pre_trim_bytes"]) + " 字节（属于系统提示词）";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_stable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "stable";
+          case "zh-Hans": return "稳定";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_system_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "System Prompt";
+          case "zh-Hans": return "系统提示词";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_system_prompt_bytes_bytes_sent":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "system_prompt_bytes") || typeof args["system_prompt_bytes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["system_prompt_bytes"]) + " bytes sent";
+          case "zh-Hans": return "发送了 " + String(args["system_prompt_bytes"]) + " 字节";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_system_prompt_layers_before_trimming":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "System Prompt layers before trimming";
+          case "zh-Hans": return "裁剪前的系统提示词分层";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_tool_result_tokens_estimated_tokens":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "tool_result_tokens") || typeof args["tool_result_tokens"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["tool_result_tokens"]) + " estimated tokens";
+          case "zh-Hans": return "约 " + String(args["tool_result_tokens"]) + " 个 token";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_tool_results":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tool results";
+          case "zh-Hans": return "工具结果";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_tool_schema_measurements":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tool schema measurements";
+          case "zh-Hans": return "工具定义测量";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_tool_schemas_tool_schema_bytes_bytes":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "tool_schema_bytes") || typeof args["tool_schema_bytes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tool schemas · " + String(args["tool_schema_bytes"]) + " bytes";
+          case "zh-Hans": return "工具定义 · " + String(args["tool_schema_bytes"]) + " 字节";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_sheet_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unknown";
+          case "zh-Hans": return "未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Continuation unconfirmed";
+          case "zh-Hans": return "尚未确认续跑";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Context occupancy unknown";
+          case "zh-Hans": return "上下文占用未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_usage":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "percent") || typeof args["percent"] !== "string" || !Object.hasOwn(args, "usage") || typeof args["usage"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["usage"]) + " tokens (" + String(args["percent"]) + "%)";
+          case "zh-Hans": return String(args["usage"]) + " token (" + String(args["percent"]) + "%)";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.context_warning":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "percent") || typeof args["percent"] !== "string" || !Object.hasOwn(args, "usage") || typeof args["usage"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["usage"]) + " tokens (" + String(args["percent"]) + "%) — near limit";
+          case "zh-Hans": return String(args["usage"]) + " token (" + String(args["percent"]) + "%) — 接近上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.conversation_actions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Conversation actions";
+          case "zh-Hans": return "会话操作";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.conversation_deleted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Conversation deleted.";
+          case "zh-Hans": return "会话已删除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.copied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copied.";
+          case "zh-Hans": return "已复制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.copy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copy";
+          case "zh-Hans": return "复制";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.copy_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to copy.";
+          case "zh-Hans": return "无法复制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.copy_message":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copy message";
+          case "zh-Hans": return "复制消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.cwd_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Working directory changed. Try again.";
+          case "zh-Hans": return "工作目录已变更，请重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.cwd_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter an absolute path on the Core host or use /cwd --reset.";
+          case "zh-Hans": return "请输入 Core 主机上的绝对路径，或使用 /cwd --reset。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.dark":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dark";
+          case "zh-Hans": return "深色";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default";
+          case "zh-Hans": return "默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.deleted_elsewhere":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This conversation was deleted in another window.";
+          case "zh-Hans": return "此会话已在另一个窗口删除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_exec_tier_ask":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ask before making changes and allow read-only actions.";
+          case "zh-Hans": return "更改前请求批准，允许只读操作。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_exec_tier_auto":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run routine actions automatically and ask before irreversible actions.";
+          case "zh-Hans": return "自动执行常规操作，不可逆操作仍需批准。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_exec_tier_full":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skip tier approvals while sandbox command restrictions still apply.";
+          case "zh-Hans": return "跳过此档审批，沙箱的命令限制仍适用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_exec_tier_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Investigate and plan, then wait for approval to execute.";
+          case "zh-Hans": return "先调查并制定计划，等待批准后再执行。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_mode_auto":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a mode for each turn based on the task.";
+          case "zh-Hans": return "根据每轮任务自动选择模式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_mode_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Lightweight conversation with additional tools available on demand.";
+          case "zh-Hans": return "轻量对话。按需发现桌面、浏览器和其他工具。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_mode_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Prioritize development tools and discover others as needed.";
+          case "zh-Hans": return "优先提供开发工具，按需发现其他工具。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_mode_design":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Prioritize design and prototyping tools.";
+          case "zh-Hans": return "优先提供设计与原型工具。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.descriptions_mode_work":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Multi-step work with the standard tool set.";
+          case "zh-Hans": return "使用标准工具集完成多步骤工作。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_confirm_preview_is_safe_to_display":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm preview is safe to display";
+          case "zh-Hans": return "确认可显示预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_invalid_preview_frame":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid preview frame.";
+          case "zh-Hans": return "预览画面无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_keep_element_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Keep element details";
+          case "zh-Hans": return "保留元素描述";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_open_preview_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open preview " + String(args["index"]);
+          case "zh-Hans": return "打开预览 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_preview_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview unavailable.";
+          case "zh-Hans": return "预览暂不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_refresh_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh preview";
+          case "zh-Hans": return "刷新预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_screenshot_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Screenshot unavailable.";
+          case "zh-Hans": return "截图不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_select_a_prototype_element_to_attach":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a prototype element to attach it to feedback";
+          case "zh-Hans": return "点选原型元素以附加到反馈";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_select_again":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select again";
+          case "zh-Hans": return "重新点选";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_the_draft_changed_or_is_full":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The draft changed or is full. Select the element again.";
+          case "zh-Hans": return "草稿已变更或附件已满，请重新点选。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_the_prototype_preview_runtime_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The prototype preview runtime is unavailable.";
+          case "zh-Hans": return "原型预览运行时不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_this_conversation_has_no_managed_prototype":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This conversation has no managed prototype preview.";
+          case "zh-Hans": return "本会话暂无受管原型预览。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_this_platform_cannot_start_managed_prototypes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This platform cannot start managed prototypes.";
+          case "zh-Hans": return "此平台暂不支持启动受管原型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.design_preview_website_feedback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Website feedback";
+          case "zh-Hans": return "网页反馈";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.detail_detail":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "detail") || typeof args["detail"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Detail: " + String(args["detail"]);
+          case "zh-Hans": return "详细程度：" + String(args["detail"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.detail_usage":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "detail") || typeof args["detail"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Detail: " + String(args["detail"]) + " (usage: /detail brief|full)";
+          case "zh-Hans": return "详细程度：" + String(args["detail"]) + "（用法：/detail brief|full）";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.details_missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Some earlier tool details are unavailable.";
+          case "zh-Hans": return "部分早期工具详情不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.disconnect_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disconnect unavailable";
+          case "zh-Hans": return "无法断开连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.dismiss":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dismiss";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.dismiss_choices":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dismiss choices";
+          case "zh-Hans": return "关闭设置选项";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.dismiss_send_notice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dismiss send notice";
+          case "zh-Hans": return "关闭发送提示";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.draft_missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Draft recovery could not be confirmed.";
+          case "zh-Hans": return "无法确认草稿是否已恢复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.edit_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit draft";
+          case "zh-Hans": return "取回编辑";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.element_screenshot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Selected element screenshot";
+          case "zh-Hans": return "已选元素截图";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.empty":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No messages yet";
+          case "zh-Hans": return "暂无消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.explored_calls":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? "Explored " + String(args["count"]) + " call" : "Explored " + String(args["count"]) + " calls";
+          case "zh-Hans": return "已查看 " + String(args["count"]) + " 次调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.export_markdown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export Markdown";
+          case "zh-Hans": return "导出 Markdown";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.export_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the export. Check conversation files.";
+          case "zh-Hans": return "无法确认导出结果，请检查对话文件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.exported_filename":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "filename") || typeof args["filename"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Exported " + String(args["filename"]);
+          case "zh-Hans": return "已导出 " + String(args["filename"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.fallbacklabels_invalid_output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid routing result";
+          case "zh-Hans": return "路由结果无效";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.fallbacklabels_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Routing timed out";
+          case "zh-Hans": return "路由超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.fallbacklabels_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Routing unavailable";
+          case "zh-Hans": return "路由服务不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Files";
+          case "zh-Hans": return "文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.find_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Find conversation";
+          case "zh-Hans": return "搜索对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.fixed_mode":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "mode") || typeof args["mode"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This conversation is fixed to " + String(args["mode"]) + " mode.";
+          case "zh-Hans": return "此会话固定为 " + String(args["mode"]) + " 模式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.font_family":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Font family";
+          case "zh-Hans": return "字族";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.font_size":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Font size";
+          case "zh-Hans": return "字号";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.force_insert":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Force insert";
+          case "zh-Hans": return "强制插入";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.group_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " failed";
+          case "zh-Hans": return "失败 " + String(args["count"]) + " 项";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.group_pending":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " unknown";
+          case "zh-Hans": return "未知 " + String(args["count"]) + " 项";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.group_running":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " running";
+          case "zh-Hans": return "运行中 " + String(args["count"]) + " 项";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.help_me_set_up_aleph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Help me set up Aleph";
+          case "zh-Hans": return "帮我设置 Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.help_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "What can you help me with?";
+          case "zh-Hans": return "你能帮我做哪些事？";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.hide_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide subagents";
+          case "zh-Hans": return "隐藏子智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.history_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "History changed. Reload the latest messages to continue.";
+          case "zh-Hans": return "历史记录已变化。请重新加载最新消息后继续。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.history_invalid":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid history page";
+          case "zh-Hans": return "历史记录页面无效";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.history_mismatch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unmatched history page";
+          case "zh-Hans": return "历史记录页面不匹配";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.history_page_missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "More history exists, but Aleph cannot provide the next page.";
+          case "zh-Hans": return "还有更早的记录，但 Aleph 无法提供下一页。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.history_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read conversation history.";
+          case "zh-Hans": return "无法读取会话历史记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.insert_copy_version":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string" || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Insert independent copy · " + String(args["id"]) + " v" + String(args["revision"]);
+          case "zh-Hans": return "插入独立副本 · " + String(args["id"]) + " v" + String(args["revision"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.invalid_recovery":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid draft recovery receipt.";
+          case "zh-Hans": return "草稿恢复回执无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.jump_bottom":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Jump to bottom";
+          case "zh-Hans": return "跳到底部";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.light":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Light";
+          case "zh-Hans": return "浅色";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.load_older":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load older messages";
+          case "zh-Hans": return "加载更早的消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.loading_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading conversation…";
+          case "zh-Hans": return "正在加载会话…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.loading_older":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading older messages…";
+          case "zh-Hans": return "正在加载更早的消息…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.message":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Message";
+          case "zh-Hans": return "消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.message_aleph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Message Aleph";
+          case "zh-Hans": return "发送消息…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.missing_live":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Earlier live updates may be missing.";
+          case "zh-Hans": return "可能缺少较早的实时更新。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_busy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wait for the current operation to finish before changing the mode.";
+          case "zh-Hans": return "请等待当前操作结束后再切换模式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_command_with_usage":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "usage") || typeof args["usage"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Submit the mode command on its own. Your draft and attachments were kept. " + String(args["usage"]);
+          case "zh-Hans": return "请单独提交模式命令，草稿和附件已保留。" + String(args["usage"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_commands_fallback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fallback";
+          case "zh-Hans": return "路由回退";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_commands_last_turn":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last turn";
+          case "zh-Hans": return "上轮";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_commands_this_turn":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This turn";
+          case "zh-Hans": return "本轮";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_help":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "current") || typeof args["current"] !== "string" || !Object.hasOwn(args, "modes") || typeof args["modes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mode: " + String(args["current"]) + ". Modes: " + String(args["modes"]) + ". Use /mode <id> or /mode default.";
+          case "zh-Hans": return "模式：" + String(args["current"]) + "。可用模式：" + String(args["modes"]) + "。用法：/mode <id> 或 /mode default。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_read_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read the mode catalogue.";
+          case "zh-Hans": return "无法读取模式目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_save_failed":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "mode") || typeof args["mode"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not persist " + String(args["mode"]) + " mode. Choose the mode again for the next turn.";
+          case "zh-Hans": return "无法保存 " + String(args["mode"]) + " 模式。请在下一轮重新选择。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_separate":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Submit the mode command on its own. Your draft and attachments were kept.";
+          case "zh-Hans": return "请单独提交模式命令，草稿和附件已保留。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_syntax":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "usage") || typeof args["usage"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mode command usage " + String(args["usage"]);
+          case "zh-Hans": return "模式命令用法 " + String(args["usage"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_turn":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "mode") || typeof args["mode"] !== "string" || !Object.hasOwn(args, "turn") || typeof args["turn"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["turn"]) + " " + String(args["mode"]);
+          case "zh-Hans": return String(args["turn"]) + " " + String(args["mode"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use /mode <id> or /mode default.";
+          case "zh-Hans": return "用法：/mode <id> 或 /mode default";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.mode_wait":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Change mode after the current turn finishes.";
+          case "zh-Hans": return "当前轮次结束后可切换模式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.modelabels_auto":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Auto";
+          case "zh-Hans": return "自动";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.modelabels_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat";
+          case "zh-Hans": return "聊天";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.modelabels_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Code";
+          case "zh-Hans": return "编程";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.modelabels_design":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Design";
+          case "zh-Hans": return "设计";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.modelabels_research":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Research";
+          case "zh-Hans": return "研究";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.modelabels_trade":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trade (simulation)";
+          case "zh-Hans": return "模拟交易";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.modelabels_work":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Work";
+          case "zh-Hans": return "工作";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.models_refreshed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Models refreshed";
+          case "zh-Hans": return "模型已刷新";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.more_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " more";
+          case "zh-Hans": return "另外 " + String(args["count"]) + " 条";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.more_tasks":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? "Show " + String(args["count"]) + " more task" : "Show " + String(args["count"]) + " more tasks";
+          case "zh-Hans": return "再显示 " + String(args["count"]) + " 条任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.new_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New conversation";
+          case "zh-Hans": return "新会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.new_messages":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " new";
+          case "zh-Hans": return String(args["count"]) + " 条新消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.no_earlier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No earlier messages";
+          case "zh-Hans": return "没有更早的消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.no_matching_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching providers";
+          case "zh-Hans": return "没有匹配的提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.no_message":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching message in this conversation.";
+          case "zh-Hans": return "此会话中没有匹配的消息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.no_recent_tool_calls":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No recent tool calls";
+          case "zh-Hans": return "暂无近期工具调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.no_requests":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No pending requests.";
+          case "zh-Hans": return "没有待处理的请求。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.no_run":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No active run.";
+          case "zh-Hans": return "没有正在执行的任务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.no_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No session attached.";
+          case "zh-Hans": return "未关联会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.no_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No tasks in this session.";
+          case "zh-Hans": return "此会话中没有任务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.notes_exec_tier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sandbox command restrictions apply at every tier.";
+          case "zh-Hans": return "所有档位都受沙箱命令限制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.notes_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution permissions govern approvals. Mode changes apply from the next turn.";
+          case "zh-Hans": return "执行权限决定审批。模式从下一轮生效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_cannot_read_sheet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cannot read sheet";
+          case "zh-Hans": return "无法读取表格";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_correct_or_remove_the_rejected_edit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Correct or remove the rejected edit before adding a block. To replace a copy, choose Cancel copy.";
+          case "zh-Hans": return "请先修正或移除被拒绝的操作，再新增内容。如需替换副本，请先点「取消此次复制」。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_from_sheet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "From sheet";
+          case "zh-Hans": return "从已有表格插入";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_insert_independent_copy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Insert independent copy";
+          case "zh-Hans": return "插入独立副本";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "List";
+          case "zh-Hans": return "列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_list_one_item_per_line":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "List · one item per line";
+          case "zh-Hans": return "列表 · 每行一项";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_new_table":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New table";
+          case "zh-Hans": return "新建表格";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_no_sheets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No sheets";
+          case "zh-Hans": return "暂无表格";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_paragraph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paragraph";
+          case "zh-Hans": return "段落";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.office_editor_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Title";
+          case "zh-Hans": return "标题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.older_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Older messages could not be loaded.";
+          case "zh-Hans": return "无法加载更早的消息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.omitted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Omitted";
+          case "zh-Hans": return "有省略";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.open_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not open session";
+          case "zh-Hans": return "无法打开会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.open_file_tray":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open file tray";
+          case "zh-Hans": return "打开文件托盘";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.open_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open conversation files";
+          case "zh-Hans": return "打开会话文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pending";
+          case "zh-Hans": return "等待中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.pin":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pin";
+          case "zh-Hans": return "固定";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.pin_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not pin this file.";
+          case "zh-Hans": return "无法固定此文件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.plan_collapse":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Collapse";
+          case "zh-Hans": return "收起";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.plan_collapse_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Collapse tasks";
+          case "zh-Hans": return "收起任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.plan_in_progress":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "In progress";
+          case "zh-Hans": return "进行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.plan_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry";
+          case "zh-Hans": return "重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.plan_retry_plan_sync":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry plan sync";
+          case "zh-Hans": return "重试同步计划";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.processing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph · replying";
+          case "zh-Hans": return "正在处理…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.project_directory_fixed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Project chats use a fixed directory.";
+          case "zh-Hans": return "项目对话使用固定目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.project_fixed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Project conversation is fixed.";
+          case "zh-Hans": return "项目会话已固定。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.prompt_files_missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The attachments required by the previous prompt cannot be reconstructed.";
+          case "zh-Hans": return "无法重建上次提示所需的附件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.prompt_source_missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The previous prompt input provenance is unavailable.";
+          case "zh-Hans": return "无法确认上次提示的完整输入来源。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.prototype_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Prototype preview";
+          case "zh-Hans": return "原型预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.queue_follow_up":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Queue follow-up";
+          case "zh-Hans": return "加入队列";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.queue_size":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Queued follow-ups (" + String(args["count"]) + ")";
+          case "zh-Hans": return "待发送 " + String(args["count"]) + " 条";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.queued_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A queued message failed.";
+          case "zh-Hans": return "队列消息发送失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.queued_in_directory":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "directory") || typeof args["directory"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Queued in " + String(args["directory"]);
+          case "zh-Hans": return "提交目录 · " + String(args["directory"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.recent_tool_calls":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recent tool calls";
+          case "zh-Hans": return "近期工具调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.recover_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recover draft";
+          case "zh-Hans": return "取回草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.refresh_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh failed";
+          case "zh-Hans": return "刷新失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.refresh_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh history";
+          case "zh-Hans": return "刷新历史记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.refresh_missing":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "provider") || typeof args["provider"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No refresh result for " + String(args["provider"]);
+          case "zh-Hans": return "没有 " + String(args["provider"]) + " 的刷新结果";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.refresh_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh provider";
+          case "zh-Hans": return "刷新提供方";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.reload_latest":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload latest messages";
+          case "zh-Hans": return "重新加载最新消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.remove":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove";
+          case "zh-Hans": return "移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.remove_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["name"]);
+          case "zh-Hans": return "移除 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.replay_busy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wait for this run to settle before opening a replay.";
+          case "zh-Hans": return "请等待当前运行结束后再打开回放。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.replying":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph · replying";
+          case "zh-Hans": return "正在回复…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_add_question":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add question";
+          case "zh-Hans": return "添加问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_add_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add source";
+          case "zh-Hans": return "添加来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_affects":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Affects";
+          case "zh-Hans": return "影响";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_all_findings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All findings";
+          case "zh-Hans": return "所有结论";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_all_sources":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All sources";
+          case "zh-Hans": return "所有来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_allowed_domains":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed domains";
+          case "zh-Hans": return "允许的域名";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_allowed_domains_separated_by_commas":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed domains, separated by commas";
+          case "zh-Hans": return "允许的域名，用逗号分隔";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_approve_all_queries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve all queries";
+          case "zh-Hans": return "允许全部待审查询";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_approve_experiment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve experiment";
+          case "zh-Hans": return "确认实验";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_approve_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve query";
+          case "zh-Hans": return "允许外发";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_approved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approved";
+          case "zh-Hans": return "已批准";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_awaiting_approval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Awaiting approval";
+          case "zh-Hans": return "等待确认";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_complete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Complete";
+          case "zh-Hans": return "已完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_could_not_save_the_research_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not save the research report.";
+          case "zh-Hans": return "无法保存研究报告。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_counterevidence":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Counterevidence";
+          case "zh-Hans": return "反证";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_denied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Denied";
+          case "zh-Hans": return "已拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_deny_all_queries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deny all queries";
+          case "zh-Hans": return "拒绝全部待审查询";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_deny_experiment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deny experiment";
+          case "zh-Hans": return "拒绝实验";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_deny_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deny query";
+          case "zh-Hans": return "拒绝外发";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_direct_evidence":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Direct evidence";
+          case "zh-Hans": return "直接证据";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_disputed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disputed";
+          case "zh-Hans": return "有争议";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_download_started":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Download started";
+          case "zh-Hans": return "已开始下载";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_earlier_version":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Earlier version";
+          case "zh-Hans": return "已被新版替代";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_edit_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit query";
+          case "zh-Hans": return "编辑检索词";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_edit_question":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit question";
+          case "zh-Hans": return "编辑问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_editing_pauses_research_save_your_changes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Editing pauses research. Save your changes, then resume when ready.";
+          case "zh-Hans": return "开始编辑时会暂停研究。保存修改后，可手动继续。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_evidence":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Evidence";
+          case "zh-Hans": return "证据";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_exclude_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Exclude source";
+          case "zh-Hans": return "排除来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_excluded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Excluded";
+          case "zh-Hans": return "已排除";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_experiment_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Experiment plan";
+          case "zh-Hans": return "实验计划";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_experiments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Experiments";
+          case "zh-Hans": return "实验";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_export_canceled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export canceled";
+          case "zh-Hans": return "已取消导出";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_export_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export report";
+          case "zh-Hans": return "单独导出报告";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_external_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "External query";
+          case "zh-Hans": return "外发检索词";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_fetches":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fetches";
+          case "zh-Hans": return "读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_filter_sources":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Filter sources";
+          case "zh-Hans": return "筛选来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_findings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Findings";
+          case "zh-Hans": return "结论";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_inference":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inference";
+          case "zh-Hans": return "推断";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_insufficient_evidence":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Insufficient evidence";
+          case "zh-Hans": return "证据不足";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_lead_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Lead only";
+          case "zh-Hans": return "仅作线索";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_loading_research":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading research…";
+          case "zh-Hans": return "正在读取研究…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_local_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Local only";
+          case "zh-Hans": return "仅本地";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_needs_review":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Needs review";
+          case "zh-Hans": return "待复核";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_new_question":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New question";
+          case "zh-Hans": return "新问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_no_findings_yet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No findings yet";
+          case "zh-Hans": return "暂无结论";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_no_matching_sources":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching sources";
+          case "zh-Hans": return "没有匹配的来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_no_research_in_this_conversation_yet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No research in this conversation yet.";
+          case "zh-Hans": return "此会话还没有研究记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_partial":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Partial";
+          case "zh-Hans": return "部分完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_pause_research":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pause research";
+          case "zh-Hans": return "暂停研究";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_paused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paused";
+          case "zh-Hans": return "已暂停";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_pausing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pausing";
+          case "zh-Hans": return "正在暂停";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pending";
+          case "zh-Hans": return "等待确认";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_preparing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preparing";
+          case "zh-Hans": return "准备中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_private":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Private";
+          case "zh-Hans": return "私有";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_private_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Private report";
+          case "zh-Hans": return "私有报告";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_queries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Queries";
+          case "zh-Hans": return "检索";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_questions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Questions";
+          case "zh-Hans": return "问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_refresh_research":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh research";
+          case "zh-Hans": return "刷新研究";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_remove_question":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove question";
+          case "zh-Hans": return "移除问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_report_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Report saved";
+          case "zh-Hans": return "报告已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_research_changed_refresh_to_review_it":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Research changed. Refresh to review it.";
+          case "zh-Hans": return "研究已变化，请刷新复核。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_research_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Research history";
+          case "zh-Hans": return "研究历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_research_sections":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Research sections";
+          case "zh-Hans": return "研究分区";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_research_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Research unavailable";
+          case "zh-Hans": return "无法读取研究";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_restore_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restore source";
+          case "zh-Hans": return "恢复来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_resume_research":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resume research";
+          case "zh-Hans": return "继续研究";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_revision":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revision";
+          case "zh-Hans": return "版本";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running";
+          case "zh-Hans": return "研究中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_save_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save query";
+          case "zh-Hans": return "保存检索词";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_save_question":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save question";
+          case "zh-Hans": return "保存问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_save_source_scope":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save source scope";
+          case "zh-Hans": return "保存来源范围";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source";
+          case "zh-Hans": return "出处";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_source_location":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source location";
+          case "zh-Hans": return "来源地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_source_scope":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source scope";
+          case "zh-Hans": return "来源范围";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_sources":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sources";
+          case "zh-Hans": return "来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_stop_research":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop research";
+          case "zh-Hans": return "停止研究";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_stopped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stopped";
+          case "zh-Hans": return "已停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.reset_font":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reset font";
+          case "zh-Hans": return "重置字体";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.reset_theme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reset theme";
+          case "zh-Hans": return "重置主题";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.restore_failed_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restore failed draft";
+          case "zh-Hans": return "恢复发送失败的草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.restore_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restore unconfirmed draft";
+          case "zh-Hans": return "恢复发送结果未知的草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.resume_composing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resume composing";
+          case "zh-Hans": return "继续编辑";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.resyncing_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resyncing conversation…";
+          case "zh-Hans": return "正在重新同步会话…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.retry_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry history";
+          case "zh-Hans": return "重新加载历史记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.retry_older":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry older messages";
+          case "zh-Hans": return "重新加载更早的消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.retry_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry last prompt";
+          case "zh-Hans": return "重试上次提示";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.return_to_saved_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Return to saved draft";
+          case "zh-Hans": return "返回已保留的草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.run_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph reports no active run; the previous outcome is unknown.";
+          case "zh-Hans": return "Aleph 报告当前没有正在执行的任务，上一次的结果未知。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.send_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A send may have reached Aleph. Check Sessions before sending again.";
+          case "zh-Hans": return "消息可能已送达 Aleph。请先检查会话，再决定是否重新发送。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sessions";
+          case "zh-Hans": return "会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.setup_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "I'm new to Aleph. Ask what I want to do, then help me set it up.";
+          case "zh-Hans": return "我第一次使用 Aleph，请先问我想做什么，再帮我设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_access_denied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Access denied";
+          case "zh-Hans": return "访问已拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_all_documents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All documents";
+          case "zh-Hans": return "全部文档";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_all_sheets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All sheets";
+          case "zh-Hans": return "全部表格";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_back_to_editor":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to editor";
+          case "zh-Hans": return "返回编辑器";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_back_to_sheet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to sheet";
+          case "zh-Hans": return "返回表格";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_bold":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Bold";
+          case "zh-Hans": return "加粗";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_cancel_copy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel copy";
+          case "zh-Hans": return "取消此次复制";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_cannot_load_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cannot load list";
+          case "zh-Hans": return "无法读取列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_check_and_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check and retry";
+          case "zh-Hans": return "核对并重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_conflict_remote_version":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Conflict · remote version";
+          case "zh-Hans": return "冲突 · 对方版本";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_copy_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copy draft";
+          case "zh-Hans": return "复制草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_creation_unconfirmed_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Creation unconfirmed. Retry.";
+          case "zh-Hans": return "创建结果待确认，请重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_delete_column":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete column";
+          case "zh-Hans": return "删除列";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_delete_row":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete row";
+          case "zh-Hans": return "删除行";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_discard":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discard";
+          case "zh-Hans": return "放弃";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_discard_the_rejected_edit_to_continue":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discard the rejected edit to continue.";
+          case "zh-Hans": return "请放弃被拒绝的操作后继续。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_edit_or_undo_exceeds_the_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit or undo exceeds the connection limit. Nothing sent.";
+          case "zh-Hans": return "编辑或撤销超出连接限额，未发送。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_end_format_recovery_for_v_revision":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "format") || typeof args["format"] !== "string" || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "End " + String(args["format"]) + " recovery for v" + String(args["revision"]);
+          case "zh-Hans": return "结束 v" + String(args["revision"]) + " 的 " + String(args["format"]) + " 导出恢复";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_end_selection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "End selection";
+          case "zh-Hans": return "结束选区";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_enter_to_save_esc_to_cancel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter to save · Esc to cancel";
+          case "zh-Hans": return "回车保存 · Esc 取消";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_export_csv":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export CSV";
+          case "zh-Hans": return "导出 CSV";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_export_failed_retry_to_check_the":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export failed. Retry to check the same request.";
+          case "zh-Hans": return "导出失败，重试将核对同一请求。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_export_html":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Export HTML";
+          case "zh-Hans": return "导出 HTML";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_exported_v_revision_to_files":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Exported v" + String(args["revision"]) + " to Files";
+          case "zh-Hans": return "已导出 v" + String(args["revision"]) + " 到文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_extend_selection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Extend selection";
+          case "zh-Hans": return "扩展选区";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_html_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "HTML preview";
+          case "zh-Hans": return "HTML 预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_insert_column":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Insert column";
+          case "zh-Hans": return "插入列";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_insert_row":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Insert row";
+          case "zh-Hans": return "插入行";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_italic":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Italic";
+          case "zh-Hans": return "斜体";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_legacy_sheet_exceeds_editing_limits_text":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Legacy sheet exceeds editing limits. Text edits only.";
+          case "zh-Hans": return "旧表超出新表限额，仅支持文本编辑。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_loading":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading";
+          case "zh-Hans": return "读取中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_new_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New report";
+          case "zh-Hans": return "新建周报";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_new_sheet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New sheet";
+          case "zh-Hans": return "新建表格";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_paste":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paste";
+          case "zh-Hans": return "粘贴";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_read_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read failed";
+          case "zh-Hans": return "读取失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_read_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read only";
+          case "zh-Hans": return "只读";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_reapply":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reapply";
+          case "zh-Hans": return "在新版重做";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_recovery_ended_export_again_to_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recovery ended. Export again to save the current version.";
+          case "zh-Hans": return "已结束恢复。再次点击导出可保存当前版本。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_redo":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Redo";
+          case "zh-Hans": return "重做";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh";
+          case "zh-Hans": return "刷新";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_rejected_edit_or_discard_the_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rejected. Edit or discard the draft.";
+          case "zh-Hans": return "修改被拒绝，请修正或放弃草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_remove_edit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove edit";
+          case "zh-Hans": return "移除此项修改";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_remove_table":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove table";
+          case "zh-Hans": return "移除新表格";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_retry_creation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry creation";
+          case "zh-Hans": return "重试创建";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_return_selection_to_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Return selection to chat";
+          case "zh-Hans": return "将选区带回对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_save_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save report";
+          case "zh-Hans": return "保存周报";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved";
+          case "zh-Hans": return "已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_saving":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saving";
+          case "zh-Hans": return "保存中";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_selection_note":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Selection note";
+          case "zh-Hans": return "选区说明";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_session_replaced_copy_or_discard_the":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session replaced. Copy or discard the old draft.";
+          case "zh-Hans": return "会话已重建，请复制或放弃旧草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_sheet_changed_refresh_selection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sheet changed. Refresh selection.";
+          case "zh-Hans": return "表格已更新，请刷新选区";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_the_original_export_may_already_exist":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The original export may already exist. Ending recovery leaves files unchanged.";
+          case "zh-Hans": return "原文件可能已导出。结束恢复不会更改已有文件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unconfirmed";
+          case "zh-Hans": return "结果待确认";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_undo":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Undo";
+          case "zh-Hans": return "撤销";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_unsaved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unsaved";
+          case "zh-Hans": return "未保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_version_changed_refresh_before_exporting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Version changed. Refresh before exporting.";
+          case "zh-Hans": return "版本已变化，请刷新后导出。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_editor_weekly_report":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Weekly report";
+          case "zh-Hans": return "周报";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_version":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["status"]) + " v" + String(args["revision"]);
+          case "zh-Hans": return String(args["status"]) + " v" + String(args["revision"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.show_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show subagents";
+          case "zh-Hans": return "显示子智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.showing_cached_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Showing cached models";
+          case "zh-Hans": return "正在显示缓存的模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.showing_latest":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "History changed. Showing the latest messages.";
+          case "zh-Hans": return "历史记录已变化。正在显示最新消息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.start_new_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start new conversation";
+          case "zh-Hans": return "开始新会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.starter_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Explain code";
+          case "zh-Hans": return "解释代码";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.starter_code_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Explain what this code does and point out anything that could go wrong:\n\n```\n\n```";
+          case "zh-Hans": return "解释这段代码的作用，并指出潜在问题：\n\n```\n\n```";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.starter_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Draft something";
+          case "zh-Hans": return "起草文字";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.starter_draft_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Draft a short, well-judged work email for me.";
+          case "zh-Hans": return "帮我起草一封简短得体的工作邮件";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.starter_recall":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recall context";
+          case "zh-Hans": return "回忆上下文";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.starter_recall_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Where did we leave off last time? Give me a recap.";
+          case "zh-Hans": return "我们上次聊到哪了？帮我回顾一下";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.starter_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search the web";
+          case "zh-Hans": return "搜索网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.starter_search_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search today's tech headlines and summarise the three that matter most.";
+          case "zh-Hans": return "帮我搜索今天的科技要闻，并总结 3 个重点";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.stop":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop";
+          case "zh-Hans": return "停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.stop_reply":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop reply";
+          case "zh-Hans": return "停止回复";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.subagent_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagent history is unavailable.";
+          case "zh-Hans": return "子智能体历史记录不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.subagents_running":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "running") || typeof args["running"] !== "string" || !Object.hasOwn(args, "total") || typeof args["total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagents · " + String(args["running"]) + "/" + String(args["total"]) + " running";
+          case "zh-Hans": return "子智能体 · " + String(args["running"]) + "/" + String(args["total"]) + " 正在运行";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.system":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "System";
+          case "zh-Hans": return "系统";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.task_current":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "task") || typeof args["task"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "In progress " + String(args["task"]);
+          case "zh-Hans": return "进行中 " + String(args["task"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.task_pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pending";
+          case "zh-Hans": return "待处理";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.task_row":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "number") || typeof args["number"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string" || !Object.hasOwn(args, "text") || typeof args["text"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["status"]) + " #" + String(args["number"]) + " " + String(args["text"]);
+          case "zh-Hans": return String(args["status"]) + " #" + String(args["number"]) + " " + String(args["text"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tasks_hidden":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tasks panel hidden. /todo to bring it back.";
+          case "zh-Hans": return "已隐藏任务面板。输入 /todo 可再次显示。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tasks_panel_shown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tasks panel shown.";
+          case "zh-Hans": return "已显示任务面板。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.the_reply_failed_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "error") || typeof args["error"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The reply failed: " + String(args["error"]);
+          case "zh-Hans": return "回复失败：" + String(args["error"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.theme_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Theme name";
+          case "zh-Hans": return "主题名";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.thinking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph · replying";
+          case "zh-Hans": return "正在思考…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.thinking_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Thinking command unavailable.";
+          case "zh-Hans": return "推理命令不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.this_turn_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This turn completed.";
+          case "zh-Hans": return "本轮已完成。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.this_turn_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This turn failed.";
+          case "zh-Hans": return "本轮执行失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.thoughts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Thought blocks";
+          case "zh-Hans": return "思考片段";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.thoughts_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Thought blocks unavailable.";
+          case "zh-Hans": return "思考片段不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_busy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wait for the current operation to finish before changing execution permissions.";
+          case "zh-Hans": return "请等待当前操作结束后再切换执行权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_labels_ask":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ask";
+          case "zh-Hans": return "询问";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_labels_full":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Full access";
+          case "zh-Hans": return "完全访问";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_labels_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plan";
+          case "zh-Hans": return "规划";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_no_choices":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "tier") || typeof args["tier"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unknown execution tier: " + String(args["tier"]) + ". No execution tiers are available.";
+          case "zh-Hans": return "未知执行档位：" + String(args["tier"]) + "。可用档位：无。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_read_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read the execution tier catalogue.";
+          case "zh-Hans": return "无法读取执行权限目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_separate":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Submit the tier command on its own. Your draft and attachments were kept.";
+          case "zh-Hans": return "请单独提交权限档位命令，草稿和附件已保留。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_unknown":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "choices") || typeof args["choices"] !== "string" || !Object.hasOwn(args, "tier") || typeof args["tier"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unknown execution tier: " + String(args["tier"]) + ". Choose " + String(args["choices"]) + ".";
+          case "zh-Hans": return "未知执行档位：" + String(args["tier"]) + "。可用档位：" + String(args["choices"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tier_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use /tier <id> or /tier default.";
+          case "zh-Hans": return "用法：/tier <id> 或 /tier default";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.titles_exec_tier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution permissions";
+          case "zh-Hans": return "执行权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.titles_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mode";
+          case "zh-Hans": return "模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.toggle_tool_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Toggle tool groups";
+          case "zh-Hans": return "切换工具组";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tool_calls":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " tool call" : String(args["count"]) + " tool calls";
+          case "zh-Hans": return String(args["count"]) + " 次工具调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tools_mode":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "mode") || typeof args["mode"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "tools " + String(args["mode"]);
+          case "zh-Hans": return "工具 " + String(args["mode"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.tray":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tray";
+          case "zh-Hans": return "托盘";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.turn_preview_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The oldest unconfirmed turn exceeded the preview limit.";
+          case "zh-Hans": return "最早的未确认轮次超出了预览限制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.unconfirmed_turns":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Some turns are not yet confirmed in history.";
+          case "zh-Hans": return "部分对话轮次尚未在历史记录中确认。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.use_default_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use the default conversation mode";
+          case "zh-Hans": return "使用默认会话模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.verbose_mode_off":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Verbose mode: off";
+          case "zh-Hans": return "已关闭详细模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.verbose_mode_on":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Verbose mode: on";
+          case "zh-Hans": return "已开启详细模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.voice_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice conversation";
+          case "zh-Hans": return "语音对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.voice_enable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Turn on Voice in Settings → Execution.";
+          case "zh-Hans": return "请前往「设置 → 执行」开启语音。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.voice_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice service is unavailable";
+          case "zh-Hans": return "语音服务不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.waiting_for_approval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for approval";
+          case "zh-Hans": return "等待审批";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.welcome_choice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a message to send or type your own.";
+          case "zh-Hans": return "点击一句话发送，或直接输入你的想法。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.welcome_hint":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Type a message, or use / to invoke commands and skills.";
+          case "zh-Hans": return "直接输入消息，或输入 / 调用命令与技能。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.welcome_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Where shall we start?";
+          case "zh-Hans": return "我们从哪里开始？";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.withdraw_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the queued draft was withdrawn.";
+          case "zh-Hans": return "无法确认排队条目已撤回。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.workflow_command_name_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "<name> [input]";
+          case "zh-Hans": return "<名称> [输入]";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.workflow_command_request":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "[request]";
+          case "zh-Hans": return "[请求]";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.workflow_command_show_usage_templates_and_session_runs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show usage, templates and session runs, or describe a workflow to start";
+          case "zh-Hans": return "不带参数查看用法、模板和本会话运行，或描述要启动的工作流";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.workflow_command_start_a_saved_template_without_a":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start a saved template without a team";
+          case "zh-Hans": return "运行已保存的模板，无需团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.you":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "You";
+          case "zh-Hans": return "你";
         }
         throw new RangeError("Unknown locale");
       case "chat.send":
@@ -742,5 +4610,6 @@ export function createTranslator(current: () => Locale): Translator {
         throw new RangeError("Unknown locale");
       default: throw new RangeError("Unknown translation " + key);
     }
-  };
+  }
+  return Object.assign(translate, { locale: current });
 }

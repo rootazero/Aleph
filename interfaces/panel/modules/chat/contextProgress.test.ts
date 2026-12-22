@@ -1,3 +1,4 @@
+import { createTranslator } from "../../i18n";
 import { expect, test } from "nsh/test";
 import { acceptRequestWindow, windowDetail, acceptContextProgress, contextDetail, contextLabel, endContextProgress, interruptContextProgress, pendingContextFrame, reduceContextProgress,
   restoreContextProgress, type ContextProgress, type ContextState } from "./contextProgress";
@@ -13,23 +14,26 @@ const frame = (seq: number, progress: unknown) => ({ run_id: "r", seq, event: { 
 const live = (prior: ContextState | null, seq: number, progress: unknown) =>
   acceptContextProgress(prior, frame(seq, progress), "s", "r");
 
+const en = createTranslator(() => "en");
+const zh = createTranslator(() => "zh-Hans");
+
 test("contextProgress view_progress_reconnect merges duplicate receipts and only confirms explicit continuation", () => {
   const start = live(null, 1, queued);
-  expect(contextLabel(start?.current, true)).toBe("排队中");
+  expect(contextLabel(start?.current, zh)).toBe("排队中");
   const running = live(start, 2, { ...queued, phase: "running" });
-  expect(contextLabel(running?.current, false)).toBe("Compacting");
+  expect(contextLabel(running?.current, en)).toBe("Compacting");
   const done = live(running, 3, committed);
   expect(live(done, 3, committed)).toBe(done);
   expect(live(done, 2, queued)).toBe(done);
   expect(live(done, 4, queued)?.current?.phase).toBe("committed");
-  expect(contextDetail(done?.current, false).includes("unconfirmed")).toBe(true);
+  expect(contextDetail(done?.current, en).includes("unconfirmed")).toBe(true);
   const continued = live(done, 5, { ...committed, continued: true });
   const recovered = restoreContextProgress(continued, history, "s");
   expect(recovered?.current?.continued).toBe(true);
   expect(recovered?.current?.before_tokens).toBe(15);
   expect(live(recovered, 6, committed)?.current?.continued).toBe(true);
   expect(recovered?.current?.saved_tokens).toBe(9);
-  expect(contextDetail(recovered?.current, true).includes("已继续")).toBe(true);
+  expect(contextDetail(recovered?.current, zh).includes("已继续")).toBe(true);
 });
 
 test("contextProgress scopes both envelopes, rejects stale runs, invalid seq and switched sessions", () => {
@@ -51,7 +55,7 @@ test("contextProgress terminal phases survive run end and stale history without 
     expect(endContextProgress(final)?.current?.phase).toBe(phase);
     expect(restoreContextProgress(final, history, "s")?.current?.phase).toBe(phase);
     expect(live(final, 4, { ...queued, request_id: "b" })?.current?.phase).toBe(phase);
-    expect(contextDetail(final?.current, true).includes("繁忙")).toBe(true);
+    expect(contextDetail(final?.current, zh).includes("繁忙")).toBe(true);
   }
 });
 
@@ -68,7 +72,7 @@ test("contextProgress restart restores authorized savings only, honors removal a
   const restored = restoreContextProgress(null, history, "s");
   expect(restored?.current?.continued).toBe(false);
   expect(restored?.current?.before_tokens).toBe(null);
-  expect(contextDetail(restored?.current, false).includes("9 tokens")).toBe(true);
+  expect(contextDetail(restored?.current, en).includes("9 tokens")).toBe(true);
   expect(restoreContextProgress(restored, { ...history, version: 6 }, "s")).toBe(restored);
   expect(restoreContextProgress(restored, null, "s")?.current).toBe(null);
   expect(live(restored, 5, queued)?.current?.phase).toBe("committed");
@@ -82,8 +86,8 @@ test("contextProgress displays only safe bounded fields, separately from window 
   expect(live(null, 1, { ...committed, version: null })).toBe(null);
   const state = live(null, 2, { ...committed, reason: "secret", raw: "secret" });
   expect(JSON.stringify(state).includes("secret")).toBe(false);
-  expect(contextDetail(state?.current, false).includes("15 → 6")).toBe(true);
-  expect(contextDetail(state?.current, true).includes("估算")).toBe(true);
+  expect(contextDetail(state?.current, en).includes("15 → 6")).toBe(true);
+  expect(contextDetail(state?.current, zh).includes("估算")).toBe(true);
   expect(vialLevel({ used: 80, window: 100 })).toBe(0.8);
   expect(vialLevel({ used: 65, window: 100 })).toBe(0.65);
   expect(state?.current?.saved_tokens).toBe(9);
@@ -128,10 +132,10 @@ test("contextProgress accepts a confirmed continuation during resync without rev
 test("contextProgress uses localized reasons and never marks a non-commit as continued", () => {
   for (const reason of ["disabled", "busy", "changed", "fits", "no_savings", "unavailable"] as const) {
     const state = live(null, 1, { ...queued, phase: "skipped", reason, continued: true });
-    expect(contextLabel(state?.current, false)).toBe("Skipped");
-    expect(contextLabel(state?.current, true)).toBe("已跳过");
-    expect(contextDetail(state?.current, false).split(" · ").length).toBe(3);
-    expect(contextDetail(state?.current, true).split(" · ").length).toBe(3);
+    expect(contextLabel(state?.current, en)).toBe("Skipped");
+    expect(contextLabel(state?.current, zh)).toBe("已跳过");
+    expect(contextDetail(state?.current, en).split(" · ").length).toBe(3);
+    expect(contextDetail(state?.current, zh).split(" · ").length).toBe(3);
   }
 });
 
@@ -253,8 +257,8 @@ test("contextProgress a late activity frame cannot reopen a finished run before 
 test("contextProgress shows scoped window spans independently of compaction or reconnect receipts", () => {
   const raw = { ...queued, phase: "window", omitted: [[2, 4], [8, 8]], body: "private" };
   const pending = acceptRequestWindow(null, frame(3, raw), null, "r");
-  expect(windowDetail(pending, false).includes("2–4, 8")).toBe(true);
-  expect(windowDetail(pending, true).includes("省略了历史记录 2–4、8")).toBe(true);
+  expect(windowDetail(pending, en).includes("2–4, 8")).toBe(true);
+  expect(windowDetail(pending, zh).includes("省略了历史记录 2–4、8")).toBe(true);
   expect(JSON.stringify(pending).includes("private")).toBe(false);
   expect(acceptRequestWindow(pending, frame(4, committed), "s", "r")).toBe(pending);
   expect(live(null, 3, raw)).toBe(null);
@@ -263,7 +267,7 @@ test("contextProgress shows scoped window spans independently of compaction or r
   expect(acceptRequestWindow(null, frame(3, raw), "s", "other")).toBe(null);
   expect(acceptRequestWindow(null, { ...frame(3, raw), session_key: "other" }, "s", "r")).toBe(null);
   const full = acceptRequestWindow(pending, frame(4, { ...raw, omitted: undefined }), "s", "r");
-  expect(windowDetail(full, false)).toBe("");
+  expect(windowDetail(full, en)).toBe("");
   expect(acceptRequestWindow(full, frame(3, raw), "s", "r")).toBe(full);
   for (const omitted of [null, "private", [[2, 1]], [[1, 3], [3, 4]], [[1.5, 2]], [[1, 2, 3]], [[-1, 2]], [[1, 1e19]]]) {
     expect(acceptRequestWindow(full, frame(5, { ...raw, omitted }), "s", "r")).toBe(full);

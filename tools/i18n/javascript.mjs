@@ -35,7 +35,7 @@ export type Args = {
 ${fields.join('\n')}
 };
 export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
-export type Translator = (...call: { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string;
+export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string);
 ${labels.length ? `export function terminationReason(t: Translator, token: string): string {
   switch (token) {
 ${labels.join('\n')}
@@ -90,12 +90,17 @@ ${cases(bases)}
 }
 
 export function createTranslator(current${ts ? ': () => Locale' : ''})${ts ? ': Translator' : ''} {
-  return function translate(key${ts ? ': string' : ''}, args${ts ? '?: Record<string, string | number>' : ''}) {
-    switch (key) {
+  function translate(key${ts ? ': string | MessageRef' : ''}, args${ts ? '?: Record<string, string | number>' : ''}) {
+${ts ? `    if (typeof key !== "string") {
+      args = key.args;
+      key = key.key;
+    }
+` : ''}    switch (key) {
 ${messages.join('\n')}
       default: throw new RangeError("Unknown translation " + key);
     }
-  };
+  }
+  return Object.assign(translate, { locale: current });
 }
 `;
 }

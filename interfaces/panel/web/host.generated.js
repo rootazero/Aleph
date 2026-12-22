@@ -16,7 +16,7 @@ export function resolveLocale(tag) {
 }
 
 export function createTranslator(current) {
-  return function translate(key, args) {
+  function translate(key, args) {
     switch (key) {
       case "web.agent_id":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
@@ -244,7 +244,8 @@ export function createTranslator(current) {
         throw new RangeError("Unknown locale");
       default: throw new RangeError("Unknown translation " + key);
     }
-  };
+  }
+  return Object.assign(translate, { locale: current });
 }
 
 

@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 // The occupancy the context vial shows: a fraction of the measured context
 // window, never a capacity baked into the panel. A conversation can run past
 // its window before compaction catches up, so the level is not capped at 1:
@@ -36,20 +37,20 @@ export function vialState(level: number | null): VialState {
 }
 
 /** The occupancy the trigger describes: the measured window, never a capacity of its own. */
-export function vialStatus(measure: VialMeasure | null | undefined, chinese = false): string {
-  if (!measure || !Number.isFinite(measure.window) || measure.window <= 0) return chinese ? "上下文占用未知" : "Context occupancy unknown";
-  const locale = chinese ? "zh-CN" : "en-US";
+export function vialStatus(measure: VialMeasure | null | undefined, t: Translator): string {
+  if (!measure || !Number.isFinite(measure.window) || measure.window <= 0) return t("chat.panel.context_unknown");
+  const locale = t.locale();
   const window = measure.window.toLocaleString(locale);
-  if (!measured(measure)) return chinese ? `上下文容量 ${window} token` : `${window} token window`;
+  if (!measured(measure)) return t("chat.panel.context_capacity", { window: String(window) });
   const usage = `${measure.used.toLocaleString(locale)} / ${window}`;
   const percent = vialPercent(measure) ?? 0;
   // The band follows the percentage the text shows, so "80%" always reads
   // "near limit" and "100%" never reads "over window".
   const state = vialState(percent / 100);
-  const band = state === "overflow"
-    ? (chinese ? " — 超出窗口" : " — over window")
-    : state === "warning" ? (chinese ? " — 接近上限" : " — near limit") : "";
-  return `${usage} ${chinese ? "token" : "tokens"} (${percent}%)${band}`;
+  const args = { usage, percent: String(percent) };
+  if (state === "overflow") return t("chat.panel.context_overflow", args);
+  if (state === "warning") return t("chat.panel.context_warning", args);
+  return t("chat.panel.context_usage", args);
 }
 
 /** `214K / 512K`: the occupancy at a glance, for the context detail. */
