@@ -183,6 +183,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn i18n_response_update_preserves_general_extensions_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let path = home.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[general]\nlanguage = 'en'\nextension = 42\n[general.vendor]\nflags = ['a', 'b']\n",
+        )
+        .unwrap();
+        for body in [
+            json!({"response_language": "fr-CA"}),
+            json!({"language": null}),
+        ] {
+            let config = Arc::new(RwLock::new(Config::load_from_file(&path).unwrap()));
+            let request = JsonRpcRequest::with_id("general_config.update", Some(body), json!(1));
+            assert!(handle_update(request, config, make_event_bus())
+                .await
+                .is_success());
+            let saved: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(
+                saved["general"]
+                    .get("extension")
+                    .and_then(toml::Value::as_integer),
+                Some(42)
+            );
+            assert_eq!(
+                saved["general"]["vendor"]["flags"],
+                toml::Value::try_from(["a", "b"]).unwrap()
+            );
+            let cfg = Config::load_from_file(&path).unwrap();
+            assert_eq!(cfg.general.effective_response_language(), Some("fr-CA"));
+        }
+        assert_eq!(Config::load_from_file(path).unwrap().general.language, None);
+    }
+
+    #[tokio::test]
     async fn i18n_reply_only_then_old_client_and_failed_save() {
         let home = tempfile::tempdir().unwrap();
         let _guard = AlephHomeEnvGuard::acquire_and_set(home.path());

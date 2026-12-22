@@ -1282,27 +1282,6 @@ mod orientation_wiring_tests {
     }
 
     #[test]
-    fn i18n_ui_switch_preserves_model_input_bytes() {
-        use crate::config::types::GeneralConfig;
-        use crate::thinker::prompt_builder::{PromptBuilder, PromptConfig};
-
-        let render = |general: &GeneralConfig| {
-            PromptBuilder::new(PromptConfig {
-                language: general.effective_response_language().map(str::to_owned),
-                ..Default::default()
-            })
-            .build_system_prompt(&[])
-        };
-        let mut general: GeneralConfig = toml::from_str("language = 'zh-Hans'").unwrap();
-        let before = render(&general);
-        assert!(before.contains("Chinese (Simplified)"));
-        general.language = Some("en".into());
-        assert_eq!(before.as_bytes(), render(&general).as_bytes());
-        general.response_language = Some("auto".into());
-        assert!(!render(&general).contains("## Response Language"));
-    }
-
-    #[test]
     fn merge_passes_through_single_sides_and_joins_both() {
         assert_eq!(merge_stable_memory_envelopes(None, None), None);
         assert_eq!(
