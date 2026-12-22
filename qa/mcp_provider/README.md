@@ -17,7 +17,28 @@ uv run --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
 
 [独立入口](baseline.py)用虚拟账户 A 读取 `example/app` 的 PR 412，模型和 stdio 服务都在本地。依赖同上，开发构建暂存还需要 Node.js。先在同一检出目录串行构建，按 Provider 摘要选择版本，避免误用其他构建留下的 `dev-*`。
 
+### 构建前核对本地检出
+
+先从本地仓库备齐主项目及 `plugins`、`skills` 的完整检出，准备好 Cargo 和 uv 离线缓存，再断开外网，仅保留环回。在仓库根目录用同一 Bash 会话执行以下命令。检查按主项目 `HEAD` 的 gitlink 锁定版本，兼容各自拥有独立 Git 目录的检出。缺失或不匹配时立即停止，在本地补齐后重新构建，避免沿用编译时嵌入空技能目录的旧程序。命令不会自动拉取子模块。
+
 ```bash
+set -euo pipefail
+export CARGO_NET_OFFLINE=true GIT_NO_LAZY_FETCH=1
+root=$(pwd -P)
+[[ $(git rev-parse --show-toplevel) == "$root" ]]
+for name in plugins skills; do
+  echo "核对 $name"
+  entry=$(git ls-tree HEAD -- "$name")
+  read -r mode type expected path <<< "$entry"
+  [[ $mode == 160000 && $type == commit && $path == "$name" ]]
+  [[ $(git -C "$name" rev-parse --show-toplevel) == "$root/$name" ]]
+  [[ $(git -C "$name" rev-parse HEAD) == "$expected" ]]
+  changes=$(git -C "$name" status --porcelain -uall)
+  [[ -z $changes ]]
+  echo "$name $expected"
+done
+[[ -s plugins/diagnostics/package.json && -s skills/self/SKILL.md ]]
+
 cargo build --locked -p alephcore --bin aleph-server
 cargo build --locked -p aleph-mcp-provider
 bash scripts/stage_development_provider.sh debug mcp
