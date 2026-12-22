@@ -152,6 +152,7 @@ export function CatalogView(props: { surface: Surface; draft: Draft; readOnly: b
 
 type PanelProps = { sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
+  agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
 export function CatalogPanel(props: PanelProps) {
   const { sdk, session } = props;
@@ -325,6 +326,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   }
   async function confirm(editor: Draft, p: Preview) {
     const model = props.panel.modelOverride();
+    const binding = props.panel.agentBinding?.();
     try {
       await editor.confirm(() => check(p.button_id), async checked => {
         if (!writable() || editor !== draft() || !memory?.catalog) throw new Error();
@@ -335,6 +337,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         }
         if (!checked.review) throw new Error();
         const request: CatalogSend = { session_key: session, idempotency_key: newIdempotencyKey(), channel: "gui:chat", stream: true,
+          ...(binding && !checked.project ? { binding } : {}),
           ...(model ? { model_override: model } : {}),
           ...(checked.project ? { project_id: checked.project } : {}), message: checked.review.message,
           catalog_submission: { key, review: checked.review } };

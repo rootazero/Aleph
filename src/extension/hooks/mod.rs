@@ -748,6 +748,11 @@ async fn fire_observer(
     executor.execute_observers(event, &ctx).await;
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static PRE_API_PAUSE: std::sync::Arc<tokio::sync::Barrier>;
+}
+
 /// Fire an observer hook against the process-global extension manager.
 ///
 /// For fire-sites that do not already hold a per-run [`HookExecutor`] — gateway
@@ -758,6 +763,13 @@ pub async fn fire_global_observer(
     session_id: &str,
     env: Vec<(&'static str, String)>,
 ) {
+    #[cfg(test)]
+    if matches!(event, crate::extension::HookEvent::PreApiRequest) {
+        if let Ok(pause) = PRE_API_PAUSE.try_with(Clone::clone) {
+            pause.wait().await;
+            pause.wait().await;
+        }
+    }
     let Some(manager) = crate::extension::try_extension_manager() else {
         return;
     };

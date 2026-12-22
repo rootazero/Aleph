@@ -18,6 +18,7 @@ use crate::context::budget::ContextPressure;
 use crate::context::compact::compactor::{
     CompactResult, CompactStrategy, CompactorConfig, ContextCompactor, SummarizerOutcome,
 };
+use crate::context::compact::request::HandoffCheck;
 use crate::extension::registry::{ContextRegistryError, PluginRegistry};
 use crate::providers::message::{ContentBlock, UnifiedMessage};
 use async_trait::async_trait;
@@ -34,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 pub struct ContextDelivery {
     session: String,
     epoch: u64,
+    handoff: Option<tokio::sync::watch::Receiver<()>>,
     policy: Arc<CancellationToken>,
     cancel: CancellationToken,
 }
@@ -42,6 +44,10 @@ impl ContextDelivery {
     pub(crate) fn allows(&self, caller: &AuthenticatedCaller) -> bool {
         self.session == caller.session_id()
             && self.epoch == caller.session_epoch
+            && self
+                .handoff
+                .as_ref()
+                .is_none_or(|lease| matches!(lease.has_changed(), Ok(false)))
             && !self.policy.is_cancelled()
             && !self.cancel.is_cancelled()
     }
@@ -384,7 +390,16 @@ impl ContextFabric {
                     return;
                 };
                 let _ = self
-                    .invoke_request(&key, &descriptor, request, caller, handler, cancel, policy)
+                    .invoke_request(
+                        &key,
+                        &descriptor,
+                        request,
+                        caller,
+                        handler,
+                        cancel,
+                        policy,
+                        None,
+                    )
                     .await;
             });
         // One deadline bounds the whole observer batch, including a slow guest.
@@ -402,7 +417,7 @@ impl ContextFabric {
         caller: &AuthenticatedCaller,
         cancel: Option<&CancellationToken>,
     ) -> Result<PreflightOutcome, ContextFabricError> {
-        self.preflight_for_policy(messages, pressure, fresh_tail, caller, cancel, None)
+        self.preflight_for_policy(messages, pressure, fresh_tail, caller, cancel, None, None)
             .await
     }
 
@@ -415,6 +430,7 @@ impl ContextFabric {
         caller: &AuthenticatedCaller,
         cancel: Option<&CancellationToken>,
         expected: Option<&PolicySnapshot>,
+        check: Option<&HandoffCheck<'_>>,
     ) -> Result<PreflightOutcome, ContextFabricError> {
         check_cancel(cancel)?;
         let policy = &self.policy_for(caller).await?;
@@ -488,6 +504,7 @@ impl ContextFabric {
                     handler.clone(),
                     cancel,
                     Some(pressure),
+                    check,
                 )
                 .await
             {
@@ -545,6 +562,7 @@ impl ContextFabric {
                     handler,
                     cancel,
                     Some(pressure),
+                    check,
                 )
                 .await
             {
@@ -718,7 +736,7 @@ impl ContextFabric {
                 ) {
                     Ok(request) => {
                         self.invoke_request(
-                            key, descriptor, request, caller, handler, cancel, policy,
+                            key, descriptor, request, caller, handler, cancel, policy, None,
                         )
                         .await
                     }
@@ -894,6 +912,7 @@ impl ContextFabric {
                     handler,
                     cancel,
                     None,
+                    None,
                 )
                 .await
             {
@@ -919,7 +938,7 @@ impl ContextFabric {
                         cancel,
                         compactor.compact_uncached(&mut current, fresh_tail, transient_tail),
                     )
-                    .await?
+                    .await??
                 {
                     SummarizerOutcome::Summary(_) => strategy = Some(CompactStrategy::LlmSummary),
                     SummarizerOutcome::Failed => degraded = Some(DegradedReason::Unavailable),
@@ -972,6 +991,7 @@ impl ContextFabric {
                     handler,
                     cancel,
                     None,
+                    None,
                 )
                 .await
             {
@@ -1018,6 +1038,20 @@ impl ContextFabric {
         caller: &AuthenticatedCaller,
         cancel: Option<&CancellationToken>,
     ) -> Result<(String, ContextOwner), ContextFabricError> {
+        self.summarize_slice_checked(messages, focus, instructions, native, caller, cancel, None)
+            .await
+    }
+
+    pub(crate) async fn summarize_slice_checked(
+        &self,
+        messages: &[UnifiedMessage],
+        focus: Option<&str>,
+        instructions: Option<&str>,
+        native: Option<&ContextCompactor>,
+        caller: &AuthenticatedCaller,
+        cancel: Option<&CancellationToken>,
+        check: Option<&HandoffCheck<'_>>,
+    ) -> Result<(String, ContextOwner), ContextFabricError> {
         check_cancel(cancel)?;
         let policy = &self.policy_for(caller).await?;
         if policy.mode == ContextMode::Off {
@@ -1053,8 +1087,10 @@ impl ContextFabric {
                 caller,
             ) {
                 Ok(request) => {
-                    self.invoke_request(key, descriptor, request, caller, handler, cancel, policy)
-                        .await
+                    self.invoke_request(
+                        key, descriptor, request, caller, handler, cancel, policy, check,
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             };
@@ -1079,9 +1115,9 @@ impl ContextFabric {
                 match self
                     .run_native(
                         cancel,
-                        compactor.summarize_slice_strict(messages, focus, instructions),
+                        compactor.summarize_slice_strict(messages, focus, instructions, check),
                     )
-                    .await?
+                    .await??
                 {
                     SummarizerOutcome::Summary(body) => summary = Some(body),
                     SummarizerOutcome::Failed => (),
@@ -1118,8 +1154,10 @@ impl ContextFabric {
                 caller,
             ) {
                 Ok(request) => {
-                    self.invoke_request(key, descriptor, request, caller, handler, cancel, policy)
-                        .await
+                    self.invoke_request(
+                        key, descriptor, request, caller, handler, cancel, policy, check,
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             };
@@ -1182,6 +1220,7 @@ impl ContextFabric {
         handler: Arc<dyn ContextHandler>,
         cancel: Option<&CancellationToken>,
         pressure: Option<&ContextPressure>,
+        check: Option<&HandoffCheck<'_>>,
     ) -> Result<Vec<UnifiedMessage>, ContextFabricError> {
         // Keep source coordinates separate from projection: reasoning removal can
         // delete entire messages, so projected indices cannot address native data.
@@ -1215,7 +1254,9 @@ impl ContextFabric {
             .map_err(|e| ContextFabricError::Serialization(e.to_string()))?;
         let request = make_request_from_projected(key, descriptor, projected, phase, caller)?;
         let response = self
-            .invoke_request(key, descriptor, request, caller, handler, cancel, policy)
+            .invoke_request(
+                key, descriptor, request, caller, handler, cancel, policy, check,
+            )
             .await?;
         let mut candidate: Vec<UnifiedMessage> = serde_json::from_value(response.output)
             .map_err(|e| ContextFabricError::MalformedOutput(e.to_string()))?;
@@ -1290,6 +1331,7 @@ impl ContextFabric {
         handler: Arc<dyn ContextHandler>,
         cancel: Option<&CancellationToken>,
         policy: &PolicySnapshot,
+        check: Option<&HandoffCheck<'_>>,
     ) -> Result<ContextTransformResult, ContextFabricError> {
         self.revalidate_policy(caller, policy).await?;
         let mut bound = caller.clone();
@@ -1316,14 +1358,21 @@ impl ContextFabric {
             .map(CancellationToken::child_token)
             .unwrap_or_default();
         let _cancel_on_drop = delivery.clone().drop_guard();
-        let delivery = self.delivery(caller, policy, delivery).await?;
+        let mut delivery = self.delivery(caller, policy, delivery).await?;
+        if let Some(check) = check {
+            delivery.handoff = Some(check.delivery_lease().await?);
+        }
+        let handoff = delivery.handoff.clone();
         let response = self
             .run_with_cancel(
                 cancel,
                 handler.invoke_guarded(request.clone(), caller, delivery),
             )
-            .await?
-            .map_err(ContextFabricError::Handler)?;
+            .await?;
+        if handoff.is_some_and(|lease| !matches!(lease.has_changed(), Ok(false))) {
+            return Err(ContextFabricError::PolicyChanged);
+        }
+        let response = response.map_err(ContextFabricError::Handler)?;
         self.revalidate_policy(caller, policy).await?;
         let post_descriptor = self
             .validate_grant(key, descriptor, &request, caller)
@@ -1381,6 +1430,7 @@ impl ContextFabric {
             return Err(ContextFabricError::PolicyChanged);
         }
         Ok(ContextDelivery {
+            handoff: None,
             session: caller.session_id().into(),
             epoch: settings.session_epoch,
             policy: lease,

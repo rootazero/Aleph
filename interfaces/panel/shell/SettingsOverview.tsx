@@ -1,5 +1,6 @@
 import { cleanup, openUrl, signal, Text, View } from "nsh";
-import { PanelAction, PanelHeading, PanelSection } from "../ui";
+import { PanelAction, PanelHeading, PanelSection, touchLayout } from "../ui";
+import { claimBandTitle } from "../ui/titleBandModel";
 import type { PanelSdk } from "./sdk";
 import type { SettingsSection } from "./settingsSections";
 
@@ -92,10 +93,14 @@ export function SettingsOverview(props: {
   }
 
   const status = (section: SettingsSection): Status => statuses()[section] ?? (sdk ? "loading" : "offline");
+  const title = () => props.chinese() ? "设置概览" : "Settings overview";
+  claimBandTitle(title);
   return <View class="gap-3">
-    <View accessible accessibilityLabel={props.chinese() ? "设置概览" : "Settings overview"}>
-      <PanelHeading level={1}>{props.chinese() ? "设置概览" : "Settings overview"}</PanelHeading>
-    </View>
+    <If when={touchLayout()}>
+      <View accessible accessibilityLabel={title()}>
+        <PanelHeading level={1}>{title()}</PanelHeading>
+      </View>
+    </If>
     <PanelSection gap="gap-0">
       <Each of={CHECKS} key={(check) => check.section}>
         {(check) => <View class={`min-h-10 flex-row items-center gap-2.5 ${check().section === CHECKS[0].section ? "" : "border-t border-border"}`}>

@@ -133,9 +133,13 @@ pub fn spawn_panel_queued_run<P, R, E>(
     let paired_run = owners.and_then(|owners| PairedShellRun::capture(&request, owners));
     // Only registered ordinary runs are eligible for queue recovery. A
     // rejected ticket has no payload, and paired origin is never journaled.
-    if ticket.is_some() && durable::is_armed() {
+    if let Some(ticket) = ticket.as_ref().filter(|_| durable::is_armed()) {
         if let Some(payload) = durable::QueuedRunPayload::from_request(&request, locale) {
+            let desktop = payload.handoff.is_some();
             durable::record_enqueued(payload);
+            if desktop && ticket.is_cancelled() {
+                durable::record_settled(&request.run_id, durable::SettleReason::Purged);
+            }
         }
     }
     spawn_registered_run(
@@ -270,7 +274,8 @@ fn spawn_registered_run<P, R, E>(
     let run_id = request.run_id.clone();
     // The queue may be on a derived /btw session; receipts name the addressed session.
     let session_key = request.session_key.to_key_string();
-    let agent_id = request.session_key.agent_id().to_string();
+    let agent_id = agent.id().to_string();
+    let turn = crate::gateway::handoff::AdmittedTurn::capture(&run_id, &request.session_key);
     if let Some(managed) = &managed {
         if ticket.is_none() {
             let _ = managed.cancellation.begin_terminal_commit();
@@ -284,7 +289,7 @@ fn spawn_registered_run<P, R, E>(
     let message = crate::gateway::handlers::agent::AcceptedMessage::capture(&request);
     tokio::spawn(async move {
         let delivery = async {
-            match ticket {
+            match ticket.as_ref() {
                 None => DeliveryOutcome::Rejected,
                 Some(ticket) => {
                     // The lane's own surface for "still waiting" — the shared
@@ -344,12 +349,15 @@ fn spawn_registered_run<P, R, E>(
                 }
             }
         };
-        let outcome = message
-            .scope(ThinkingOrigin::scope(
+        let outcome = crate::gateway::handoff::AdmittedTurn::scope(
+            turn,
+            run_id.clone(),
+            message.scope(ThinkingOrigin::scope(
                 origin,
                 PAIRED_SHELL_RUN.scope(paired_run, delivery),
-            ))
-            .await;
+            )),
+        )
+        .await;
 
         // Executed attempts settle at their own outcome boundary. Only a
         // never-ran receipt belongs to the queue, before the durable settle.
@@ -396,6 +404,7 @@ fn spawn_registered_run<P, R, E>(
             }
         };
 
+        drop(ticket);
         if let Some(managed) = managed {
             match outcome {
                 DeliveryOutcome::Executed(result) => managed.settle(&result).await,

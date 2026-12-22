@@ -174,6 +174,28 @@ impl LoopRegistry {
         })
     }
 
+    pub(super) fn pause_batch_dispatch(&self, key: &LoopKey, id: Uuid, reason: &str) -> Result<()> {
+        self.store.change(&key.session_id, |row| {
+            let Some(state) = row
+                .as_mut()
+                .filter(|state| state.instance == key.instance_id && state.is_adjustable())
+            else {
+                return;
+            };
+            let Some(dispatch) = state.batch_watch.as_mut().and_then(|batch| {
+                batch
+                    .items
+                    .iter_mut()
+                    .find(|item| item.id == id && item.status == BatchItemStatus::Dispatching)
+            }) else {
+                return;
+            };
+            dispatch.status = BatchItemStatus::Pending;
+            state.status = LoopStatus::Paused;
+            state.stop_reason = Some(reason.into());
+        })
+    }
+
     pub(super) fn settle_batch_item(
         &self,
         key: &LoopKey,
@@ -232,6 +254,45 @@ mod tests {
                 context: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn refused_batch_registration_retries_only_unlaunched_items() {
+        let registry = LoopRegistry::default();
+        let watch = BatchWatch::new(items(2)).unwrap();
+        let mut row = LoopState::new("s", "goal", watch.cadence(), 1);
+        row.batch_watch = Some(watch);
+        let instance_id = registry.try_put(row, None).unwrap().unwrap().state.instance;
+        let key = LoopKey {
+            session_id: "s".into(),
+            instance_id,
+        };
+        let dispatches = registry.reserve_batch_items(&key, 2).unwrap();
+        let first = dispatches[0].id;
+        let second = dispatches[1].id;
+        registry
+            .settle_batch_item(&key, first, BatchItemStatus::Running)
+            .unwrap();
+        registry
+            .pause_batch_dispatch(&key, second, "changed")
+            .unwrap();
+        assert!(registry.reserve_batch_items(&key, 2).unwrap().is_empty());
+        assert_eq!(
+            registry.get("s").unwrap().stop_reason.as_deref(),
+            Some("changed")
+        );
+        registry.transition_for("s", instance_id, LoopStatus::Active, None);
+        let retry = registry.reserve_batch_items(&key, 2).unwrap();
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].id, second);
+        registry
+            .settle_batch_item(&key, second, BatchItemStatus::Cancelled)
+            .unwrap();
+        registry
+            .pause_batch_dispatch(&key, second, "late refusal")
+            .unwrap();
+        assert!(registry.get("s").unwrap().is_active());
+        assert!(registry.reserve_batch_items(&key, 2).unwrap().is_empty());
     }
 
     #[test]

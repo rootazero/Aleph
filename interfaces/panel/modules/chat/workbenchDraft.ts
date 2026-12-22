@@ -1,5 +1,5 @@
 import { signal } from "nsh";
-import type { PanelSdk } from "../../shell/sdk";
+import type { AgentBinding, PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 
 export type ResourceKey = { session: string; kind: "sheet" | "document"; id: string };
@@ -150,6 +150,7 @@ export function endExportRecovery(memory: SheetMemory, request: ExportRequest) {
 }
 export type CatalogKey = { kind: "surface"; session: string; id: string };
 export type CatalogSend = {
+  binding?: AgentBinding | null;
   model_override?: { kind: "qualified"; provider: string; model: string };
   session_key: string; project_id?: string; idempotency_key: string; channel: "gui:chat"; stream: true; message: string;
   catalog_submission: { key: CatalogKey; review: CatalogReview };

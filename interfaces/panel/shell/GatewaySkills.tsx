@@ -1,6 +1,6 @@
 import { cleanup, computed, effect, openUrl, signal, Text, View } from "nsh";
 import {
-  PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelRow, PanelSection, PanelStatus,
+  PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelRow, PanelSection, PanelStatus, touchLayout,
 } from "../ui";
 import type { PanelSdk } from "./sdk";
 import {
@@ -117,7 +117,7 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
   return <View class="w-full max-w-3xl gap-4">
     <View class="flex-row flex-wrap items-start justify-between gap-3">
       <View class="min-w-0 gap-1">
-        <PanelHeading level={1}>{t("Skills", "技能")}</PanelHeading>
+        <If when={touchLayout()}><PanelHeading level={1}>{t("Skills", "技能")}</PanelHeading></If>
         <Text class="text-sm text-muted-foreground">{t("Manage installed skills and their requirements.", "管理已安装的技能及其运行条件。")}</Text>
       </View>
       <PanelRow>

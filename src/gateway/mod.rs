@@ -42,6 +42,7 @@ pub mod events;
 pub(crate) mod fire_gate;
 pub mod formatter;
 pub mod handlers;
+pub(crate) mod handoff;
 pub mod mcp_provider;
 pub mod mdns_broadcaster;
 pub mod memory_monitor;

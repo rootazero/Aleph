@@ -6,20 +6,8 @@ use crate::memory::extensions::insert_helper::insert_with_runtime_capture_filter
 use crate::memory::extensions::types::CaptureCtx;
 use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
 use crate::sync_primitives::Arc;
-use tokio::task::JoinSet;
 use tracing::{info, warn};
 
-/// Maximum in-flight pre-compress raw-memory writes per cycle. Each spawned
-/// task holds a writer handle and a captured-filter registry clone; without
-/// a cap, a long session can produce 50+ tasks and the unbounded fan-out
-/// holds the LLM context window open until they finish. The cap is per-call
-/// (the per-cycle totals are bounded by the semantic chunk count, which the
-/// chunker already caps at `leaf_chunk_tokens`).
-const MAX_INFLIGHT_PRECOMPRESS: usize = 8;
-
-/// Run one pre-compress raw-memory write. Extracted as a free function so the
-/// 'static future captures no `&self` reference — a future patch that adds
-/// one would break the spawn boundary, not silently hold a stale reference.
 async fn write_precompress_raw(
     writer: Arc<dyn RawMemoryStore>,
     registry: Option<Arc<crate::memory::extensions::MemoryExtensionRegistry>>,
@@ -95,8 +83,16 @@ impl SessionCompactor {
         let _per_key_guard = per_key_lock.lock().await;
         let ratio = self.config.token_estimate_ratio;
 
+        // A switch can commit while this detached job waits for the lock or reads.
+        let store = agent.session_store();
+        let Some(history) =
+            crate::gateway::handoff::guard::CompressionRead::begin(store.as_ref(), session_key)
+                .await
+        else {
+            return Ok(CompressResult::default());
+        };
         let pairs = crate::memory::project_scope::history::pairs(
-            agent.session_store().as_ref(),
+            store.as_ref(),
             session_key,
             &agent_id,
             None,
@@ -112,12 +108,6 @@ impl SessionCompactor {
         if split == 0 {
             return Ok(CompressResult::default());
         }
-
-        // Bounded fan-out for the pre-compress writes. JoinSet::abort_all on
-        // drop (or on graceful shutdown via a future cancellation token)
-        // prevents the previously unbounded `tokio::spawn` list from leaking
-        // background tasks after a daemon cancel.
-        let mut precompress_set: JoinSet<()> = JoinSet::new();
 
         let compressible = &pairs[..split];
 
@@ -174,33 +164,33 @@ impl SessionCompactor {
                 buf
             };
 
-            if let Some(ref writer) = self.raw_memory_writer {
+            if history.commit().await.is_none() {
+                return Ok(CompressResult {
+                    d0_created,
+                    ..Default::default()
+                });
+            }
+            let summary_text = self.generate_summary(&chunk, 0, None).await;
+            let Some(_permit) = history.commit().await else {
+                return Ok(CompressResult {
+                    d0_created,
+                    ..Default::default()
+                });
+            };
+            if let Some(writer) = &self.raw_memory_writer {
                 if !raw_content.is_empty() {
                     let raw = RawMemory::new(raw_content.clone(), RawMemorySource::PreCompress)
                         .with_agent(&agent_id)
                         .with_session(&session_id);
-                    // rust-doctor-disable-next-line excessive-clone
-                    let writer = writer.clone();
-                    // rust-doctor-disable-next-line excessive-clone
-                    let registry_opt = self.capture_registry.clone();
-                    // Backpressure: if the JoinSet is full, await one slot
-                    // before adding the next. Keeps the in-flight count at
-                    // MAX_INFLIGHT_PRECOMPRESS regardless of session length.
-                    if precompress_set.len() >= MAX_INFLIGHT_PRECOMPRESS {
-                        // `None` means the set drained on its own, which is the
-                        // same "there is room now" the await is here for.
-                        let _ = precompress_set.join_next().await;
-                    }
-                    precompress_set.spawn(write_precompress_raw(
-                        writer,
-                        registry_opt,
+                    write_precompress_raw(
+                        writer.clone(),
+                        self.capture_registry.clone(),
                         self.memory_runtime.clone(),
                         raw,
-                    ));
+                    )
+                    .await;
                 }
             }
-
-            let summary_text = self.generate_summary(&chunk, 0, None).await;
             let source_tokens: usize = chunk
                 .iter()
                 .map(|(_, c)| super::context_window::estimate_tokens(c, ratio))
@@ -288,15 +278,6 @@ impl SessionCompactor {
             next_seq += 1;
         }
 
-        // Drain the pre-compress JoinSet before reporting d0_created: the
-        // chunks' `applied` count is already incremented synchronously, so
-        // this only affects any in-flight pre-compress writes that lag the
-        // summary loop. The `AbortHandle` is `None` on a fully-drained set,
-        // so the await returns immediately in the common case.
-        while precompress_set.join_next().await.is_some() {
-            // drain
-        }
-
         info!(
             session = %session_id,
             d0_created,
@@ -311,7 +292,7 @@ impl SessionCompactor {
             .await?;
         if total_d0 >= self.config.d1_min_fanout {
             d1_created = self
-                .try_condense(&session_id, &agent_id, 0, 1, self.config.d1_min_fanout)
+                .try_condense(&session_id, &agent_id, 0, 1, &history)
                 .await?;
         }
 
@@ -322,7 +303,7 @@ impl SessionCompactor {
                 .await?;
             if total_d1 >= self.config.d2_min_fanout {
                 d2_created = self
-                    .try_condense(&session_id, &agent_id, 1, 2, self.config.d2_min_fanout)
+                    .try_condense(&session_id, &agent_id, 1, 2, &history)
                     .await?;
             }
         }

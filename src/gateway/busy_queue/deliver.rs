@@ -162,7 +162,7 @@ where
 }
 
 pub(crate) async fn deliver_with_cancellation<F, Fut, R, RFut>(
-    ticket: TicketGuard,
+    ticket: impl std::borrow::Borrow<TicketGuard>,
     cfg: BusyQueueConfig,
     attempt: &mut F,
     report: &mut R,
@@ -174,6 +174,7 @@ where
     R: FnMut(u16) -> RFut,
     RFut: Future<Output = ()>,
 {
+    let ticket = ticket.borrow();
     let cancelled = || async {
         match cancellation {
             Some(token) => token.cancelled().await,

@@ -43,6 +43,7 @@ fn native(registry: &mut Registry) {
     registry.module::<PanelModel>();
     registry.module::<NebulaModel>();
     registry.class::<ChatModel>();
+    registry.class::<MarkdownChunks>();
     registry.class::<BrowserCaptureVad>();
     registry.class::<CanvasModel>();
     registry.class::<TerminalModel>();
@@ -84,6 +85,57 @@ impl AlertModel {
     /// Returns active undismissed alerts in display order.
     pub fn visible(&self) -> JsonValue {
         json!(self.state.visible())
+    }
+}
+
+/// The bytes of a single Markdown export, including split UTF-8 sequences.
+#[class]
+pub struct MarkdownChunks {
+    size: usize,
+    bytes: Vec<u8>,
+}
+
+#[class]
+impl MarkdownChunks {
+    /// Start a copy with the byte count from its export receipt.
+    pub fn new(size: u32) -> Self {
+        Self {
+            size: size as usize,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// Accept one complete Gateway chunk and return the next byte offset.
+    pub fn append(&mut self, data: String) -> Option<u32> {
+        use aleph_protocol::artifact::{DOWNLOAD_CHUNK_BYTES, MAX_ARTIFACT_BYTES};
+        use base64::Engine;
+
+        if self.size > MAX_ARTIFACT_BYTES as usize || self.bytes.len() >= self.size {
+            return None;
+        }
+        let expected = (self.size - self.bytes.len()).min(DOWNLOAD_CHUNK_BYTES as usize);
+        if data.len() != expected.div_ceil(3) * 4 {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?;
+        if bytes.len() != expected {
+            return None;
+        }
+        if self.bytes.is_empty() {
+            self.bytes.reserve_exact(self.size);
+        }
+        self.bytes.extend_from_slice(&bytes);
+        Some(self.bytes.len() as u32)
+    }
+
+    /// Return only a complete, valid UTF-8 document.
+    pub fn finish(&mut self) -> Option<String> {
+        if self.bytes.len() != self.size || self.size == 0 {
+            return None;
+        }
+        String::from_utf8(std::mem::take(&mut self.bytes)).ok()
     }
 }
 

@@ -80,8 +80,10 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
 use crate::gateway::channel::Attachment;
+use crate::gateway::handoff::{desktop_key, restore_turn, AdmittedTurn};
 use crate::gateway::model_override::ModelOverride;
 use crate::gateway::telecom::{MarkerRestore, PersistedTelecomMarker};
+use crate::session::events::RunHandoff;
 use crate::sync_primitives::Mutex;
 
 /// Cap on summed inline attachment bytes (`Attachment.data`) a record may
@@ -94,6 +96,19 @@ const SETTLED_RETENTION: std::time::Duration = std::time::Duration::from_secs(7 
 /// Where the journal lives. `None` until [`init`] — every entry point is a
 /// zero-I/O no-op before that (mirrors `process_journal::STORE_DIR`).
 static STORE_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
+
+// Rebuilt from the journal before reinjection. A queued /btw record has the
+// same addressed chat as a normal message even when neither has a live ticket.
+static PENDING_DESKTOP: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(in crate::gateway) fn desktop_pending(session: &str) -> bool {
+    PENDING_DESKTOP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|addressed| addressed == session)
+}
 
 fn store_dir() -> Option<PathBuf> {
     STORE_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -142,6 +157,9 @@ pub struct QueuedRunPayload {
     /// `RunRequest` and nothing else consumes it yet.
     #[serde(default, skip_serializing_if = "PersistedTelecomMarker::is_legacy")]
     pub telecom_marker: PersistedTelecomMarker,
+    /// Server admission for this queued input, independent of request metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<RunHandoff>,
 }
 
 /// The lifecycle of one journaled message.
@@ -177,7 +195,21 @@ impl QueuedRunPayload {
             None => None,
         };
         let lane = crate::gateway::btw::execution_session(&request.session_key, &request.metadata);
+        let handoff = if desktop_key(&request.session_key) {
+            let Some(turn) = AdmittedTurn::capture(&request.run_id, &request.session_key) else {
+                tracing::warn!(run_id = %request.run_id, "busy-queue: missing desktop admission; not journaled");
+                return None;
+            };
+            // A waiter brings new input. It never resumes a previous human turn.
+            Some(RunHandoff {
+                seed_turn_id: None,
+                ..turn.run_handoff()
+            })
+        } else {
+            None
+        };
         Some(Self {
+            handoff,
             run_id: request.run_id.clone(),
             lane_key: lane.to_key_string(),
             addressed_session_key: request.session_key.to_key_string(),
@@ -241,6 +273,14 @@ struct JournalEntry {
     payload: QueuedRunPayload,
 }
 
+impl JournalEntry {
+    fn addresses_desktop(&self) -> bool {
+        crate::gateway::router::SessionKey::from_key_string(&self.payload.addressed_session_key)
+            .as_ref()
+            .is_some_and(desktop_key)
+    }
+}
+
 /// Enable persistence rooted at `dir` (created if missing). Until this runs,
 /// every entry point below is a zero-I/O no-op.
 pub fn init(dir: PathBuf) {
@@ -248,6 +288,11 @@ pub fn init(dir: PathBuf) {
         tracing::warn!(error = %e, dir = %dir.display(), "busy-queue journal disabled (cannot create dir)");
         return;
     }
+    let mut pending = PENDING_DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    *pending = entries(&dir)
+        .filter(|(_, entry)| entry.phase == QueuedPhase::Queued && entry.addresses_desktop())
+        .map(|(_, entry)| (entry.payload.run_id, entry.payload.addressed_session_key))
+        .collect();
     *STORE_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
 }
 
@@ -284,7 +329,25 @@ fn write_entry(root: &std::path::Path, entry: &JournalEntry) -> std::io::Result<
     std::fs::create_dir_all(&dir)?;
     let bytes = serde_json::to_vec_pretty(entry)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    crate::utils::atomic_io::write_atomic(&dir.join("state.json"), &bytes)
+    let pending = entry
+        .addresses_desktop()
+        .then(|| PENDING_DESKTOP.lock().unwrap_or_else(|e| e.into_inner()));
+    crate::utils::atomic_io::write_atomic(&dir.join("state.json"), &bytes)?;
+    if let Some(mut pending) = pending {
+        let payload = &entry.payload;
+        match entry.phase {
+            QueuedPhase::Queued => {
+                pending.insert(
+                    payload.run_id.clone(),
+                    payload.addressed_session_key.clone(),
+                );
+            }
+            QueuedPhase::Settled => {
+                pending.remove(&payload.run_id);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Persist a freshly-queued message. Called from the two spawn seams right
@@ -365,6 +428,35 @@ fn settle_entry(run_id: &str, reason: SettleReason, detail: Option<String>) {
     }
 }
 
+fn entries(root: &std::path::Path) -> impl Iterator<Item = (std::fs::DirEntry, JournalEntry)> {
+    let read = std::fs::read_dir(root).inspect_err(|error| {
+        tracing::warn!(%error, "busy-queue journal directory unreadable");
+    });
+    read.into_iter().flatten().filter_map(|entry| {
+        let entry = entry.ok()?;
+        let path = entry.path().join("state.json");
+        let bytes = std::fs::read(&path).ok()?;
+        let record = serde_json::from_slice(&bytes).inspect_err(|error| {
+            tracing::warn!(path = %path.display(), %error, "busy-queue journal entry unreadable; skipped");
+        }).ok()?;
+        Some((entry, record))
+    })
+}
+
+pub(super) fn purge_desktop(session_key: &str) {
+    let Some(root) = store_dir() else { return };
+    for (_, entry) in entries(&root) {
+        if entry.phase == QueuedPhase::Queued
+            && entry.payload.addressed_session_key == session_key
+            && !super::lock()
+                .get(&entry.payload.lane_key)
+                .is_some_and(|lane| lane.settling.contains(&entry.payload.run_id))
+        {
+            record_settled(&entry.payload.run_id, SettleReason::Purged);
+        }
+    }
+}
+
 /// Survivors to re-deliver at boot: every still-`Queued` record, oldest first.
 ///
 /// Also sweeps settled entries older than `SETTLED_RETENTION` — the one
@@ -381,20 +473,9 @@ pub fn survivors() -> Vec<QueuedRunPayload> {
     let Some(root) = store_dir() else {
         return Vec::new();
     };
-    let Ok(read) = std::fs::read_dir(&root) else {
-        return Vec::new();
-    };
     let mut out: Vec<QueuedRunPayload> = Vec::new();
     let now = std::time::SystemTime::now();
-    for entry in read.flatten() {
-        let path = entry.path().join("state.json");
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let Ok(record) = serde_json::from_slice::<JournalEntry>(&bytes) else {
-            tracing::warn!(path = %path.display(), "busy-queue journal entry unreadable; skipped");
-            continue;
-        };
+    for (entry, record) in entries(&root) {
         match record.phase {
             QueuedPhase::Queued => out.push(record.payload),
             QueuedPhase::Settled => {
@@ -516,6 +597,116 @@ where
     })
 }
 
+fn still_queued(run_id: &str) -> bool {
+    let Some(root) = store_dir() else {
+        return false;
+    };
+    std::fs::read(entry_dir(&root, run_id).join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<JournalEntry>(&bytes).ok())
+        .is_some_and(|entry| entry.phase == QueuedPhase::Queued && entry.payload.run_id == run_id)
+}
+
+struct Reinjection {
+    request: crate::gateway::execution_engine::RunRequest,
+    agent: std::sync::Arc<crate::gateway::agent_instance::AgentInstance>,
+    turn: Option<AdmittedTurn>,
+}
+
+async fn prepare_reinjection(
+    payload: &QueuedRunPayload,
+    session_key: &crate::gateway::router::SessionKey,
+    registry: &std::sync::Arc<crate::gateway::agent_instance::AgentRegistry>,
+    resolve: impl Fn(crate::scope::authority::FireSubject<'_>) -> crate::scope::authority::FireAuthority,
+) -> Result<Reinjection, crate::gateway::fire_gate::FireStop> {
+    use crate::gateway::{fire_gate::FireStop, handoff::HandoffError};
+
+    // The original agent may have been removed. The saved target still has
+    // access to the shared session store, even on a switched chat.
+    let target = payload
+        .handoff
+        .as_ref()
+        .map_or(session_key.agent_id(), |proof| proof.agent_id.as_str());
+    let agent = registry
+        .get(target)
+        .await
+        .ok_or_else(|| FireStop::Unknown(format!("agent {target} unavailable")))?;
+    let (turn, agent) = if desktop_key(session_key) {
+        let sessions = agent.session_store();
+        let restored =
+            restore_turn(&sessions, registry, session_key, payload.handoff.as_ref()).await;
+        // Forbidden also covers visibility and agent policy. Only a confirmed
+        // refusal of the recorded owner closes the record.
+        if matches!(restored, Err(HandoffError::Forbidden)) {
+            let row = sessions.get_metadata(session_key).await.ok().flatten();
+            if let Some(row) = row.filter(|row| {
+                row.key == payload.addressed_session_key
+                    && row.owner_user_id.as_deref().is_some_and(|owner| {
+                        !owner.is_empty()
+                            && payload
+                                .handoff
+                                .as_ref()
+                                .is_none_or(|proof| proof.owner_user_id == owner)
+                    })
+            }) {
+                crate::gateway::fire_gate::admit_session_metadata(
+                    &resolve,
+                    || false,
+                    Some(&row),
+                    HashMap::new(),
+                )?;
+            }
+        }
+        restored
+            .map_err(|error| FireStop::Unknown(format!("desktop admission failed: {error:?}")))?
+    } else {
+        (None, agent)
+    };
+    let row = agent
+        .session_store()
+        .get_metadata(session_key)
+        .await
+        .map_err(|error| FireStop::Unknown(format!("session row unreadable: {error}")))?;
+    if turn.is_some() && row.is_none() {
+        return Err(FireStop::Unknown("desktop session disappeared".into()));
+    }
+    let request = admit_reinjection(
+        resolve,
+        crate::gateway::security::store::slot::multi_user,
+        row.as_ref(),
+        payload,
+        session_key,
+    )?;
+    Ok(Reinjection {
+        request,
+        agent,
+        turn,
+    })
+}
+
+fn stop_reinjection(run_id: &str, stop: crate::gateway::fire_gate::FireStop) {
+    use crate::gateway::fire_gate::FireStop;
+    #[cfg(test)]
+    if let Some(key) = PURGE_ON_STOP.take() {
+        super::purge(&key);
+    }
+    match stop {
+        FireStop::Refused(reason) => {
+            tracing::warn!(run_id, %reason, "busy-queue reinject: authority refused; tombstoning the record");
+            record_settled_because(run_id, SettleReason::AuthorityRefused, &reason);
+        }
+        FireStop::Unknown(reason) => {
+            tracing::warn!(run_id, %reason, "busy-queue reinject: admission unverified");
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    // Interleave a clear after the permission check, inside stop processing.
+    static PURGE_ON_STOP: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
 /// Re-deliver the journaled survivors `select` admits through the ordinary
 /// arrival path; the rest stay journaled for a later call.
 ///
@@ -560,6 +751,27 @@ pub async fn reinject_survivors(
     cfg: super::BusyQueueConfig,
     select: &(dyn Fn(&crate::routing::session_key::SessionKey) -> bool + Sync),
 ) -> usize {
+    reinject_survivors_with(adapter, registry, bus, cfg, select, |subject| {
+        crate::scope::authority::resolve(&subject)
+    })
+    .await
+}
+
+async fn reinject_survivors_with<R>(
+    adapter: std::sync::Arc<dyn crate::gateway::execution_adapter::ExecutionAdapter>,
+    registry: std::sync::Arc<crate::gateway::agent_instance::AgentRegistry>,
+    bus: std::sync::Arc<crate::gateway::event_bus::GatewayEventBus>,
+    cfg: super::BusyQueueConfig,
+    select: &(dyn Fn(&crate::routing::session_key::SessionKey) -> bool + Sync),
+    resolve: R,
+) -> usize
+where
+    R: Fn(crate::scope::authority::FireSubject<'_>) -> crate::scope::authority::FireAuthority
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     let survivors = survivors();
     if survivors.is_empty() {
         return 0;
@@ -584,54 +796,26 @@ pub async fn reinject_survivors(
                 "busy-queue reinject: not selected by this pass; leaving record queued");
             continue;
         }
-        let Some(agent) = registry.get(session_key.agent_id()).await else {
-            tracing::warn!(run_id = %run_id, agent_id = %session_key.agent_id(),
-                "busy-queue reinject: agent gone; leaving record queued");
+        let desktop = desktop_key(&session_key);
+        if payload
+            .handoff
+            .as_ref()
+            .is_some_and(|proof| !desktop || proof.seed_turn_id.is_some())
+        {
+            tracing::warn!(run_id = %run_id, "busy-queue reinject: incompatible handoff; leaving record queued");
             continue;
-        };
-        // Fire-time authority (round 11, N10): the journaled payload froze
-        // the role at enqueue time, possibly for a person deactivated or
-        // demoted since. Resolve against the session row owner and the
-        // payload's own author/role. The author is the INITIATOR, not the
-        // room creator: both enqueue paths clone the arriving request's
-        // metadata (`QueuedRunPayload::from_request`), and both human
-        // entrances stamp `AUTHOR_USER_KEY` with the speaker —
-        // `handlers::agent::build_run_request` and the channel router's
-        // `inbound_router::executor` (paired sender). A deactivated member's
-        // queued room message is therefore refused even while the room's
-        // creator is active, and vice versa (R-b / R-d).
-        let admitted = match agent.session_store().get_metadata(&session_key).await {
-            Err(e) => Err(crate::gateway::fire_gate::FireStop::Unknown(format!(
-                "session row unreadable: {e}"
-            ))),
-            Ok(row) => admit_reinjection(
-                |subject| crate::scope::authority::resolve(&subject),
-                crate::gateway::security::store::slot::multi_user,
-                row.as_ref(),
-                &payload,
-                &session_key,
-            ),
-        };
-        let request = match admitted {
-            Ok(request) => {
-                if let Some(limit) = payload.telecom_marker.limitation() {
-                    tracing::info!(run_id = %run_id, limitation = limit,
-                        "busy-queue reinject: provenance limitation");
+        }
+        let Reinjection { request, agent, .. } =
+            match prepare_reinjection(&payload, &session_key, &registry, &resolve).await {
+                Ok(prepared) => prepared,
+                Err(stop) => {
+                    stop_reinjection(&run_id, stop);
+                    continue;
                 }
-                request
-            }
-            Err(crate::gateway::fire_gate::FireStop::Refused(reason)) => {
-                tracing::warn!(run_id = %run_id, reason = %reason,
-                    "busy-queue reinject: authority refused; tombstoning the record");
-                record_settled_because(&run_id, SettleReason::AuthorityRefused, &reason);
-                continue;
-            }
-            Err(crate::gateway::fire_gate::FireStop::Unknown(reason)) => {
-                tracing::warn!(run_id = %run_id, reason = %reason,
-                    "busy-queue reinject: authority unknown; leaving record queued");
-                continue;
-            }
-        };
+            };
+        if let Some(limit) = payload.telecom_marker.limitation() {
+            tracing::info!(run_id = %run_id, limitation = limit, "busy-queue reinject: provenance limitation");
+        }
         // Live frames go on the bus; the final answer additionally fans out to
         // the bound origin channel when one exists (Panel-only sessions ride
         // the bus alone). Mirrors `ResumeCoordinator::retrigger`.
@@ -686,12 +870,22 @@ pub async fn reinject_survivors(
         // The lane is the one the record was admitted to, read back from the
         // record instead of derived again here: the derivation rule may move,
         // and a queued message must not follow it onto another session.
-        let ticket = super::register_run_in_lane(&lane_key, cfg.max_per_session, &payload.run_id);
+        let ticket = if desktop {
+            super::register_desktop_survivor(&lane_key, cfg.max_per_session, &run_id)
+        } else {
+            super::register_run_in_lane(&lane_key, cfg.max_per_session, &run_id)
+        };
         let Some(ticket) = ticket else {
             tracing::warn!(run_id = %run_id,
-                "busy-queue reinject: lane already full at boot; leaving record queued");
+                "busy-queue reinject: lane full or run already queued; skipping replay");
             continue;
         };
+        // A late pass may have scanned this live submission just before it
+        // was admitted or cancelled. Its tombstone wins over the old snapshot.
+        if desktop && !still_queued(&run_id) {
+            tracing::warn!(run_id = %run_id, "busy-queue reinject: queue record no longer confirmed; skipping replay");
+            continue;
+        }
         let locale = crate::gateway::i18n::Locale::from_config(payload.locale.as_deref());
         let adapter = std::sync::Arc::clone(&adapter);
         let receipt_bus = bus.clone();
@@ -700,29 +894,117 @@ pub async fn reinject_survivors(
             payload.run_id.clone(),
             addressed_session_key.clone(),
         );
+        // A desktop waiter keeps the original evidence, never the scanned grant.
+        enum Replay<R> {
+            Desktop(
+                QueuedRunPayload,
+                std::sync::Arc<crate::gateway::agent_instance::AgentRegistry>,
+                R,
+            ),
+            Ordinary(crate::gateway::execution_engine::RunRequest),
+        }
+        let replay = if desktop {
+            Replay::Desktop(payload, registry.clone(), resolve.clone())
+        } else {
+            Replay::Ordinary(request)
+        };
         tokio::spawn(async move {
-            let mut attempt = || adapter.execute(request.clone(), agent.clone(), emitter.clone());
+            use super::TicketSettlement;
+            use crate::gateway::{
+                execution_engine::ExecutionError,
+                fire_gate::FireStop,
+                i18n::{Locale, ReceiptKind},
+            };
+
+            // Only the first non-busy attempt ends delivery. Keep preparation
+            // failures distinct from errors already reported by the engine.
+            let preparation_stop = std::sync::OnceLock::new();
+            let mut attempt = || async {
+                let prepared = match &replay {
+                    Replay::Ordinary(request) => {
+                        return adapter
+                            .execute(request.clone(), agent.clone(), emitter.clone())
+                            .await
+                    }
+                    Replay::Desktop(payload, registry, resolve) => {
+                        prepare_reinjection(payload, &session_key, registry, resolve).await
+                    }
+                };
+                let prepared = prepared.map_err(|stop| {
+                    preparation_stop
+                        .set(stop)
+                        .expect("preparation failure ends delivery");
+                    ExecutionError::DeliveryUnconfirmed
+                })?;
+                AdmittedTurn::scope(
+                    prepared.turn,
+                    run_id.clone(),
+                    adapter.execute(prepared.request, prepared.agent, emitter.clone()),
+                )
+                .await
+            };
             let mut report = report;
-            let outcome = super::deliver_with_ticket(ticket, cfg, &mut attempt, &mut report).await;
-            match &outcome {
-                super::DeliveryOutcome::Executed(_) => {
-                    record_settled(&run_id, SettleReason::AttemptConcluded);
+            let outcome = super::deliver::deliver_with_cancellation(
+                &ticket,
+                cfg,
+                &mut attempt,
+                &mut report,
+                None,
+            )
+            .await;
+            let receipt = if let Some(stop) = preparation_stop.into_inner() {
+                let message = match (&stop, locale) {
+                    (FireStop::Refused(_), Locale::Zh) => "没有权限恢复这条消息。",
+                    (FireStop::Refused(_), Locale::En) => {
+                        "You do not have permission to resume this message."
+                    }
+                    (FireStop::Unknown(_), Locale::Zh) => "暂时无法确认权限，消息仍在队列中。",
+                    (FireStop::Unknown(_), Locale::En) => {
+                        "Could not verify access. The message is still queued."
+                    }
+                };
+                let settle = match stop {
+                    FireStop::Refused(_) => Some(|id: &str| stop_reinjection(id, stop)),
+                    FireStop::Unknown(_) => {
+                        stop_reinjection(&run_id, stop);
+                        None
+                    }
+                };
+                match super::settle_waiting_ticket(
+                    ticket.session_key(),
+                    &run_id,
+                    Some(ticket.id()),
+                    settle,
+                ) {
+                    TicketSettlement::Settled(_) => {
+                        Some((ReceiptKind::Failed.code(), message.to_owned()))
+                    }
+                    TicketSettlement::Cancelled => {
+                        Some(ExecutionError::Cancelled.user_receipt(locale))
+                    }
+                    TicketSettlement::Missing | TicketSettlement::Settling => return,
                 }
-                super::DeliveryOutcome::TimedOut => {
-                    record_settled(&run_id, SettleReason::TimedOut);
+            } else {
+                match &outcome {
+                    super::DeliveryOutcome::Executed(_) => {
+                        record_settled(&run_id, SettleReason::AttemptConcluded);
+                    }
+                    super::DeliveryOutcome::TimedOut => {
+                        record_settled(&run_id, SettleReason::TimedOut);
+                    }
+                    super::DeliveryOutcome::Purged => {
+                        record_settled(&run_id, SettleReason::Purged);
+                    }
+                    super::DeliveryOutcome::Rejected => {}
                 }
-                super::DeliveryOutcome::Purged => {
-                    record_settled(&run_id, SettleReason::Purged);
-                }
-                super::DeliveryOutcome::Rejected => {}
-            }
-            // Queue-stage failures still owe the user a receipt; a run that
-            // executed already reported through its own emitter (the
-            // double-report rule from `spawn.rs` applies unchanged).
-            let Some(e) = outcome.user_error(session_key.agent_id()) else {
+                outcome
+                    .user_error(agent.id())
+                    .map(|e| e.user_receipt(locale))
+            };
+            drop(ticket);
+            let Some((code, message)) = receipt else {
                 return;
             };
-            let (code, message) = e.user_receipt(locale);
             let bus_emitter: std::sync::Arc<
                 dyn crate::gateway::event_emitter::EventEmitter + Send + Sync,
             > = std::sync::Arc::new(crate::gateway::event_emitter::GatewayEventEmitter::new(
@@ -774,6 +1056,7 @@ mod tests {
             locale: None,
             enqueued_at_ms: 1,
             telecom_marker: PersistedTelecomMarker::Ordinary,
+            handoff: None,
         }
     }
 
@@ -785,7 +1068,7 @@ mod tests {
         let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Re-arming is legal (mirrors `process_journal`'s re-settable static)
         // and is what keeps these tests independent of process-global state.
-        *STORE_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+        init(dir.to_path_buf());
         guard
     }
 
@@ -1000,7 +1283,7 @@ mod tests {
 
     #[test]
     fn directory_admission_force_insert_preserves_pinned_drafts_on_conflict() {
-        use crate::gateway::busy_queue::{panel_draft_cancelled, register_panel_draft};
+        use crate::gateway::busy_queue::{register_panel_draft, ticket_cancelled};
         let session = crate::routing::session_key::SessionKey::main("directory-force");
         let draft = |id: &str, revision: u64, cwd: Option<&str>| {
             let mut request = live_request(None);
@@ -1034,7 +1317,7 @@ mod tests {
             let mut next = draft("next", revision, cwd);
             assert!(register_panel_draft(&mut next, "alice".into(), 3, true).is_err());
             assert_eq!(next.input, "next");
-            assert!(!panel_draft_cancelled(&session.to_key_string(), "first"));
+            assert!(!ticket_cancelled(&session.to_key_string(), "first"));
         }
         let mut compatible = draft("same", 7, Some("/repo/a"));
         let _merged = register_panel_draft(&mut compatible, "alice".into(), 3, true).unwrap();
@@ -1312,6 +1595,10 @@ mod tests {
             QueuedRunPayload::from_request(&live_request(None), crate::gateway::i18n::Locale::En)
                 .unwrap();
         assert_eq!(queued.telecom_marker, PersistedTelecomMarker::Ordinary);
+        assert!(serde_json::to_value(&queued)
+            .unwrap()
+            .get("handoff")
+            .is_none());
         let back: QueuedRunPayload =
             serde_json::from_slice(&serde_json::to_vec(&queued).unwrap()).unwrap();
         assert_eq!(admit(&back).unwrap().telecom_public, None);
@@ -1556,6 +1843,7 @@ mod tests {
         for agent_id in agent_ids {
             let cfg = AgentInstanceConfig {
                 agent_id: (*agent_id).to_string(),
+                allowed_users: (*agent_id == "private").then(|| vec!["bob".into()]),
                 workspace: dir.path().join("ws"),
                 agent_dir: dir.path().join("agents").join(agent_id),
                 ..Default::default()
@@ -1711,16 +1999,61 @@ mod tests {
     /// Admits like the engine does — `mark_admitted` under the request's own
     /// key string — and then keeps the run going, so the only way the journal
     /// record can close is admission.
-    struct AdmittingAdapter;
+    #[derive(Default)]
+    struct AdmittingAdapter {
+        admitted: Mutex<Vec<(String, String, Option<AdmittedTurn>)>>,
+        busy_once: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        reject_before_admission: bool,
+        roles: Mutex<Vec<Option<String>>>,
+    }
 
     #[async_trait::async_trait]
     impl crate::gateway::execution_adapter::ExecutionAdapter for AdmittingAdapter {
         async fn execute(
             &self,
             request: crate::gateway::execution_engine::RunRequest,
-            _agent: std::sync::Arc<crate::gateway::agent_instance::AgentInstance>,
-            _emitter: std::sync::Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync>,
+            agent: std::sync::Arc<crate::gateway::agent_instance::AgentInstance>,
+            emitter: std::sync::Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync>,
         ) -> Result<(), crate::gateway::execution_engine::ExecutionError> {
+            self.roles
+                .lock()
+                .unwrap()
+                .push(request.metadata.get("caller_role").cloned());
+            if let Some(change) = self.busy_once.lock().unwrap().take() {
+                change();
+                crate::gateway::busy_queue::notify_slot_free(&request.session_key.to_key_string());
+                return Err(crate::gateway::execution_engine::ExecutionError::AgentBusy(
+                    agent.id().into(),
+                ));
+            }
+            if self.reject_before_admission {
+                use crate::gateway::{
+                    event_emitter::StreamEvent, execution_engine::ExecutionError,
+                };
+                emitter
+                    .emit(StreamEvent::RunError {
+                        run_id: request.run_id,
+                        seq: emitter.next_seq(),
+                        error: "cancelled".into(),
+                        error_code: Some("CANCELLED".into()),
+                        session_key: Some(request.session_key.to_key_string()),
+                    })
+                    .await
+                    .unwrap();
+                return Err(ExecutionError::Cancelled);
+            }
+            crate::gateway::handoff::check_registered_turn(
+                &request.session_key,
+                &request.run_id,
+                &agent,
+            )
+            .await?;
+            let turn = AdmittedTurn::capture(&request.run_id, &request.session_key);
+            self.admitted.lock().unwrap().push((
+                request.run_id.clone(),
+                agent.id().to_owned(),
+                turn,
+            ));
             crate::gateway::busy_queue::mark_admitted(
                 &request.session_key.to_key_string(),
                 &request.run_id,
@@ -1748,6 +2081,637 @@ mod tests {
         }
     }
 
+    async fn wait_for_admission() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !survivors().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn desktop_turns(
+        registry: &std::sync::Arc<crate::gateway::agent_instance::AgentRegistry>,
+    ) -> (AdmittedTurn, AdmittedTurn) {
+        use crate::gateway::{
+            caller_identity::with_verified_caller_identity, handoff::HandoffService,
+            router::DesktopChat,
+        };
+        use aleph_protocol::chat_handoff::SwitchAgent;
+
+        let sessions = registry.get("second").await.unwrap().session_store();
+        let service = HandoffService::new(sessions.clone(), registry.clone(), Default::default());
+        with_verified_caller_identity(
+            Some("member".into()),
+            Some("alice".into()),
+            true,
+            None,
+            Some("alice".into()),
+            async {
+                let key = sessions
+                    .create_desktop_chat(DesktopChat::new("main").unwrap())
+                    .await
+                    .unwrap();
+                let original = service.admit_turn(&key, None).await.unwrap();
+                sessions
+                    .switch_chat_agent(&SwitchAgent {
+                        session_key: key.to_key_string(),
+                        agent_id: "second".into(),
+                        expected_revision: 0,
+                        request_id: "queued-switch".into(),
+                    })
+                    .await
+                    .unwrap();
+                (original, service.admit_turn(&key, Some(1)).await.unwrap())
+            },
+        )
+        .await
+    }
+
+    fn desktop_record(turn: &AdmittedTurn, run_id: &str) -> QueuedRunPayload {
+        let mut saved = payload(run_id);
+        saved.addressed_session_key = turn.chat_key.to_key_string();
+        saved.lane_key = saved.addressed_session_key.clone();
+        saved.handoff = Some(turn.run_handoff());
+        saved
+    }
+
+    #[tokio::test]
+    async fn desktop_unclaimed_journal_blocks_snapshot_and_switch_until_settlement() {
+        use crate::gateway::{
+            btw, busy_queue,
+            caller_identity::with_verified_caller_identity,
+            handoff::{HandoffError, HandoffFixture},
+        };
+        use aleph_protocol::chat_handoff::{SwitchAgent, SwitchBlock};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (fixture, turn) = HandoffFixture::switched().await;
+        fixture.agents.remove("second").await;
+        let main = turn.chat_key.to_key_string();
+        let side = btw::side_key_for(&turn.chat_key).to_key_string();
+        let change = SwitchAgent {
+            session_key: main.clone(),
+            agent_id: "main".into(),
+            request_id: "after-restart".into(),
+            expected_revision: 1,
+        };
+        with_verified_caller_identity(
+            Some("member".into()),
+            Some("alice".into()),
+            true,
+            None,
+            Some("alice".into()),
+            async {
+                let service = fixture.service();
+                for (id, lane) in [("orphan-main", &main), ("orphan-side", &side)] {
+                    let mut saved = desktop_record(&turn, id);
+                    saved.lane_key = lane.clone();
+                    if lane == &side {
+                        saved
+                            .metadata
+                            .insert(btw::BTW_METADATA_KEY.into(), "1".into());
+                    }
+                    assert!(record_enqueued(saved));
+                    init(tmp.path().to_owned());
+                    assert!(busy_queue::pending_for(lane).is_empty());
+                    assert_eq!(
+                        service.snapshot(&turn.chat_key).await.unwrap().blocked,
+                        Some(SwitchBlock::Queue)
+                    );
+                    assert_eq!(
+                        service.switch_agent(change.clone()).await,
+                        Err(HandoffError::Blocked(SwitchBlock::Queue))
+                    );
+                    busy_queue::purge(&main);
+                    assert_eq!(read_reason(tmp.path(), id), Some(SettleReason::Purged));
+                    assert_eq!(
+                        service.snapshot(&turn.chat_key).await.unwrap().blocked,
+                        None
+                    );
+                }
+                assert_eq!(service.switch_agent(change).await.unwrap().revision, 2);
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn desktop_reinjection_after_clear_discards_unclaimed_and_side_messages() {
+        use crate::gateway::{
+            btw, busy_queue, event_bus::GatewayEventBus, execution_adapter::ExecutionAdapter,
+            execution_engine::ExecutionEngine,
+        };
+        use std::sync::Arc;
+
+        struct NoTools;
+        impl crate::executor::ToolRegistry for NoTools {
+            fn get_tool(&self, _: &str) -> Option<&crate::tool_metadata::UnifiedTool> {
+                None
+            }
+            fn execute_tool(
+                &self,
+                _: &str,
+                _: serde_json::Value,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = crate::error::Result<serde_json::Value>>
+                        + Send
+                        + '_,
+                >,
+            > {
+                unreachable!()
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (registry, _dir) = registry_with_agents(&["second"]).await;
+        let (_, turn) = desktop_turns(&registry).await;
+        let main = turn.chat_key.to_key_string();
+        let side = btw::side_key_for(&turn.chat_key).to_key_string();
+        let ticket = busy_queue::register(&side, 4, "live-side").unwrap();
+        let mut saved = desktop_record(&turn, "unclaimed-side");
+        saved.lane_key = side;
+        saved
+            .metadata
+            .insert(btw::BTW_METADATA_KEY.into(), "1".into());
+        assert!(record_enqueued(saved));
+        assert!(record_enqueued(desktop_record(&turn, "unclaimed-main")));
+        let engine = ExecutionEngine::new(
+            Default::default(),
+            Arc::new(crate::thinker::SingleProviderRegistry::new(
+                crate::providers::create_mock_provider(),
+            )),
+            Arc::new(NoTools),
+        );
+        let permit = engine.lock_session_for_clear(&main).await.unwrap();
+        let sessions = registry.get("second").await.unwrap().session_store();
+        sessions.reset_session(&turn.chat_key).await.unwrap();
+        drop(permit);
+        for id in ["unclaimed-main", "unclaimed-side"] {
+            assert_eq!(read_reason(tmp.path(), id), Some(SettleReason::Purged));
+        }
+        assert!(ticket.is_cancelled());
+        assert!(record_enqueued(desktop_record(&turn, "after-clear")));
+        let adapter = Arc::new(AdmittingAdapter::default());
+        assert_eq!(
+            reinject_survivors(
+                adapter.clone(),
+                registry,
+                Arc::new(GatewayEventBus::new()),
+                Default::default(),
+                &|_| true
+            )
+            .await,
+            1
+        );
+        wait_for_admission().await;
+        assert_eq!(adapter.admitted.lock().unwrap()[0].0, "after-clear");
+    }
+
+    #[tokio::test]
+    async fn desktop_reinjection_cannot_execute_again_during_admission_settlement() {
+        use crate::gateway::{busy_queue, event_bus::GatewayEventBus};
+        use std::sync::{Arc, Barrier};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (registry, _dir) = registry_with_agents(&["second"]).await;
+        let (_, turn) = desktop_turns(&registry).await;
+        let main = turn.chat_key.to_key_string();
+        let side = crate::gateway::btw::side_key_for(&turn.chat_key).to_key_string();
+        for (lane, id) in [(&main, "admitting"), (&side, "admitting-side")] {
+            let live = busy_queue::register(lane, 1, id).unwrap();
+            let mut saved = desktop_record(&turn, id);
+            saved.lane_key = lane.clone();
+            assert!(record_enqueued(saved));
+            let barrier = Arc::new(Barrier::new(2));
+            let closing = barrier.clone();
+            let key = lane.clone();
+            let worker = std::thread::spawn(move || {
+                busy_queue::mark_admitted_with(&key, id, |id, reason| {
+                    closing.wait();
+                    closing.wait();
+                    record_settled(id, reason);
+                })
+                .unwrap();
+            });
+            barrier.wait();
+            let adapter = Arc::new(AdmittingAdapter::default());
+            let count = reinject_survivors(
+                adapter.clone(),
+                registry.clone(),
+                Arc::new(GatewayEventBus::new()),
+                Default::default(),
+                &|_| true,
+            )
+            .await;
+            let pending = busy_queue::pending_for(lane);
+            let next = busy_queue::register(lane, 1, "next");
+            let cancelled = busy_queue::cancel_queued_run(id);
+            let dropped = busy_queue::purge(&main) + busy_queue::purge(&side);
+            barrier.wait();
+            worker.join().unwrap();
+            assert!(!cancelled);
+            assert!(!live.is_cancelled());
+            assert!(pending.is_empty());
+            assert!(next.unwrap().is_cancelled());
+            assert_eq!(dropped, 1);
+            assert_eq!(count, 0);
+            assert_eq!(read_reason(tmp.path(), id), Some(SettleReason::Admitted));
+            assert!(adapter.admitted.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_reinjection_never_replays_an_engine_reported_rejection() {
+        use crate::gateway::{btw, event_bus::GatewayEventBus, events::GatewayEventFrame};
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (registry, _dir) = registry_with_agents(&["second"]).await;
+        let (_, turn) = desktop_turns(&registry).await;
+        let mut saved = desktop_record(&turn, "rejected");
+        saved.lane_key = btw::side_key_for(&turn.chat_key).to_key_string();
+        saved
+            .metadata
+            .insert(btw::BTW_METADATA_KEY.into(), "1".into());
+        assert!(record_enqueued(saved));
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut frames = bus.subscribe_typed();
+        let rejected = Arc::new(AdmittingAdapter {
+            reject_before_admission: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            reinject_survivors(
+                rejected,
+                registry.clone(),
+                bus.clone(),
+                Default::default(),
+                &|_| true
+            )
+            .await,
+            1
+        );
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), frames.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(frame, GatewayEventFrame::RunError { run_id, session_key: Some(key), .. }
+            if run_id == "rejected" && key == turn.chat_key.to_key_string())
+        );
+        wait_for_admission().await;
+        let retry = Arc::new(AdmittingAdapter::default());
+        assert_eq!(
+            reinject_survivors(retry.clone(), registry, bus, Default::default(), &|_| true).await,
+            0
+        );
+        assert!(retry.admitted.lock().unwrap().is_empty());
+        assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn desktop_reinjection_rechecks_role_and_refusal_after_busy() {
+        use crate::gateway::{
+            busy_queue,
+            event_bus::GatewayEventBus,
+            events::GatewayEventFrame,
+            security::store::{SecurityStore, UserRole, UserStatus},
+        };
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (registry, _dir) = registry_with_agents(&["second"]).await;
+        let (_, turn) = desktop_turns(&registry).await;
+        for (id, status, reason) in [
+            ("demoted", None, None),
+            ("unknown", None, None),
+            ("cancelled", None, Some(SettleReason::Cancelled)),
+            ("purged", None, Some(SettleReason::Purged)),
+            ("purge-unknown", None, Some(SettleReason::Purged)),
+            (
+                "purge-refused",
+                Some(UserStatus::Deactivated),
+                Some(SettleReason::AuthorityRefused),
+            ),
+            (
+                "disabled",
+                Some(UserStatus::Deactivated),
+                Some(SettleReason::AuthorityRefused),
+            ),
+        ] {
+            let users = Arc::new(SecurityStore::in_memory().unwrap());
+            users
+                .create_user("alice", "Alice", UserRole::Admin)
+                .unwrap();
+            let mut saved = desktop_record(&turn, id);
+            saved
+                .metadata
+                .insert("caller_role".into(), "operator".into());
+            assert!(record_enqueued(saved));
+            let adapter = Arc::new(AdmittingAdapter::default());
+            let bus = Arc::new(GatewayEventBus::new());
+            let mut frames = bus.subscribe_typed();
+            let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let unavailable = offline.clone();
+            let admin = users.clone();
+            let lane = turn.chat_key.to_key_string();
+            let key = lane.clone();
+            *adapter.busy_once.lock().unwrap() = Some(Box::new(move || {
+                if matches!(id, "purge-unknown" | "purge-refused") {
+                    PURGE_ON_STOP.set(Some(key));
+                }
+                unavailable.store(
+                    matches!(id, "unknown" | "cancelled" | "purged" | "purge-unknown"),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                admin
+                    .update_user("alice", None, Some(UserRole::Member), status)
+                    .unwrap();
+            }));
+            assert_eq!(
+                reinject_survivors_with(
+                    adapter.clone(),
+                    registry.clone(),
+                    bus,
+                    Default::default(),
+                    &|_| true,
+                    move |s| {
+                        if offline.load(std::sync::atomic::Ordering::SeqCst) {
+                            match id {
+                                "cancelled" => assert!(busy_queue::cancel_queued_run(id)),
+                                "purged" => assert_eq!(busy_queue::purge(&lane), 1),
+                                _ => {}
+                            }
+                            return crate::scope::authority::FireAuthority::Unknown(
+                                "offline".into(),
+                            );
+                        }
+                        crate::scope::authority::resolve_with(Some(&users), &s)
+                    }
+                )
+                .await,
+                1
+            );
+            let key = turn.chat_key.to_key_string();
+            let queued = tokio::time::timeout(std::time::Duration::from_secs(5), frames.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(queued, GatewayEventFrame::RunQueued {run_id, session_key, ..} if run_id == id && session_key == key)
+            );
+            if id != "demoted" {
+                let receipt =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), frames.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert!(PURGE_ON_STOP.take().is_none());
+                assert_eq!(read_reason(tmp.path(), id), reason, "{id}");
+                let expected = match reason {
+                    Some(SettleReason::Cancelled | SettleReason::Purged) => "CANCELLED",
+                    _ => "FAILED",
+                };
+                assert!(
+                    matches!(receipt, GatewayEventFrame::RunError {run_id, session_key: Some(session), error_code: Some(code), ..} if run_id == id && session == key && code == expected)
+                );
+            }
+            if id == "unknown" {
+                assert!(still_queued(id));
+                record_settled(id, SettleReason::Cancelled);
+            }
+            wait_for_admission().await;
+            assert!(frames.try_recv().is_err());
+            let roles = adapter.roles.lock().unwrap();
+            if id == "demoted" {
+                assert_eq!(*roles, vec![Some("operator".into()), Some("member".into())]);
+            } else {
+                assert_eq!(*roles, vec![Some("operator".into())]);
+                assert!(adapter.admitted.lock().unwrap().is_empty());
+            }
+        }
+    }
+
+    fn read_reason(root: &std::path::Path, run_id: &str) -> Option<SettleReason> {
+        let bytes = std::fs::read(entry_dir(root, run_id).join("state.json")).unwrap();
+        serde_json::from_slice::<JournalEntry>(&bytes)
+            .unwrap()
+            .reason
+    }
+
+    #[tokio::test]
+    async fn desktop_reinjection_forbidden_only_settles_a_confirmed_refusal() {
+        use crate::gateway::{
+            event_bus::GatewayEventBus,
+            router::DesktopChat,
+            security::store::{SecurityStore, UserRole, UserStatus},
+        };
+        use crate::scope::{with_scope, ScopeAttribution};
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (registry, _dir) = registry_with_agents(&["private"]).await;
+        let sessions = registry.get("private").await.unwrap().session_store();
+        let users = Arc::new(SecurityStore::in_memory().unwrap());
+        for owner in ["active", "disabled", "unknown"] {
+            users.create_user(owner, owner, UserRole::Member).unwrap();
+            let key = with_scope(Some(ScopeAttribution::personal(owner)), async {
+                sessions
+                    .create_desktop_chat(DesktopChat::new("private").unwrap())
+                    .await
+            })
+            .await
+            .unwrap();
+            let mut saved = payload(owner);
+            saved.addressed_session_key = key.to_key_string();
+            saved.lane_key = saved.addressed_session_key.clone();
+            assert!(record_enqueued(saved));
+        }
+        users
+            .update_user("disabled", None, None, Some(UserStatus::Deactivated))
+            .unwrap();
+        let adapter = Arc::new(AdmittingAdapter::default());
+        assert_eq!(
+            reinject_survivors_with(
+                adapter.clone(),
+                registry,
+                Arc::new(GatewayEventBus::new()),
+                Default::default(),
+                &|_| true,
+                move |s| {
+                    if s.owner == Some("unknown") {
+                        return crate::scope::authority::FireAuthority::Unknown("offline".into());
+                    }
+                    crate::scope::authority::resolve_with(Some(&users), &s)
+                }
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            read_reason(tmp.path(), "disabled"),
+            Some(SettleReason::AuthorityRefused)
+        );
+        assert_eq!(read_reason(tmp.path(), "active"), None);
+        assert_eq!(read_reason(tmp.path(), "unknown"), None);
+        assert!(adapter.admitted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn desktop_reinjection_keeps_the_admitted_agent_and_run_across_spawn() {
+        use crate::gateway::{event_bus::GatewayEventBus, i18n::Locale};
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (registry, _dir) = registry_with_agents(&["second"]).await;
+        let (_, switched) = desktop_turns(&registry).await;
+        let mut request = live_request(None);
+        request.session_key = switched.chat_key.clone();
+        request.run_id = "queued-desktop".into();
+        request.metadata.insert("agent_id".into(), "main".into());
+        let mut previous = switched.clone();
+        previous.seed_turn_id = Some(uuid::Uuid::new_v4());
+        let saved = AdmittedTurn::scope(Some(previous), request.run_id.clone(), async {
+            QueuedRunPayload::from_request(&request, Locale::En).unwrap()
+        })
+        .await;
+        assert!(record_enqueued(saved));
+        let adapter = Arc::new(AdmittingAdapter::default());
+        let bus = Arc::new(GatewayEventBus::new());
+        let replay = || {
+            reinject_survivors(
+                adapter.clone(),
+                registry.clone(),
+                bus.clone(),
+                Default::default(),
+                &|_| true,
+            )
+        };
+        let live = crate::gateway::busy_queue::register_run(
+            &request.session_key,
+            &request.metadata,
+            4,
+            &request.run_id,
+        )
+        .unwrap();
+        assert_eq!(
+            replay().await,
+            0,
+            "a delayed pass must not duplicate a live ticket"
+        );
+        drop(live);
+        assert_eq!(replay().await, 1);
+        wait_for_admission().await;
+        assert_eq!(
+            *adapter.admitted.lock().unwrap(),
+            vec![(
+                request.run_id.clone(),
+                "second".into(),
+                Some(switched.clone())
+            )]
+        );
+        assert_eq!(
+            replay().await,
+            0,
+            "admission closes the journal before completion"
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_reinjection_respects_cancellation_after_scanning_legacy_records() {
+        use crate::gateway::{event_bus::GatewayEventBus, router::DesktopChat};
+        use crate::scope::{with_scope, ScopeAttribution};
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (registry, _dir) = registry_with_agents(&["main"]).await;
+        let sessions = registry.get("main").await.unwrap().session_store();
+        let key = with_scope(Some(ScopeAttribution::personal("alice")), async {
+            sessions
+                .create_desktop_chat(DesktopChat::new("main").unwrap())
+                .await
+                .unwrap()
+        })
+        .await;
+        for id in ["cancelled", "kept"] {
+            let mut legacy = payload(id);
+            legacy.addressed_session_key = key.to_key_string();
+            legacy.lane_key = key.to_key_string();
+            assert!(record_enqueued(legacy));
+        }
+        let adapter = Arc::new(AdmittingAdapter::default());
+        let bus = Arc::new(GatewayEventBus::new());
+        let count = reinject_survivors(adapter.clone(), registry, bus, Default::default(), &|_| {
+            record_settled("cancelled", SettleReason::Cancelled);
+            true
+        })
+        .await;
+        assert_eq!(count, 1);
+        wait_for_admission().await;
+        let admitted = adapter.admitted.lock().unwrap();
+        assert_eq!(admitted.len(), 1);
+        let (run, agent, turn) = &admitted[0];
+        assert_eq!(run, "kept");
+        assert_eq!(agent, "main");
+        assert_eq!(turn.as_ref().unwrap().binding.revision, 0);
+    }
+
+    #[tokio::test]
+    async fn desktop_reinjection_leaves_stale_and_unproven_switched_jobs_queued() {
+        use crate::gateway::{event_bus::GatewayEventBus, i18n::Locale};
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let (registry, _dir) = registry_with_agents(&["main", "second"]).await;
+        let (original, switched) = desktop_turns(&registry).await;
+        let mut request = live_request(None);
+        request.session_key = original.chat_key.clone();
+        request.run_id = "queued-stale".into();
+        let snapshot = || QueuedRunPayload::from_request(&request, Locale::En);
+        assert!(
+            AdmittedTurn::scope(Some(switched), "other-run".into(), async { snapshot() })
+                .await
+                .is_none()
+        );
+        let stale = AdmittedTurn::scope(Some(original), request.run_id.clone(), async {
+            snapshot().unwrap()
+        })
+        .await;
+        let mut legacy = payload("legacy-desktop");
+        legacy.lane_key = request.session_key.to_key_string();
+        legacy.addressed_session_key = legacy.lane_key.clone();
+        legacy.metadata.insert("agent_id".into(), "second".into());
+        legacy.metadata.insert("revision".into(), "1".into());
+        assert!(record_enqueued(legacy));
+        assert!(record_enqueued(stale));
+        let adapter = Arc::new(AdmittingAdapter::default());
+        let bus = Arc::new(GatewayEventBus::new());
+        assert_eq!(
+            reinject_survivors(adapter.clone(), registry, bus, Default::default(), &|_| {
+                true
+            })
+            .await,
+            0
+        );
+        assert_eq!(
+            survivors().len(),
+            2,
+            "unverified jobs must remain recoverable"
+        );
+        assert!(adapter.admitted.lock().unwrap().is_empty());
+    }
+
     /// A record journaled before per-peer DMs had one key carries the retired
     /// `agent:a:dm:p` spelling as its lane. The engine admits under the
     /// canonical `peer:` key, so the re-delivered ticket must sit in that lane:
@@ -1765,7 +2729,7 @@ mod tests {
         let bus = std::sync::Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
 
         let reinjected = reinject_survivors(
-            std::sync::Arc::new(AdmittingAdapter),
+            std::sync::Arc::new(AdmittingAdapter::default()),
             registry,
             bus,
             crate::gateway::busy_queue::BusyQueueConfig::default(),

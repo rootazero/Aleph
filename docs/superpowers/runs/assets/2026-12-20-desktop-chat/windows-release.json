@@ -1,0 +1,1325 @@
+{
+  "commit": "e4820069a6a3",
+  "cases": {
+    "1200-dark": {
+      "environment": {
+        "client_area_animation": false
+      },
+      "untested": [
+        "open: no intermediate UIA position",
+        "close: no intermediate UIA position",
+        "fold: no intermediate UIA position",
+        "unfold: no intermediate UIA position",
+        "reverse: no intermediate UIA position",
+        "reverse: no uninterrupted in-flight return observed",
+        "left-reverse: no intermediate UIA position",
+        "left-reverse: no uninterrupted in-flight return observed"
+      ],
+      "steps": [
+        "base",
+        "open",
+        "follow-left",
+        "resize",
+        "max",
+        "restore",
+        "back",
+        "close",
+        "follow-right",
+        "fold",
+        "unfold",
+        "reverse",
+        "left-reverse"
+      ],
+      "positions": {
+        "base": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            1038,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            1066,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "08dce517e432fbcfb55a0f4257a90d72821557be53791f0ebb63d6e2199ab2e5"
+        },
+        "open": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            776,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            804,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "7faaa841a2de450d3cfcf5a72b7c9371236667b88a85d942b70249fd404e6d0e"
+        },
+        "resize": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            666,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            694,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "cd709930830cd9f9337e1a7f630cd3ac11848bc3e3cce773218638d1587a7d27"
+        },
+        "max": {
+          "client": [
+            0,
+            0,
+            1280,
+            752
+          ],
+          "caption": [
+            1133,
+            -8,
+            146,
+            30
+          ],
+          "bell": [
+            816,
+            6,
+            28,
+            28
+          ],
+          "toggle": [
+            844,
+            6,
+            28,
+            28
+          ],
+          "rail": [
+            233,
+            6,
+            28,
+            28
+          ],
+          "sha256": "47751e8317d28d4212d704781280f1c63303f30abd8b0c1a4ab02bdbfc59c0df"
+        },
+        "restore": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            666,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            694,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "14a7827556708f4add3e381a478223f01379b09ddb17935a804dcabb89ec5050"
+        },
+        "back": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            776,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            804,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "1a4abcddb1c176bc0f2cf11c721827bf1135f2e31c19e6555eeaf954529a039d"
+        },
+        "close": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            1038,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            1066,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "2861e31b34dd80f639a022dd855c26f0d0f16b14675ffeee8f88ad1340d9187d"
+        },
+        "fold": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            1038,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            1066,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            48,
+            18,
+            28,
+            28
+          ],
+          "sha256": "a4451f3bbb04a1f73223a6c1b05a67fd5ed894ff92e5c796cfcc990b0108be12"
+        },
+        "unfold": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            1038,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            1066,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "2861e31b34dd80f639a022dd855c26f0d0f16b14675ffeee8f88ad1340d9187d"
+        }
+      }
+    },
+    "1200-light": {
+      "environment": {
+        "client_area_animation": false
+      },
+      "untested": [
+        "open: no intermediate UIA position",
+        "close: no intermediate UIA position",
+        "fold: no intermediate UIA position",
+        "unfold: no intermediate UIA position",
+        "reverse: no intermediate UIA position",
+        "reverse: no uninterrupted in-flight return observed",
+        "left-reverse: no intermediate UIA position",
+        "left-reverse: no uninterrupted in-flight return observed"
+      ],
+      "steps": [
+        "base",
+        "open",
+        "follow-left",
+        "resize",
+        "max",
+        "restore",
+        "back",
+        "close",
+        "follow-right",
+        "fold",
+        "unfold",
+        "reverse",
+        "left-reverse"
+      ],
+      "positions": {
+        "base": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            1038,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            1066,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "3cc01da975c78bfa55b75d9fcff41e9ff66719691bf3cb68f1e92780fdb53665"
+        },
+        "open": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            776,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            804,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "7879d4931c992d97e84a1e2e6892b397e04c138504cdfefdbe0fb5c86bf47cfe"
+        },
+        "resize": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            666,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            694,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "5eb9575a87a7bb7ce2c2ea7c61da94da66e593fa934c133e70dd9a3aa857e51f"
+        },
+        "max": {
+          "client": [
+            0,
+            0,
+            1280,
+            752
+          ],
+          "caption": [
+            1133,
+            -8,
+            146,
+            30
+          ],
+          "bell": [
+            816,
+            6,
+            28,
+            28
+          ],
+          "toggle": [
+            844,
+            6,
+            28,
+            28
+          ],
+          "rail": [
+            233,
+            6,
+            28,
+            28
+          ],
+          "sha256": "05295a74da9e4c888cc3bb035bb20b0a9f85d4e32ba94b43a75e6bdd25fc3a52"
+        },
+        "restore": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            666,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            694,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "cb11ab476eb3a563f68460c03282134ab8499a6f46a3b7091e37f10cf8bc73e5"
+        },
+        "back": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            776,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            804,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "1cc9978914443f05245457e1539ad0af72b47a123008c7879f0b62db8550a0cc"
+        },
+        "close": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            1038,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            1066,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "3735ac0ea69108047cc335691e039177e7c089f53be05e08487e5adaa49c142e"
+        },
+        "fold": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            1038,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            1066,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            48,
+            18,
+            28,
+            28
+          ],
+          "sha256": "df0e8a7f50edb31bea127dc0d274c6668deef7573740046d3c9027ac8d494478"
+        },
+        "unfold": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            1038,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            1066,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "3735ac0ea69108047cc335691e039177e7c089f53be05e08487e5adaa49c142e"
+        }
+      }
+    },
+    "980-dark": {
+      "environment": {
+        "client_area_animation": false
+      },
+      "untested": [
+        "open: no intermediate UIA position",
+        "close: no intermediate UIA position",
+        "fold: no intermediate UIA position",
+        "unfold: no intermediate UIA position",
+        "reverse: no intermediate UIA position",
+        "reverse: no uninterrupted in-flight return observed",
+        "left-reverse: no intermediate UIA position",
+        "left-reverse: no uninterrupted in-flight return observed"
+      ],
+      "steps": [
+        "base",
+        "open",
+        "follow-left",
+        "resize",
+        "max",
+        "restore",
+        "back",
+        "close",
+        "follow-right",
+        "fold",
+        "unfold",
+        "reverse",
+        "left-reverse"
+      ],
+      "positions": {
+        "base": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            928,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            956,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "ba66129e02ff22d7f91ab319c794f00a9195ca1ce86f0cdb1d5a12c2aaf212b1"
+        },
+        "open": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            666,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            694,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "0984ac5e98fe2d2ea809eddfef26fd043d9fe10a91e082d9abb00951f28be5cf"
+        },
+        "resize": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            776,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            804,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "898ca81ecab1da5d2c4b9fc36e75a0a930e2d484a1ab4a4b619b6ec62e3fd6fb"
+        },
+        "max": {
+          "client": [
+            0,
+            0,
+            1280,
+            752
+          ],
+          "caption": [
+            1133,
+            -8,
+            146,
+            30
+          ],
+          "bell": [
+            816,
+            6,
+            28,
+            28
+          ],
+          "toggle": [
+            844,
+            6,
+            28,
+            28
+          ],
+          "rail": [
+            233,
+            6,
+            28,
+            28
+          ],
+          "sha256": "1069d42e2be609eb12b607bee52f55f762597db905b1a8b5c5e32495633bfe04"
+        },
+        "restore": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            776,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            804,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "a2a861ac655d94a9ba73778105bb6783b7e0dc676d537756619571ab6640da38"
+        },
+        "back": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            666,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            694,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "640df89ba8faa611bdc57cc5b995e79c78c1e90cf6c8581940520384f2f106bb"
+        },
+        "close": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            928,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            956,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "ba66129e02ff22d7f91ab319c794f00a9195ca1ce86f0cdb1d5a12c2aaf212b1"
+        },
+        "fold": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            928,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            956,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            158,
+            18,
+            28,
+            28
+          ],
+          "sha256": "75bc355b1148022531f4da0f14c57c3e18ddd7bf7c3ad9be8c8304bdfca76c95"
+        },
+        "unfold": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            928,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            956,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "ba66129e02ff22d7f91ab319c794f00a9195ca1ce86f0cdb1d5a12c2aaf212b1"
+        }
+      }
+    },
+    "980-light": {
+      "environment": {
+        "client_area_animation": false
+      },
+      "untested": [
+        "open: no intermediate UIA position",
+        "close: no intermediate UIA position",
+        "fold: no intermediate UIA position",
+        "unfold: no intermediate UIA position",
+        "reverse: no intermediate UIA position",
+        "reverse: no uninterrupted in-flight return observed",
+        "left-reverse: no intermediate UIA position",
+        "left-reverse: no uninterrupted in-flight return observed"
+      ],
+      "steps": [
+        "base",
+        "open",
+        "follow-left",
+        "resize",
+        "max",
+        "restore",
+        "back",
+        "close",
+        "follow-right",
+        "fold",
+        "unfold",
+        "reverse",
+        "left-reverse"
+      ],
+      "positions": {
+        "base": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            928,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            956,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "03d265ff79db2e85c4d593b314aa50358b885f2b3377e4eab5c79e5198814010"
+        },
+        "open": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            666,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            694,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "605021f5271acfbd5c8f97655d75cc2f1de6a95dbe1dcac615b51e35e1b091aa"
+        },
+        "resize": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            776,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            804,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "d3057854b60ccdf0e0647976142b9857d22923bf1983c443cedfae0e5b211cea"
+        },
+        "max": {
+          "client": [
+            0,
+            0,
+            1280,
+            752
+          ],
+          "caption": [
+            1133,
+            -8,
+            146,
+            30
+          ],
+          "bell": [
+            816,
+            6,
+            28,
+            28
+          ],
+          "toggle": [
+            844,
+            6,
+            28,
+            28
+          ],
+          "rail": [
+            233,
+            6,
+            28,
+            28
+          ],
+          "sha256": "72d352a8d58ae73cc1fc9c474527ec59e3d8068ca3db474e2218b9a8679b17f2"
+        },
+        "restore": {
+          "client": [
+            40,
+            12,
+            1200,
+            720
+          ],
+          "caption": [
+            1095,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            776,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            804,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            256,
+            18,
+            28,
+            28
+          ],
+          "sha256": "d42e50197725e72f3aa32cf953714a3e93a912c72a533b0d55cddf18aaa09525"
+        },
+        "back": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            666,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            694,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "b309737abb2da3cdf496f9f6fc8ee5c4525d2000c5c1347b9a36904015b48545"
+        },
+        "close": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            928,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            956,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "03d265ff79db2e85c4d593b314aa50358b885f2b3377e4eab5c79e5198814010"
+        },
+        "fold": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            928,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            956,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            158,
+            18,
+            28,
+            28
+          ],
+          "sha256": "a943332a8f40c3fe1647f684e0db25e6b40c622dd0c349aed68fedf006917ac5"
+        },
+        "unfold": {
+          "client": [
+            150,
+            12,
+            980,
+            720
+          ],
+          "caption": [
+            985,
+            11,
+            146,
+            30
+          ],
+          "bell": [
+            928,
+            18,
+            28,
+            28
+          ],
+          "toggle": [
+            956,
+            18,
+            28,
+            28
+          ],
+          "rail": [
+            360,
+            18,
+            28,
+            28
+          ],
+          "sha256": "03d265ff79db2e85c4d593b314aa50358b885f2b3377e4eab5c79e5198814010"
+        }
+      }
+    }
+  },
+  "sha256": {
+    "aleph-server.exe": "5aace9b0cebec5f57b4bda56fb88d2fe1cf4a0c13418d5842f41ad3c53da9dd2",
+    "aleph-nsh-shell.exe": "835b9eb57f8d553508bb4cc120ff09cb94382cd92be6e8cb07a9792ae0ab0956"
+  }
+}

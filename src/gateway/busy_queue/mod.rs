@@ -92,7 +92,7 @@ pub use spawn::{
     PanelShellOwners,
 };
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -169,6 +169,8 @@ struct Lane {
     panel_capacity: usize,
     /// Tickets in arrival order; the front one may attempt delivery.
     tickets: VecDeque<Ticket>,
+    // Block delayed recovery scans while the ticket's journal decision is pending.
+    settling: HashSet<String>,
     /// Fires on slot-free, on ticket departure, and on cancellation. Shared by
     /// every waiter on this session so one signal wakes all of them (each
     /// re-checks its own state, so only the front proceeds).
@@ -185,6 +187,12 @@ struct Lane {
     /// the waiter can still observe afterwards — see
     /// [`TicketGuard::drain_epoch`].
     drain_epoch: u64,
+}
+
+impl Lane {
+    fn is_empty(&self) -> bool {
+        self.tickets.is_empty() && self.settling.is_empty() && self.recovery.is_empty()
+    }
 }
 
 fn lanes() -> &'static Mutex<HashMap<String, Lane>> {
@@ -214,15 +222,30 @@ fn lock() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, Lane>> 
 pub fn register(session_key: &str, max_per_session: usize, run_id: &str) -> Option<TicketGuard> {
     let mut map = lock();
     let lane = map.entry(session_key.to_string()).or_default();
-    // A replaced Panel draft retains its ticket until its old worker exits.
-    // Its tombstone must never cause an unrelated new submission to overflow.
-    if lane
-        .tickets
-        .iter()
-        .filter(|t| !t.cancelled || t.panel_draft.is_none())
-        .count()
-        >= max_per_session
-    {
+    register_locked(lane, session_key, max_per_session, run_id)
+}
+
+fn register_desktop_survivor(
+    session_key: &str,
+    max_per_session: usize,
+    run_id: &str,
+) -> Option<TicketGuard> {
+    let mut map = lock();
+    let lane = map.entry(session_key.to_string()).or_default();
+    if lane.settling.contains(run_id) || lane.tickets.iter().any(|ticket| ticket.run_id == run_id) {
+        return None;
+    }
+    register_locked(lane, session_key, max_per_session, run_id)
+}
+
+fn register_locked(
+    lane: &mut Lane,
+    session_key: &str,
+    max_per_session: usize,
+    run_id: &str,
+) -> Option<TicketGuard> {
+    // A cancelled worker may still hold its ticket while retiring.
+    if lane.tickets.iter().filter(|t| !t.cancelled).count() >= max_per_session {
         return None;
     }
     Some(push_ticket(lane, session_key, run_id, None))
@@ -531,11 +554,11 @@ pub(crate) fn register_panel_draft(
     Ok(ticket)
 }
 
-pub(crate) fn panel_draft_cancelled(session_key: &str, run_id: &str) -> bool {
+pub(crate) fn ticket_cancelled(session_key: &str, run_id: &str) -> bool {
     lock().get(session_key).is_some_and(|lane| {
         lane.tickets
             .iter()
-            .any(|t| t.run_id == run_id && t.cancelled && t.panel_draft.is_some())
+            .any(|t| t.run_id == run_id && t.cancelled)
     })
 }
 
@@ -731,31 +754,88 @@ pub fn notify_burst_drained(session_key: &str) {
 /// `gateway.metrics.busy_queue.total_waiting` counted messages that had already
 /// become runs — the opposite of that gauge's documented meaning.
 pub fn mark_admitted(session_key: &str, run_id: &str) -> Option<String> {
+    try_mark_admitted(session_key, run_id).ok().flatten()
+}
+
+pub(crate) fn try_mark_admitted(
+    session_key: &str,
+    run_id: &str,
+) -> Result<Option<String>, crate::gateway::execution_engine::ExecutionError> {
+    mark_admitted_with(session_key, run_id, durable::record_settled)
+}
+
+fn mark_admitted_with(
+    session_key: &str,
+    run_id: &str,
+    settle: impl FnOnce(&str, durable::SettleReason),
+) -> Result<Option<String>, crate::gateway::execution_engine::ExecutionError> {
+    let admit = |id: &str| settle(id, durable::SettleReason::Admitted);
+    match settle_waiting_ticket(session_key, run_id, None, Some(admit)) {
+        TicketSettlement::Settled(issuer) => Ok(issuer),
+        TicketSettlement::Missing => Ok(None),
+        TicketSettlement::Cancelled | TicketSettlement::Settling => {
+            Err(crate::gateway::execution_engine::ExecutionError::Cancelled)
+        }
+    }
+}
+
+enum TicketSettlement {
+    Settled(Option<String>),
+    Settling,
+    Missing,
+    Cancelled,
+}
+
+fn settle_waiting_ticket(
+    session_key: &str,
+    run_id: &str,
+    ticket_id: Option<u64>,
+    settle: Option<impl FnOnce(&str)>,
+) -> TicketSettlement {
     let (wake, issuer) = {
         let mut map = lock();
-        let lane = map.get_mut(session_key)?;
-        let index = lane
+        let Some(lane) = map.get_mut(session_key) else {
+            return TicketSettlement::Missing;
+        };
+        if lane.settling.contains(run_id) {
+            return TicketSettlement::Settling;
+        }
+        let Some(index) = lane
             .tickets
             .iter()
-            .position(|ticket| ticket.run_id == run_id)?;
-        let ticket = lane.tickets.remove(index)?;
-        let issuer = ticket.panel_draft.map(|draft| draft.issuer);
-        let wake = Arc::clone(&lane.wake);
-        if lane.tickets.is_empty() && lane.recovery.is_empty() {
+            .position(|t| t.run_id == run_id && ticket_id.is_none_or(|id| id == t.id))
+        else {
+            return TicketSettlement::Missing;
+        };
+        if lane.tickets[index].cancelled {
+            return TicketSettlement::Cancelled;
+        }
+        let ticket = lane
+            .tickets
+            .remove(index)
+            .expect("ticket found under lane lock");
+        // Only a pending tombstone excludes purge. A retry stays queued on disk.
+        if settle.is_some() {
+            lane.settling.insert(ticket.run_id);
+        }
+        (
+            Arc::clone(&lane.wake),
+            ticket.panel_draft.map(|draft| draft.issuer),
+        )
+    };
+    wake.notify_waiters();
+    let Some(settle) = settle else {
+        return TicketSettlement::Settled(issuer);
+    };
+    settle(run_id);
+    let mut map = lock();
+    if let Some(lane) = map.get_mut(session_key) {
+        lane.settling.remove(run_id);
+        if lane.is_empty() {
             map.remove(session_key);
         }
-        (wake, issuer)
-    };
-    // Admission is one of the journal's four tombstone arms: from here the
-    // message is a *run*, owned by the run's own lifecycle (and the resume
-    // coordinator's crash recovery) — the queue's record must close NOW, or
-    // a crash mid-run would reinject a message the coordinator is also
-    // re-triggering. See `durable`'s module doc.
-    durable::record_settled(run_id, durable::SettleReason::Admitted);
-    // Promote whoever was behind the admitted run so it can attempt right away
-    // instead of waiting out the fallback tick.
-    wake.notify_waiters();
-    issuer
+    }
+    TicketSettlement::Settled(issuer)
 }
 
 /// When the still-waiting message that would become `run_id` joined
@@ -802,7 +882,7 @@ pub fn waiting_since(session_key: &str, run_id: &str) -> Option<Instant> {
 /// after the stop is the opposite of that (codex clears pending input on
 /// `Op::Interrupt` for the same reason).
 ///
-/// **Only call this for an explicit user stop.** The `Interrupt` busy-input
+/// **Only call this for an explicit user stop or clear.** The `Interrupt` busy-input
 /// mode *depends* on the lane to restart the interrupting message after it
 /// cancels the running sibling, so it must not purge.
 ///
@@ -811,32 +891,37 @@ pub fn waiting_since(session_key: &str, run_id: &str) -> Option<Instant> {
 /// [`mark_admitted`], so the count reported back to the user ("N queued
 /// messages dropped") no longer includes the run the stop is cancelling.
 pub fn purge(session_key: &str) -> usize {
-    let (count, wake, mut abandoned) = {
+    let desktop = crate::gateway::router::SessionKey::from_key_string(session_key)
+        .filter(crate::gateway::handoff::desktop_key);
+    // Close the unclaimed records first. A scan which already read one must
+    // either register before the lane sweep or see its tombstone afterwards.
+    let side = desktop.map(|key| {
+        durable::purge_desktop(session_key);
+        crate::gateway::btw::side_key_for(&key).to_key_string()
+    });
+    let mut abandoned = Vec::new();
+    let mut wakes = Vec::new();
+    {
         let mut map = lock();
-        match map.get_mut(session_key) {
-            Some(lane) => {
-                let mut count = 0;
-                let mut abandoned = Vec::new();
+        for key in std::iter::once(session_key).chain(side.as_deref()) {
+            if let Some(lane) = map.get_mut(key) {
                 for ticket in &mut lane.tickets {
                     if !ticket.cancelled {
                         ticket.cancelled = true;
-                        count += 1;
                         abandoned.push(ticket.run_id.clone());
                     }
                 }
-                (count, Some(Arc::clone(&lane.wake)), abandoned)
+                wakes.push(Arc::clone(&lane.wake));
             }
-            None => (0, None, Vec::new()),
         }
-    };
-    // Tombstone arm: an abandoned message must not come back at boot.
-    for run_id in abandoned.drain(..) {
-        durable::record_settled(&run_id, durable::SettleReason::Purged);
     }
-    if let Some(wake) = wake {
+    for run_id in &abandoned {
+        durable::record_settled(run_id, durable::SettleReason::Purged);
+    }
+    for wake in wakes {
         wake.notify_waiters();
     }
-    count
+    abandoned.len()
 }
 
 /// Abandon the single queued message that would have become `run_id`.
@@ -1035,7 +1120,7 @@ pub struct TicketGuard {
 }
 
 impl TicketGuard {
-    /// The raw ticket number, for log correlation only.
+    /// Distinguishes successive tickets for the same run.
     #[must_use]
     pub fn id(&self) -> u64 {
         self.ticket
@@ -1057,7 +1142,7 @@ impl TicketGuard {
     pub fn is_front(&self) -> bool {
         let map = lock();
         match map.get(&self.session_key) {
-            Some(lane) => match lane.tickets.front() {
+            Some(lane) => match lane.tickets.iter().find(|t| !t.cancelled) {
                 Some(front) => {
                     if front.id == self.ticket {
                         true
@@ -1188,7 +1273,7 @@ impl Drop for TicketGuard {
             };
             lane.tickets.retain(|t| t.id != self.ticket);
             let wake = Arc::clone(&lane.wake);
-            if lane.tickets.is_empty() && lane.recovery.is_empty() {
+            if lane.is_empty() {
                 map.remove(&self.session_key);
             }
             wake
@@ -1263,12 +1348,8 @@ mod tests {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            // Split on the bare attribute, never on `\n#[cfg(test)]\n`: this
-            // repo's Windows checkouts are CRLF, where an anchored separator
-            // matches nothing and the "production prefix" quietly becomes the
-            // whole file — including every test that legitimately invents a
-            // lane key.
-            let production = crate::utils::source_scan::production_prefix(&text);
+            // Queue fixtures also live in modules gated by a parent's `#[cfg(test)]`.
+            let production = crate::utils::source_scan::production_text(&path, &text);
             let rel = path
                 .strip_prefix(env!("CARGO_MANIFEST_DIR"))
                 .unwrap_or(&path)

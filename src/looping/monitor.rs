@@ -55,6 +55,20 @@ pub(crate) struct ProcessWatch {
     pub(super) status: String,
 }
 
+// Shell reservations and session tasks belong to the execution key, not the stable chat.
+pub(super) fn tool_session_key<'a>(
+    session: &'a SessionKey,
+    binding: Option<&aleph_protocol::chat_handoff::AgentBinding>,
+) -> std::borrow::Cow<'a, SessionKey> {
+    let mut owner = std::borrow::Cow::Borrowed(session);
+    if let Some(binding) = binding.filter(|binding| binding.agent_id != session.agent_id()) {
+        if let SessionKey::Main { agent_id, .. } = owner.to_mut() {
+            agent_id.clone_from(&binding.agent_id);
+        }
+    }
+    owner
+}
+
 impl ProcessWatch {
     pub(super) fn attach(
         session: &SessionKey,
@@ -146,6 +160,25 @@ impl ProcessWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_session_key_tracks_the_execution_agent_without_changing_the_chat() {
+        let id = "123456789abcdef0123456789abcdef0";
+        let session = SessionKey::desktop_chat("main", id);
+        let binding = aleph_protocol::chat_handoff::AgentBinding {
+            agent_id: "second".into(),
+            revision: 1,
+            blocked: None,
+        };
+        assert_eq!(
+            *tool_session_key(&session, Some(&binding)),
+            SessionKey::desktop_chat("second", id)
+        );
+        assert_eq!(
+            *tool_session_key(&session, None),
+            SessionKey::desktop_chat("main", id)
+        );
+    }
 
     #[test]
     fn idle_reports_once_per_monotonic_output_episode() {

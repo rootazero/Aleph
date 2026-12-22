@@ -11,11 +11,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use aleph_protocol::metrics::{RunPhase, RunRegistration};
+use tokio::sync::{oneshot, OwnedMutexGuard};
+use tokio_util::sync::CancellationToken;
 
 use super::ExecutionError;
+use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::events::GatewayEventFrame;
 use crate::gateway::execution_adapter::{ChatRunCancellation, SessionBusy};
+use crate::gateway::handoff;
 use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::Mutex;
 
@@ -24,6 +28,7 @@ use crate::sync_primitives::Mutex;
 pub(super) struct SessionRunRegistry {
     running: Mutex<HashMap<String, RunClaim>>,
     admission: crate::sync_primitives::KeyedAsyncLocks,
+    clearing: Mutex<HashMap<String, CancellationToken>>,
     /// Monotonic version stamped under the `running` lock on every effective
     /// claim, phase transition and release, so snapshots are internally consistent and
     /// consumers can drop reordered/stale broadcasts.
@@ -34,9 +39,35 @@ pub(super) struct SessionRunRegistry {
     event_bus: OnceLock<Arc<GatewayEventBus>>,
 }
 
+pub(super) struct TurnPermit {
+    session: OwnedMutexGuard<()>,
+    _main: Option<OwnedMutexGuard<()>>,
+}
+
+struct PendingClear<'a> {
+    registry: &'a SessionRunRegistry,
+    session: &'a str,
+}
+
+impl Drop for PendingClear<'_> {
+    fn drop(&mut self) {
+        let done = self
+            .registry
+            .clearing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.session);
+        if let Some(done) = done {
+            done.cancel();
+        }
+    }
+}
+
 struct RunClaim {
     registration: RunRegistration,
     queued_draft_issuer: Option<String>,
+    cancel_token: CancellationToken,
+    clear_waiter: Option<oneshot::Sender<()>>,
 }
 
 impl SessionRunRegistry {
@@ -94,21 +125,80 @@ impl SessionRunRegistry {
         self.publish_snapshot(frame);
     }
 
+    #[cfg(test)]
     pub(super) async fn admit(
         &self,
         session_key: &SessionKey,
         run_id: &str,
         cancellation: Option<&ChatRunCancellation>,
+        cancel_token: CancellationToken,
     ) -> Result<bool, ExecutionError> {
-        let session = session_key.to_key_string();
-        let _permit = self.lock_admission(&session).await;
+        self.admit_run(session_key, None, run_id, cancellation, None, cancel_token)
+            .await
+    }
+
+    pub(super) async fn admit_run(
+        &self,
+        session_key: &SessionKey,
+        btw_main_session: Option<&SessionKey>,
+        run_id: &str,
+        cancellation: Option<&ChatRunCancellation>,
+        agent: Option<&AgentInstance>,
+        cancel_token: CancellationToken,
+    ) -> Result<bool, ExecutionError> {
+        let _permit = self
+            .lock_turn(session_key, btw_main_session, run_id, agent)
+            .await?;
         if let Some(cancellation) = cancellation {
             cancellation.check()?;
         }
-        if crate::gateway::busy_queue::panel_draft_cancelled(&session, run_id) {
+        self.claim_slot(session_key, run_id, cancel_token)
+    }
+
+    pub(super) async fn lock_turn(
+        &self,
+        session_key: &SessionKey,
+        btw_main_session: Option<&SessionKey>,
+        run_id: &str,
+        agent: Option<&AgentInstance>,
+    ) -> Result<TurnPermit, ExecutionError> {
+        let session = session_key.to_key_string();
+        let main = btw_main_session.filter(|key| handoff::desktop_key(key) && *key != session_key);
+        let main_key = main.map(SessionKey::to_key_string);
+        let permit = self.lock_sessions(&session, main_key.as_deref()).await;
+        if let Some(agent) = agent {
+            handoff::check_registered_turn(main.unwrap_or(session_key), run_id, agent).await?;
+        }
+        if crate::gateway::busy_queue::ticket_cancelled(&session, run_id) {
             return Err(ExecutionError::Cancelled);
         }
-        Ok(self.claim_slot(session_key, run_id))
+        Ok(permit)
+    }
+
+    pub(super) async fn lock_after_clear(&self, session: &str) -> OwnedMutexGuard<()> {
+        self.lock_sessions(session, None).await.session
+    }
+
+    async fn lock_sessions(&self, session: &str, main: Option<&str>) -> TurnPermit {
+        loop {
+            let main_permit = match main {
+                Some(key) => Some(self.lock_admission(key).await),
+                None => None,
+            };
+            let permit = TurnPermit {
+                session: self.lock_admission(session).await,
+                _main: main_permit,
+            };
+            let pending = {
+                let clearing = self.clearing.lock().unwrap_or_else(|e| e.into_inner());
+                main.and_then(|key| clearing.get(key))
+                    .or_else(|| clearing.get(session))
+                    .cloned()
+            };
+            let Some(done) = pending else { return permit };
+            drop(permit);
+            done.cancelled().await;
+        }
     }
 
     pub(super) async fn lock_admission(
@@ -118,11 +208,66 @@ impl SessionRunRegistry {
         self.admission.slot(session_key).lock_owned().await
     }
 
+    /// Keep the next turn out until the caller has retired both the log and projection.
+    pub(super) async fn lock_session_for_clear(
+        &self,
+        session_key: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, SessionBusy> {
+        let permit = self.lock_after_clear(session_key).await;
+        crate::gateway::busy_queue::purge(session_key);
+        let side = SessionKey::from_key_string(session_key)
+            .filter(handoff::desktop_key)
+            .map(|main| crate::gateway::btw::side_key_for(&main).to_key_string());
+        let writers = {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            let mut writers = Vec::new();
+            for key in std::iter::once(session_key).chain(side.as_deref()) {
+                if let Some(claim) = running.get_mut(key) {
+                    let (tx, rx) = oneshot::channel();
+                    claim.clear_waiter = Some(tx);
+                    writers.push((claim.cancel_token.clone(), rx));
+                }
+            }
+            writers
+        };
+        if writers.is_empty() {
+            return Ok(permit);
+        }
+
+        // A retiring writer may itself need the admission lock to finish.
+        self.clearing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_key.to_owned(), CancellationToken::new());
+        let _pending = PendingClear {
+            registry: self,
+            session: session_key,
+        };
+        drop(permit);
+        for (cancel, _) in &writers {
+            cancel.cancel();
+        }
+        for (_, released) in writers {
+            released.await.map_err(|_| SessionBusy)?;
+        }
+        Ok(self.lock_admission(session_key).await)
+    }
+
+    pub(super) fn clearing_run(&self, session: &SessionKey, run_id: &str) -> bool {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&session.to_key_string())
+            .is_some_and(|claim| {
+                claim.registration.run_id == run_id && claim.clear_waiter.is_some()
+            })
+    }
+
     pub(super) async fn lock_idle_session(
         &self,
         session_key: &str,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, SessionBusy> {
-        let permit = self.lock_admission(session_key).await;
+        let permit = self.lock_after_clear(session_key).await;
         if self.run_id_for(session_key).is_some() {
             return Err(SessionBusy);
         }
@@ -132,18 +277,24 @@ impl SessionRunRegistry {
     #[cfg(test)]
     #[must_use]
     pub(super) fn try_claim(&self, session_key: &SessionKey, run_id: &str) -> bool {
-        self.claim_slot(session_key, run_id)
+        self.claim_slot(session_key, run_id, CancellationToken::new())
+            .unwrap_or(false)
     }
 
     /// Atomically claim this session's single run slot. `true` = claimed,
     /// `false` = a run is already active on this session (caller routes the
     /// message to the per-session `BusyInputMode` steer/interrupt/queue path).
-    fn claim_slot(&self, session_key: &SessionKey, run_id: &str) -> bool {
+    fn claim_slot(
+        &self,
+        session_key: &SessionKey,
+        run_id: &str,
+        cancel_token: CancellationToken,
+    ) -> Result<bool, ExecutionError> {
         let key = session_key.to_key_string();
         let frame = {
             let mut map = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if map.contains_key(&key) {
-                return false;
+                return Ok(false);
             }
             map.insert(
                 key.clone(),
@@ -153,13 +304,23 @@ impl SessionRunRegistry {
                         phase: RunPhase::Queued,
                     },
                     queued_draft_issuer: None,
+                    cancel_token,
+                    clear_waiter: None,
                 },
             );
             self.changed(&map)
         };
         // Withdraw the ticket even while waiting for capacity. Steer and
         // Interrupt must be able to reach the claimant through the busy lane.
-        if let Some(issuer) = crate::gateway::busy_queue::mark_admitted(&key, run_id) {
+        let issuer = match crate::gateway::busy_queue::try_mark_admitted(&key, run_id) {
+            Ok(issuer) => issuer,
+            Err(error) => {
+                // A stop won the ticket after lock_turn checked it.
+                self.release(session_key, run_id);
+                return Err(error);
+            }
+        };
+        if let Some(issuer) = issuer {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(claim) = running
                 .get_mut(&key)
@@ -169,7 +330,7 @@ impl SessionRunRegistry {
             }
         }
         self.publish_snapshot(frame);
-        true
+        Ok(true)
     }
 
     /// Only the claimant that passed the concurrency and admission gates may transition.
@@ -207,7 +368,9 @@ impl SessionRunRegistry {
             {
                 return;
             }
-            map.remove(&key);
+            if let Some(waiter) = map.remove(&key).and_then(|claim| claim.clear_waiter) {
+                let _ = waiter.send(());
+            }
             self.changed(&map)
         };
         crate::gateway::busy_queue::notify_slot_free(&key);
@@ -288,16 +451,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clear_waits_for_the_old_writer_and_excludes_the_next_turn() {
+        let registry = SessionRunRegistry::default();
+        let session = sk("main", "clear");
+        let key = session.to_key_string();
+        let old = CancellationToken::new();
+        assert!(registry
+            .admit(&session, "old", None, old.clone())
+            .await
+            .unwrap());
+        let mut clear = std::pin::pin!(registry.lock_session_for_clear(&key));
+        assert!(futures::poll!(&mut clear).is_pending());
+        assert!(old.is_cancelled());
+        let next = CancellationToken::new();
+        let mut admission = std::pin::pin!(registry.admit(&session, "next", None, next.clone()));
+        assert!(futures::poll!(&mut admission).is_pending());
+        registry.release(&session, "other");
+        assert!(futures::poll!(&mut clear).is_pending());
+        registry.release(&session, "old");
+        let permit = clear.await.unwrap();
+        assert!(futures::poll!(&mut admission).is_pending());
+        drop(permit);
+        assert!(admission.await.unwrap());
+        assert!(!next.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn clear_rejects_an_ordinary_ticket_already_inside_delivery() {
+        use crate::gateway::busy_queue;
+
+        let registry = SessionRunRegistry::default();
+        let session = sk("main", "clear-during-delivery");
+        let key = session.to_key_string();
+        let ticket = busy_queue::register(&key, 1, "old-delivery").unwrap();
+        let hold = registry.lock_admission(&key).await;
+        let mut clear = std::pin::pin!(registry.lock_session_for_clear(&key));
+        assert!(futures::poll!(&mut clear).is_pending());
+        let mut attempt = || async {
+            registry
+                .admit(&session, "old-delivery", None, CancellationToken::new())
+                .await
+                .map(|_| ())
+        };
+        let mut report = |_: u16| async {};
+        let mut delivery = std::pin::pin!(busy_queue::deliver_with_ticket(
+            ticket,
+            Default::default(),
+            &mut attempt,
+            &mut report,
+        ));
+        assert!(futures::poll!(&mut delivery).is_pending());
+        drop(hold);
+        let permit = clear.await.unwrap();
+        assert!(futures::poll!(&mut delivery).is_pending());
+        drop(permit);
+        let fresh = busy_queue::register(&key, 1, "fresh-delivery").unwrap();
+        assert!(fresh.is_front());
+        assert!(matches!(
+            delivery.await,
+            busy_queue::DeliveryOutcome::Executed(Err(ExecutionError::Cancelled))
+        ));
+        assert!(registry.run_id_for(&key).is_none());
+        assert!(registry
+            .admit(&session, "fresh-delivery", None, CancellationToken::new())
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_turn_check_prevents_the_slot_claim() {
+        use crate::gateway::busy_queue;
+
+        let registry = SessionRunRegistry::default();
+        let session = sk("main", "cancel-after-turn-check");
+        let key = session.to_key_string();
+        for id in ["cancel-after-check", "abort-after-check"] {
+            let _ticket = busy_queue::register(&key, 1, id).unwrap();
+            let _permit = registry.lock_turn(&session, None, id, None).await.unwrap();
+            if id == "cancel-after-check" {
+                assert!(busy_queue::cancel_queued_run(id));
+            } else {
+                assert_eq!(busy_queue::purge(&key), 1);
+            }
+            assert!(!registry.try_claim(&session, id));
+            assert!(registry.run_id_for(&key).is_none());
+            assert!(registry.try_claim(&session, "unqueued"));
+            registry.release(&session, "unqueued");
+        }
+    }
+
+    #[tokio::test]
     async fn idle_write_and_run_admission_serialize_only_the_same_session() {
         let registry = SessionRunRegistry::default();
         let session = sk("main", "edited");
         let sibling = sk("main", "other");
         let key = session.to_key_string();
         let write = registry.lock_idle_session(&key).await.unwrap();
-        let admission = registry.admit(&session, "new-run", None);
+        let admission = registry.admit(&session, "new-run", None, CancellationToken::new());
         let mut admission = std::pin::pin!(admission);
         assert!(futures::poll!(&mut admission).is_pending());
-        assert!(registry.admit(&sibling, "other-run", None).await.unwrap());
+        assert!(registry
+            .admit(&sibling, "other-run", None, CancellationToken::new())
+            .await
+            .unwrap());
         drop(write);
         assert!(admission.await.unwrap());
         assert!(registry.lock_idle_session(&key).await.is_err());
@@ -444,13 +700,19 @@ mod tests {
         let held = limiter.try_acquire("main").unwrap();
         let key = sk("main", "activity");
         let session = key.to_key_string();
-        assert!(registry.admit(&key, "first", None).await.unwrap());
+        assert!(registry
+            .admit(&key, "first", None, CancellationToken::new())
+            .await
+            .unwrap());
         assert!(limiter.try_acquire("main").is_none());
         let (seq, waiting) = registry.registration_snapshot();
         assert_eq!(waiting[&session].phase, RunPhase::Queued);
         registry.release(&key, "first");
         assert!(registry.registration_snapshot().1.is_empty());
-        assert!(registry.admit(&key, "next", None).await.unwrap());
+        assert!(registry
+            .admit(&key, "next", None, CancellationToken::new())
+            .await
+            .unwrap());
         assert!(!registry.mark_running(&key, "first"));
         let (_, next) = registry.registration_snapshot();
         drop(held);

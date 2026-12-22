@@ -115,13 +115,13 @@ async fn is_silent_truncated_overflow(
     }
 }
 
-impl RescueCx<'_> {
+impl<'a> RescueCx<'a> {
     async fn project_retry(
         &mut self,
         previous: &[UnifiedMessage],
         overflow: bool,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<FittedRequest> {
+    ) -> anyhow::Result<(FittedRequest, RequestHistory<'a>)> {
         let mut compacted = false;
         loop {
             anyhow::ensure!(!cancel.is_cancelled(), "context retry cancelled");
@@ -172,11 +172,14 @@ impl RescueCx<'_> {
             let tail = transient + self.suffix.len();
             if let Preflight::Reload = history
                 .preflight(
+                    self.service,
+                    self.session_id,
                     &mut messages,
                     tail,
                     self.budget.map(Arc::as_ref),
                     self.system_prompt,
                     self.budget_tool_tokens,
+                    self.compactor,
                     cancel,
                 )
                 .await?
@@ -255,7 +258,7 @@ impl RescueCx<'_> {
                 history.events.last().map_or(0, |r| r.seq),
                 Ordering::Relaxed,
             );
-            return Ok(request);
+            return Ok((request, history));
         }
     }
 }
@@ -272,24 +275,35 @@ pub(crate) async fn retry_after_output<H: RescueHost>(
     drain_context_overflow(host, call, &mut false, cx, request, cancel).await
 }
 
-async fn retry<H: RescueHost>(
+pub(crate) async fn retry<H: RescueHost>(
     host: &H,
     cx: &mut RescueCx<'_>,
     request: &mut FittedRequest,
     cancel: &CancellationToken,
-    overflow: bool,
+    mut overflow: bool,
 ) -> Result<Result<ProviderResponse, AlephError>, H::Fatal> {
-    *request = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err(host.cancelled()),
-        result = cx.project_retry(&request.messages, overflow, cancel) => {
-            if cancel.is_cancelled() || matches!(result.as_ref().err().and_then(|e| e.downcast_ref()), Some(ContextFabricError::Cancelled)) {
-                return Err(host.cancelled());
-            }
-            result.map_err(|error| AlephError::other(format!("context retry failed: {error}")))?
-        },
-    };
-    host.call_llm(cx, &request.messages, cancel).await
+    loop {
+        let (projected, history) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(host.cancelled()),
+            result = cx.project_retry(&request.messages, overflow, cancel) => {
+                if cancel.is_cancelled() || matches!(result.as_ref().err().and_then(|e| e.downcast_ref()), Some(ContextFabricError::Cancelled)) {
+                    return Err(host.cancelled());
+                }
+                result.map_err(|error| AlephError::other(format!("context retry failed: {error}")))?
+            },
+        };
+        *request = projected;
+        let call = host.call_llm(cx, &request.messages, cancel);
+        if let Some(result) = history
+            .dispatch_model(cx.service, cx.session_id, call)
+            .await?
+        {
+            return result;
+        }
+        // The failed input already established the ceiling. A stale attempt spent no window.
+        overflow = false;
+    }
 }
 
 /// Drain each provider result before the empty-reply or continuation loop

@@ -39,7 +39,7 @@
 //!
 //! # Scope of the lock
 //!
-//! In-process, per session key. That is the right scope because the process is
+//! In-process, per session directory. That is the right scope because the process is
 //! a singleton: `~/.aleph/data/aleph.lock` is an OS-level `flock`, and CLI
 //! write subcommands go through IPC rather than opening the store themselves
 //! (see `docs/reference/PROCESS_MANAGEMENT.md`). A second process writing this
@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::gateway::session_store::error::SessionStoreError;
-use crate::gateway::session_store::types::SessionMetadata;
+use crate::gateway::session_store::types::{ChatBindingRecord, SessionMetadata};
 use crate::sync_primitives::KeyedAsyncLocks;
 
 #[derive(Debug)]
@@ -141,13 +141,15 @@ fn shell_scope(meta: &SessionMetadata) -> Option<serde_json::Value> {
     .ok()
 }
 
-/// Per-session-key write locks for `metadata.json`.
+/// Per-directory write locks for `metadata.json`.
 #[derive(Debug, Default)]
 pub(crate) struct MetaLocks(KeyedAsyncLocks<SessionSlot>);
 
 impl MetaLocks {
     fn slot(&self, key: &str) -> Arc<tokio::sync::Mutex<SessionSlot>> {
-        self.0.slot(key)
+        self.0.slot(&super::directory_comparison_name(
+            super::sanitize_key_for_dir(key),
+        ))
     }
 
     pub(crate) fn new() -> Self {
@@ -188,10 +190,17 @@ impl MetaLocks {
     }
 
     /// Invalidate even if the removal future is cancelled during a filesystem operation.
-    pub(super) async fn acquire_for_removal(&self, key: &str) -> Permit {
+    pub(super) async fn acquire_for_removal(
+        &self,
+        key: &str,
+        path: &Path,
+    ) -> Result<Option<(SessionMetadata, Permit)>, SessionStoreError> {
         let mut permit = self.slot(key).lock_owned().await;
+        let Some(meta) = read(path).await?.filter(|meta| meta.key == key) else {
+            return Ok(None);
+        };
         retire(&mut permit).await;
-        permit
+        Ok(Some((meta, permit)))
     }
 
     /// Take the session's write lock and read its metadata under it.
@@ -205,7 +214,7 @@ impl MetaLocks {
         key: &str,
         path: PathBuf,
     ) -> Result<MetaGuard, SessionStoreError> {
-        MetaGuard::read_under(self.slot(key).lock_owned().await, path).await
+        MetaGuard::read_under(self.slot(key).lock_owned().await, key, path).await
     }
 
     pub(super) async fn try_lock_existing(
@@ -223,7 +232,7 @@ impl MetaLocks {
         else {
             return Ok(None);
         };
-        let guard = MetaGuard::read_under(permit, path).await?;
+        let guard = MetaGuard::read_under(permit, key, path).await?;
         Ok(guard.existing().is_some().then_some(guard))
     }
 
@@ -235,6 +244,14 @@ impl MetaLocks {
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+struct StoredSession {
+    #[serde(flatten)]
+    metadata: SessionMetadata,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_binding: Option<ChatBindingRecord>,
+}
+
 /// Exclusive access to one session's metadata document.
 ///
 /// Obtained from [`MetaLocks::lock`], which reads the document **after** taking
@@ -243,7 +260,7 @@ impl MetaLocks {
 #[derive(Debug)]
 pub(crate) struct MetaGuard {
     path: PathBuf,
-    meta: Option<SessionMetadata>,
+    meta: Option<StoredSession>,
     permit: Arc<Permit>,
 }
 
@@ -260,15 +277,24 @@ impl MetaGuard {
             ));
         }
         let meta = self
-            .existing()
+            .meta
+            .as_ref()
             .ok_or_else(|| SessionStoreError::NotFound(self.path.display().to_string()))?;
         let data = serde_json::to_vec_pretty(meta).map_err(super::super::thinking::db)?;
         crate::utils::atomic_io::write_atomic(&self.path, &data)?;
         Ok(())
     }
 
-    async fn read_under(permit: Permit, path: PathBuf) -> Result<Self, SessionStoreError> {
-        let meta = read(&path).await?;
+    async fn read_under(
+        permit: Permit,
+        key: &str,
+        path: PathBuf,
+    ) -> Result<Self, SessionStoreError> {
+        let meta = read_document::<StoredSession>(&path).await?;
+        // Directory equality never proves session identity.
+        if meta.as_ref().is_some_and(|doc| doc.metadata.key != key) {
+            return Err(SessionStoreError::NotFound(key.to_owned()));
+        }
         Ok(Self {
             path,
             meta,
@@ -282,8 +308,8 @@ impl MetaGuard {
 
     /// Mutable access to the existing document. `None` means there is nothing
     /// to update — use [`Self::insert`] to create one.
-    pub(crate) const fn existing_mut(&mut self) -> Option<&mut SessionMetadata> {
-        self.meta.as_mut()
+    pub(crate) fn existing_mut(&mut self) -> Option<&mut SessionMetadata> {
+        self.meta.as_mut().map(|doc| &mut doc.metadata)
     }
 
     /// Read-only access to the existing document.
@@ -291,8 +317,8 @@ impl MetaGuard {
     /// The guard read the document *after* taking the lock, so `None` here is
     /// an authoritative "this session does not exist" — the check a
     /// create-if-absent path needs to be race-free.
-    pub(crate) const fn existing(&self) -> Option<&SessionMetadata> {
-        self.meta.as_ref()
+    pub(crate) fn existing(&self) -> Option<&SessionMetadata> {
+        self.meta.as_ref().map(|doc| &doc.metadata)
     }
 
     /// Install a document, replacing whatever the guard read.
@@ -302,7 +328,81 @@ impl MetaGuard {
     /// any other — "does this session exist? no, create it" — so it is held
     /// under the same lock rather than written blind.
     pub(crate) fn insert(&mut self, meta: SessionMetadata) -> &mut SessionMetadata {
-        self.meta.insert(meta)
+        let doc = self.meta.get_or_insert_default();
+        doc.metadata = meta;
+        &mut doc.metadata
+    }
+
+    pub(in crate::gateway::session_store) fn import_sqlite(
+        &mut self,
+        metadata: SessionMetadata,
+        chat_binding: Option<ChatBindingRecord>,
+    ) -> Result<bool, &'static str> {
+        if chat_binding
+            .as_ref()
+            .is_some_and(|record| !record.valid_history())
+        {
+            return Err("invalid SQLite chat binding history");
+        }
+        if let Some(doc) = self
+            .meta
+            .as_mut()
+            .filter(|doc| doc.chat_binding.is_some() || chat_binding.is_some())
+        {
+            if doc.metadata.owner_user_id != metadata.owner_user_id
+                || doc.metadata.scope_id != metadata.scope_id
+            {
+                return Err("chat binding owner or scope differs");
+            }
+            let incoming = chat_binding.ok_or("missing trusted SQLite chat binding")?;
+            let local = doc
+                .chat_binding
+                .as_ref()
+                .ok_or("missing trusted file chat binding")?;
+            if !local.for_session(&metadata.key) || !local.valid_history() {
+                return Err("invalid file chat binding history");
+            }
+            let source_newer = incoming.binding.revision > local.binding.revision;
+            let (newer, older) = if source_newer {
+                (&incoming, local)
+            } else {
+                (local, &incoming)
+            };
+            if !newer.continues(older) {
+                return Err("divergent or non-overlapping chat binding receipts");
+            }
+            if source_newer {
+                doc.chat_binding = Some(incoming);
+            }
+            return Ok(source_newer);
+        }
+        self.meta = Some(StoredSession {
+            metadata,
+            chat_binding,
+        });
+        Ok(true)
+    }
+
+    pub(super) fn insert_desktop_chat(
+        &mut self,
+        metadata: SessionMetadata,
+        record: ChatBindingRecord,
+    ) -> Result<(), SessionStoreError> {
+        if self.meta.is_some() {
+            return Err(SessionStoreError::AlreadyExists(metadata.key));
+        }
+        self.meta = Some(StoredSession {
+            metadata,
+            chat_binding: Some(record),
+        });
+        Ok(())
+    }
+
+    pub(super) fn chat_binding(&mut self, key: &str) -> Option<&mut ChatBindingRecord> {
+        let doc = self.meta.as_mut()?;
+        doc.chat_binding
+            .as_mut()
+            .filter(|record| doc.metadata.key == key && record.for_session(key))
     }
 
     /// Write the document back and release the lock.
@@ -323,7 +423,7 @@ impl MetaGuard {
             ));
         };
         write(&self.path, &meta, &mut self.permit).await?;
-        Ok(meta)
+        Ok(meta.metadata)
     }
 
     /// Write the document back WITHOUT releasing the lock. For a caller that
@@ -344,6 +444,12 @@ impl MetaGuard {
 /// unparseable one is an error, never an absence — see the note on
 /// `FileSessionStore::read_metadata`.
 pub(crate) async fn read(path: &Path) -> Result<Option<SessionMetadata>, SessionStoreError> {
+    read_document(path).await
+}
+
+async fn read_document<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, SessionStoreError> {
     let contents = match tokio::fs::read_to_string(path).await {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -353,7 +459,7 @@ pub(crate) async fn read(path: &Path) -> Result<Option<SessionMetadata>, Session
             )))
         }
     };
-    let meta: SessionMetadata = serde_json::from_str(&contents)
+    let meta = serde_json::from_str(&contents)
         .map_err(|e| SessionStoreError::DatabaseError(format!("Failed to parse metadata: {e}")))?;
     Ok(Some(meta))
 }
@@ -386,7 +492,7 @@ pub(crate) async fn read(path: &Path) -> Result<Option<SessionMetadata>, Session
 /// full disk *during* the write, which no lock can prevent.
 async fn write(
     path: &Path,
-    meta: &SessionMetadata,
+    document: &StoredSession,
     permit: &mut Arc<Permit>,
 ) -> Result<(), SessionStoreError> {
     #[cfg(test)]
@@ -400,7 +506,8 @@ async fn write(
             SessionStoreError::DatabaseError(format!("Failed to create session dir: {e}"))
         })?;
     }
-    let contents = serde_json::to_string_pretty(meta).map_err(|e| {
+    let meta = &document.metadata;
+    let contents = serde_json::to_string_pretty(document).map_err(|e| {
         SessionStoreError::DatabaseError(format!("Failed to serialize metadata: {e}"))
     })?;
     // The blocking rename may complete after its caller is cancelled. Retire
@@ -492,6 +599,20 @@ mod tests {
         assert!(!Arc::ptr_eq(&a, &c));
     }
 
+    #[tokio::test]
+    async fn try_lock_existing_rejects_a_different_stored_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.json");
+        let locks = MetaLocks::new();
+        let mut initial = locks.lock("agent:main:main", path.clone()).await.unwrap();
+        initial.insert(meta_with_title("existing"));
+        initial.commit().await.unwrap();
+        assert!(locks
+            .try_lock_existing("agent:main:MAIN", path)
+            .await
+            .is_err());
+    }
+
     /// Dropping a guard without committing writes nothing. Early returns
     /// (`close_session` on a stopped session) rely on this.
     #[tokio::test]
@@ -542,8 +663,14 @@ mod tests {
         writer.insert(original.clone());
         writer.commit().await.unwrap();
         assert!(live.try_pin_for_panel("u-owner").is_none());
-        let (_, next) = locks.channel_session(key, path).await.unwrap();
-        drop(locks.acquire_for_removal(key).await);
+        let (_, next) = locks.channel_session(key, path.clone()).await.unwrap();
+        drop(
+            locks
+                .acquire_for_removal(key, &path)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
         assert!(next.try_pin_for_panel("u-owner").is_none());
     }
 
@@ -624,7 +751,13 @@ mod tests {
             assert_eq!(live.try_pin().is_some(), field == "title", "{field}");
         }
         let (_, live) = locks.channel_session(key, path.clone()).await.unwrap();
-        drop(locks.acquire_for_removal(key).await);
+        drop(
+            locks
+                .acquire_for_removal(key, &path)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
         assert!(live.try_pin().is_none());
     }
 
@@ -705,7 +838,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s").join("metadata.json");
         let locks = MetaLocks::new();
-        let mut guard = locks.lock("k", path.clone()).await.unwrap();
+        let mut guard = locks.lock("agent:main:main", path.clone()).await.unwrap();
         guard.insert(meta_with_title("written back"));
         guard.write_back().await.unwrap();
         assert_eq!(
@@ -714,11 +847,11 @@ mod tests {
         );
         let second = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            locks.lock("k", path.clone()),
+            locks.lock("agent:main:main", path.clone()),
         )
         .await;
         assert!(second.is_err(), "the lock is still held after write_back");
         drop(guard);
-        locks.lock("k", path).await.unwrap();
+        locks.lock("agent:main:main", path).await.unwrap();
     }
 }

@@ -43,6 +43,11 @@ export function PanelBadge(props: { label: string; tone?: "positive" | "error" }
   return <Text class={`self-start rounded-sm bg-muted px-1.5 py-px text-2xs font-medium ${colors()}`}>{props.label}</Text>;
 }
 
+export function PanelConnectionMark(props: { connected: boolean; label: string }) {
+  return <View accessibilityLabel={props.label} tooltip={props.label}
+    class={`absolute bottom-0 left-6 size-2.5 rounded-full border border-background ${props.connected ? "bg-emerald-600" : "bg-muted-foreground"}`} />;
+}
+
 /** Decorative verification mark that accompanies a visible status label. */
 export function PanelVerifiedMark() {
   return <View class="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-card bg-emerald-600" accessibilityElementsHidden />;

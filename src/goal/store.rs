@@ -83,6 +83,8 @@ pub enum ContinuationDecision {
     /// stamped. Spawn it with `delay_ms`; at fire time it must
     /// [`GoalStore::confirm_fire`] with `wake_ms` before executing.
     Fire {
+        /// The saved step, including the iteration spent under the claim lock.
+        claimed: Box<Goal>,
         delay_ms: u64,
         wake_ms: u64,
         prompt: String,
@@ -616,9 +618,19 @@ impl GoalStore {
     /// objective), so a same-objective re-set by someone else keeps it.
     fn same_goal(live: &Goal, expected: &Goal) -> bool {
         live.id == expected.id
+            && live.handoff == expected.handoff
+            && (live.handoff.is_none() || live.created_at_ms == expected.created_at_ms)
             && live.owner_user_id == expected.owner_user_id
             && live.scope_id == expected.scope_id
             && live.author_user_id == expected.author_user_id
+    }
+
+    fn same_step(live: &Goal, expected: &Goal) -> bool {
+        Self::same_goal(live, expected) && live.continuations_used == expected.continuations_used
+    }
+
+    fn same_desktop_creation(live: &Goal, expected: &Goal) -> bool {
+        (live.handoff.is_none() && expected.handoff.is_none()) || Self::same_goal(live, expected)
     }
 
     fn claim_locked(
@@ -691,15 +703,14 @@ impl GoalStore {
             return Ok(ContinuationDecision::AwaitingGate(Box::new(claimed)));
         }
 
-        // Lazy self-clear of an ELAPSED deadline barrier (hermes parity): the
-        // barrier is satisfied, so drop the stale wait fields on this claim's
-        // write path instead of carrying them into renders forever. An
-        // unsatisfied barrier is handled below, after the in-flight gate.
+        // Clear elapsed waits unless a live timer owns this wake. Boot recovery
+        // needs both timestamps until confirm_fire consumes the timer.
         let original_waiting_until_ms = current.waiting_until_ms;
-        let current = if current
-            .waiting_until_ms
-            .is_some_and(|until| now_ms != 0 && until <= now_ms)
-        {
+        let current = if current.waiting_until_ms.is_some_and(|until| {
+            now_ms != 0
+                && until <= now_ms
+                && !(pending && current.pending_continuation_ms == Some(until))
+        }) {
             current.without_wait(now_ms)
         } else {
             current
@@ -768,17 +779,7 @@ impl GoalStore {
                     && !pursuit::fires_out_of_bounds(&goal, wake_ms, now_ms)
                 {
                     let prompt = pursuit::wait_resume_prompt(&goal, "the wait elapsed");
-                    Self::put_locked(
-                        conn,
-                        &goal
-                            .spent_continuation(now_ms)
-                            .with_pending_continuation(Some(wake_ms)),
-                    )?;
-                    return Ok(ContinuationDecision::Fire {
-                        delay_ms: wake_ms.saturating_sub(now_ms),
-                        wake_ms,
-                        prompt,
-                    });
+                    return Self::claim_fire_locked(conn, goal, now_ms, wake_ms, prompt);
                 }
                 // No runway left — either already spent (iteration / deadline
                 // / token cap) or the wake itself lands out of bounds. Arming
@@ -822,22 +823,7 @@ impl GoalStore {
 
         if pursuit::should_continue(&goal, tokens_now, now_ms) {
             let prompt = pursuit::continuation_prompt(&goal, tokens_now, now_ms);
-            // Immediate: a goal continuation has no cadence to wait for (unlike a
-            // loop tick), so the claim's wake IS now.
-            let wake_ms = now_ms;
-            // Spend the iteration BEFORE the run so the cap holds even if the
-            // continuation crashes before re-entering the hook.
-            Self::put_locked(
-                conn,
-                &goal
-                    .spent_continuation(now_ms)
-                    .with_pending_continuation(Some(wake_ms)),
-            )?;
-            Ok(ContinuationDecision::Fire {
-                delay_ms: 0,
-                wake_ms,
-                prompt,
-            })
+            Self::claim_fire_locked(conn, goal, now_ms, now_ms, prompt)
         } else if pursuit::exhausted_while_active(&goal, tokens_now, now_ms) {
             let note = pursuit::stop_reason_note(&goal, tokens_now, now_ms);
             Self::put_locked(
@@ -856,6 +842,25 @@ impl GoalStore {
         }
     }
 
+    fn claim_fire_locked(
+        conn: &rusqlite::Connection,
+        goal: Goal,
+        now_ms: u64,
+        wake_ms: u64,
+        prompt: String,
+    ) -> Result<ContinuationDecision> {
+        let claimed = goal
+            .spent_continuation(now_ms)
+            .with_pending_continuation(Some(wake_ms));
+        Self::put_locked(conn, &claimed)?;
+        Ok(ContinuationDecision::Fire {
+            claimed: Box::new(claimed),
+            delay_ms: wake_ms.saturating_sub(now_ms),
+            wake_ms,
+            prompt,
+        })
+    }
+
     /// True when the live row is still the goal we gated, still awaiting that
     /// gate's verdict. The compare-and-swap predicate behind both post-gate
     /// writes (codex's `expected_goal_id` CAS): the gate is a shell command that
@@ -865,6 +870,7 @@ impl GoalStore {
     /// resurrect the dead goal and spawn an unattended run for it.
     fn still_awaiting_gate(live: &Goal, expected: &Goal) -> bool {
         live.id == expected.id
+            && Self::same_desktop_creation(live, expected)
             && live.status == GoalStatus::Complete
             && live.gate_outcome == crate::goal::GateOutcome::Unchecked
     }
@@ -940,8 +946,8 @@ impl GoalStore {
     /// supplies the gate-failure prompt). Same CAS guard as
     /// [`Self::commit_gate_pass`], same accounting as
     /// [`Self::try_claim_continuation`]'s `Fire` — spend the iteration, stamp the
-    /// pending marker — in one guard. Returns the `wake_ms` the spawned run must
-    /// [`Self::confirm_fire`] with, or `None` when the goal changed under the gate.
+    /// pending marker — in one guard. Returns the saved step for the immediate
+    /// wake at `now_ms`, or `None` when the goal changed under the gate.
     ///
     /// `expected_origin` is the creator origin the caller resolved when it
     /// claimed `AwaitingGate` and will spawn the continuation with. The gate
@@ -955,21 +961,19 @@ impl GoalStore {
         reopened: &Goal,
         now_ms: u64,
         expected_origin: Option<&crate::gateway::telecom::TelecomPublicContext>,
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<Goal>> {
         let conn = self.lock();
         match Self::get_locked(&conn, &expected.session_id)? {
             Some(live)
                 if Self::still_awaiting_gate(&live, expected)
                     && Self::live_origin_is(&conn, &live, expected_origin)? =>
             {
-                Self::put_locked(
-                    &conn,
-                    &reopened
-                        .clone()
-                        .spent_continuation(now_ms)
-                        .with_pending_continuation(Some(now_ms)),
-                )?;
-                Ok(Some(now_ms))
+                let claimed = reopened
+                    .clone()
+                    .spent_continuation(now_ms)
+                    .with_pending_continuation(Some(now_ms));
+                Self::put_locked(&conn, &claimed)?;
+                Ok(Some(claimed))
             }
             _ => Ok(None),
         }
@@ -984,9 +988,25 @@ impl GoalStore {
     /// only render as a self-contradictory "parked (waiting)" on a Blocked row).
     /// `false` = there was nothing left to block.
     pub fn block_if_active(&self, session_id: &str, note: &str, now_ms: u64) -> Result<bool> {
+        self.block_if_current(session_id, note, now_ms, None)
+    }
+
+    fn matches_wake(live: &Goal, expected: Option<(&Goal, Option<u64>)>) -> bool {
+        expected.is_none_or(|(goal, marker)| {
+            Self::same_step(live, goal) && live.pending_continuation_ms == marker
+        })
+    }
+
+    pub(crate) fn block_if_current(
+        &self,
+        session_id: &str,
+        note: &str,
+        now_ms: u64,
+        expected: Option<(&Goal, Option<u64>)>,
+    ) -> Result<bool> {
         let conn = self.lock();
         match Self::get_locked(&conn, session_id)? {
-            Some(live) if live.is_active() => {
+            Some(live) if live.is_active() && Self::matches_wake(&live, expected) => {
                 Self::put_locked(
                     &conn,
                     &live
@@ -1123,9 +1143,20 @@ impl GoalStore {
         reason: &str,
         now_ms: u64,
     ) -> Result<bool> {
+        self.park_if_current(session_id, until_ms, reason, now_ms, None)
+    }
+
+    pub(crate) fn park_if_current(
+        &self,
+        session_id: &str,
+        until_ms: u64,
+        reason: &str,
+        now_ms: u64,
+        expected: Option<(&Goal, Option<u64>)>,
+    ) -> Result<bool> {
         let conn = self.lock();
         match Self::get_locked(&conn, session_id)? {
-            Some(live) if live.is_active() => {
+            Some(live) if live.is_active() && Self::matches_wake(&live, expected) => {
                 Self::put_locked(
                     &conn,
                     &live
@@ -1374,9 +1405,34 @@ impl GoalStore {
         expected_until_ms: Option<u64>,
         now_ms: u64,
     ) -> Result<bool> {
+        self.clear_wait_barrier_inner(session_id, expected_task, expected_until_ms, now_ms, None)
+    }
+
+    pub(crate) fn clear_observed_wait(&self, goal: &Goal, now_ms: u64) -> Result<bool> {
+        self.clear_wait_barrier_inner(
+            &goal.session_id,
+            goal.waiting_on_task.as_deref(),
+            goal.waiting_until_ms,
+            now_ms,
+            Some(goal),
+        )
+    }
+
+    fn clear_wait_barrier_inner(
+        &self,
+        session_id: &str,
+        expected_task: Option<&str>,
+        expected_until_ms: Option<u64>,
+        now_ms: u64,
+        expected: Option<&Goal>,
+    ) -> Result<bool> {
         let conn = self.lock();
         match Self::get_locked(&conn, session_id)? {
-            Some(g) if g.is_active() && g.has_wait_barrier() => {
+            Some(g)
+                if g.is_active()
+                    && g.has_wait_barrier()
+                    && expected.is_none_or(|goal| Self::same_desktop_creation(&g, goal)) =>
+            {
                 if g.waiting_on_task.as_deref() != expected_task
                     || g.waiting_until_ms != expected_until_ms
                 {
@@ -1426,7 +1482,7 @@ impl GoalStore {
         wake_ms: u64,
         now_ms: u64,
     ) -> Result<FireDecision> {
-        self.confirm_fire_inner(session_id, wake_ms, now_ms, None)
+        self.confirm_fire_inner(session_id, wake_ms, now_ms, None, None)
     }
 
     /// [`Self::confirm_fire`] for a run that is about to EXECUTE with
@@ -1442,7 +1498,33 @@ impl GoalStore {
         now_ms: u64,
         run_origin: Option<&crate::gateway::telecom::TelecomPublicContext>,
     ) -> Result<FireDecision> {
-        self.confirm_fire_inner(session_id, wake_ms, now_ms, Some(run_origin))
+        self.confirm_fire_inner(session_id, wake_ms, now_ms, Some(run_origin), None)
+    }
+
+    /// A desktop wake also binds the marker to the creating chat assignment.
+    pub(crate) fn confirm_desktop_fire(
+        &self,
+        goal: &Goal,
+        wake_ms: u64,
+        now_ms: u64,
+        run_origin: Option<&crate::gateway::telecom::TelecomPublicContext>,
+    ) -> Result<FireDecision> {
+        self.confirm_fire_inner(
+            &goal.session_id,
+            wake_ms,
+            now_ms,
+            Some(run_origin),
+            Some(goal),
+        )
+    }
+
+    pub(crate) fn confirm_parked_fire(
+        &self,
+        goal: &Goal,
+        wake_ms: u64,
+        now_ms: u64,
+    ) -> Result<FireDecision> {
+        self.confirm_fire_inner(&goal.session_id, wake_ms, now_ms, None, Some(goal))
     }
 
     fn confirm_fire_inner(
@@ -1451,12 +1533,14 @@ impl GoalStore {
         wake_ms: u64,
         now_ms: u64,
         origin_check: Option<Option<&crate::gateway::telecom::TelecomPublicContext>>,
+        expected: Option<&Goal>,
     ) -> Result<FireDecision> {
         let conn = self.lock();
         match Self::get_locked(&conn, session_id)? {
             Some(g)
                 if g.is_active()
                     && g.pending_continuation_ms == Some(wake_ms)
+                    && expected.is_none_or(|goal| Self::same_step(&g, goal))
                     && match origin_check {
                         Some(expected) => Self::live_origin_is(&conn, &g, expected)?,
                         None => true,
@@ -1531,17 +1615,38 @@ impl GoalStore {
         now_ms: u64,
         expected_origin: Option<&crate::gateway::telecom::TelecomPublicContext>,
     ) -> Result<RearmDecision> {
+        self.rearm_current_after_busy(session_id, now_ms, expected_origin, None)
+    }
+
+    /// A desktop retry additionally requires the same goal and saved assignment.
+    pub(crate) fn rearm_current_after_busy(
+        &self,
+        session_id: &str,
+        now_ms: u64,
+        expected_origin: Option<&crate::gateway::telecom::TelecomPublicContext>,
+        desktop_goal: Option<&Goal>,
+    ) -> Result<RearmDecision> {
         let conn = self.lock();
         match Self::get_locked(&conn, session_id)? {
             Some(g)
                 if g.is_active()
                     && g.pending_continuation_ms.is_none()
+                    && desktop_goal.is_none_or(|goal| {
+                        Self::same_step(&g, goal)
+                            && matches!(g.pursuit, crate::goal::PursuitMode::Active { .. })
+                            && !g.has_wait_barrier()
+                    })
                     && Self::live_origin_is(&conn, &g, expected_origin)? =>
             {
-                // The wall clock may have run out while the collision played out;
-                // the token budget is claim-side only (no live counter here).
-                if pursuit::exhausted_while_active(&g, 0, now_ms) {
-                    let note = pursuit::stop_reason_note(&g, 0, now_ms);
+                let wake_ms = now_ms.saturating_add(BUSY_RETRY_DELAY_MS);
+                let stop = if desktop_goal.is_some() {
+                    pursuit::fires_out_of_bounds(&g, wake_ms, now_ms)
+                        .then(|| pursuit::deadline_reached_note(&g))
+                } else {
+                    pursuit::exhausted_while_active(&g, 0, now_ms)
+                        .then(|| pursuit::stop_reason_note(&g, 0, now_ms))
+                };
+                if let Some(note) = stop {
                     Self::put_locked(
                         &conn,
                         &g.with_status(GoalStatus::Blocked, now_ms)
@@ -1549,8 +1654,12 @@ impl GoalStore {
                     )?;
                     return Ok(RearmDecision::Exhausted { note });
                 }
-                let wake_ms = now_ms.saturating_add(BUSY_RETRY_DELAY_MS);
-                Self::put_locked(&conn, &g.with_pending_continuation(Some(wake_ms)))?;
+                let retry = if desktop_goal.is_some() {
+                    g.with_wait_until(wake_ms, Some("retrying the current step".into()), now_ms)
+                } else {
+                    g
+                };
+                Self::put_locked(&conn, &retry.with_pending_continuation(Some(wake_ms)))?;
                 Ok(RearmDecision::Retry {
                     delay_ms: BUSY_RETRY_DELAY_MS,
                     wake_ms,
@@ -1598,6 +1707,7 @@ impl GoalStore {
     ) -> Result<FieldUpdate> {
         let conn = self.lock();
         match Self::get_locked(&conn, &next.session_id)? {
+            Some(live) if !Self::same_desktop_creation(&live, next) => Ok(FieldUpdate::Gone),
             Some(live) => {
                 let mut merged = next.clone();
                 merged.pending_continuation_ms = live.pending_continuation_ms;
@@ -1715,6 +1825,7 @@ mod tests {
             delay_ms,
             wake_ms,
             prompt,
+            claimed,
         } = store
             .try_claim_continuation("sess-wait", None, 1_000, false, None)
             .unwrap()
@@ -1723,6 +1834,7 @@ mod tests {
         };
         assert_eq!(wake_ms, 61_000);
         assert_eq!(delay_ms, 60_000);
+        assert_eq!(claimed.continuations_used, 1);
         assert!(prompt.contains("wait elapsed"), "got: {prompt}");
 
         let live = store.get("sess-wait").unwrap().unwrap();
@@ -2153,6 +2265,246 @@ mod tests {
         Goal::new(session, "obj", 0, 0).with_pursuit(PursuitMode::Active {
             max_iterations: max,
         })
+    }
+
+    fn desktop_pursuit(max: u32) -> Goal {
+        let session =
+            crate::routing::session_key::SessionKey::desktop_chat("main", "goal").to_key_string();
+        let mut goal = pursuing(&session, max);
+        goal.handoff = Some(crate::session::events::RunHandoff {
+            input: crate::session::events::HandoffInput::Unverified,
+            agent_id: "second".into(),
+            revision: 1,
+            owner_user_id: "alice".into(),
+            seed_turn_id: None,
+        });
+        goal
+    }
+
+    fn claimed_desktop_timer() -> Goal {
+        desktop_pursuit(1)
+            .spent_continuation(1_000)
+            .with_wait_until(2_000, None, 1_000)
+            .with_pending_continuation(Some(2_000))
+    }
+
+    #[test]
+    fn desktop_goal_busy_step_cannot_retry_after_the_next_step_fires() {
+        let (store, _dir) = temp_store();
+        let peek = desktop_pursuit(2);
+        let session = &peek.session_id;
+        store.put_with_origin(&peek, None).unwrap();
+        // Both turns read before either claims, and their wake timestamps collide.
+        let claim = || {
+            let BoundClaim::Claimed {
+                decision:
+                    ContinuationDecision::Fire {
+                        claimed, wake_ms, ..
+                    },
+                ..
+            } = store
+                .try_claim_continuation_bound(&peek, None, 2_000, false, None)
+                .unwrap()
+            else {
+                panic!("each turn should claim one iteration");
+            };
+            (claimed, wake_ms)
+        };
+        let (first, wake_ms) = claim();
+        assert_eq!(first.continuations_used, 1);
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&first, wake_ms, wake_ms, None)
+                .unwrap(),
+            FireDecision::Proceed
+        );
+        let (second, wake_ms) = claim();
+        assert_eq!(second.continuations_used, 2);
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&first, wake_ms, wake_ms, None)
+                .unwrap(),
+            FireDecision::Superseded
+        );
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&second, wake_ms, wake_ms, None)
+                .unwrap(),
+            FireDecision::Proceed
+        );
+        assert_eq!(
+            store
+                .rearm_current_after_busy(session, 2_002, None, Some(&first))
+                .unwrap(),
+            RearmDecision::Drop
+        );
+        assert!(!store
+            .block_if_current(session, "stale", 2_003, Some((&first, None)))
+            .unwrap());
+        assert!(store
+            .block_if_current(session, "failed", 2_003, Some((&second, None)))
+            .unwrap());
+        let blocked = store.get(session).unwrap().unwrap();
+        assert_eq!(blocked.status, GoalStatus::Blocked);
+        assert!(!blocked.has_wait_barrier());
+    }
+
+    #[test]
+    fn desktop_goal_gate_veto_can_retry_the_reopened_step() {
+        let (store, _dir) = temp_store();
+        let gated = desktop_pursuit(2)
+            .spent_continuation(1_000)
+            .with_status(GoalStatus::Complete, 2_000)
+            .with_pending_continuation(Some(2_000));
+        store.put_with_origin(&gated, None).unwrap();
+        let reopened = pursuit::reopen_after_gate_failure(&gated, "failed", 0, 2_001);
+        let claimed = store
+            .claim_after_gate_veto(&gated, &reopened, 2_001, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.continuations_used, 2);
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&claimed, 2_001, 2_001, None)
+                .unwrap(),
+            FireDecision::Proceed
+        );
+        assert!(matches!(
+            store
+                .rearm_current_after_busy(&claimed.session_id, 2_002, None, Some(&claimed))
+                .unwrap(),
+            RearmDecision::Retry { .. }
+        ));
+    }
+
+    #[test]
+    fn desktop_goal_due_retry_survives_another_claim_and_store_reopen() {
+        let (store, dir) = temp_store();
+        let goal = claimed_desktop_timer();
+        let session = &goal.session_id;
+        store.put_with_origin(&goal, None).unwrap();
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&goal, 2_000, 2_000, None)
+                .unwrap(),
+            FireDecision::Proceed
+        );
+        let RearmDecision::Retry { wake_ms, .. } = store
+            .rearm_current_after_busy(session, 2_001, None, Some(&goal))
+            .unwrap()
+        else {
+            panic!("the last step should retry");
+        };
+        assert_eq!(
+            store
+                .try_claim_continuation(session, None, wake_ms + 1, false, None)
+                .unwrap(),
+            ContinuationDecision::Idle
+        );
+        drop(store);
+        let reopened = GoalStore::open(&dir.path().join("goals.db")).unwrap();
+        let saved = reopened.get(session).unwrap().unwrap();
+        assert_eq!(saved.waiting_until_ms, Some(wake_ms));
+        assert_eq!(saved.pending_continuation_ms, Some(wake_ms));
+        assert_eq!(saved.continuations_used, 1);
+        assert_eq!(
+            reopened
+                .confirm_desktop_fire(&saved, wake_ms, wake_ms + 2, None)
+                .unwrap(),
+            FireDecision::Proceed
+        );
+        assert!(!reopened.get(session).unwrap().unwrap().has_wait_barrier());
+    }
+
+    #[test]
+    fn desktop_goal_retry_respects_the_deadline_and_a_new_wait() {
+        let (store, _dir) = temp_store();
+        let goal = claimed_desktop_timer().with_deadline_ms(Some(3_000));
+        let session = &goal.session_id;
+        store.put_with_origin(&goal, None).unwrap();
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&goal, 2_000, 2_000, None)
+                .unwrap(),
+            FireDecision::Proceed
+        );
+        let fired = store.get(session).unwrap().unwrap();
+        let waiting = fired
+            .clone()
+            .with_wait_on_task("new task".into(), None, 2_005);
+        store.put_with_origin(&waiting, None).unwrap();
+        assert_eq!(
+            store
+                .rearm_current_after_busy(session, 2_010, None, Some(&goal))
+                .unwrap(),
+            RearmDecision::Drop
+        );
+        assert_eq!(store.get(session).unwrap(), Some(waiting));
+
+        store.put_with_origin(&fired, None).unwrap();
+        assert_eq!(
+            store
+                .rearm_current_after_busy(session, 2_010, None, Some(&goal))
+                .unwrap(),
+            RearmDecision::Exhausted {
+                note: pursuit::deadline_reached_note(&goal)
+            }
+        );
+        let blocked = store.get(session).unwrap().unwrap();
+        assert_eq!(blocked.status, GoalStatus::Blocked);
+        assert!(blocked.pending_continuation_ms.is_none());
+    }
+
+    #[test]
+    fn replaced_desktop_goal_keeps_its_own_wait_marker_and_admission() {
+        let (store, _dir) = temp_store();
+        let first = claimed_desktop_timer();
+        let session = first.session_id.clone();
+        let mut replacement = first.clone();
+        replacement.handoff.as_mut().unwrap().revision = 3;
+        store.put_with_origin(&replacement, None).unwrap();
+        assert!(!store.clear_observed_wait(&first, 2_000).unwrap());
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&first, 2_000, 2_000, None)
+                .unwrap(),
+            FireDecision::Superseded
+        );
+        assert_eq!(
+            store
+                .commit_field_update(&first, GoalStatus::Active)
+                .unwrap(),
+            FieldUpdate::Gone
+        );
+        assert_eq!(store.get(&session).unwrap(), Some(replacement.clone()));
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&replacement, 2_000, 2_000, None)
+                .unwrap(),
+            FireDecision::Proceed
+        );
+        assert_eq!(
+            store
+                .rearm_current_after_busy(&session, 2_010, None, Some(&first))
+                .unwrap(),
+            RearmDecision::Drop
+        );
+        assert!(!store
+            .block_if_current(&session, "stale", 2_010, Some((&first, None)))
+            .unwrap());
+        let RearmDecision::Retry { wake_ms, .. } = store
+            .rearm_current_after_busy(&session, 2_010, None, Some(&replacement))
+            .unwrap()
+        else {
+            panic!("the replacement should retry its own step");
+        };
+        assert!(store.pause_if_active(&session, "stopped", 2_020).unwrap());
+        assert_eq!(
+            store
+                .confirm_desktop_fire(&replacement, wake_ms, wake_ms, None)
+                .unwrap(),
+            FireDecision::Superseded
+        );
     }
 
     #[test]

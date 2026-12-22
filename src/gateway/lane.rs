@@ -106,6 +106,7 @@ impl Lane {
                 Some(Self::Query)
             }
             "panel.capabilities.snapshot"
+            | "users.me"
             | "graph.query"
             | "graph.node_detail"
             | aleph_protocol::capability_settings::LIST_METHOD => Some(Self::Query),
@@ -165,6 +166,7 @@ impl Lane {
             // Mutate so it isn't idempotency-guarded for nothing.
             "teams.usage" | "teams.task.trace" => Some(Self::Query),
             "chat.queue.recovery.read" => Some(Self::Query),
+            "chat.switch_agent" => Some(Self::Execute),
             // projects.workspace.read is a pure read of one file under a room
             // bound directory. Its `.read` suffix matches no Query token, so
             // without this line it lands in Mutate and gets idempotency-guarded

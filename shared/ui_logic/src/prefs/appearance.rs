@@ -605,7 +605,29 @@ pub fn theme_tokens(appearance: &Appearance, backdrop: Backdrop) -> Value {
     if let Some(family) = &appearance.font_family {
         theme["font-sans"] = json!(family);
     }
+    let mut desktop = json!({});
+    if appearance.light == LightAltitude::CloudLine {
+        let light = AltitudeColors {
+            stops: ["#ECF3FA", "#F0F4FB", "#F2F4FC", "#F4F1F8"],
+            veil: 0,
+            primary: "#5066BF",
+            ..*appearance.light.colors()
+        };
+        desktop["light"] = scheme_tokens(&light, false, translucency, backdrop);
+    }
+    if appearance.dark == DarkAltitude::Andromeda {
+        let dark = AltitudeColors {
+            stops: ["#1D2230", "#1E212D", "#20212A", "#212027"],
+            veil: 0,
+            pane: "#191B20",
+            primary: "#9CB0FF",
+            muted_foreground: "#969BAB",
+            ..*appearance.dark.colors()
+        };
+        desktop["dark"] = scheme_tokens(&dark, true, translucency, backdrop);
+    }
     json!({
+        "desktop": desktop,
         "cssVars": {
             "theme": theme,
             "light": scheme_tokens(appearance.light.colors(), false, translucency, backdrop),
@@ -845,6 +867,52 @@ mod tests {
                     let ratio = contrast(parse(tokens[role].as_str().unwrap()).0, shown);
                     report(surface, stop, role, ratio);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_defaults_preserve_other_altitudes_and_pane_opacity() {
+        for translucency in TRANSLUCENCIES {
+            for backdrop in BACKDROPS {
+                let mut appearance = Appearance {
+                    translucency,
+                    ..Appearance::default()
+                };
+                let theme = theme_tokens(&appearance, backdrop);
+                let desktop = &theme["desktop"];
+                assert_eq!(desktop["light"]["ground-1"], "#ECF3FA");
+                assert_eq!(desktop["light"]["ground-4"], "#F4F1F8");
+                assert_eq!(desktop["light"]["primary"], "#5066BF");
+                assert_eq!(desktop["dark"]["ground-1"], "#1D2230");
+                assert_eq!(desktop["dark"]["ground-4"], "#212027");
+                assert_eq!(desktop["dark"]["primary"], "#9CB0FF");
+                for scheme in ["light", "dark"] {
+                    let tokens = &desktop[scheme];
+                    assert_eq!(
+                        parse(tokens["pane"].as_str().unwrap()).1,
+                        parse(theme["cssVars"][scheme]["pane"].as_str().unwrap()).1
+                    );
+                    worst_ratios(tokens, |surface, stop, role, ratio| {
+                        let min = if role == "primary" {
+                            ACCENT_CONTRAST
+                        } else {
+                            TEXT_CONTRAST
+                        };
+                        assert!(
+                            ratio >= min,
+                            "{scheme} {surface} over {stop}: {role} {ratio:.2}:1"
+                        );
+                    });
+                }
+                appearance.light = LightAltitude::Sunrise;
+                let custom = theme_tokens(&appearance, backdrop);
+                assert!(custom["desktop"].get("light").is_none());
+                assert_eq!(custom["desktop"]["dark"], desktop["dark"]);
+                appearance.dark = DarkAltitude::LowOrbit;
+                assert!(theme_tokens(&appearance, backdrop)["desktop"]
+                    .get("dark")
+                    .is_none());
             }
         }
     }

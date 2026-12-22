@@ -4,12 +4,14 @@ import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, locale, pixelRatio, platform, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
-import type { DraftFile } from "../modules/chat/draftAttachments";
+import { draftAttachmentName, type DraftFile } from "../modules/chat/draftAttachments";
+import { graphemeEnds } from "../modules/chat/liveTextReveal";
 import { Chat } from "../modules/Chat";
+import { SidebarFocus } from "../modules/Sessions";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { createMemoryBatchScopes } from "../modules/MemoryVault";
@@ -33,6 +35,7 @@ import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
+import { desktopRail, railEdge } from "../ui/titleBandModel";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
@@ -40,6 +43,7 @@ import { ChatSidebar, WorkbenchAlertsButton, type ChatSidebarContent } from "./C
 import { createDesktopUpdate } from "./desktopUpdate";
 import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
 import { Sidebar, SidebarModules } from "./Sidebar";
+import { SidebarIdentity } from "./SidebarIdentity";
 import { MoreDrawer } from "./MoreDrawer";
 import { bandWorkspace, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
@@ -52,12 +56,24 @@ const OVERVIEW = "aleph:overview";
 const CHAT = "aleph:chat";
 const TERMINAL = "aleph:terminal";
 const NATIVE_DESKTOP = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
+const DESKTOP_WORKBENCH = NATIVE_DESKTOP || (platform.os === "web" && platform.desktop);
 
 export type SetWorkbenchSidebarContent = (render: (() => JSX.Element) | null) => void;
 type WorkbenchSidebarContent = { mountKey: string; render: () => JSX.Element };
 
 type PhoneOverlay = "more" | "alerts";
 type WebRoute = PanelRoute | { overlay: PhoneOverlay } | { settings: SettingsSection };
+
+function draftSummary(state: ChatComposerState) {
+  const file = state.files[0] as DraftFile | undefined;
+  const text = state.text.trim() || (file && draftAttachmentName(file)) || state.firstTurn?.directory || "";
+  const line = text.replace(/\s+/g, " ");
+  let count = 0;
+  for (const end of graphemeEnds(line)) {
+    if (++count === 32 && end < line.length) return line.slice(0, end) + "…";
+  }
+  return line;
+}
 
 function readWebRoute(route: unknown): WebRoute | null {
   const settings = (route as { settings?: unknown } | null)?.settings;
@@ -699,7 +715,12 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
           if (current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;
-            chatComposers.set(key, { ...current, files, ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}) });
+            const restoreTarget = (restoreText && submitted.text.length > 0) || submitted.files.length > 0;
+            chatComposers.set(key, {
+              ...current, files,
+              ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}),
+              ...(restoreTarget && submitted.binding ? { binding: submitted.binding } : {}),
+            });
           }
           composerSettlements.get(key)?.update((value) => value + 1);
           finishSend(outcome === "unknown", outcome === "refused");
@@ -709,10 +730,20 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
       return lease;
     },
     composerId: sends.composerId,
-    chatDrafts() { sendsRevision(); return sends.chatDrafts(); },
-    newChatDraft(restore) {
+    chatDrafts() {
+      sendsRevision();
+      const choices = sends.chatDrafts();
+      if (choices.filter(item => item.status === "saved").length < 2) return choices;
+      return choices.map(item => {
+        if (item.status !== "saved") return item;
+        const state = chatComposers.get(composerKey({ generation: generation(), target: { draft: item.draft } }));
+        return { ...item, summary: state && draftSummary(state) };
+      });
+    },
+    newChatDraft(restore, fresh) {
       const current = chatComposers.get(composerKey(sends.composerId(null)));
-      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.firstTurn?.directory));
+      const saveCurrent = (fresh || restore !== undefined) && !!(current?.text || current?.files.length || current?.firstTurn?.directory);
+      return sends.newChatDraft(restore, saveCurrent);
     },
     beginChatSend: sends.beginChatSend,
     chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
@@ -1117,14 +1148,22 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   // Nothing until preferences are read, so the first frame has the user's
   // colours and density.
   const dashboardSelected = () => !settingsOpen() && view()?.layout.active === OVERVIEW;
-  const wideWorkbench = () => (NATIVE_DESKTOP || dashboardSelected())
+  const wideWorkbench = () => (DESKTOP_WORKBENCH || dashboardSelected())
     && horizontalSizeClass() !== "compact" && connection().state === "connected";
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
   const sidebarShown = () => !readerMode() && (touchLayout() || sidebarOpen());
   const showWorkbenchSidebar = () => sidebarShown() && wideWorkbench();
-  // The main pane floats 6 px off the ground; its left edge meets the flush
-  // sidebar when one shows. Phones keep the full width.
-  const mainInset = () => touchLayout() ? "" : sidebarShown() ? "my-1.5 mr-1.5" : "m-1.5";
+  const rail = () => DESKTOP_WORKBENCH && wideWorkbench() ? desktopRail(windowSize().width) : 0;
+  const mainLeft = signal(0);
+  const closingToComposer = () => platform.os === "macos" && chatSelected() && !readerMode() && !sidebarOpen();
+  const edge = DESKTOP_WORKBENCH ? railEdge(rail, sidebarShown, { deferClose: closingToComposer }) : () => 0;
+  let interactionRevision = 0;
+  const cancelSidebarAutoFocus = platform.os === "macos" ? () => { interactionRevision++; } : undefined;
+  const sidebarFocus = {
+    open: showWorkbenchSidebar,
+    ready: computed(() => Math.round(edge() * pixelRatio()) === Math.round(rail() * pixelRatio())),
+    interaction: () => interactionRevision,
+  };
   effect(() => {
     if (showWorkbenchSidebar() && chatSelected() && runningNeedsRead()) {
       runningNeedsRead.set(false);
@@ -1140,12 +1179,18 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   const terminalSelected = () => !settingsOpen() && view()?.layout.active === TERMINAL;
   const terminalSidebar = () => terminalSelected() ? activeModuleSidebar()?.render ?? null : null;
   let chatSidebarToggle: (() => void) | null = null;
+  const belowHeader = () => localRestart.status().state !== "idle" || localRestart.completed() || (!readerMode() && !!notice());
   const desktopChatControls = {
+    belowHeader,
     chinese,
     showSidebar: sidebarOpen,
+    cancelSidebarAutoFocus,
     toggleSidebar: () => sidebarOpen.update((open) => !open),
     setSidebarToggle: (toggle: (() => void) | null) => { chatSidebarToggle = toggle; },
-    setSidebarContent: (content: ChatSidebarContent | null) => chatSidebarContent.set(content),
+    setSidebarContent: (content: ChatSidebarContent | null) => chatSidebarContent.set(content && platform.os === "macos" ? {
+      ...content,
+      sessions: () => <SidebarFocus.Provider value={sidebarFocus}>{content.sessions()}</SidebarFocus.Provider>,
+    } : content),
     density: () => prefs()?.density ?? "cozy",
   };
   const toggleBandSidebar = () => (chatSidebarToggle ?? desktopChatControls.toggleSidebar)();
@@ -1165,12 +1210,14 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
           ref={(node) => (root = node)}
           focusable
           onLayout={({ bounds }) => takeFocus(bounds)}
+          onTouchStartCapture={cancelSidebarAutoFocus}
           // Text colour inherits: a text that names none reads as body text in
           // either scheme, so no page can leave black text on a dark pane.
           class="flex-1 flex-row text-foreground"
           style={{ backgroundImage: groundGradient() }}
         >
-          <PanelTitleBand
+          <PanelTitleBand rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
+            drag={!bandWorkspace()?.mainHandlesWindowDrag?.()}
             left={<If when={!readerMode()}>
               <PanelAction tone="quiet" icon accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
                 expanded={sidebarOpen()} onPress={toggleBandSidebar}>
@@ -1178,21 +1225,28 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
               </PanelAction>
             </If>}
             right={<>
+              <If when={!touchLayout() && !readerMode()}>
+                <WorkbenchAlertsButton chinese={chinese} disabled={!alertsAvailable()} openAlerts={openBandAlerts}
+                  buttonRef={(ref) => { bandAlertsTrigger = ref; }} pendingApprovals={phoneApprovalCount} alertCount={alertCount} />
+              </If>
               {/* Key the button by its claim so a new owner receives the focus ref. */}
               <Each of={[bandWorkspace()].filter((workspace) => workspace !== null)}>
                 {(workspace) => <WorkspaceToggle icon open={workspace().open()} chinese={chinese()}
                   onPress={workspace().toggle} buttonRef={workspace().buttonRef} unread={workspace().unread()}
                   openLabel={workspace().openLabel} closeLabel={workspace().closeLabel} />}
               </Each>
-              <If when={!touchLayout() && !readerMode()}>
-                <WorkbenchAlertsButton chinese={chinese} disabled={!alertsAvailable()} openAlerts={openBandAlerts}
-                  buttonRef={(ref) => { bandAlertsTrigger = ref; }} pendingApprovals={phoneApprovalCount} alertCount={alertCount} />
-              </If>
             </>}
           />
-          <If when={showWorkbenchSidebar()}>
-            <ChatSidebar view={view} chinese={chinese} density={() => current().density}
+          <If when={showWorkbenchSidebar() || edge() > 0}>
+            <ChatSidebar rail={rail()} edge={edge()} view={view} chinese={chinese} density={() => current().density}
               update={desktopUpdate} navigate={openModule}
+              identity={() => <Each of={connection().state === "connected" ? [generation()] : []} key={epoch => epoch}>
+                {epoch => {
+                  const sdk = createSdk("shell:identity", epoch(), access);
+                  cleanup(() => sdk.dispose());
+                  return <SidebarIdentity sdk={sdk} chinese={chinese} />;
+                }}
+              </Each>}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
@@ -1222,6 +1276,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
               settingsOpen={settingsOpen}
               compact={() => horizontalSizeClass() === "compact"}
               hideModules={dashboardSelected}
+              compactActions={chatSelected() && !touchLayout() ? chatSidebarContent()?.compactActions : undefined}
               activeChildren={terminalSidebar}
               density={() => current().density}
               chinese={chinese}
@@ -1235,7 +1290,8 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
               pendingApprovals={phoneApprovalCount}
             />
           </If>
-          <PaneFrame role="main" column testID="panel-main-pane" class={mainInset()}>
+          <PaneFrame role="main" column flush={DESKTOP_WORKBENCH && !touchLayout()} testID="panel-main-pane"
+            onLayout={({ bounds }) => mainLeft.set(bounds.origin.x)}>
             <LocalRestartNotice restart={localRestart} chinese={chinese} reconnect={reconnect} />
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
@@ -1269,7 +1325,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
                           fontFactor={() => prefs()?.fontFactor ?? fontScale()} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
                           welcome={welcome} dismissWelcome={() => welcome.set(undefined)}
-                          desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
+                          desktopChat={DESKTOP_WORKBENCH ? desktopChatControls : undefined}
                           chatAvailable={() => {
                             const chat = tabOf("aleph:chat");
                             return chat?.status === "enabled" && chat.renderer === "tsx";
@@ -1283,7 +1339,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
                             return createSdk("aleph:chat", owner, access, room);
                           }}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
-                          setSidebarContent={NATIVE_DESKTOP || item().slot.key === OVERVIEW || item().slot.key === TERMINAL ? setSidebarContent : undefined}
+                          setSidebarContent={DESKTOP_WORKBENCH || item().slot.key === OVERVIEW || item().slot.key === TERMINAL ? setSidebarContent : undefined}
                           openProviderSettings={() => selectSettingsSection("providers")}
                           openMemorySettings={() => selectSettingsSection("memory")}
                           localRestart={localRestart} reconnect={reconnect} disconnect={disconnect}
@@ -1301,7 +1357,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
                 key={(item) => `${item.section}:${item.generation}:${item.connected}`}>
                 {(item) => <Settings
                 section={() => item().section}
-                belowHeader={localRestart.status().state !== "idle" || localRestart.completed() || (!readerMode() && !!notice())}
+                belowHeader={belowHeader()}
                 chinese={chinese}
                 sidebarVisible={showWorkbenchSidebar}
                 registerFilterFocus={settingsFilter}

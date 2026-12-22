@@ -234,7 +234,7 @@ pub(crate) async fn synthesize_missing_stamps(
         let Some(end) = span.synthesis_end() else {
             continue;
         };
-        let meta = serde_json::json!({
+        let mut meta = serde_json::json!({
             "run_id": span.run_id,
             (crate::gateway::session_store::RUN_COST_PENDING): "true",
         });
@@ -243,6 +243,7 @@ pub(crate) async fn synthesize_missing_stamps(
             events: Some(event_store),
             present,
             run_start: span.start,
+            run_author: None,
             bus: None,
         };
         // Folded first, for the same reason as the meta arm (F10). `anchor`
@@ -252,7 +253,7 @@ pub(crate) async fn synthesize_missing_stamps(
         // uses (I2), so the two cannot drift apart under a future change to
         // either.
         let Some((bill, if_stamped, anchor)) =
-            fold_run_bill(id, end, &ctx, &span.run_id, None, None, None, None)
+            fold_run_bill(id, end, &ctx, &mut meta, None, None, None, None)
                 .await
                 .plan(span.start)
         else {

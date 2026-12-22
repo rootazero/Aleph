@@ -1093,6 +1093,71 @@ mod tests {
             .await
             .context_binding(&context)
             .unwrap();
+        {
+            use crate::context::compact::request::{
+                tests::{small_budget, switched_session},
+                RequestHistory,
+            };
+            use crate::gateway::handoff::AdmittedTurn;
+            let (f, turn, service, session_fabric) = switched_session(12).await;
+            let who = AuthenticatedCaller::from_host_boundary(f.key.to_key_string()).unwrap();
+            let switched = ContextFabric::builder(manager.plugin_registry_handle())
+                .policy_store(session_fabric.session_store().unwrap())
+                .handler_resolver(resolver.clone())
+                .build();
+            manager
+                .grant_context_capabilities(
+                    &key,
+                    &[second.descriptor.id.clone()],
+                    &who,
+                    approval.clone(),
+                    now_seconds(),
+                )
+                .await
+                .unwrap();
+            AdmittedTurn::scope(Some(turn), "live".into(), async {
+                let mut history = RequestHistory::load(&service, Some(&switched), &f.key)
+                    .await
+                    .unwrap();
+                let budget = tokio::sync::Mutex::new(small_budget());
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let (ready, locked) = tokio::sync::oneshot::channel();
+                let (waiting, queued_at_mutex) = tokio::sync::oneshot::channel();
+                let (release, wait) = std::sync::mpsc::channel();
+                let held = binding.clone();
+                let holder = tokio::task::spawn_blocking(move || {
+                    held.hold_instance_for_test(ready, waiting, wait)
+                });
+                locked.await.unwrap();
+                let before = binding.guest_calls_for_test();
+                let invocation = history.prepare_grace(
+                    &service,
+                    &f.key,
+                    "finish",
+                    Some(&budget),
+                    "system",
+                    &[],
+                    None,
+                    &cancel,
+                );
+                tokio::pin!(invocation);
+                tokio::select! {
+                    _ = &mut invocation => panic!("handoff did not reach the guest queue"),
+                    ready = queued_at_mutex => ready.unwrap(),
+                }
+                assert!(
+                    f.agents
+                        .set_allowed_users("main", Some(vec!["bob".into()]))
+                        .await
+                );
+                release.send(()).unwrap();
+                let result = invocation.await;
+                holder.await.unwrap();
+                assert_eq!(binding.guest_calls_for_test(), before);
+                assert!(result.unwrap().is_none());
+            })
+            .await;
+        }
         for change in ["off", "cancel", "revoke", "reset"] {
             let id = crate::session::SessionId::ephemeral("queued");
             let who = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();

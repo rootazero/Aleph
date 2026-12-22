@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{BoundObservation, ChannelRegistry};
 use crate::gateway::channel::{ChannelId, InboundMessage, OutboundMessage};
-use crate::gateway::inbound_router::{BoundRoute, InboundMessageRouter};
+use crate::gateway::inbound_router::{BoundRoute, BoundRouteError, InboundMessageRouter};
 use crate::sync_primitives::Arc;
 
 const INBOX_CAPACITY: usize = 1000;
@@ -321,7 +321,7 @@ impl ChannelRegistry {
                 .ok_or(ChannelBindingError::UnprovedDestination)?;
             (evidence, router)
         };
-        let Some((BoundRoute::Authorized(context), _, authority)) =
+        let Ok((BoundRoute::Authorized(context), _, authority)) =
             router.capture_bound_route(&evidence.subject).await
         else {
             return Err(ChannelBindingError::UnprovedDestination);
@@ -542,8 +542,10 @@ impl ChannelRegistry {
                 if lineage.dedup.iter().any(|accepted| accepted.key == key) {
                     return IngressAdmission::AlreadyAccepted;
                 }
-                let Some((route, policy, route_authority)) = route else {
-                    return IngressAdmission::Ignored;
+                let (route, policy, route_authority) = match route {
+                    Ok(captured) => captured,
+                    Err(BoundRouteError::Ignored) => return IngressAdmission::Ignored,
+                    Err(BoundRouteError::ContextUnavailable) => return IngressAdmission::Retryable,
                 };
                 if saved_policy.is_some() && self.feishu_source.as_ref().and_then(|(_, _, live)| live.get(id.as_str())).as_ref() != Some(policy.as_ref()) {
                     return IngressAdmission::Retryable;

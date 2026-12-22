@@ -278,9 +278,13 @@ impl SessionManager {
                 // the transaction: a failed FTS write is swallowed (`.ok()`) so
                 // search degrades without rolling back the message row — the
                 // same tolerance the pre-transaction code had.
-                let tx = conn.transaction().map_err(|e| {
-                    SessionManagerError::DatabaseError(format!("Begin tx failed: {e}"))
-                })?;
+                // Acquire the write lock before the source_seq lookup. Upgrading
+                // a WAL read transaction can return SQLITE_BUSY without waiting.
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| {
+                        SessionManagerError::DatabaseError(format!("Begin tx failed: {e}"))
+                    })?;
 
                 if let Some(notice) = notice_id {
                     // The receipt and message must roll back together on any insert error.

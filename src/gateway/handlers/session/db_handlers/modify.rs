@@ -118,6 +118,9 @@ pub async fn handle_reset_db(
             // Retire the SSOT event log before the `messages` projection —
             // same ordering rationale as `chat.clear`: resetting only the
             // projection leaves the model replaying the cleared conversation.
+            let _compression =
+                crate::gateway::handoff::guard::retire_compression(manager.as_ref(), &session_key)
+                    .await;
             let retired = match crate::session::store::retire_live_events(&session_key, 1).await {
                 Ok(n) => n,
                 Err(e) => {
@@ -763,7 +766,13 @@ pub async fn handle_compact_db(
             )
         }
     };
-    match crate::builtin_tools::sessions::compact_tool::compact_rpc(session_key_typed, args).await {
+    match crate::builtin_tools::sessions::compact_tool::compact_rpc(
+        manager.as_ref(),
+        session_key_typed,
+        args,
+    )
+    .await
+    {
         Ok(outcome) => JsonRpcResponse::success(request.id, compact_response(&outcome)),
         Err(e) => {
             JsonRpcResponse::error(request.id, INTERNAL_ERROR, format!("Compact failed: {e}"))

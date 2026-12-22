@@ -12,9 +12,10 @@
 
 ## Global Constraints
 
-- macOS、Windows、Linux 使用原生 NSH。浏览器图只作视觉基准，禁止嵌入 HTML 原型、模拟账号或用截图替代交互。保留 Web、移动端、项目房间和其他模块已有行为。
+- macOS、Windows、Linux 使用原生 NSH。浏览器图只作视觉基准，禁止嵌入 HTML 原型、模拟账号或用截图替代交互。桌面 Web 的左栏和顶栏与 Windows/Linux 对齐，不占用原生窗口按钮空间。保留 Web 其他能力及移动端、项目房间和其他模块已有行为。
 - 优先零新增第三方依赖。沿用 `interfaces/panel/ui/motion.ts` 的 `glide`、`snap`、`settle` 和减少动态效果。缺失效果在共享组件实现一次。保留主题、密度、透明度、字体缩放、读屏标签、中英文和键盘焦点。
 - 默认逻辑视口 1200 × 815，截图 2400 × 1630。左栏 252，主区 948，输入框宽 758.39、高 56、底距 24，贴底末条操作到工具排 48.17。默认关键几何误差不超过 2 个逻辑像素。原生安全区、字体栅格与系统按钮单独检查。
+- 以设计文档「视觉取舍与可用性」为准。P2 复核日期与选中行在实际背景上的对比度。P3 与 P4 共用连续的居中列宽，上限 850，窄窗以可编辑和按键可达为先。以可见宽度 w 为输入，默认参考 `min(850, max(0.8w, min(w − 40, 0.6w + 160)))`，另按字号与控件实测空间调整。回归覆盖 w 从 320 到 1295 逐步增大时列宽不缩小、不突跳，正文与输入框对齐。P4 弱化重复工具边框，减少透明度和动态效果时仍可辨识。P5 显示当前非默认 Agent，避免重复横幅。P6 在 980、1080 双栏时验证发送键中心实际点击，在 1600 验证列宽一致，并核对最大字号、焦点与明暗对比。单面板模式检查返回后草稿和阅读位置。
 - 路径相对仓库。每项只暂存该项实际改动路径，用 `git diff --cached --check` 验证后按路径提交。下文 `nsh test` 的过滤器必须实际命中新增用例。
 
 ## Review Focus
@@ -54,6 +55,30 @@ expect(app.layout('id:panel-main-pane')!.width).toBe(948)
 - [ ] **5. 验证** `nsh test interfaces/panel/ui/titleBandDesktop.test.ts`、`nsh test interfaces/panel/App.test.tsx --filter 'sidebar' -j 1` 及步骤 2。检查其他模块、Web、触屏、全屏、拖动、双击和点击穿透。
 - [ ] **6. 提交** `feat(panel): 让桌面主区贴窗并对齐原生折叠按钮`。
 
+### P1b  对齐桌面 Web 与右栏按钮的运动方向
+
+**Files:** 修改 `interfaces/panel/shell/{Shell.tsx,ChatSidebar.tsx,WorkspacePane.tsx}`、`interfaces/panel/ui/{TitleBand.tsx,titleBandModel.ts}`、`interfaces/panel/App.test.tsx` 和相关几何测试。按需要调整现有 `claimBandWorkspace` 的声明和调用方。复用共享组件，不在各个模块复制按钮。
+
+**Interfaces:** 以当前拥有顶栏的工作区实际边缘为依据。沿用 `WindowChrome`、`BAND_EDGE_GAP` 和共享弹簧。左、右安全区独立。桌面 Web 不接收原生按钮占位。建议右侧留量为当前右栏实际占宽和原生右安全区的较大值再加边距。窄屏覆盖模式保留可达的收起操作和现有触屏导航。
+
+- [ ] **1. 先写回归。** 在普通速度下分别覆盖手动展开、中途反转、完全展开、拖动调整和收起，验证通知始终在折叠键左侧，两个按钮等量左移，收起等量右移到初始位置。切换工作区后不残留上一页的位移。
+- [ ] **2. 确认失败。** 用 `nsh test interfaces/panel/App.test.tsx --filter 'workspace title controls' -j 1` 检查现有顺序或固定位置断言失败，另测桌面 Web 左栏首行和单一设置入口。
+- [ ] **3. 适配左栏。** macOS 折叠键从左栏右端平滑靠向红绿灯。Windows/Linux/Web 左栏整体置顶，折叠键在主题右侧贴分隔线。移除主题旁三横，保留底部齿轮。Web 不套用原生拖动、字体或系统按钮逻辑。
+- [ ] **4. 连接右栏。** 让通知与右栏折叠键按此顺序共同跟随对话区右边缘。展开左移，折叠右移。收起时停在真实系统按钮左侧，无右侧原生按钮时靠窗右缘。保留可访问名称、未读数、焦点、点击穿透和减少动态效果。AI 展开的工作区走同一定位逻辑。
+- [ ] **5. 验证并提交。** 复跑步骤 2、相关标题栏与侧栏测试、`nsh check interfaces/panel` 和 `node --test interfaces/panel/web/host.test.mjs`，确认每个过滤器实际命中。P6 实机加桌面 Web 实际渲染检查，逐帧记录展开左移、收起右移。提交 `feat(panel): 对齐桌面 Web 顶栏并让通知和折叠键跟随右栏`。
+
+### P1e  右栏顶格并让出原生窗口按钮
+
+- [ ] 在共享 `WorkspacePane` 的实际调用路径复现右栏起始位置偏低。桌面分隔线、背景和内容首行到顶，保留主区当前内容位置。P3 将主区视口铺满时只消除一次顶部留位。
+- [ ] 首行根据宿主实时报告的窗口控件占用范围避让，正文全宽。覆盖左右两侧原生按钮、无原生按钮、全屏、缩放、窄窗、拖动、反向、单聊和群聊。检查关闭与重置命中及键盘操作，保留移动端导航。
+- [ ] 正式 macOS 窗口回看顶部像素和按钮位置。P6 在 Windows、Linux 对照真实窗口控件占用范围检查命中，单列模拟与实机结果。
+
+### P1f  统一桌面独立内容页与右栏标题
+
+- [ ] P1e 右栏首行使用共享 `PanelPaneTitle`，只放左对齐的标题。操作放在下方，保留关闭、重置、返回和键盘操作。
+- [ ] 桌面设置概览、各类设置子页和已有页级标题的普通模块复用该组件。移除重复标题，保留页面动作、原生窗口拖动、通知、滚动恢复与触屏布局。聊天主区不显示标题。
+- [ ] 检查标题在左右安全区、折叠键、通知和窗口控制之间的实际可用空间。覆盖收起、反向、全屏、窄窗、缩放、中英文与长标题，核对可访问性树、真实窗口和点击命中。
+
 ### P2  重排导航、账号和单行会话历史
 
 **Files:** 修改 `interfaces/panel/shell/{ChatSidebar.tsx,MoreDrawer.tsx,Shell.tsx,WorkbenchIcon.tsx}`、`interfaces/panel/modules/{Sessions.tsx,Chat.tsx}`、`interfaces/panel/App.test.tsx`。新建 `interfaces/panel/shell/SidebarIdentity.tsx`、`interfaces/panel/ui/EdgeFade.tsx`，在 `interfaces/panel/ui/index.ts` 导出。
@@ -92,7 +117,7 @@ expect(anchorAfter).toEqual(anchorBefore)
 ```
 
 - [ ] **2. 运行** `nsh test interfaces/panel/App.test.tsx --filter 'desktop light full transcript' -j 1`，确认旧标题和工具条占据滚动区。
-- [ ] **3. 实现全高滚动。** 桌面聊天复用 `PanelBleed`，移除标题及顶部工具条。标题仍可供读屏和窗口语义使用。浮层只保留工作区按钮、通知，顶部约 40 渐隐。沿用 `paneBackdrop()`，Linux 和实底模式用渐变与高不透明底。顶部和底部留可滚动内距，尾部按实际工具排和输入框高度更新，首尾都能完整阅读。离底时固定消息键及行内偏移，贴底才跟随，保留回到底部。通知、审批、错误、代码复制、重试不丢失。
+- [ ] **3. 实现全高滚动。** 桌面聊天复用 `PanelBleed`，移除标题及顶部工具条。标题仍可供读屏和窗口语义使用。浮层从左到右只保留通知、工作区折叠键，沿用 P1b 展开向左、收起向右的联动，顶部约 40 渐隐。沿用 `paneBackdrop()`，Linux 和实底模式用渐变与高不透明底。顶部和底部留可滚动内距，尾部按实际工具排和输入框高度更新，首尾都能完整阅读。离底时固定消息键及行内偏移，贴底才跟随，保留回到底部。通知、审批、错误、代码复制、重试不丢失。
 - [ ] **4. 实现 `decideReveal`。** 折叠键重开上次有效视图，失效回托盘。在工作区内选择上下文、文件、活动、设计、浏览器及其他原有视图。保留命令和快捷键。只消费当前用户已授权、当前运行的结构化事件。将现有画布和可展示结果映射到允许的视图，不能从模型正文或任意 URL 推断。若需新能力，先经 Core 已有 Capability 契约注册与授权再接入。手动关闭抑制相同展示，后续新展示可开，用户主动查看其他内容时仅通知。关闭恢复焦点。
 - [ ] **5. 验证** `nsh test interfaces/panel/modules/chat/workspaceReveal.test.ts`、`nsh test interfaces/panel/modules/chat/transcriptFollow.test.ts` 和步骤 2。要求换账号、未知视图、失效授权、乱序和重复展示均不抢焦点，真实有效事件只开一次。
 - [ ] **6. 提交** `feat(chat): 对话铺满窗口并按授权结果展示工作区`。
@@ -113,7 +138,7 @@ expect(copiedAfterDisconnect).toEqual([])
 ```
 
 - [ ] **2. 运行** `nsh test interfaces/panel/App.test.tsx --filter 'desktop light floating composer' -j 1`，确认旧卡片缺少独立功能排与胶囊布局。
-- [ ] **3. 实现几何和输入。** 宽容器 80% 居中，底距 24，胶囊半径 28，功能排底距胶囊 9、项间距 5。按实际行高和换行测量向上增长，到六行或视口四分之一取小者后内滚。宽度按剩余可见聊天区计算。放不下先收拢低频选项，再减边距、同框右下换行。始终保持同一原生输入实例。工具排放附件、可关闭像素伙伴、目录、模型、模式、权限和思考选项。工具间空白不拦截对话滚动。
+- [ ] **3. 实现几何和输入。** 可见聊天区 80% 居中并与正文共用 850 宽度上限，底距 24，胶囊半径 28，功能排底距胶囊 9、项间距 5。按实际行高和换行测量向上增长，到六行或视口四分之一取小者后内滚。宽度按剩余可见聊天区计算。放不下先收拢低频选项，再减边距、同框右下换行。始终保持同一原生输入实例。工具排放附件、可关闭像素伙伴、目录、模型、模式、权限和思考选项。工具间空白不拦截对话滚动。
 - [ ] **4. 实现动作。** 右侧依次放 Markdown 复制、下载、闪电强制插入、语音、发送或停止。运行中另显队列，禁用条件沿用原逻辑。使用 `session.export_html` 的 Markdown 格式和已有 `aleph.downloadArtifact` 保存流程。复制用授权后的完整 Markdown 与 `Clipboard.writeText`，不能把预览截断当成功。写入前复核连接和聊天。保留清草稿、清历史及确认菜单，缺权限、取消和失败分别处理。
 - [ ] **5. 验证** `nsh test interfaces/panel/ui/GrowingComposer.test.tsx`、步骤 2、`just panel-tsx-test`。如动到导出，再跑 `cargo test --locked -p alephcore --lib handlers::artifacts`。实测换行、粘贴、长文选区、贴底、离底、键盘快捷键和不可用宿主。
 - [ ] **6. 提交** `feat(chat): 拆分悬浮功能排和自增高输入框`。
@@ -141,6 +166,8 @@ expect(teamSwitchCalls).toEqual([])
 - [ ] **6. 提交** `feat(panel): 在输入框持续切换单聊 Agent 并按条点名群成员`。
 
 ### P6  用实机证据校准视觉与交互
+
+**无独立横栏是验收前提。** P1b 保证透明浮层和各栏背景到顶，P3 保证聊天滚动视口的上边缘与窗内顶缘重合。用真实 NSH 壳的完整窗口截图保留系统控件与窗顶，分别检查首帧、稳态、左右栏开合与反向、全屏进出及明暗主题。macOS 核对原生红绿灯周围背景随左栏变化，竖分隔线到顶。滚动长对话，逐帧证明文字进入顶部渐隐区，排除固定空行、跨栏色带、横线和阴影。另测拖动、双击、原生按钮和消息命中。只做几何单测、用默认测试宿主或裁掉窗顶的画面，均不能证明通过。
 
 **Files:** 新建 `qa/nsh_s3_chat/{desktop_light.py,test_desktop_light.py,desktop_light_scene.json}` 和 `docs/superpowers/runs/2026-12-20-desktop-chat.md`，复用 `qa/nsh_s3_chat/{motion_capture.swift,motion_native_macos.py,motion_native_linux.py,motion_compare.py}` 与 `qa/nsh_desktop_ipc_windows.py`。在 `.github/workflows/aleph-core-ci.yml` 加入可确定复现的检查。
 

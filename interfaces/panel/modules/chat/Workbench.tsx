@@ -1,7 +1,7 @@
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
-import { PanelAction, PanelStatus, PanelTabs } from "../../ui";
+import { PanelAction, PanelStatus, PanelTabs, type BandWorkspace } from "../../ui";
 import { WorkspacePane } from "../../shell/WorkspacePane";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import type { ViewId, WorkspaceViewSpec } from "../../shell/view";
@@ -340,6 +340,10 @@ type WorkbenchProps = {
   chinese: boolean;
   preferredWidth: number | null;
   onCommitWidth(width: number | null): void;
+  /** Lets the pane reach the window top edge and follow the native window buttons. */
+  windowTop?: boolean;
+  /** Workspace band state (unread badge, toggle button) claimed by the pane itself. */
+  band: Omit<BandWorkspace, "open" | "edge"> | null;
   main: JSX.Element;
   render: Record<ViewId, () => JSX.Element>;
 };
@@ -363,6 +367,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
       label={`${props.chinese ? "打开" : "Open"} ${labels[offer().view][Number(props.chinese)]} · ${offer().key.id}`}
       onPress={() => controller.openResource(offer().key, offer().view)} />}</If>
     <WorkspacePane open={controller.visible() !== null} hidden={props.hidden}
+      windowTop={props.windowTop} band={props.band}
       preferredWidth={props.preferredWidth} onCommitWidth={props.onCommitWidth}
       title={text(2)} closeLabel={text(4)} chinese={props.chinese} close={controller.close}
       closeText={controller.visible() === "design" || controller.visible() === "browser" ? text(4) : undefined}

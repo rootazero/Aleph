@@ -32,13 +32,13 @@ export function springTo(
   target: number,
   name: SpringName,
   options: { jump?: boolean; reduced?: boolean } = {},
-): void {
+): Promise<{ finished: boolean }> | undefined {
   const reduced = options.reduced ?? reduceMotion();
   if (options.jump || reduced) {
     value.set(target);
     return;
   }
-  void value.spring(target, SPRINGS[name]);
+  return value.spring(target, SPRINGS[name]);
 }
 
 /**

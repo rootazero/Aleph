@@ -187,18 +187,44 @@ impl GoalTool {
             .await
     }
 
-    async fn session(&self) -> String {
-        // Per-run truth first: the shared registry handle is process-global
-        // and rewritten at every run start, so a concurrent run of another
-        // agent can overwrite it mid-turn. The task-local is scoped per tool
-        // call by the dispatch chokepoint and cannot race.
-        if let Some(sk) = crate::tools::turn_context::current_session_key() {
-            return sk;
+    async fn session(&self) -> Result<(String, Option<crate::session::events::RunHandoff>)> {
+        use crate::gateway::handoff::{desktop_key, AdmittedTurn};
+        use crate::routing::session_key::SessionKey;
+
+        // Tool routing uses the execution key. Only the matching admitted run can
+        // recover its stable chat key, even for a chat that has never switched.
+        let missing =
+            || AlephError::tool("The desktop goal needs a verified chat turn.".to_string());
+        if let Ok(session) = crate::tools::turn_context::TURN_CONTEXT.try_with(|ctx| {
+            if !desktop_key(&ctx.session_key) {
+                return Ok((ctx.session_key.to_key_string(), None));
+            }
+            let turn =
+                AdmittedTurn::capture_tool(&ctx.run_id, &ctx.session_key).ok_or_else(missing)?;
+            if crate::scope::current_scope()
+                != Some(crate::scope::ScopeAttribution::personal(
+                    &turn.owner_user_id,
+                ))
+            {
+                return Err(missing());
+            }
+            let mut proof = turn.run_handoff();
+            proof.seed_turn_id = None;
+            Ok((turn.chat_key.to_key_string(), Some(proof)))
+        }) {
+            return session;
         }
-        match &self.session_key {
+        let session = match &self.session_key {
             Some(h) => h.read().await.clone(),
             None => String::new(),
+        };
+        if SessionKey::parse(&session)
+            .as_ref()
+            .is_some_and(desktop_key)
+        {
+            return Err(missing());
         }
+        Ok((session, None))
     }
 
     /// Is this turn allowed to reach across session boundaries? Goals are
@@ -799,7 +825,7 @@ token_budget. \
     type Output = GoalOutput;
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
-        let session = self.session().await;
+        let (session, handoff) = self.session().await?;
         if session.is_empty() {
             return Err(AlephError::tool(
                 "goal tool has no active session binding".to_string(),
@@ -899,6 +925,7 @@ token_budget. \
                     // has no completing run to inherit it from — resolves
                     // fire-time authority against them, not the room creator.
                     .with_author(crate::scope::current_room_author());
+                goal.handoff = handoff;
                 if let Some(requested) = args.pursuit_max_iterations {
                     // Hard cap autonomous continuations (R5 menu-bar-first): an
                     // unbounded value would let a single session self-run for
@@ -1520,6 +1547,20 @@ mod tests {
         let mut a = args(GoalAction::Set);
         a.objective = Some(objective.into());
         a
+    }
+
+    #[tokio::test]
+    async fn desktop_goal_cannot_be_created_from_the_shared_session_handle() {
+        let key = crate::routing::session_key::SessionKey::desktop_chat(
+            "main",
+            "0123456789abcdef0123456789abcdef",
+        );
+        let session = key.to_key_string();
+        let (tool, store, _temp) = origin_tool(&session);
+        let mut args = set_args("resume");
+        args.pursuit_max_iterations = Some(3);
+        assert!(tool.call(args).await.is_err());
+        assert!(store.get(&session).unwrap().is_none());
     }
 
     #[tokio::test]

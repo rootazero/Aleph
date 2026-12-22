@@ -11,7 +11,7 @@ use crate::{
     error::{AlephError, Result},
     session::{
         events::SessionEventRecord,
-        raw_view::{authorize, load},
+        raw_view::{authorize, load, verify_bodies, RawSnapshot},
         service::SessionId,
         store::SessionEventStore,
         RawRevision,
@@ -84,8 +84,129 @@ impl Host {
         }
         authorize(&self.caller, &self.id).map_err(failure)
     }
+    async fn handoff_projection(
+        &self,
+    ) -> Result<(RawSnapshot, crate::gateway::handoff::ModelPrefix)> {
+        use crate::gateway::handoff::{guard::RAW_HISTORY_DENIED, model_prefix};
+        use crate::session::service::{global_session_service, RawStoreAccess};
+
+        self.check()?;
+        let denied = || failure(RAW_HISTORY_DENIED);
+        if crate::gateway::handoff::AdmittedTurn::for_continuation(&self.id).is_none() {
+            return Err(denied());
+        }
+        let service = global_session_service().ok_or_else(denied)?;
+        let store = self.store()?;
+        if !service
+            .raw_store(RawStoreAccess(()))
+            .is_some_and(|other| Arc::ptr_eq(&store, &other))
+        {
+            return Err(denied());
+        }
+        let raw =
+            crate::session::raw_view::authorized_snapshot(service.as_ref(), &self.caller, &self.id)
+                .await
+                .map_err(failure)?;
+        let events = service
+            .get_events(&self.id, None, None)
+            .await
+            .map_err(failure)?;
+        let prefix = model_prefix(service.as_ref(), &self.id, &raw, &events)
+            .await
+            .map_err(failure)?
+            .ok_or_else(denied)?;
+        Ok((raw, prefix))
+    }
+
+    async fn check_handoff(&self, revision: &RawRevision) -> Result<()> {
+        use crate::gateway::handoff::{guard::RAW_HISTORY_DENIED, AdmittedTurn};
+        let denied = || failure(RAW_HISTORY_DENIED);
+        let turn = AdmittedTurn::for_continuation(&self.id).ok_or_else(denied)?;
+        turn.revalidate(None).await.map_err(|_| denied())?;
+        if load(self.store()?.as_ref(), &self.id)
+            .await
+            .map_err(failure)?
+            .revision
+            != *revision
+        {
+            return Err(denied());
+        }
+        self.check()
+    }
+
+    pub async fn handoff_search<T: Send>(
+        &self,
+        search: impl FnOnce(&[SessionEventRecord]) -> Result<T> + Send,
+    ) -> Result<T> {
+        use crate::session::events::SessionEvent;
+        let (mut raw, prefix) = self.handoff_projection().await?;
+        raw.events.retain(|row| {
+            row.seq >= prefix.first_live_seq
+                && matches!(
+                    &row.event,
+                    SessionEvent::ToolCallRequested { .. }
+                        | SessionEvent::ToolResult { .. }
+                        | SessionEvent::UserMessage {
+                            synthetic: false,
+                            ..
+                        }
+                        | SessionEvent::AssistantMessage { .. }
+                )
+        });
+        // Pair results only with requests in the verified tail, before opening any archive.
+        verify_bodies(&mut raw, &self.caller, &self.id, None, |row, body, _| {
+            if let (SessionEvent::ToolResult { output, .. }, Some(body)) = (&mut row.event, body) {
+                output.value = if body.linked.is_empty() {
+                    Value::String(body.primary)
+                } else {
+                    json!({"primary":body.primary,"linked":body.linked})
+                };
+            }
+            Ok(())
+        })
+        .map_err(failure)?;
+        let mut rows = prefix.rows;
+        rows.extend(raw.events.into_iter().filter(|row| {
+            !matches!(row.event, SessionEvent::ToolCallRequested { .. })
+                && !raw.gaps.iter().any(|&(a, b)| a <= row.seq && row.seq <= b)
+        }));
+        let result = search(&rows)?;
+        self.check_handoff(&raw.revision).await?;
+        Ok(result)
+    }
+
+    pub async fn handoff_history(&self, start: u64, end: u64) -> Result<Vec<SessionEventRecord>> {
+        let denied = || failure(crate::gateway::handoff::guard::RAW_HISTORY_DENIED);
+        if start > end {
+            return Err(denied());
+        }
+        let (raw, prefix) = self.handoff_projection().await?;
+        let visible = |seq| {
+            prefix
+                .rows
+                .binary_search_by_key(&seq, |row| row.seq)
+                .is_ok()
+        };
+        if end >= prefix.first_live_seq
+            || !visible(start)
+            || !visible(end)
+            || raw
+                .events
+                .iter()
+                .any(|row| start <= row.seq && row.seq <= end && !visible(row.seq))
+            || raw.gaps.iter().any(|&(a, b)| a <= end && b >= start)
+        {
+            return Err(denied());
+        }
+        self.check_handoff(&raw.revision).await?;
+        Ok(prefix.rows)
+    }
+
     pub async fn read(&self, include_folds: bool) -> Result<ReadView<'_>> {
         self.check()?;
+        crate::gateway::handoff::guard::require_original(&self.id, None)
+            .await
+            .map_err(failure)?;
         let store = self.store()?;
         // Reads go directly to the same store as policy and immutable bodies.
         let snapshot = load(store.as_ref(), &self.id).await.map_err(failure)?;
@@ -156,6 +277,9 @@ impl ReadView<'_> {
         {
             return Err(failure("stale context revision"));
         }
+        crate::gateway::handoff::guard::require_original(&h.id, None)
+            .await
+            .map_err(failure)?;
         h.check()
     }
     pub async fn project(&self, folds: &[ViewFold]) -> Result<ProjectedView> {

@@ -23,6 +23,9 @@ use crate::session::events::SessionEventRecord;
 use crate::session::service::{SessionError, SessionId, SessionService};
 use crate::sync_primitives::{Arc, Mutex};
 
+#[cfg(test)]
+pub(crate) use tests::with_compact_history;
+
 /// Default token budget for the tail kept verbatim by a manual compaction —
 /// pi's `keepRecentTokens` (its default is 20 000 too).
 ///
@@ -43,6 +46,15 @@ const MAX_KEEP_TOKENS: usize = 400_000;
 
 const SUMMARY_FRAMING: &str =
     "(Earlier turns condensed at the user's request. Historical context only.)";
+
+pub(super) fn framed_summary(trigger: FoldTrigger, body: &str) -> String {
+    let framing = if trigger == FoldTrigger::PressureEscalation {
+        "(Earlier turns condensed to fit the context window. Historical context only.)"
+    } else {
+        SUMMARY_FRAMING
+    };
+    format!("{SUMMARY_MARKER}\n{framing}\n\n{body}")
+}
 
 /// Options for one manual compaction.
 #[derive(Debug, Clone, Default)]
@@ -374,7 +386,7 @@ pub(super) async fn compact_ranges_with_trigger(
 ) -> anyhow::Result<ManualCompactOutcome> {
     compact_ranges_for_dispatch(
         caller, service, summarizer, fabric, session_id, opts, ranges, expected, cancel, trigger,
-        None,
+        None, None,
     )
     .await
 }
@@ -392,8 +404,10 @@ pub(crate) async fn compact_ranges_for_dispatch(
     cancel: &tokio_util::sync::CancellationToken,
     trigger: FoldTrigger,
     dispatch: Option<(crate::session::replay::ReplayDispatch, uuid::Uuid)>,
+    rpc_store: Option<&dyn crate::gateway::session_store::SessionStore>,
 ) -> anyhow::Result<ManualCompactOutcome> {
     crate::session::raw_view::authorize(caller, session_id)?;
+    crate::gateway::handoff::guard::require_original(session_id, rpc_store).await?;
     let mut progress = super::progress::Progress::new(caller.session_id());
     let result = compact_admitted(
         caller,
@@ -407,6 +421,7 @@ pub(crate) async fn compact_ranges_for_dispatch(
         cancel,
         trigger,
         dispatch,
+        rpc_store,
         &mut progress,
     )
     .await;
@@ -431,6 +446,7 @@ async fn compact_admitted(
     cancel: &tokio_util::sync::CancellationToken,
     trigger: FoldTrigger,
     dispatch: Option<(crate::session::replay::ReplayDispatch, uuid::Uuid)>,
+    rpc_store: Option<&dyn crate::gateway::session_store::SessionStore>,
     progress: &mut super::progress::Progress,
 ) -> anyhow::Result<ManualCompactOutcome> {
     anyhow::ensure!(!cancel.is_cancelled(), "compaction cancelled");
@@ -492,6 +508,7 @@ async fn compact_admitted(
     if service.raw_snapshot(session_id).await?.revision != revision {
         return Ok(skip("conversation changed while preparing summary"));
     }
+    crate::gateway::handoff::guard::require_original(session_id, rpc_store).await?;
     let budget = ViewBudget {
         available: u64::MAX,
         pinned: raw.manual_pins(),
@@ -605,12 +622,7 @@ async fn compact_admitted(
             ));
         }
 
-        let framing = if trigger == FoldTrigger::PressureEscalation {
-            "(Earlier turns condensed to fit the context window. Historical context only.)"
-        } else {
-            SUMMARY_FRAMING
-        };
-        let summary_content = format!("{SUMMARY_MARKER}\n{framing}\n\n{body}");
+        let summary_content = framed_summary(trigger, &body);
         let tokens_after =
             estimate_tokens_smart(&format!("[Historical summary]\n{summary_content}"));
         if tokens_after >= tokens_before {
@@ -816,7 +828,7 @@ fn task_focus(tail: &[UnifiedMessage]) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::session::events::{
         now_ms, EventSeq, MessageContent, RunOutcome, SessionEvent, ToolOutput,
@@ -835,7 +847,7 @@ mod tests {
         }
     }
 
-    fn user(seq: EventSeq, text: &str) -> SessionEventRecord {
+    pub(in crate::context::compact) fn user(seq: EventSeq, text: &str) -> SessionEventRecord {
         rec(
             seq,
             SessionEvent::UserMessage {
@@ -853,7 +865,7 @@ mod tests {
         )
     }
 
-    fn assistant(seq: EventSeq, text: &str) -> SessionEventRecord {
+    pub(in crate::context::compact) fn assistant(seq: EventSeq, text: &str) -> SessionEventRecord {
         rec(
             seq,
             SessionEvent::AssistantMessage {
@@ -1213,7 +1225,7 @@ mod tests {
     // End-to-end: the wire this whole module exists to connect
     // -----------------------------------------------------------------------
 
-    async fn seeded_session(
+    pub(in crate::context::compact) async fn seeded_session(
         turns: usize,
     ) -> (
         InProcessActorSessionService,
@@ -1235,10 +1247,15 @@ mod tests {
         let store = Arc::new(SqliteEventStore::new(conn));
         let service = InProcessActorSessionService::new(store.clone());
         let sid: SessionId = crate::routing::session_key::SessionKey::ephemeral("manual-compact");
+        seed_history(&service, &sid, turns).await;
+        (service, store, sid)
+    }
+
+    async fn seed_history(service: &dyn SessionService, sid: &SessionId, turns: usize) {
         for i in 0..turns {
             service
                 .emit_event(
-                    &sid,
+                    sid,
                     user(
                         0,
                         &format!("request {i} about the migration {}", "q".repeat(400)),
@@ -1248,14 +1265,37 @@ mod tests {
                 .await
                 .unwrap();
             service
-                .emit_event(&sid, bulky(0, &format!("answer {i}")).event)
+                .emit_event(sid, bulky(0, &format!("answer {i}")).event)
                 .await
                 .unwrap();
         }
-        (service, store, sid)
     }
 
-    fn test_fabric(
+    pub(crate) async fn with_compact_history(
+        store: Arc<SqliteEventStore>,
+        id: &SessionId,
+        command: impl std::future::Future<Output = ()>,
+    ) {
+        use crate::builtin_tools::sessions::compact_tool::FIXTURE;
+        use crate::context::fabric::tool_admission::with_tool_admission;
+        let service = Arc::new(InProcessActorSessionService::new(store.clone()));
+        seed_history(service.as_ref(), id, 160).await;
+        let fabric = Arc::new(test_fabric(&store));
+        FIXTURE
+            .scope(
+                (service.clone(), fabric.clone(), fixture_compactor),
+                with_tool_admission(
+                    Some(fabric),
+                    id.to_key_string(),
+                    Default::default(),
+                    command,
+                ),
+            )
+            .await;
+        service.detach(id).await.unwrap();
+    }
+
+    pub(in crate::context::compact) fn test_fabric(
         store: &std::sync::Arc<SqliteEventStore>,
     ) -> crate::context::fabric::ContextFabric {
         crate::context::fabric::ContextFabric::builder(std::sync::Arc::new(
@@ -1264,7 +1304,7 @@ mod tests {
         .policy_store(store.clone())
         .build()
     }
-    fn ready_compactor(body: String) -> ContextCompactor {
+    pub(in crate::context::compact) fn ready_compactor(body: String) -> ContextCompactor {
         let parked = std::sync::Arc::new(ParkingSummarizer {
             body,
             ..ParkingSummarizer::new()
@@ -2613,7 +2653,7 @@ mod tests {
         )
     }
 
-    fn tail_budget_opts() -> ManualCompactOptions {
+    pub(in crate::context::compact) fn tail_budget_opts() -> ManualCompactOptions {
         ManualCompactOptions {
             instructions: None,
             keep_tokens: Some(MIN_KEEP_TOKENS),

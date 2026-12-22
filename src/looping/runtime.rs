@@ -38,13 +38,13 @@ fn loop_continuation_request(
 }
 
 use super::wakeups::{
-    authority, LoopWakeOrigin, RunSettlement, WakeIntent, WakeUsage, WAKE_ORIGIN,
+    authority, dispatch_wake, LoopWakeOrigin, RunSettlement, WakeIntent, WakeUsage,
 };
 use super::{
     control::TaskSettlementLease, task_events::TaskEvents, LoopRegistry, LoopState, LoopStatus,
 };
 use crate::event::{AlephEvent, GlobalBus};
-use crate::gateway::agent_instance::AgentRegistry;
+use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::event_emitter::{origin_fanout, EventEmitter, GatewayEventEmitter};
 use crate::gateway::events::GatewayEventFrame;
@@ -52,6 +52,7 @@ use crate::gateway::execution_adapter::ExecutionAdapter;
 use crate::gateway::execution_engine::{
     continuation_request, ExecutionError, RunRequest, TaskMode,
 };
+use crate::gateway::handoff::{desktop_key, restore_turn, AdmittedTurn, HandoffError};
 use crate::gateway::session_store::SessionStore;
 use crate::routing::session_key::SessionKey;
 use crate::scope::authority::FireAuthority;
@@ -62,6 +63,7 @@ use crate::sync_primitives::Arc;
 use aleph_protocol::loop_wakeups::LoopKey;
 
 const MAX_DELIVERIES: usize = 8;
+const CHAT_UNAVAILABLE: &str = "Desktop chat agent changed or is unavailable. Retry after access is restored or start a new wakeup in the current chat.";
 
 fn fold_wake_run(
     events: &[SessionEventRecord],
@@ -123,6 +125,7 @@ enum ActiveDispatch {
 }
 
 pub struct WakeupRuntime {
+    stopping: CancellationToken,
     registry: Arc<LoopRegistry>,
     agents: Arc<AgentRegistry>,
     adapter: Arc<dyn ExecutionAdapter>,
@@ -157,6 +160,7 @@ impl WakeupRuntime {
             }
         });
         Self {
+            stopping: CancellationToken::new(),
             registry,
             agents,
             adapter,
@@ -288,6 +292,7 @@ impl WakeupRuntime {
                 }
             }
         }
+        runtime.stopping.cancel();
         for (run_id, dispatch) in &in_flight {
             match dispatch {
                 ActiveDispatch::Wake { .. } => {
@@ -393,7 +398,12 @@ impl WakeupRuntime {
             };
             let task_source = tasks.clone();
             let watch_for_read = watch.clone();
-            let root = state.session_id.clone();
+            let root = match state.agent_binding.as_ref() {
+                Some(binding) => {
+                    super::monitor::tool_session_key(&session, Some(binding)).to_key_string()
+                }
+                None => state.session_id.clone(),
+            };
             match grant
                 .carried()
                 .reestablish(async move { task_source.observe(&root, &watch_for_read).await })
@@ -516,8 +526,9 @@ impl WakeupRuntime {
             session_id: state.session_id.clone(),
             instance_id: state.instance,
         };
+        let owner = super::monitor::tool_session_key(&session, state.agent_binding.as_ref());
         if state.status == LoopStatus::Stopped {
-            watch.cancel_owned(&session);
+            watch.cancel_owned(&owner);
         } else {
             match authority(state, &session, self.sessions.as_ref()).await {
                 Ok(FireAuthority::Granted(_)) => {}
@@ -530,7 +541,7 @@ impl WakeupRuntime {
                             LoopStatus::Stopped,
                             Some("Monitored command creator authority was withdrawn".into()),
                         );
-                        watch.cancel_owned(&session);
+                        watch.cancel_owned(&owner);
                     }
                     return;
                 }
@@ -538,10 +549,39 @@ impl WakeupRuntime {
         }
         if let Err(error) = self
             .registry
-            .observe_process(&key, watch, watch.snapshot(&session))
+            .observe_process(&key, watch, watch.snapshot(&owner))
         {
             tracing::warn!(%error, "Session wakeup process observation could not commit");
         }
+    }
+
+    async fn restore_target(
+        &self,
+        state: &LoopState,
+        key: &SessionKey,
+    ) -> Result<(Option<AdmittedTurn>, Arc<AgentInstance>), HandoffError> {
+        let proof = if desktop_key(key) {
+            let owner = state
+                .owner_user_id
+                .as_ref()
+                .filter(|owner| Some(*owner) == state.creator_principal.as_ref())
+                .ok_or(HandoffError::Forbidden)?;
+            state
+                .agent_binding
+                .as_ref()
+                .map(|binding| crate::session::events::RunHandoff {
+                    input: crate::session::events::HandoffInput::Unverified,
+                    agent_id: binding.agent_id.clone(),
+                    revision: binding.revision,
+                    owner_user_id: owner.clone(),
+                    seed_turn_id: None,
+                })
+        } else if state.agent_binding.is_some() {
+            return Err(HandoffError::Conflict);
+        } else {
+            None
+        };
+        restore_turn(&self.sessions, &self.agents, key, proof.as_ref()).await
     }
 
     async fn reconcile_batch(
@@ -573,7 +613,17 @@ impl WakeupRuntime {
         } else {
             match authority(state, &session, self.sessions.as_ref()).await {
                 Ok(FireAuthority::Granted(grant)) => Some(grant),
-                Ok(FireAuthority::Unknown(_)) | Err(_) => return Ok(()),
+                Ok(FireAuthority::Unknown(_)) | Err(_) => {
+                    if state.is_active() && desktop_key(&session) {
+                        self.registry.transition_for(
+                            &key.session_id,
+                            key.instance_id,
+                            LoopStatus::Paused,
+                            Some("Batch creator authority could not be verified".into()),
+                        );
+                    }
+                    return Ok(());
+                }
                 _ => {
                     self.registry.transition_for(
                         &key.session_id,
@@ -613,10 +663,30 @@ impl WakeupRuntime {
         let Some(grant) = grant.filter(|_| state.status == LoopStatus::Active) else {
             return Ok(());
         };
-        let Some(agent) = self.agents.get(session.agent_id()).await else {
-            return Ok(());
-        };
         let capacity = MAX_DELIVERIES.saturating_sub(deliveries.len());
+        if capacity == 0
+            || !batch
+                .items
+                .iter()
+                .any(|item| item.status == BatchItemStatus::Pending)
+        {
+            return Ok(());
+        }
+        let (turn, agent) = match self.restore_target(state, &session).await {
+            Ok(target) => target,
+            Err(error) => {
+                if desktop_key(&session) {
+                    tracing::warn!(?error, session = %state.session_id, "Batch agent could not be restored");
+                    self.registry.transition_for(
+                        &key.session_id,
+                        key.instance_id,
+                        LoopStatus::Paused,
+                        Some(CHAT_UNAVAILABLE.into()),
+                    );
+                }
+                return Ok(());
+            }
+        };
         for item in self.registry.reserve_batch_items(&key, capacity)? {
             let request = loop_continuation_request(state, &session, state.prompt.clone(), &grant);
             let id = item.id.to_string();
@@ -627,14 +697,27 @@ impl WakeupRuntime {
             let adapter = self.adapter.clone();
             let registry = self.registry.clone();
             let loop_key = key.clone();
+            let desktop = turn.is_some();
+            let turn = turn.clone();
             let task = deliveries.spawn(async move {
                 let status = match serde_json::to_value(item.input) {
-                    Ok(input) => match adapter
-                        .launch_loop_batch_item(request, agent, &launch_id, input, launch_cancel)
-                        .await
+                    Ok(input) => match AdmittedTurn::scope(
+                        turn,
+                        request.run_id.clone(),
+                        adapter.launch_loop_batch_item(
+                            request, agent, &launch_id, input, launch_cancel.clone(),
+                        ),
+                    )
+                    .await
                     {
                         Ok(()) => BatchItemStatus::Running,
                         Err(ExecutionError::DeliveryUnconfirmed) => return,
+                        Err(ExecutionError::Cancelled) if desktop && !launch_cancel.is_cancelled() => {
+                            if let Err(error) = registry.pause_batch_dispatch(&loop_key, item.id, CHAT_UNAVAILABLE) {
+                                tracing::warn!(%error, dispatch_id = %launch_id, "Could not pause refused batch item");
+                            }
+                            return;
+                        }
                         Err(ExecutionError::Cancelled) => BatchItemStatus::Cancelled,
                         Err(error) => {
                             tracing::debug!(%error, dispatch_id = %launch_id, "Native batch item refused before launch");
@@ -764,13 +847,28 @@ impl WakeupRuntime {
                 .registry
                 .deny_pending(&wake.origin, "Session key is unavailable");
         };
-        let Some(agent) = self.agents.get(key.agent_id()).await else {
-            return self
-                .registry
-                .pause_pending(&wake.origin, "Session wakeup agent is unavailable".into());
+        let (turn, agent) = match self.restore_target(&state, &key).await {
+            Ok(target) => target,
+            Err(error) if desktop_key(&key) => {
+                tracing::warn!(?error, session = %state.session_id, "Wakeup agent could not be restored");
+                return self
+                    .registry
+                    .pause_pending(&wake.origin, CHAT_UNAVAILABLE.into());
+            }
+            Err(_) => {
+                return self
+                    .registry
+                    .pause_pending(&wake.origin, "Session wakeup agent is unavailable".into())
+            }
         };
         let grant = match authority(&state, &key, self.sessions.as_ref()).await {
             Ok(FireAuthority::Granted(grant)) => grant,
+            _ if desktop_key(&key) => {
+                return self.registry.pause_pending(
+                    &wake.origin,
+                    "Wakeup creator authority could not be verified".into(),
+                );
+            }
             Err(ExecutionError::Failed(error)) => {
                 tracing::debug!(%error, session = state.session_id, "Could not revalidate wakeup creator");
                 return Ok(());
@@ -788,11 +886,24 @@ impl WakeupRuntime {
         );
         let mut request = loop_continuation_request(&state, &key, prompt, &grant);
         request.run_id.clone_from(&wake.origin.run_id);
+        self.execute_wakeup(&state, &wake, turn, agent, request)
+            .await
+    }
+
+    async fn execute_wakeup(
+        &self,
+        state: &LoopState,
+        wake: &WakeIntent,
+        turn: Option<AdmittedTurn>,
+        agent: Arc<AgentInstance>,
+        request: RunRequest,
+    ) -> crate::error::Result<()> {
+        let key = &request.session_key;
         let base: Arc<dyn EventEmitter + Send + Sync> =
             Arc::new(GatewayEventEmitter::new(self.bus.clone()));
         let emitter = match (
             origin_fanout::channel_registry(),
-            agent.origin_route(&key).await,
+            agent.origin_route(key).await,
         ) {
             (Some(registry), Some((channel, conversation))) => Arc::new(
                 origin_fanout::OriginFanoutEmitter::new(base, registry, channel, conversation)
@@ -800,13 +911,18 @@ impl WakeupRuntime {
             ),
             _ => base,
         };
-        let outcome = match WAKE_ORIGIN
-            .scope(
-                wake.origin.clone(),
+        let desktop = desktop_key(key);
+        let (result, user_cancelled) = dispatch_wake(
+            wake.origin.clone(),
+            self.stopping.clone(),
+            AdmittedTurn::scope(
+                turn,
+                request.run_id.clone(),
                 self.adapter.execute(request, agent, emitter),
-            )
-            .await
-        {
+            ),
+        )
+        .await;
+        let outcome = match result {
             Ok(()) => RunSettlement::Completed,
             Err(ExecutionError::AgentBusy(_)) => return Ok(()),
             Err(ExecutionError::Cancelled) => RunSettlement::Cancelled,
@@ -822,6 +938,17 @@ impl WakeupRuntime {
             now_ms() as u64,
             usage,
         )?;
+        if !settled && desktop && outcome == RunSettlement::Cancelled {
+            if user_cancelled {
+                return self.registry.cancel_pending(wake, now_ms() as u64);
+            }
+            if self.stopping.is_cancelled() {
+                return Ok(());
+            }
+            return self
+                .registry
+                .pause_pending(&wake.origin, CHAT_UNAVAILABLE.into());
+        }
         if !settled && outcome != RunSettlement::Completed {
             self.registry.pause_pending(
                 &wake.origin,
@@ -845,6 +972,179 @@ mod tests {
         let key = SessionKey::from_key_string(&state.session_id).unwrap();
         let grant = crate::scope::authority::Granted::legacy(&Default::default());
         loop_continuation_request(state, &key, state.prompt.clone(), &grant)
+    }
+
+    enum DuringPermitWait {
+        ReplaceAgent,
+        SettleTask,
+        CancelThenShutdown,
+        ShutdownThenCancel,
+    }
+
+    async fn cancel_waiting_clock(event: DuringPermitWait) -> (Arc<LoopRegistry>, WakeIntent) {
+        use crate::gateway::{execution_engine::blocked_wakeup_engine, handoff::HandoffFixture};
+        let (fixture, turn) = HandoffFixture::switched().await;
+        let agent = fixture.agents.get("second").await.unwrap();
+        let session = fixture.key.to_key_string();
+        let mut state =
+            LoopState::new(&session, "check", Cadence::Fixed { interval_ms: 1000 }, 100);
+        state.creator_principal = Some(turn.owner_user_id.clone());
+        state.owner_user_id = state.creator_principal.clone();
+        state.agent_binding = Some(turn.binding.clone());
+        state.next_wake_ms = Some(1100);
+        if matches!(event, DuringPermitWait::SettleTask) {
+            state.task_watch = Some(
+                serde_json::from_value(serde_json::json!({
+                    "task_id": "review", "created_at": 100, "status": "pending", "settled": false
+                }))
+                .unwrap(),
+            );
+        }
+        let registry = Arc::new(LoopRegistry::default());
+        let instance = registry
+            .try_put(state, None)
+            .unwrap()
+            .unwrap()
+            .state
+            .instance;
+        let (state, wake) = registry
+            .clock_due(&session, instance, 1100)
+            .unwrap()
+            .unwrap();
+        let mut request = restored_request(&state);
+        request.run_id.clone_from(&wake.origin.run_id);
+        let (engine, permits) = blocked_wakeup_engine("second");
+        let runtime = WakeupRuntime::new(
+            registry.clone(),
+            fixture.agents.clone(),
+            engine.clone(),
+            agent.session_store(),
+            crate::session::in_process::new_test_session_service(),
+            Arc::new(GatewayEventBus::new()),
+            None,
+            Arc::default(),
+        );
+        let deliver = runtime.execute_wakeup(&state, &wake, Some(turn), agent, request);
+        let abort = async {
+            while engine.concurrency_snapshot().waiting == 0 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                engine.active_run_for_session(&session).as_deref(),
+                Some(wake.origin.run_id.as_str())
+            );
+            if matches!(event, DuringPermitWait::ReplaceAgent) {
+                assert!(
+                    fixture
+                        .agents
+                        .set_allowed_users("second", Some(vec!["alice".into()]))
+                        .await
+                );
+            }
+            if matches!(event, DuringPermitWait::ShutdownThenCancel) {
+                runtime.stopping.cancel();
+            }
+            engine.cancel(&wake.origin.run_id).await.unwrap();
+            if matches!(event, DuringPermitWait::CancelThenShutdown) {
+                runtime.stopping.cancel();
+                let _ = runtime.adapter.cancel(&wake.origin.run_id).await;
+            }
+            if let Some(watch) = &state.task_watch {
+                registry
+                    .observe_task(
+                        &wake.origin.key,
+                        watch,
+                        crate::looping::task_events::TaskWatchObservation {
+                            status: crate::tasks::coordination::CoordTaskStatus::Completed,
+                            outcome: Some(aleph_protocol::loop_wakeups::TaskOutcome::Completed),
+                        },
+                    )
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(deliver, abort)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        drop(permits);
+        if matches!(event, DuringPermitWait::ShutdownThenCancel) {
+            return (registry, wake);
+        }
+        let paused = registry.get(&session).unwrap();
+        assert!(paused.is_paused());
+        assert_eq!(paused.iterations_used, 0);
+        registry.transition_for(&session, instance, LoopStatus::Active, None);
+        (registry, wake)
+    }
+
+    #[tokio::test]
+    async fn cancelled_while_waiting_for_a_permit_does_not_replay_on_resume() {
+        let (registry, wake) = cancel_waiting_clock(DuringPermitWait::ReplaceAgent).await;
+        let session = &wake.origin.key.session_id;
+        let instance = wake.origin.key.instance_id;
+        let due = registry.get(session).unwrap().next_wake_ms.unwrap();
+        assert!(registry
+            .clock_due(session, instance, due - 1)
+            .unwrap()
+            .is_none());
+        let (_, next) = registry.clock_due(session, instance, due).unwrap().unwrap();
+        assert_ne!(next.origin.run_id, wake.origin.run_id);
+    }
+
+    #[tokio::test]
+    async fn successful_permit_cancel_before_shutdown_does_not_replay_on_resume() {
+        let (registry, wake) = cancel_waiting_clock(DuringPermitWait::CancelThenShutdown).await;
+        let key = &wake.origin.key;
+        assert!(registry
+            .clock_due(&key.session_id, key.instance_id, 1101)
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn shutdown_before_permit_cancel_retries_the_same_wake() {
+        let (registry, wake) = cancel_waiting_clock(DuringPermitWait::ShutdownThenCancel).await;
+        let key = &wake.origin.key;
+        let (state, retry) = registry
+            .clock_due(&key.session_id, key.instance_id, 1101)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.iterations_used, 0);
+        assert_eq!(retry, wake);
+    }
+
+    #[tokio::test]
+    async fn cancelled_clock_preserves_task_settled_after_dispatch() {
+        let (registry, clock) = cancel_waiting_clock(DuringPermitWait::SettleTask).await;
+        let key = &clock.origin.key;
+        let (state, next) = registry
+            .clock_due(&key.session_id, key.instance_id, 1101)
+            .unwrap()
+            .unwrap();
+        assert!(state.task_watch.unwrap().settled);
+        assert_ne!(next.origin.run_id, clock.origin.run_id);
+        assert_eq!(
+            next.reasons,
+            vec![crate::looping::wakeups::WakeReason::TaskSettled {
+                task_id: "review".into(),
+                status: aleph_protocol::loop_wakeups::TaskOutcome::Completed,
+            }]
+        );
+        assert!(registry.admit_wakeup(&next.origin, 1102).unwrap());
+        assert!(registry
+            .settle_wakeup(
+                &next.origin,
+                RunSettlement::Completed,
+                1103,
+                WakeUsage::default()
+            )
+            .unwrap());
+        assert!(registry
+            .clock_due(&key.session_id, key.instance_id, 1104)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

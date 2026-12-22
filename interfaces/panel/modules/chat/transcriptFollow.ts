@@ -15,6 +15,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     velocity = 0;
   }
   let lastWrite: number | undefined;
+  let pendingAnchor: { end: number; next: number; returnTo?: number } | undefined;
   let startEnd = 0;
   let closestGap = Infinity;
 
@@ -24,11 +25,13 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     closestGap = Infinity;
     pause();
     lastWrite = undefined;
+    pendingAnchor = undefined;
   }
 
   function resume(end = offset, pendingJump = false) {
     following = true;
     offset = target = Math.max(0, end);
+    pendingAnchor = undefined;
     pause();
     // A virtual list can report zero between replacing rows and applying scrollToEnd.
     lastWrite = pendingJump ? target : undefined;
@@ -41,7 +44,14 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     pause,
     layout(contentHeight: number, viewportHeight: number) {
       if (!following) return false;
-      target = Math.max(0, contentHeight - viewportHeight);
+      const end = Math.max(0, contentHeight - viewportHeight);
+      // Keep the original clamp through partial recoveries until the native report arrives.
+      const recoveringClamp = pendingAnchor?.end === offset && target < offset;
+      if (lastWrite === undefined && end !== target && end !== pendingAnchor?.end && !recoveringClamp) {
+        if (end > target) pendingAnchor = { end: target, next: offset + (end - target), returnTo: offset };
+        else pendingAnchor = target === offset ? { end: target, next: end } : undefined;
+      }
+      target = end;
       return target !== (lastWrite ?? offset);
     },
     endDrag(start: number) {
@@ -56,18 +66,25 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       const end = Math.max(0, event.contentSize.height - event.size.height);
       // Virtual rows can change their estimates as they mount. A height
       // correction and its offset correction describe the same viewport.
-      const wentUp = next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON &&
-        Math.abs(end - target) <= POSITION_EPSILON;
-      if (following && wentUp && lastWrite === undefined) interrupt();
+      const stableEnd = Math.abs(end - target) <= POSITION_EPSILON;
+      const wentUp = stableEnd && next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON;
+      const correction = stableEnd && pendingAnchor?.end === target && Math.abs(next - pendingAnchor.next) <= POSITION_EPSILON;
+      pendingAnchor = correction && pendingAnchor?.returnTo !== undefined
+        ? { end: target, next: pendingAnchor.returnTo }
+        : undefined;
+      if (following && wentUp && lastWrite === undefined && !correction) interrupt();
       // A growing list can move the anchor without closing the distance to the end.
       if (!following) {
         const gap = end - next;
         closestGap = Math.min(closestGap, gap);
-        if (mayResume && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
+        if (mayResume && stableEnd && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
       }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
-      offset = lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON ? lastWrite : next;
-      if (lastWrite !== undefined && next >= lastWrite - POSITION_EPSILON) lastWrite = undefined;
+      // Reflow can report an anchor beyond the pending write before its own scroll event arrives.
+      if (lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON) {
+        offset = lastWrite;
+        lastWrite = undefined;
+      } else offset = next;
     },
     frame(nowMs: number) {
       const remaining = target - (lastWrite ?? offset);
@@ -83,6 +100,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       const gap = (remaining + slope * dt) * decay;
       velocity = (velocity + slope * dt / FOLLOW_TIME_MS) * decay;
       const next = gap <= POSITION_EPSILON || remaining <= 0 ? target : target - gap;
+      pendingAnchor = undefined;
       lastWrite = next;
       writeOffset(next);
       if (next === target) pause();

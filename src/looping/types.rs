@@ -223,6 +223,8 @@ pub struct LoopState {
     /// Verified person who requested activation, independent of the room owner.
     #[serde(default)]
     pub creator_principal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_binding: Option<aleph_protocol::chat_handoff::AgentBinding>,
     /// Resolved parent mode bound at start, absent for legacy and standalone loops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_mode: Option<SessionMode>,
@@ -338,6 +340,7 @@ impl LoopState {
             owner_user_id: None,
             scope_id: None,
             creator_principal: None,
+            agent_binding: None,
             inherited_mode: None,
             creator_role: None,
             channel_tool_permissions: None,

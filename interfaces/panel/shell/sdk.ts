@@ -16,7 +16,7 @@ export function composerKey({ generation, target }: ComposerId): string {
   return JSON.stringify([generation, "session" in target ? "session" : "draft", "session" in target ? target.session : target.draft]);
 }
 
-type ChatDraftChoice = { draft: string; status: "failed" | "unknown" | "saved" };
+type ChatDraftChoice = { draft: string; status: "failed" | "unknown" | "saved"; summary?: string };
 
 export function createChatSends(generation: () => number, connected: () => boolean, changed: () => void) {
   let nextDraft = 0;
@@ -32,7 +32,7 @@ export function createChatSends(generation: () => number, connected: () => boole
     chatDrafts: () => [...detached.values()],
     newChatDraft(restore?: string, saveCurrent = false) {
       const current = sends.get(composerKey(composerId(null)));
-      if (restore === undefined ? !current : !detached.delete(restore)) return false;
+      if (restore === undefined ? !current && !saveCurrent : !detached.delete(restore)) return false;
       if (!current?.pending && (current?.unknown || saveCurrent)) {
         detached.set(draft, { draft, status: current?.unknown ? "unknown" : "saved" });
       }
@@ -117,6 +117,7 @@ export const SESSION_BUSY = -32032;
 const chatRestoreReads = new Set([
   "chat.history", "clarification.pending", "sessions.list", "thinking.get", "config.get_tool_permissions",
   "agents.list", "agents.teams", "teams.list", "chat.transcript_details",
+  "exec.approvals.pending", "artifacts.summary",
 ]);
 
 const CHAT_TAB = "aleph:chat";
@@ -126,6 +127,7 @@ export type ObservationPosition = { target: string; cursor: string };
 
 /** Draft state retained across Chat mounts of the same live connection. */
 export type ChatComposerState = {
+  binding?: AgentBinding | null;
   selectedCommand?: { word: string; identity: string } | null;
   text: string;
   files: unknown[];
@@ -134,11 +136,37 @@ export type ChatComposerState = {
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;
 };
+type ChatSubmission = { text: string; files: DraftFile[]; binding: AgentBinding | null; attempt?: string };
 export type ChatSendLease = {
   clearSubmittedText(): void;
   finish(outcome: "accepted" | "refused" | "unknown", sessionKey?: string): void;
 };
-type ChatSendAcknowledgement = { workflow_answer?: { run_id: string; task_id: string }; run_id: string; session_key: string; message_id?: string; queue_controls?: boolean };
+const switchBlocks = ["shared", "unknown_origin", "read_only", "running", "approval", "queue", "uncertain", "continuation"] as const;
+export type SwitchBlock = typeof switchBlocks[number];
+export type SwitchAgent = { session_key: string; agent_id: string; expected_revision: number; request_id: string };
+export type AgentBinding = { agent_id: string; revision: number; blocked?: SwitchBlock | null };
+type ChatSendAcknowledgement = ChatRunReceipt & { workflow_answer?: { run_id: string; task_id: string }; message_id?: string; queue_controls?: boolean };
+
+export function readAgentBinding(value: unknown): AgentBinding | null {
+  if (value == null) return null;
+  const binding = value as AgentBinding;
+  if (typeof binding.agent_id !== "string" || !binding.agent_id.trim() || !Number.isSafeInteger(binding.revision) ||
+      binding.revision < 0 || (binding.blocked != null && !switchBlocks.includes(binding.blocked))) {
+    throw new Error("Invalid chat agent binding");
+  }
+  return binding;
+}
+
+function checkSendBinding(result: Partial<ChatRunReceipt>, params: Record<string, unknown>, expected?: AgentBinding | null) {
+  const binding = readAgentBinding(result.agent_binding);
+  if (!binding) return;
+  const wrongTarget = params.independent_chat && binding.agent_id !== params.agent_id;
+  const wrongBinding = params.expected_revision != null && (binding.revision !== params.expected_revision ||
+    binding.agent_id !== expected?.agent_id || binding.revision !== expected.revision);
+  if (wrongTarget || wrongBinding) {
+    throw new Error("Mismatched chat.send binding");
+  }
+}
 
 /** A JSON-RPC error answer, or a host failure (`code` -32090). */
 export class RpcError extends Error {
@@ -227,10 +255,10 @@ export type ShellAccess = {
   rememberObservation(module: string, position: ObservationPosition | null): void;
   composerId(key: string | null): ComposerId;
   chatDrafts(): ChatDraftChoice[];
-  newChatDraft(restore?: string): boolean;
+  newChatDraft(restore?: string, fresh?: boolean): boolean;
   chatSendPending(id: ComposerId): boolean;
   beginChatSend(id: ComposerId, attempt?: string): ((unknown: boolean, refused?: boolean) => void) | null;
-  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[]; attempt?: string }): ChatSendLease | null;
+  acquireChatSend(sessionKey: string | null, submitted: ChatSubmission): ChatSendLease | null;
   chatSendUnknown(id: ComposerId, attempt?: string): boolean;
   dismissChatSendUnknown(id: ComposerId, attempt?: string): void;
   onConnection(listener: (state: ConnectionState) => void): () => void;
@@ -239,7 +267,7 @@ export type ShellAccess = {
   registerCommand(spec: CommandSpec): () => void;
 };
 
-export type ChatRunReceipt = { run_id: string; session_key: string };
+export type ChatRunReceipt = { run_id: string; session_key: string; agent_binding?: AgentBinding | null };
 export type ChatTerminalRun = { run_id: string; session_key?: string };
 
 export function readChatTerminalRun(event: PanelEvent): ChatTerminalRun | undefined {
@@ -312,6 +340,8 @@ type VoiceRpcParams = {
   "voice.turn.cancel": { turn_id: string };
 };
 
+export type SessionRefresh = { readonly queued: boolean; result: Promise<unknown> };
+
 export type PanelSdk = {
   quitClient?(): Promise<void>;
   readonly key: string;
@@ -325,6 +355,7 @@ export type PanelSdk = {
   workspaceGeneration(): number;
   workspaceViews(): readonly WorkspaceViewSpec[];
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  refreshSession(method: "sessions.list" | "thinking.get" | "chat.history", params?: Record<string, unknown>): SessionRefresh;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
   connectionScope(): object;
   teamCommand(team: string): TeamCommand | undefined;
@@ -336,7 +367,7 @@ export type PanelSdk = {
   designPreviewCloser(sessionKey: string): (viewerId: string) => Promise<void>;
   voiceActive(): boolean;
   invokeVoice<M extends keyof VoiceRpcParams>(method: M, params: VoiceRpcParams[M]): Promise<unknown>;
-  sendOwnedChat(params: Record<string, unknown>, canDispatch?: () => boolean): OwnedChatSend;
+  sendOwnedChat(params: Record<string, unknown>, canDispatch?: () => boolean, expected?: AgentBinding | null): OwnedChatSend;
   /** One-shot: on voice connection loss or just before this SDK is disposed. */
   onInvalidate(listener: () => void): () => void;
   subscribe(listener: (state: ConnectionState) => void): () => void;
@@ -355,12 +386,13 @@ export type PanelSdk = {
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
-  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[]; attempt?: string }): ChatSendLease | null;
+  acquireChatSend(sessionKey: string | null, submitted: ChatSubmission): ChatSendLease | null;
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
-  sendChat(params: Record<string, unknown>, lease?: ChatSendLease): Promise<ChatSendAcknowledgement>;
+  switchChatAgent(change: SwitchAgent): Promise<AgentBinding>;
+  sendChat(params: Record<string, unknown>, lease?: ChatSendLease, expected?: AgentBinding | null): Promise<ChatSendAcknowledgement>;
   chatDrafts(): ChatDraftChoice[];
-  newChatDraft(restore?: string): boolean;
+  newChatDraft(restore?: string, fresh?: boolean): boolean;
   chatSendPending(key: string | null): boolean;
   chatSendUnknown(key: string | null, attempt?: string): boolean;
   dismissChatSendUnknown(key: string | null, attempt?: string): void;
@@ -415,6 +447,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     return release;
   };
 
+  const pendingReads = new Map<string, SessionRefresh>();
   const sdk: PanelSdk = {
     key,
     generation,
@@ -449,14 +482,32 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       if (command) shell.teamCommands.set(team, command);
       else shell.teamCommands.delete(team);
     },
+    refreshSession(method, params = {}) {
+      const id = JSON.stringify([method, params]);
+      const pending = pendingReads.get(id);
+      if (pending) return pending;
+      const read = {
+        queued: true,
+        result: new Promise<unknown>(resolve => requestAnimationFrame(() => {
+          read.queued = false;
+          pendingReads.delete(id);
+          resolve(sdk.invoke(method, params));
+        })),
+      };
+      pendingReads.set(id, read);
+      return read;
+    },
     async invoke(method, params = {}) {
+      const directory = key === CHAT_TAB && method === "sessions.directory" ? { ...params } : undefined;
       for (let attempt = 0; ; attempt++) {
         if (!current()) throw new Error("disposed");
         try {
-          return await shell.rpc(method, params);
+          return await shell.rpc(method, directory ?? params);
         } catch (error) {
           // Only the host's pre-dispatch refusal is safe to replay. Never retry an ambiguous failure.
-          if (attempt >= 2 || !ownsChat() || !chatRestoreReads.has(method) ||
+          const retryableRead = key === "shell:identity" ? method === "users.me" :
+            ownsChat() && (chatRestoreReads.has(method) || directory?.action === "inspect");
+          if (attempt >= 2 || !retryableRead ||
               !(error instanceof RpcError) || error.code !== HOST_UNAVAILABLE ||
               error.message !== "the ordinary RPC queue is full") throw error;
         } finally {
@@ -514,7 +565,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         if (!voiceActive()) throw new Error("Voice connection unavailable");
       }
     },
-    sendOwnedChat(params, canDispatch) {
+    sendOwnedChat(params, canDispatch, expected) {
       if (voiceBinding === undefined || !voiceActive() || disposing) throw new Error("Voice connection unavailable");
       if (room && (params.session_key !== room.session_key || params.project_id !== room.room_project_id)) {
         throw new Error("Voice send does not match the selected project room");
@@ -626,7 +677,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
               (target !== null && result.session_key !== target)) {
             throw new Error("Invalid chat.send receipt");
           }
-          run = { run_id: result.run_id, session_key: result.session_key };
+          checkSendBinding(result, params, expected);
+          run = { run_id: result.run_id, session_key: result.session_key,
+            ...(result.agent_binding ? { agent_binding: result.agent_binding } : {}) };
           unknown = false;
           finish(false);
           if (!voiceActive()) abort();
@@ -734,7 +787,24 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       if (room) roomPosition = position;
       else shell.rememberObservation(key, position);
     },
-    async sendChat(params, lease) {
+    async switchChatAgent(change) {
+      if (!ownsChat() || room || !change.session_key?.trim() || !change.agent_id?.trim() || !change.request_id?.trim() ||
+          !Number.isSafeInteger(change.expected_revision) || change.expected_revision < 0) throw new Error("Invalid chat switch");
+      const id = shell.composerId(change.session_key);
+      const finish = !shell.chatSendUnknown(id) && shell.beginChatSend(id);
+      if (!finish) throw new Error("A send is already pending");
+      try {
+        const binding = readAgentBinding(await shell.rpc("chat.switch_agent", change));
+        if (!binding || binding.agent_id !== change.agent_id || binding.revision <= change.expected_revision) {
+          throw new Error("Invalid chat.switch_agent acknowledgement");
+        }
+        return binding;
+      } finally {
+        finish(false);
+        if (!current()) throw new Error("disposed");
+      }
+    },
+    async sendChat(params, lease, expected) {
       const target = typeof params.session_key === "string" ? params.session_key : null;
       const legacyFinish = lease || !ownsChat() ? null : shell.beginChatSend(shell.composerId(target));
       if (ownsChat() && !lease && !legacyFinish) throw new Error("A send is already pending");
@@ -751,6 +821,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
             typeof result.run_id !== "string" || !result.run_id || (target !== null && result.session_key !== target)) {
           throw new Error("Invalid chat.send acknowledgement");
         }
+        checkSendBinding(result, params, expected);
         if (lease) { outcome = "accepted"; acknowledgedKey = result.session_key; }
         if (!current()) throw new Error("disposed");
         outcome = "accepted";
@@ -765,7 +836,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       }
     },
     chatDrafts: () => ownsChatSession(null) ? shell.chatDrafts() : [],
-    newChatDraft: (restore) => ownsChatSession(null) && shell.newChatDraft(restore),
+    newChatDraft: (restore, fresh) => ownsChatSession(null) && shell.newChatDraft(restore, fresh),
     chatSendPending: (key) => ownsChatSession(key) && shell.chatSendPending(shell.composerId(key)),
     chatSendUnknown: (key, attempt) => ownsChatSession(key) && shell.chatSendUnknown(shell.composerId(key), attempt),
     dismissChatSendUnknown(key, attempt) {

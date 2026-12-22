@@ -221,7 +221,7 @@ pub fn ack(session: &str, owner: &str, recovery: &str, key: &str) -> Result<Valu
         .position(|d| d.owner == owner && d.summary.recovery_id == recovery)
         .ok_or(REFUSED)?;
     lane.recovery.drafts.remove(index);
-    if lane.tickets.is_empty() && lane.recovery.is_empty() {
+    if lane.is_empty() {
         map.remove(session);
     }
     let result = json!({"status": "acknowledged"});

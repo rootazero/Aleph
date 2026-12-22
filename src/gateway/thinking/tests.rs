@@ -120,6 +120,7 @@ async fn route_race(store: Arc<dyn SessionStore>, tmp: &tempfile::TempDir) {
         handle_create_db(
             JsonRpcRequest::with_id("session.create", None, json!(1)),
             store.clone(),
+            None,
         ),
     )
     .await
@@ -230,6 +231,7 @@ async fn thinking_resource_contract_authority_and_revision() {
         handle_create_db(
             JsonRpcRequest::with_id("session.create", None, json!(1)),
             store.clone(),
+            None,
         ),
     )
     .await

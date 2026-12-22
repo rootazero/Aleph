@@ -1425,6 +1425,7 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
                 : [{ role: "user", content: message, run_id: "done", timestamp: "t1" },
                   { role: "assistant", content: "Survey completed", run_id: "done", timestamp: "t2" }];
               return ok({ session_key: params.session_key, messages, total: messages.length,
+                session: { agent_binding: { agent_id: "main", revision: 4 } },
                 active_run: !other && scenario === "active" && sends.length > 0 ? "newer" : null });
             }
             case "workbench.list": return ok({ session_instance: "one", keys: [form] });
@@ -1471,6 +1472,8 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
     const lookup = app.press("查询原请求结果");
     try {
       await app.waitUntil(() => sends.length === 2);
+      expect(sends[0].expected_revision).toBe(4);
+      expect(sends[0].binding).toBe(undefined);
       expect(sends[1]).toEqual({ ...sends[0], message: { catalog_recovery: message } });
       if (scenario === "switched") {
         await app.press("label:Open chat Other room");

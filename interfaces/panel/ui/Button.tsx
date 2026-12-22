@@ -46,6 +46,17 @@ export type ActionProps = Pick<ButtonProps, "accessibilityDescription" | "access
 /** Square for a glyph, padded for text; the square keeps the control height. */
 const padding = (icon: boolean | undefined) => icon ? (touchLayout() ? "size-11" : "size-7") : "px-2.5 py-1";
 
+export function rowActionClass(target: "row" | "icon") {
+  const geometry = target === "row" ? "flex-1 min-w-0 flex-row items-center gap-1 self-stretch px-2"
+    : `${padding(true)} items-center justify-center hover:bg-muted`;
+  return `${geometry} rounded-(--radius) border border-transparent ${FOCUS}`;
+}
+
+export function floatingToolClass(display: "attachment" | "icon" | "label") {
+  const geometry = display === "attachment" ? "size-8" : display === "icon" ? "size-7" : "min-h-8 max-w-48 flex-row gap-1 px-2";
+  return `self-center shrink-0 rounded-full border-border bg-(--float) ${geometry}`;
+}
+
 export function PanelAction(props: ActionProps) {
   const tone = () => props.tone ?? "neutral";
   return <Button class={`${controlSize()} ${padding(props.icon)} items-center justify-center ${TONE_CLASSES[tone()]} ${props.class ?? ""}`}

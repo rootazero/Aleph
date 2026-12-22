@@ -115,6 +115,7 @@ pub(crate) fn list_snapshot(meta: &SessionMetadata) -> SessionSnapshot {
     SessionSnapshot {
         session_key: meta.key.clone(),
         agent_id: meta.agent_id.clone(),
+        agent_binding: None,
         project_id: match meta
             .scope_id
             .as_deref()

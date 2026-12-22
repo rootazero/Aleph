@@ -11,6 +11,7 @@ use crate::gateway::channel_registry::{
 use crate::gateway::inbound_router::{ChannelConfig, DmPolicy};
 use crate::gateway::pairing_store::SqlitePairingStore;
 use crate::gateway::routing_config::RoutingConfig;
+use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
 use tokio::sync::watch;
 
 struct TestTransport {
@@ -469,6 +470,94 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
         assert!(store_queue.is_empty(), "{mutation}");
     }
     assert_eq!(published, 4);
+}
+
+fn file_session_store(sessions: &std::path::Path) -> Arc<FileSessionStore> {
+    Arc::new(
+        FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: sessions.to_owned(),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn bound_ingress_retries_epoch_lookup_before_accepting_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions = tmp.path().join("sessions");
+    let offline = tmp.path().join("offline");
+    let registry = Arc::new(ChannelRegistry::new());
+    let (id, _peer) = register(&registry, &Arc::new(OwnershipTree::new()), "epoch").await;
+    let router = Arc::new(
+        router(registry.clone(), &id, DmPolicy::Open)
+            .with_session_store(file_session_store(&sessions)),
+    );
+    let mut inbox = registry.open_bound_inbox(&router).await;
+    let observation = start(&registry, &id).await;
+    let message = event(&id, "retry", "hello");
+
+    std::fs::rename(&sessions, &offline).unwrap();
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, message.clone())
+            .await,
+        IngressAdmission::Retryable
+    );
+    assert!(inbox.try_recv().is_err());
+
+    std::fs::rename(&offline, &sessions).unwrap();
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, message.clone())
+            .await,
+        IngressAdmission::Accepted
+    );
+    std::fs::rename(&sessions, &offline).unwrap();
+    assert_eq!(
+        registry.admit_bound_ingress(&observation, message).await,
+        IngressAdmission::AlreadyAccepted
+    );
+    assert_eq!(inbox.try_recv().unwrap().message.id.as_str(), "retry");
+    assert!(inbox.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn bound_ingress_ignores_disabled_dms_without_retry() {
+    let registry = Arc::new(ChannelRegistry::new());
+    let (id, _peer) = register(&registry, &Arc::new(OwnershipTree::new()), "disabled").await;
+    let router = Arc::new(router(registry.clone(), &id, DmPolicy::Disabled));
+    let mut inbox = registry.open_bound_inbox(&router).await;
+    let observation = start(&registry, &id).await;
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, event(&id, "denied", "hello"))
+            .await,
+        IngressAdmission::Ignored
+    );
+    assert!(inbox.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn bound_ingress_ignores_disabled_dms_when_epoch_lookup_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions = tmp.path().join("sessions");
+    let registry = Arc::new(ChannelRegistry::new());
+    let (id, _peer) = register(&registry, &Arc::new(OwnershipTree::new()), "disabled").await;
+    let router = Arc::new(
+        router(registry.clone(), &id, DmPolicy::Disabled)
+            .with_session_store(file_session_store(&sessions)),
+    );
+    let mut inbox = registry.open_bound_inbox(&router).await;
+    let observation = start(&registry, &id).await;
+    std::fs::rename(&sessions, tmp.path().join("offline")).unwrap();
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, event(&id, "denied", "hello"))
+            .await,
+        IngressAdmission::Ignored
+    );
+    assert!(inbox.try_recv().is_err());
 }
 
 #[tokio::test]

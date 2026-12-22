@@ -6,6 +6,8 @@ pub enum SessionStoreError {
     ChildIdentityConflict(String),
     #[error("Session directory changed (current revision {current})")]
     DirectoryConflict { current: u64 },
+    #[error("Chat binding changed (current revision {current}), reread before switching")]
+    ChatBindingConflict { current: u64 },
     #[error("Database error: {0}")]
     DatabaseError(String),
     #[error("Session not found: {0}")]
