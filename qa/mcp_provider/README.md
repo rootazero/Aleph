@@ -13,6 +13,66 @@ uv run --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
 
 `--keep` retains logs and fixture traffic after success. A failed run always keeps its artifacts and prints the directory. JSON lines on stdout record the completed stages and their evidence. / `--keep` 在成功后保留日志及夹具流量。失败时总是保留产物并打印目录。标准输出中的 JSON 行记录已通过的阶段及对应证据。
 
+## PR 检查只读基线
+
+[独立入口](baseline.py)用虚拟账户 A 读取 `example/app` 的 PR 412，模型和 stdio 服务都在本地。依赖同上，开发构建暂存还需要 Node.js。先在同一检出目录串行构建，按 Provider 摘要选择版本，避免误用其他构建留下的 `dev-*`。
+
+```bash
+cargo build --locked -p alephcore --bin aleph-server
+cargo build --locked -p aleph-mcp-provider
+bash scripts/stage_development_provider.sh debug mcp
+D="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug"
+G="$D/aleph-server"
+SHA="$(sha256sum "$D/aleph-mcp-provider" | cut -d' ' -f1)"
+P="$D/aleph-providers/mcp/dev-$SHA/aleph-mcp-provider"
+W="$PWD/target/qa-live"
+mkdir -p -m 700 "$W"
+sha256sum "$G" "$P"
+cat "$(dirname "$P")/manifest.json"
+```
+
+核对清单中的 `revision` 为 `dev-$SHA`、`sha256` 与暂存文件一致。先准备好离线依赖缓存。运行时使用仓库内可信的私有目录、独立 HOME 和仅开放环回的网络环境。`uv --offline` 只限制依赖解析。以下三项可分别执行，基线提前退出时也应独立运行原有回归。
+
+```bash
+uv run --offline --no-project --with 'websockets>=15' python -B qa/mcp_provider/baseline.py \
+  --gateway "$G" --provider "$P" --work-dir "$W" --keep
+uv run --offline --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
+  --gateway "$G" --provider "$P" --work-dir "$W"
+cargo test --locked -p alephcore --lib tools::tool_search -- --nocapture
+```
+
+基线固定输入，关闭描述截断。`defer_mcp_tools` 关、开分别配默认 `core` 与 `core = ["*"]`。每组只预热目录，再测新进程首轮和同进程新会话，反序重复，共 16 次读取。另在两种 `core` 下各测一次空搜索和停用后的旧调用。脚本只验证协议、参数来源和业务结果，不能估算自主发现率或费用。
+
+标准输出每例一行 JSON。`failed` 或 `not_run` 均导致非零退出，`earlier_failure` 表示前一例失败后未执行。失败或使用 `--keep` 时，标准错误给出 `pr-baseline-*` 目录，失败记录可能只有摘要。成功后将该目录的绝对路径赋给 `E`，在同一隔离环境中复核 20 例，并对首例的内存副本做一次错误提交对照。
+
+```bash
+uv run --offline --no-project --with 'websockets>=15' python -B - "$E" <<'PY'
+import copy, sys
+from pathlib import Path
+sys.path.insert(0, str(Path('qa/mcp_provider').resolve()))
+from baseline import load_evidence
+from baseline_evidence import verify_case
+
+root = Path(sys.argv[1])
+for i in range(1, 21):
+    verify_case(*load_evidence(root / f'pr-{i:02}.json'))
+first = root / 'pr-01.json'
+modified = copy.deepcopy(load_evidence(first))
+result = modified[1][-1]['messages'][-1]['content'][0]
+result['content'] = result['content'].replace('h2', 'h1', 1)
+try:
+    verify_case(*modified)
+except AssertionError as error:
+    if str(error) != 'incorrect model or service PR result':
+        raise
+else:
+    raise SystemExit('wrong head accepted')
+verify_case(*load_evidence(first))
+PY
+```
+
+原有回归只在私有 HOME 中为两个新建的 `qa-vis` 实例设置准入，保持信任校验开启。不要提交原始流量、HOME 或日志。逐轮字节、分母和失败复验见[第一期报告](../../docs/superpowers/runs/2026-12-22-agent-tool-phase-01.md)。
+
 ## Assertions / 断言
 
 - Read migrated server inventory and provider status, pair a member and verify the three management methods reject that role, then open an inbound `/mcp` session and SSE stream while the Provider and fixture remain absent. / 读取迁移后的 Server 清单及 Provider 状态，配对 member 并验证三个管理方法拒绝该角色，再打开入站 `/mcp` 会话和 SSE 流，确认期间没有 Provider 或 stdio 子进程。
