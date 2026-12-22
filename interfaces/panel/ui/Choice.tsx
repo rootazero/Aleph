@@ -144,6 +144,7 @@ const option = () => `${controlSize()} rounded-(--radius) border border-border t
 
 type ChoiceGroupProps<V extends string, C extends SegmentChoice<V>> = {
   label: string;
+  testIDPrefix?: string;
   chineseLabel?: string;
   choices: readonly C[];
   selected: V;
@@ -166,7 +167,7 @@ function ChoiceOption<V extends string, C extends SegmentChoice<V>>(props: {
   const chosen = () => props.group.selected === props.choice.value;
   const text = () => props.group.chinese && props.choice.chinese ? props.choice.chinese : props.choice.label;
   return <Radio checked={chosen()} disabled={props.group.disabled} accessibilityLabel={text()}
-    testID={`${props.group.label} ${props.choice.value}`}
+    testID={`${props.group.testIDPrefix ?? props.group.label} ${props.choice.value}`}
     onChange={({ checked }) => { if (checked) props.group.change(props.choice.value); }}
     class={`${option()} ${props.class}`}>
     {props.children(chosen, text)}

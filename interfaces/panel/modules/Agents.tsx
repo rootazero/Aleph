@@ -359,7 +359,7 @@ export function Agents(props: {
     </View>
     <AgentManage action="create" t={props.t} pending={writesLocked} mutate={mutate} />
     <If when={agents() !== null && bindings() !== null}>
-      <If when={wide()} else={<PanelSegmented label={props.t("agents.panel.roster_agent_category")}
+      <If when={wide()} else={<PanelSegmented testIDPrefix="Agent category" label={props.t("agents.panel.roster_agent_category")}
         choices={CATEGORIES.map(value => ({ value, label: categoryLabel(value) }))} selected={category()} change={(kind) => category.set(kind)} />}>
         <PanelSelect label={props.t("agents.panel.roster_agent_category")} value={category()}
           items={CATEGORIES.map((kind) => ({ value: kind, title: categoryLabel(kind) }))}

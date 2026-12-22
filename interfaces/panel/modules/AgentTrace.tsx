@@ -286,7 +286,7 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; t: T
               const key = `live:${entry().run}:${entry().step}`;
               const label = t("agents.panel.trace_trace_event_step_kind_status", { step: String(entry().step), kind: String(entry().row.kind), status: String(entry().row.status) });
               let button: ViewRef | undefined;
-              return <TraceEntry t={t} entry={entry} label={label} selected={selected() === key} onPress={() => selectRow(key, button)}
+              return <TraceEntry t={t} entry={entry} label={label()} selected={selected() === key} onPress={() => selectRow(key, button)}
                 buttonRef={(ref) => { button = ref; }} />;
             }}</Each>
           </View></Scroll>}
@@ -306,14 +306,14 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; t: T
               </If>
               <Each of={directory()} key={(record) => record.task_id}>{(record) => {
                 const key = `directory:${record().task_id}`;
-                const label = t("agents.panel.trace_trace_task_task_id_status_event", { task_id: String(record().task_id), status: String(record().status), event_count: String(record().event_count) });
+                const label = () => t("agents.panel.trace_trace_task_task_id_status_event", { task_id: String(record().task_id), status: String(record().status), event_count: record().event_count });
                 let button: ViewRef | undefined;
                 return <NavigationRow label={label} selected={selected() === key} onPress={() => selectRow(key, button)}
                   buttonRef={(ref) => { button = ref; }} class="items-start p-3">
                   <View class="min-w-0 flex-1 gap-1">
                     <Text class="font-mono text-sm text-foreground">{record().task_id}</Text>
                     <Text class="text-muted-foreground">{record().status} · {new Date(record().last_timestamp * 1000).toLocaleString()}</Text>
-                    <Text class="text-muted-foreground">{t("agents.panel.trace_event_count_events", { event_count: String(record().event_count) })}</Text>
+                    <Text class="text-muted-foreground">{t("agents.panel.trace_event_count_events", { event_count: record().event_count })}</Text>
                   </View>
                 </NavigationRow>;
               }}</Each>

@@ -168,8 +168,14 @@
     "trace_trace_history_requires_operator_access": "追踪历史需要操作员权限。",
     "trace_trace_history_could_not_be_loaded": "无法加载追踪历史。",
     "trace_no_recorded_traces": "没有已记录的追踪。",
-    "trace_trace_task_task_id_status_event": "追踪任务 {task_id}，{status}，{event_count} 个事件",
-    "trace_event_count_events": "{event_count} 个事件",
+    "trace_trace_task_task_id_status_event": {
+      "$plural": "event_count",
+      "other": "追踪任务 {task_id}，{status}，{event_count} 个事件"
+    },
+    "trace_event_count_events": {
+      "$plural": "event_count",
+      "other": "{event_count} 个事件"
+    },
     "trace_loading_trace_history": "正在加载追踪历史…",
     "trace_retry_trace_history": "重试追踪历史",
     "trace_load_older_traces": "加载更早追踪",
@@ -195,7 +201,7 @@
     "subagent_all_visible_sessions": "所有可见会话",
     "subagent_summary": {
       "$plural": "count",
-      "other": "{count} 个 Agent · {active} 个运行中 · {tools} 次工具调用 · 最大深度 {depth}"
+      "other": "{count} 个 Agent · {active} 个运行中 · {tools} · 最大深度 {depth}"
     },
     "subagent_combined_elapsed_time_value1": "累计耗时 · {value1}",
     "subagent_depth_depth_count": "深度 {depth} · {count} 个",
@@ -210,12 +216,18 @@
     "collapse_branch": "收起分支 · {task}",
     "expand_branch": "展开分支 · {task}",
     "subagent_show_subagent_details_task": "查看子 Agent 详情 · {task}",
-    "lifecycle_calls": "{state} · {count} 次工具调用",
+    "lifecycle_calls": {
+      "$plural": "count",
+      "other": "{state} · {count} 次工具调用"
+    },
     "subagent_value1_tokens": "{value1} 个 Token",
     "subagent_branch_activity_value1_tool_calls_s": "分支活跃度 · {value1} 次工具调用/秒",
     "subagent_descendant_count_agents_in_branch": "分支共 {descendant_count} 个 Agent",
     "subagent_model_model": "模型 · {model}",
-    "subagent_tool_count_tool_calls": "{tool_count} 次工具调用",
+    "subagent_tool_count_tool_calls": {
+      "$plural": "tool_count",
+      "other": "{tool_count} 次工具调用"
+    },
     "subagent_elapsed_value1": "耗时 · {value1}",
     "subagent_branch_descendant_count_agents_max_depth": "分支 · {descendant_count} 个 Agent · 向下 {max_depth_from_here} 层",
     "subagent_no_child_session_was_recorded": "没有子会话记录。",

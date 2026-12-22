@@ -9869,7 +9869,7 @@ test("Teams template creation uses the default goal for blank input", async () =
   expect(input).toEqual({ template: "Release review", team_name: "Release" });
 });
 
-test("Teams creates an assigned task with a stable submission key", async () => {
+test("i18n_review_switch Teams creates an assigned task with a stable submission key", async () => {
   let submitted = 0;
   let tasks: { id: string; subject: string; status: string }[] = [];
   const handlers = gateway({
@@ -9895,6 +9895,12 @@ test("Teams creates an assigned task with a stable submission key", async () => 
   await app.press("label:Open team Release");
   await app.waitFor("No tasks");
   await app.press("New task");
+  await app.waitFor("id:Task priority high");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:高");
+  expect(app.shows("id:Task priority high")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("id:Task priority high");
   await app.type("label:Task title", "   ");
   await app.press("Create task").catch((error: Error) => expect(error.message).toContain("disabled"));
   expect(rpcParams(app, "teams.create_task")).toEqual([]);
@@ -20115,4 +20121,15 @@ test("i18n_settings_switch keeps search and section names reactive", async () =>
   await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("label:Settings page: Security");
   expect(app.value("label:Search settings")).toBe("secur");
+});
+
+test("i18n_review_switch keeps agent category identifiers stable", async () => {
+  const app = await agentReconciliationFixture({}, 390).open();
+  await app.waitFor("id:Agent category All");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:全部");
+  expect(app.shows("id:Agent category All")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:All");
+  expect(app.shows("id:Agent category All")).toBe(true);
 });

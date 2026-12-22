@@ -68,7 +68,7 @@ export function TeamTaskCreate(props: {
       <PanelInput accessibilityLabel={props.t("teams.panel.task_create_task_owner")} placeholder={props.t("teams.panel.task_create_agent_id_optional")}
         value={owner()} onChange={({ value }) => owner.set(value)} disabled={locked()} />
       {/* `PanelSegmented` has no disabled state: a locked form ignores the press instead. */}
-      <PanelSegmented label={props.t("teams.panel.priority")} choices={priorities(props.t)}
+      <PanelSegmented testIDPrefix="Task priority" label={props.t("teams.panel.priority")} choices={priorities(props.t)}
         selected={priority()} change={(value) => { if (!locked()) priority.set(value); }} />
       <If when={unconfirmed()}><PanelStatus error message={props.t("teams.panel.task_create_task_creation_could_not_be_confirmed")} /></If>
       <View class="flex-row flex-wrap gap-2">

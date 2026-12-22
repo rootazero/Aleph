@@ -56,7 +56,7 @@
     "agents.panel.files_workspace_file_contents": {},
     "agents.panel.files_workspace_files": {},
     "agents.panel.lifecycle_calls": {
-      "count": "string",
+      "count": "integer",
       "state": "string"
     },
     "agents.panel.links_active": {},
@@ -261,7 +261,7 @@
     "agents.panel.subagent_thinking": {},
     "agents.panel.subagent_this_account_cannot_read_the_child": {},
     "agents.panel.subagent_tool_count_tool_calls": {
-      "tool_count": "string"
+      "tool_count": "integer"
     },
     "agents.panel.subagent_tools": {},
     "agents.panel.subagent_value1_tokens": {
@@ -286,7 +286,7 @@
       "agent": "string"
     },
     "agents.panel.trace_event_count_events": {
-      "event_count": "string"
+      "event_count": "integer"
     },
     "agents.panel.trace_events": {},
     "agents.panel.trace_last_event": {},
@@ -332,7 +332,7 @@
     "agents.panel.trace_trace_task_details": {},
     "agents.panel.trace_trace_task_id": {},
     "agents.panel.trace_trace_task_task_id_status_event": {
-      "event_count": "string",
+      "event_count": "integer",
       "status": "string",
       "task_id": "string"
     },
@@ -1599,7 +1599,7 @@
     "memory.panel.edit_entry": {},
     "memory.panel.edit_markdown": {},
     "memory.panel.entry_size": {
-      "count": "string"
+      "count": "integer"
     },
     "memory.panel.entry_text": {},
     "memory.panel.evidence_unavailable": {},

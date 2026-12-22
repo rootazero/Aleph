@@ -27,3 +27,21 @@ test('i18n_chat_switch resolves the same saved notice for the current locale', (
   locale = 'en';
   expect(t(notice)).toBe('The reply failed: <b>{error}</b>');
 });
+
+test('i18n_review_switch selects singular and plural character, event and tool counts', () => {
+  let locale: Locale = 'en';
+  const t = createTranslator(() => locale);
+  for (const count of [1, 2]) {
+    const suffix = count === 1 ? '' : 's';
+    locale = 'en';
+    expect(t('memory.panel.entry_size', { count })).toBe(`${count} character${suffix}`);
+    expect(t('agents.panel.trace_event_count_events', { event_count: count })).toBe(`${count} event${suffix}`);
+    expect(t('agents.panel.trace_trace_task_task_id_status_event', { task_id: 'a', status: 'ok', event_count: count })).toBe(`Trace task a, ok, ${count} event${suffix}`);
+    expect(t('agents.panel.lifecycle_calls', { state: 'ok', count })).toBe(`ok · ${count} tool call${suffix}`);
+    expect(t('agents.panel.subagent_tool_count_tool_calls', { tool_count: count })).toBe(`${count} tool call${suffix}`);
+    locale = 'zh-Hans';
+    expect(t('memory.panel.entry_size', { count })).toBe(`${count} 个字符`);
+    expect(t('agents.panel.trace_event_count_events', { event_count: count })).toBe(`${count} 个事件`);
+    expect(t('agents.panel.lifecycle_calls', { state: 'ok', count })).toBe(`ok · ${count} 次工具调用`);
+  }
+});

@@ -98,7 +98,7 @@ function SubagentSummary(props: { summary: () => Summary; t: Translator; allSess
     <If when={props.allSessions}>
       <Text class="text-sm font-semibold text-foreground">{t("agents.panel.subagent_all_visible_sessions")}</Text>
     </If>
-    <Text class="text-sm text-foreground">{t("agents.panel.subagent_summary", { count: summary().agents, active: String(summary().active), tools: String(summary().tools), depth: String(summary().max_depth) })}</Text>
+    <Text class="text-sm text-foreground">{t("agents.panel.subagent_summary", { count: summary().agents, active: String(summary().active), tools: t("agents.panel.subagent_tool_count_tool_calls", { tool_count: summary().tools }), depth: String(summary().max_depth) })}</Text>
     <Text class="text-xs text-muted-foreground">{t("agents.panel.subagent_combined_elapsed_time_value1", { value1: String(formatDuration(summary().total_duration_ms)) })}</Text>
     <If when={props.allSessions} else={<View class="flex-row flex-wrap gap-x-3 gap-y-1">
       <Each of={summary().depth_counts.map((count, depth) => ({ count, depth })).filter(({ count }) => count > 0)} key={(entry) => entry.depth}>
@@ -208,7 +208,7 @@ function SubagentBranch(props: { branch(): Branch; session: string; nested?: boo
             <View class="h-3 w-1 rounded" style={{ backgroundColor: branchHeatColor(props.branch().rollup.hotness) }} />
             <Text class="min-w-0 flex-1 truncate font-semibold text-foreground">{node().task}</Text>
           </View>
-          <Text class="text-xs text-muted-foreground">{t("agents.panel.lifecycle_calls", { state: String(lifecycleLabel(node().lifecycle, t)), count: String(node().tool_count) })}</Text>
+          <Text class="text-xs text-muted-foreground">{t("agents.panel.lifecycle_calls", { state: String(lifecycleLabel(node().lifecycle, t)), count: node().tool_count })}</Text>
           <Text class="font-mono text-xs text-muted-foreground">{[
             node().model, node().total_tokens != null ? t("agents.panel.subagent_value1_tokens", { value1: String(formatTokens(node().total_tokens!)) }) : null,
             formatDuration(node().elapsed_ms),
@@ -239,7 +239,7 @@ function SubagentDetail(props: { branch(): Branch; sdk: PanelSdk; t: Translator 
     <Text class="font-semibold text-foreground">{node().task}</Text>
     <Text style={{ color: token(lifecycleVisuals[node().lifecycle]?.role ?? "muted-foreground") }}>{lifecycleVisuals[node().lifecycle]?.glyph} {lifecycleLabel(node().lifecycle, t)}</Text>
     <If when={node().model}>{(model) => <Text class="text-muted-foreground">{t("agents.panel.subagent_model_model", { model: String(model()) })}</Text>}</If>
-    <Text class="text-muted-foreground">{t("agents.panel.subagent_tool_count_tool_calls", { tool_count: String(node().tool_count) })}</Text>
+    <Text class="text-muted-foreground">{t("agents.panel.subagent_tool_count_tool_calls", { tool_count: node().tool_count })}</Text>
     <Text class="text-muted-foreground">{t("agents.panel.subagent_elapsed_value1", { value1: String(formatDuration(node().elapsed_ms)) })}</Text>
     <If when={node().total_tokens != null}><Text class="text-muted-foreground">{t("agents.panel.subagent_value1_tokens", { value1: String(formatTokens(node().total_tokens!)) })}</Text></If>
     <If when={activity(node(), t)}>{(value) => <Text class="text-muted-foreground">{value()}</Text>}</If>

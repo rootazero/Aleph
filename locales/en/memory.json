@@ -213,7 +213,11 @@
     "diagnostics_loading_corrections": "Loading corrections…",
     "diagnostics_retry_corrections": "Retry corrections",
     "curated_usage": "{used} / {limit} characters · {percent}%",
-    "entry_size": "{count} characters",
+    "entry_size": {
+      "$plural": "count",
+      "one": "{count} character",
+      "other": "{count} characters"
+    },
     "outgoing_link": "→ {title}{relation}{status}",
     "graph_summary": "{count} of {total} graph notes",
     "trace_hide": "Hide {name}",

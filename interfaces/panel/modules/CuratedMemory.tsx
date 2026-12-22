@@ -103,7 +103,7 @@ export function CuratedMemory(props: { t: Translator; sdk: PanelSdk; agentId: st
             <If when={!data().entries.length}><PanelEmpty text={props.t("memory.panel.no_entries")} /></If>
             <Each of={data().entries.map((entry, index) => ({ entry, index }))} key={(row) => row.index}>{(row) => <View class="gap-1">
               <Text class="text-sm text-foreground">{row().entry.text}</Text>
-              <Text class="text-xs tabular-nums text-muted-foreground">{props.t("memory.panel.entry_size", { count: String(row().entry.chars) })}</Text>
+              <Text class="text-xs tabular-nums text-muted-foreground">{props.t("memory.panel.entry_size", { count: row().entry.chars })}</Text>
               <If when={action()?.index !== row().index}>
                 <View class="flex-row flex-wrap gap-2">
                   <PanelAction tone="quiet" disabled={saving()} onPress={() => select({ kind: "edit", ...row() })} label={props.t("memory.panel.edit_entry")} />

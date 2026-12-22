@@ -213,7 +213,10 @@
     "diagnostics_loading_corrections": "正在加载纠正记录…",
     "diagnostics_retry_corrections": "重试加载纠正记录",
     "curated_usage": "{used} / {limit} 个字符 · {percent}%",
-    "entry_size": "{count} 个字符",
+    "entry_size": {
+      "$plural": "count",
+      "other": "{count} 个字符"
+    },
     "outgoing_link": "→ {title}{relation}{status}",
     "graph_summary": "{count} / {total} 条笔记",
     "trace_hide": "隐藏{name}",

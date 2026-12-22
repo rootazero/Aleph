@@ -169,8 +169,16 @@
     "trace_trace_history_requires_operator_access": "Trace history requires operator access.",
     "trace_trace_history_could_not_be_loaded": "Trace history could not be loaded.",
     "trace_no_recorded_traces": "No recorded traces.",
-    "trace_trace_task_task_id_status_event": "Trace task {task_id}, {status}, {event_count} events",
-    "trace_event_count_events": "{event_count} events",
+    "trace_trace_task_task_id_status_event": {
+      "$plural": "event_count",
+      "one": "Trace task {task_id}, {status}, {event_count} event",
+      "other": "Trace task {task_id}, {status}, {event_count} events"
+    },
+    "trace_event_count_events": {
+      "$plural": "event_count",
+      "one": "{event_count} event",
+      "other": "{event_count} events"
+    },
     "trace_loading_trace_history": "Loading trace history…",
     "trace_retry_trace_history": "Retry trace history",
     "trace_load_older_traces": "Load older traces",
@@ -196,8 +204,8 @@
     "subagent_all_visible_sessions": "All visible sessions",
     "subagent_summary": {
       "$plural": "count",
-      "one": "{count} agent · {active} active · {tools} tool calls · max depth {depth}",
-      "other": "{count} agents · {active} active · {tools} tool calls · max depth {depth}"
+      "one": "{count} agent · {active} active · {tools} · max depth {depth}",
+      "other": "{count} agents · {active} active · {tools} · max depth {depth}"
     },
     "subagent_combined_elapsed_time_value1": "Combined elapsed time · {value1}",
     "subagent_depth_depth_count": "Depth {depth} · {count}",
@@ -212,12 +220,20 @@
     "collapse_branch": "Collapse branch · {task}",
     "expand_branch": "Expand branch · {task}",
     "subagent_show_subagent_details_task": "Show subagent details · {task}",
-    "lifecycle_calls": "{state} · {count} tool calls",
+    "lifecycle_calls": {
+      "$plural": "count",
+      "one": "{state} · {count} tool call",
+      "other": "{state} · {count} tool calls"
+    },
     "subagent_value1_tokens": "{value1} tokens",
     "subagent_branch_activity_value1_tool_calls_s": "Branch activity · {value1} tool calls/s",
     "subagent_descendant_count_agents_in_branch": "{descendant_count} agents in branch",
     "subagent_model_model": "Model · {model}",
-    "subagent_tool_count_tool_calls": "{tool_count} tool calls",
+    "subagent_tool_count_tool_calls": {
+      "$plural": "tool_count",
+      "one": "{tool_count} tool call",
+      "other": "{tool_count} tool calls"
+    },
     "subagent_elapsed_value1": "Elapsed · {value1}",
     "subagent_branch_descendant_count_agents_max_depth": "Branch · {descendant_count} agents · {max_depth_from_here} levels below",
     "subagent_no_child_session_was_recorded": "No child session was recorded.",
