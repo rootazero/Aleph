@@ -43,11 +43,39 @@ const visible = (page, text) => page.getByText(text, { exact: true }).first().wa
 
 async function switchAgent(page, draft, agent, name) {
   await message(page).pressSequentially(`${draft}@${agent}`);
-  await page.getByLabel(`Switch to ${name} (@${agent})`, { exact: true }).click();
+  await page.getByRole('button', { name: `Switch to ${name} (@${agent})`, exact: true }).click();
   await page.waitForFunction(value => document.querySelector('textarea[aria-label="Message"]')?.value === value, draft);
 }
 
-async function exercise(context, { origin, ticket, checkNew }) {
+async function checkPinnedPrompt(page) {
+  const original = page.viewportSize();
+  const prompt = page.getByRole('button', { name: /^Jump to message/ });
+  const open = page.getByLabel('Open workspace', { exact: true });
+  const collapse = page.getByLabel('Collapse workspace', { exact: true });
+  for (const width of [1200, 980]) {
+    await page.setViewportSize({ width, height: 400 });
+    if (width === 980) await open.click();
+    await prompt.waitFor();
+    const toggle = width === 980 ? collapse : open;
+    await toggle.waitFor();
+    // Sample after the pane animation and the terminal refresh have both settled.
+    await page.waitForTimeout(1200);
+    const box = await prompt.boundingBox();
+    const controls = await toggle.boundingBox();
+    assert.ok(box && controls && box.width > 0 && box.y >= 0 && box.y + box.height <= 40);
+    assert.ok(box.x + box.width <= controls.x - 28, 'pinned message overlaps title controls');
+  }
+  const label = await prompt.getAttribute('aria-label');
+  assert.match(label, /panel (first|second payload|third)$/);
+  await prompt.click();
+  await page.waitForFunction(previous => ![...document.querySelectorAll('[aria-label]')]
+    .some(node => node.getAttribute('aria-label') === previous), label);
+  await collapse.click();
+  await page.setViewportSize(original);
+  console.log('Pinned prompt clears the controls at 1200 and 980. Verified jump to message.');
+}
+
+async function exercise(context, { origin, ticket, checkNew, checkPrompt }) {
   const page = await context.newPage();
   const rateLimited = [];
   const { requests, counts } = observe(page, rateLimited);
@@ -68,6 +96,7 @@ async function exercise(context, { origin, ticket, checkNew }) {
   await message(page).fill('panel third');
   await send(page);
   await visible(page, 'explore reply 3');
+  if (checkPrompt) await checkPinnedPrompt(page);
 
   const [first, change, second, third] = requests;
   assert.equal(first.params.independent_chat, true);
