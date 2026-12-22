@@ -1,3 +1,4 @@
+import { messageSignal, type Translator, type MessageRef } from "../i18n";
 import { cleanup, List, signal, View } from "nsh";
 import { ListFilter } from "../shell/ListFilter";
 import { PanelAction, PanelBadge, PanelCheck, PanelEmpty, PanelStatus } from "../ui";
@@ -7,20 +8,19 @@ import { newIdempotencyKey } from "./chatIdempotency";
 type Skill = { id: string; name: string; description: string };
 type Catalogue = { skills: Skill[]; catalog?: "ready" | "dormant" | "disabled" | "unavailable" };
 
-export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: () => boolean }) {
+export function AgentSkills(props: { sdk: PanelSdk; agentId: string; t: Translator }) {
   const { sdk, agentId } = props;
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const catalogueStatus = {
-    dormant: () => label("技能服务处于休眠。刷新可启动服务。", "The Skills provider is dormant. Refresh to start it."),
-    disabled: () => label("技能服务已禁用。", "The Skills provider is disabled."),
-    unavailable: () => label("技能服务不可用。", "The Skills provider is unavailable."),
+    dormant: (): MessageRef => ({ key: "agents.panel.skills_the_skills_provider_is_dormant_refresh", args: undefined }),
+    disabled: (): MessageRef => ({ key: "agents.panel.skills_the_skills_provider_is_disabled", args: undefined }),
+    unavailable: (): MessageRef => ({ key: "agents.panel.skills_the_skills_provider_is_unavailable", args: undefined }),
   };
   const skills = signal<Skill[] | null>(null);
   const baseline = signal<string[]>([]);
   const disabled = signal<string[]>([]);
   const filter = signal("");
   const busy = signal(false);
-  const error = signal<string | null>(null);
+  const error = messageSignal(props.t);
   const saved = signal(false);
   let operation = 0;
   cleanup(() => { operation++; });
@@ -35,9 +35,9 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: ()
     return value;
   }
 
-  function showError(cause: unknown, fallback: string) {
+  function showError(cause: unknown, fallback: MessageRef) {
     error.set(cause instanceof RpcError && cause.code === -32000
-      ? label("需要管理员权限才能配置智能体技能。", "Agent skill configuration requires administrator permission.")
+      ? { key: "agents.panel.skills_agent_skill_configuration_requires_administrator_permission", args: undefined }
       : fallback);
   }
 
@@ -45,7 +45,7 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: ()
     const current = ++operation;
     skills.set(null);
     busy.set(true);
-    error.set(null);
+    error.set("");
     saved.set(false);
     try {
       const query = refresh ? sdk.invoke("skills.refresh", { idempotency_key: newIdempotencyKey() }) : sdk.invoke("skills.status");
@@ -60,7 +60,7 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: ()
       disabled.set(blacklist);
       skills.set(catalog.skills);
     } catch (cause) {
-      if (current === operation && sdk.active()) showError(cause, label("无法加载智能体技能。", "Could not load Agent skills."));
+      if (current === operation && sdk.active()) showError(cause, { key: "agents.panel.skills_could_not_load_agent_skills", args: undefined });
     } finally {
       if (current === operation && sdk.active()) busy.set(false);
     }
@@ -81,7 +81,7 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: ()
     const current = ++operation;
     const draft = disabled();
     busy.set(true);
-    error.set(null);
+    error.set("");
     saved.set(false);
     try {
       const result = (await sdk.invoke("agents.update", { id: agentId, patch: { skills_blacklist: draft } })) as { success: boolean };
@@ -92,9 +92,9 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: ()
       baseline.set(stored);
       disabled.set(stored);
       saved.set(stored.length === draft.length && draft.every((id) => stored.includes(id)));
-      if (!saved()) error.set(label("已重新加载当前智能体配置。", "Reloaded the current Agent configuration."));
+      if (!saved()) error.set({ key: "agents.panel.skills_reloaded_the_current_agent_configuration", args: undefined });
     } catch (cause) {
-      if (current === operation && sdk.active()) showError(cause, label("未能确认技能配置已保存。", "Could not confirm the saved skill configuration."));
+      if (current === operation && sdk.active()) showError(cause, { key: "agents.panel.skills_could_not_confirm_the_saved_skill", args: undefined });
     } finally {
       if (current === operation && sdk.active()) busy.set(false);
     }
@@ -109,29 +109,29 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: ()
   return <View class="flex-1 min-h-0 gap-2">
     <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
     <If when={skills() !== null} else={<If when={busy()} else={
-      <PanelAction class="self-start" onPress={() => void load(true)} label={label("刷新技能", "Refresh skills")} />
-    }><PanelStatus message={label("正在加载智能体技能…", "Loading Agent skills…")} /></If>}>
+      <PanelAction class="self-start" onPress={() => void load(true)} label={props.t("agents.panel.skills_refresh_skills")} />
+    }><PanelStatus message={props.t("agents.panel.skills_loading_agent_skills")} /></If>}>
       <View class="flex-row items-center gap-2">
-        <ListFilter class="flex-1" label={label("搜索智能体技能", "Find Agent skills")} value={filter} onChange={filter.set} />
-        <PanelAction disabled={busy() || changed()} onPress={() => void load(true)} label={label("刷新技能", "Refresh skills")} />
+        <ListFilter class="flex-1" label={props.t("agents.panel.skills_find_agent_skills")} value={filter} onChange={filter.set} />
+        <PanelAction disabled={busy() || changed()} onPress={() => void load(true)} label={props.t("agents.panel.skills_refresh_skills")} />
       </View>
       <List each={visibleSkills()} class="flex-1" keyExtractor={(skill) => skill.id}
         empty={<PanelEmpty text={filter().trim()
-          ? label("没有匹配的技能", "No matching skills") : label("没有可配置的技能", "No skills to configure")} />}>
+          ? props.t("agents.panel.skills_no_matching_skills") : props.t("agents.panel.skills_no_skills_to_configure")} />}>
         {(skill) => {
           const name = () => skill().name || skill().id;
           const denied = () => disabled().includes(skill().id);
           return <PanelCheck class="mb-1" label={name()} description={skill().description}
             checked={!denied()} disabled={busy()} change={() => toggle(skill().id)}
-            accessibilityLabel={denied() ? label(`允许 ${name()}`, `Allow ${name()}`) : label(`禁用 ${name()}`, `Disable ${name()}`)}
-            trailing={<PanelBadge label={denied() ? label("已禁用", "Disabled") : label("允许", "Allowed")}
+            accessibilityLabel={denied() ? props.t("agents.panel.skills_allow_name", { name: String(name()) }) : props.t("agents.panel.skills_disable_name", { name: String(name()) })}
+            trailing={<PanelBadge label={denied() ? props.t("agents.panel.skills_disabled") : props.t("agents.panel.skills_allowed")}
               tone={denied() ? undefined : "positive"} />} />;
         }}
       </List>
-      <If when={saved()}><PanelStatus message={label("已保存智能体技能配置。", "Agent skill configuration saved.")} /></If>
+      <If when={saved()}><PanelStatus message={props.t("agents.panel.skills_agent_skill_configuration_saved")} /></If>
       <View class="flex-row justify-end gap-2 border-t border-border pt-3">
         <PanelAction tone="primary" busy={busy()} disabled={busy() || !changed()} onPress={() => void save()}
-          label={busy() ? label("正在保存…", "Saving…") : label("保存技能", "Save skills")} />
+          label={busy() ? props.t("agents.panel.files_saving") : props.t("agents.panel.skills_save_skills")} />
       </View>
     </If>
   </View>;

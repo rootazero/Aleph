@@ -8,8 +8,10 @@ export type Args = {
   "fixture.controls": undefined;
   "fixture.order": { "name": string, "text": string };
 };
-export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
-export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string);
+type StaticKey = { [K in keyof Args]: Args[K] extends undefined ? K : never }[keyof Args];
+type ParameterKey = Exclude<keyof Args, StaticKey>;
+export type MessageRef = { key: StaticKey; args: undefined } | { [K in ParameterKey]: { key: K, args: Args[K] } }[ParameterKey];
+export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | [StaticKey] | { [K in ParameterKey]: [K, Args[K]] }[ParameterKey]) => string);
 
 export function resolveLocale(tag: string): Locale {
   const label = tag.toLowerCase().replaceAll("_", "-");

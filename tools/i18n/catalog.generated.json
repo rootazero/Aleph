@@ -14,6 +14,329 @@
     }
   ],
   "keys": {
+    "agents.panel.add_new_agent": {},
+    "agents.panel.category_all": {},
+    "agents.panel.category_channel": {},
+    "agents.panel.category_standalone": {},
+    "agents.panel.collapse_branch": {
+      "task": "string"
+    },
+    "agents.panel.elapsed_ms": {
+      "duration": "string"
+    },
+    "agents.panel.expand_branch": {
+      "task": "string"
+    },
+    "agents.panel.files_all_files": {},
+    "agents.panel.files_could_not_confirm_the_save": {},
+    "agents.panel.files_could_not_create_this_file_reload": {},
+    "agents.panel.files_could_not_list_workspace_files": {},
+    "agents.panel.files_could_not_read_this_file": {},
+    "agents.panel.files_create": {},
+    "agents.panel.files_create_filename": {
+      "filename": "string"
+    },
+    "agents.panel.files_file_saved": {},
+    "agents.panel.files_file_saved_could_not_reload_it": {},
+    "agents.panel.files_loading_file": {},
+    "agents.panel.files_loading_workspace_files": {},
+    "agents.panel.files_open_file_filename": {
+      "filename": "string"
+    },
+    "agents.panel.files_retry_reading_file": {},
+    "agents.panel.files_retry_workspace_files": {},
+    "agents.panel.files_return_to_file_list": {},
+    "agents.panel.files_save": {},
+    "agents.panel.files_saving": {},
+    "agents.panel.files_select_a_file_to_view_or": {},
+    "agents.panel.files_size_bytes_bytes": {
+      "size_bytes": "string"
+    },
+    "agents.panel.files_workspace_file_access_requires_administrator_permission": {},
+    "agents.panel.files_workspace_file_contents": {},
+    "agents.panel.files_workspace_files": {},
+    "agents.panel.lifecycle_calls": {
+      "count": "string",
+      "state": "string"
+    },
+    "agents.panel.links_active": {},
+    "agents.panel.links_ask_any_agent_to_create_a": {},
+    "agents.panel.links_bound": {},
+    "agents.panel.links_channel_binding": {},
+    "agents.panel.links_could_not_load_agent_information": {},
+    "agents.panel.links_disbanded": {},
+    "agents.panel.links_go_to_settings_channels_to_bind": {},
+    "agents.panel.links_loading_channel_bindings": {},
+    "agents.panel.links_loading_teams": {},
+    "agents.panel.links_no_team_memberships": {},
+    "agents.panel.links_not_bound": {},
+    "agents.panel.links_retry": {},
+    "agents.panel.links_this_agent_page_requires_administrator_permission": {},
+    "agents.panel.manage_agent_template": {},
+    "agents.panel.manage_confirm_deletion": {},
+    "agents.panel.manage_create_agent": {},
+    "agents.panel.manage_creating": {},
+    "agents.panel.manage_delete_agent": {},
+    "agents.panel.manage_delete_display_name_and_move_its": {
+      "display_name": "string"
+    },
+    "agents.panel.manage_deleting": {},
+    "agents.panel.manage_new_agent": {},
+    "agents.panel.manage_new_agent_id": {},
+    "agents.panel.roster_agent_category": {},
+    "agents.panel.roster_agent_channels": {},
+    "agents.panel.roster_agent_details": {},
+    "agents.panel.roster_agent_details_are_unavailable": {},
+    "agents.panel.roster_agent_directory": {},
+    "agents.panel.roster_agent_directory_is_unavailable": {},
+    "agents.panel.roster_agent_management_requires_administrator_permission": {},
+    "agents.panel.roster_agent_overview": {},
+    "agents.panel.roster_agent_scheduled_jobs": {},
+    "agents.panel.roster_agent_sessions": {},
+    "agents.panel.roster_agent_skills": {},
+    "agents.panel.roster_agent_teams": {},
+    "agents.panel.roster_agent_trace": {},
+    "agents.panel.roster_agent_workspace_files": {},
+    "agents.panel.roster_agents": {},
+    "agents.panel.roster_all_agents": {},
+    "agents.panel.roster_change_default_agent": {},
+    "agents.panel.roster_channels": {},
+    "agents.panel.roster_choose": {},
+    "agents.panel.roster_could_not_confirm_the_agent_change": {},
+    "agents.panel.roster_default": {},
+    "agents.panel.roster_default_agent": {},
+    "agents.panel.roster_default_update_unconfirmed_refresh_the_directory": {},
+    "agents.panel.roster_files": {},
+    "agents.panel.roster_loading_agent_details": {},
+    "agents.panel.roster_loading_agents": {},
+    "agents.panel.roster_no_agents": {},
+    "agents.panel.roster_no_agents_in_this_category": {},
+    "agents.panel.roster_open_agent_id": {
+      "id": "string"
+    },
+    "agents.panel.roster_overview": {},
+    "agents.panel.roster_refresh": {},
+    "agents.panel.roster_refresh_agents": {},
+    "agents.panel.roster_retry_details": {},
+    "agents.panel.roster_set_default": {},
+    "agents.panel.roster_skills": {},
+    "agents.panel.roster_teams": {},
+    "agents.panel.roster_the_dashboard_workspace_is_unavailable": {},
+    "agents.panel.roster_the_linked_agent_is_unavailable": {},
+    "agents.panel.roster_the_sessions_workspace_is_unavailable": {},
+    "agents.panel.roster_workspace_files_file_count": {
+      "file_count": "string"
+    },
+    "agents.panel.run_id": {
+      "id": "string"
+    },
+    "agents.panel.settings_agent_access_updated_for_new_runs": {},
+    "agents.panel.settings_agent_description": {},
+    "agents.panel.settings_agent_emoji": {},
+    "agents.panel.settings_agent_id": {},
+    "agents.panel.settings_agent_name": {},
+    "agents.panel.settings_agent_settings_require_administrator_permission": {},
+    "agents.panel.settings_agent_settings_saved": {},
+    "agents.panel.settings_agent_settings_saved_could_not_confirm": {},
+    "agents.panel.settings_all_authenticated_users": {},
+    "agents.panel.settings_configured_models_are_unavailable": {},
+    "agents.panel.settings_could_not_save_agent_settings": {},
+    "agents.panel.settings_describe_this_agent_in_a_few": {},
+    "agents.panel.settings_description": {},
+    "agents.panel.settings_emoji": {},
+    "agents.panel.settings_identity": {},
+    "agents.panel.settings_inherit_system_default": {},
+    "agents.panel.settings_loading_configured_models": {},
+    "agents.panel.settings_loading_users": {},
+    "agents.panel.settings_model_configuration": {},
+    "agents.panel.settings_only_authenticated_users_on_this_list": {},
+    "agents.panel.settings_primary_model": {},
+    "agents.panel.settings_restart_the_gateway_to_apply_agent": {},
+    "agents.panel.settings_restart_the_gateway_to_apply_identity": {},
+    "agents.panel.settings_retry_agent_settings_confirmation": {},
+    "agents.panel.settings_save_agent_settings": {},
+    "agents.panel.settings_the_user_roster_is_empty_use": {},
+    "agents.panel.settings_unavailable_model_model": {
+      "model": "string"
+    },
+    "agents.panel.settings_unknown_principal": {},
+    "agents.panel.settings_user_roster_is_unavailable": {},
+    "agents.panel.settings_who_can_start_runs_as_this": {},
+    "agents.panel.short_agent_name": {},
+    "agents.panel.skills_agent_skill_configuration_requires_administrator_permission": {},
+    "agents.panel.skills_agent_skill_configuration_saved": {},
+    "agents.panel.skills_allow_name": {
+      "name": "string"
+    },
+    "agents.panel.skills_allowed": {},
+    "agents.panel.skills_could_not_confirm_the_saved_skill": {},
+    "agents.panel.skills_could_not_load_agent_skills": {},
+    "agents.panel.skills_disable_name": {
+      "name": "string"
+    },
+    "agents.panel.skills_disabled": {},
+    "agents.panel.skills_find_agent_skills": {},
+    "agents.panel.skills_loading_agent_skills": {},
+    "agents.panel.skills_no_matching_skills": {},
+    "agents.panel.skills_no_skills_to_configure": {},
+    "agents.panel.skills_refresh_skills": {},
+    "agents.panel.skills_reloaded_the_current_agent_configuration": {},
+    "agents.panel.skills_save_skills": {},
+    "agents.panel.skills_the_skills_provider_is_disabled": {},
+    "agents.panel.skills_the_skills_provider_is_dormant_refresh": {},
+    "agents.panel.skills_the_skills_provider_is_unavailable": {},
+    "agents.panel.state_cancelled": {},
+    "agents.panel.state_completed": {},
+    "agents.panel.state_failed": {},
+    "agents.panel.state_running": {},
+    "agents.panel.state_timed_out": {},
+    "agents.panel.subagent_agent_depth_distribution": {},
+    "agents.panel.subagent_all": {},
+    "agents.panel.subagent_all_visible_sessions": {},
+    "agents.panel.subagent_back_to_subagents": {},
+    "agents.panel.subagent_branch_activity_value1_tool_calls_s": {
+      "value1": "string"
+    },
+    "agents.panel.subagent_branch_descendant_count_agents_max_depth": {
+      "descendant_count": "string",
+      "max_depth_from_here": "string"
+    },
+    "agents.panel.subagent_child_transcript": {},
+    "agents.panel.subagent_child_transcript_could_not_be_loaded": {},
+    "agents.panel.subagent_combined_elapsed_time_value1": {
+      "value1": "string"
+    },
+    "agents.panel.subagent_counts_cover_all_visible_agents_in": {},
+    "agents.panel.subagent_depth": {},
+    "agents.panel.subagent_depth_depth_count": {
+      "count": "string",
+      "depth": "string"
+    },
+    "agents.panel.subagent_descendant_count_agents_in_branch": {
+      "descendant_count": "string"
+    },
+    "agents.panel.subagent_elapsed_value1": {
+      "value1": "string"
+    },
+    "agents.panel.subagent_failed": {},
+    "agents.panel.subagent_filter_subagents": {},
+    "agents.panel.subagent_latest_tool_last_tool": {
+      "last_tool": "string"
+    },
+    "agents.panel.subagent_leaves": {},
+    "agents.panel.subagent_loading_child_transcript": {},
+    "agents.panel.subagent_loading_subagents": {},
+    "agents.panel.subagent_model_model": {
+      "model": "string"
+    },
+    "agents.panel.subagent_no_child_session_was_recorded": {},
+    "agents.panel.subagent_no_subagents_in_visible_sessions": {},
+    "agents.panel.subagent_no_subagents_match_this_filter": {},
+    "agents.panel.subagent_no_text_in_the_child_transcript": {},
+    "agents.panel.subagent_open_transcript": {},
+    "agents.panel.subagent_refresh_subagents": {},
+    "agents.panel.subagent_refresh_transcript": {},
+    "agents.panel.subagent_running": {},
+    "agents.panel.subagent_share_of_agents_at_depth_depth": {
+      "depth": "string"
+    },
+    "agents.panel.subagent_show_subagent_details_task": {
+      "task": "string"
+    },
+    "agents.panel.subagent_show_value1_in_sessions": {
+      "value1": "string"
+    },
+    "agents.panel.subagent_sort_subagents": {},
+    "agents.panel.subagent_subagent_details": {},
+    "agents.panel.subagent_subagents": {},
+    "agents.panel.subagent_subagents_are_unavailable_for_this_account": {},
+    "agents.panel.subagent_subagents_could_not_be_loaded": {},
+    "agents.panel.subagent_summary": {
+      "active": "string",
+      "count": "integer",
+      "depth": "string",
+      "tools": "string"
+    },
+    "agents.panel.subagent_the_dashboard_session_directory_is_unavailable": {},
+    "agents.panel.subagent_thinking": {},
+    "agents.panel.subagent_this_account_cannot_read_the_child": {},
+    "agents.panel.subagent_tool_count_tool_calls": {
+      "tool_count": "string"
+    },
+    "agents.panel.subagent_tools": {},
+    "agents.panel.subagent_value1_tokens": {
+      "value1": "string"
+    },
+    "agents.panel.team_members": {
+      "count": "integer",
+      "leader": "string"
+    },
+    "agents.panel.template_assistant": {},
+    "agents.panel.template_companion": {},
+    "agents.panel.template_expert": {},
+    "agents.panel.template_maker": {},
+    "agents.panel.trace_agent": {},
+    "agents.panel.trace_agent_trace": {},
+    "agents.panel.trace_back_to_trace": {},
+    "agents.panel.trace_browse_trace_history": {},
+    "agents.panel.trace_clear_live_trace": {},
+    "agents.panel.trace_close_trace_history": {},
+    "agents.panel.trace_duration": {},
+    "agents.panel.trace_enter_a_task_id_to_replay": {
+      "agent": "string"
+    },
+    "agents.panel.trace_event_count_events": {
+      "event_count": "string"
+    },
+    "agents.panel.trace_events": {},
+    "agents.panel.trace_last_event": {},
+    "agents.panel.trace_live_trace": {},
+    "agents.panel.trace_live_trace_shows_every_agent_event": {},
+    "agents.panel.trace_live_trace_was_interrupted_replay_can": {},
+    "agents.panel.trace_load_older_traces": {},
+    "agents.panel.trace_load_replay": {},
+    "agents.panel.trace_load_this_trace": {},
+    "agents.panel.trace_loading_trace": {},
+    "agents.panel.trace_loading_trace_history": {},
+    "agents.panel.trace_next_step": {},
+    "agents.panel.trace_no_displayable_trace_steps": {},
+    "agents.panel.trace_no_recorded_traces": {},
+    "agents.panel.trace_pause_replay": {},
+    "agents.panel.trace_play_replay": {},
+    "agents.panel.trace_previous_step": {},
+    "agents.panel.trace_replay_speed": {},
+    "agents.panel.trace_replay_step_step_kind_status": {
+      "kind": "string",
+      "status": "string",
+      "step": "string"
+    },
+    "agents.panel.trace_retry_trace_history": {},
+    "agents.panel.trace_status": {},
+    "agents.panel.trace_step": {},
+    "agents.panel.trace_step_value1_of_length": {
+      "length": "string",
+      "value1": "string"
+    },
+    "agents.panel.trace_task_id": {},
+    "agents.panel.trace_this_trace_could_not_be_loaded": {},
+    "agents.panel.trace_trace_event_details": {},
+    "agents.panel.trace_trace_event_step_kind_status": {
+      "kind": "string",
+      "status": "string",
+      "step": "string"
+    },
+    "agents.panel.trace_trace_history_could_not_be_loaded": {},
+    "agents.panel.trace_trace_history_requires_operator_access": {},
+    "agents.panel.trace_trace_replay_requires_operator_access": {},
+    "agents.panel.trace_trace_replay_step": {},
+    "agents.panel.trace_trace_task_details": {},
+    "agents.panel.trace_trace_task_id": {},
+    "agents.panel.trace_trace_task_task_id_status_event": {
+      "event_count": "string",
+      "status": "string",
+      "task_id": "string"
+    },
+    "agents.panel.trace_waiting_for_agent_trace_events": {},
     "chat.message_count": {
       "count": "integer"
     },

@@ -34,8 +34,10 @@ export const localeOptions = ${quote(options)};
 export type Args = {
 ${fields.join('\n')}
 };
-export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
-export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string);
+type StaticKey = { [K in keyof Args]: Args[K] extends undefined ? K : never }[keyof Args];
+type ParameterKey = Exclude<keyof Args, StaticKey>;
+export type MessageRef = { key: StaticKey; args: undefined } | { [K in ParameterKey]: { key: K, args: Args[K] } }[ParameterKey];
+export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | [StaticKey] | { [K in ParameterKey]: [K, Args[K]] }[ParameterKey]) => string);
 ${labels.length ? `export function terminationReason(t: Translator, token: string): string {
   switch (token) {
 ${labels.join('\n')}

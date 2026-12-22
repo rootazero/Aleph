@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 // Subagent trees (`subagent.tree`), one group per root session, named as the
 // Sessions list names it. A group's session opens in Sessions with that
 // conversation selected.
@@ -28,22 +29,21 @@ type Node = {
 type TranscriptRow = { index: number; role: string; content: string };
 type Transcript = { kind: "loading" } | { kind: "ready"; rows: TranscriptRow[] } | { kind: "error"; message: string };
 
-type Translate = (en: string, zh: string) => string;
 type Branch = { node: Node; children: Branch[]; rollup: { descendant_count: number; max_depth_from_here: number; hotness: number } };
 type Summary = { agents: number; tools: number; active: number; max_depth: number; total_duration_ms: number; depth_counts: number[] };
 type Tree = { session: string; roots: Branch[]; summary: Summary };
 
 const filters = [
-  { value: "all", label: "All subagents", zh: "全部子 Agent" },
-  { value: "running", label: "Running", zh: "运行中" },
-  { value: "failed", label: "Failed", zh: "失败" },
-  { value: "leaves", label: "Leaves", zh: "叶节点" },
+  { value: "all", label: (t: Translator) => t("agents.panel.subagent_all") },
+  { value: "running", label: (t: Translator) => t("agents.panel.subagent_running") },
+  { value: "failed", label: (t: Translator) => t("agents.panel.subagent_failed") },
+  { value: "leaves", label: (t: Translator) => t("agents.panel.subagent_leaves") },
 ];
 const sorts = [
-  { value: "status", label: "Status", zh: "状态" },
-  { value: "tools", label: "Tool calls", zh: "工具调用" },
-  { value: "duration", label: "Duration", zh: "耗时" },
-  { value: "depth", label: "Depth", zh: "深度" },
+  { value: "status", label: (t: Translator) => t("agents.panel.trace_status") },
+  { value: "tools", label: (t: Translator) => t("agents.panel.subagent_tools") },
+  { value: "duration", label: (t: Translator) => t("agents.panel.trace_duration") },
+  { value: "depth", label: (t: Translator) => t("agents.panel.subagent_depth") },
 ];
 const lifecycleVisuals: Record<string, { glyph: string; role: "tr-tool-running" | "tr-tool-ok" | "tr-tool-err" | "tr-tool-pending" }> = {
   running: { glyph: "●", role: "tr-tool-running" },
@@ -73,39 +73,43 @@ function branchHeatColor(hotness: number) {
   const heat = Math.max(0, Math.min(1, hotness / 6));
   return `rgb(${Math.floor(40 + heat * 200)}, ${Math.floor(90 + Math.max(0, 1 - Math.abs(heat - 0.5) * 2) * 90)}, ${Math.floor(200 - heat * 170)})`;
 }
-function activity(node: Node, t: Translate) {
+function activity(node: Node, t: Translator) {
   const current = node.lifecycle === "running" ? node.last_activity : null;
   if (node.last_tool && (!current || ["tool_called", "tool_returned"].includes(current)))
-    return t(`Latest tool · ${node.last_tool}`, `最近使用的工具 · ${node.last_tool}`);
-  if (current === "llm_thinking") return t("Thinking…", "思考中…");
+    return t("agents.panel.subagent_latest_tool_last_tool", { last_tool: String(node.last_tool) });
+  if (current === "llm_thinking") return t("agents.panel.subagent_thinking");
   return current ?? "";
 }
 
-const lifecycleLabels: Record<string, string> = {
-  running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", timed_out: "已超时",
-};
+function lifecycleLabel(state: string, t: Translator) {
+  switch (state) {
+    case "running": return t("agents.panel.state_running");
+    case "completed": return t("agents.panel.state_completed");
+    case "failed": return t("agents.panel.state_failed");
+    case "cancelled": return t("agents.panel.state_cancelled");
+    case "timed_out": return t("agents.panel.state_timed_out");
+    default: return state;
+  }
+}
 
-function SubagentSummary(props: { summary: () => Summary; t: Translate; allSessions?: boolean }) {
+function SubagentSummary(props: { summary: () => Summary; t: Translator; allSessions?: boolean }) {
   const { summary, t } = props;
   return <View class="gap-1">
     <If when={props.allSessions}>
-      <Text class="text-sm font-semibold text-foreground">{t("All visible sessions", "所有可见会话")}</Text>
+      <Text class="text-sm font-semibold text-foreground">{t("agents.panel.subagent_all_visible_sessions")}</Text>
     </If>
-    <Text class="text-sm text-foreground">{t(
-      `${summary().agents} ${summary().agents === 1 ? "agent" : "agents"} · ${summary().active} active · ${summary().tools} tool calls · max depth ${summary().max_depth}`,
-      `${summary().agents} 个 Agent · ${summary().active} 个运行中 · ${summary().tools} 次工具调用 · 最大深度 ${summary().max_depth}`,
-    )}</Text>
-    <Text class="text-xs text-muted-foreground">{t(`Combined elapsed time · ${formatDuration(summary().total_duration_ms)}`, `累计耗时 · ${formatDuration(summary().total_duration_ms)}`)}</Text>
+    <Text class="text-sm text-foreground">{t("agents.panel.subagent_summary", { count: summary().agents, active: String(summary().active), tools: String(summary().tools), depth: String(summary().max_depth) })}</Text>
+    <Text class="text-xs text-muted-foreground">{t("agents.panel.subagent_combined_elapsed_time_value1", { value1: String(formatDuration(summary().total_duration_ms)) })}</Text>
     <If when={props.allSessions} else={<View class="flex-row flex-wrap gap-x-3 gap-y-1">
       <Each of={summary().depth_counts.map((count, depth) => ({ count, depth })).filter(({ count }) => count > 0)} key={(entry) => entry.depth}>
         {(entry) => <View class="min-w-16 gap-1">
-          <Text class="text-xs text-muted-foreground">{t(`Depth ${entry().depth} · ${entry().count}`, `深度 ${entry().depth} · ${entry().count} 个`)}</Text>
+          <Text class="text-xs text-muted-foreground">{t("agents.panel.subagent_depth_depth_count", { depth: String(entry().depth), count: String(entry().count) })}</Text>
           <Progress value={100 * entry().count / summary().agents}
-            accessibilityLabel={t(`Share of agents at depth ${entry().depth}`, `深度 ${entry().depth} 的 Agent 占比`)} />
+            accessibilityLabel={t("agents.panel.subagent_share_of_agents_at_depth_depth", { depth: String(entry().depth) })} />
         </View>}
       </Each>
     </View>}>
-      <Text class="font-mono text-sm text-muted-foreground" accessibilityLabel={t("Agent depth distribution", "Agent 深度分布")}>
+      <Text class="font-mono text-sm text-muted-foreground" accessibilityLabel={t("agents.panel.subagent_agent_depth_distribution")}>
         {depthSparkline(summary().depth_counts)}
       </Text>
     </If>
@@ -113,7 +117,7 @@ function SubagentSummary(props: { summary: () => Summary; t: Translate; allSessi
 }
 
 // A transcript is mounted by session identity; progress updates must not reload it.
-function ChildTranscript(props: { sdk: PanelSdk; session: string; currentSession: () => string | null | undefined; t: Translate }) {
+function ChildTranscript(props: { sdk: PanelSdk; session: string; currentSession: () => string | null | undefined; t: Translator }) {
   const { t } = props;
   const transcript = signal<Transcript>({ kind: "loading" });
   let revision = 0;
@@ -139,8 +143,8 @@ function ChildTranscript(props: { sdk: PanelSdk; session: string; currentSession
       transcript.set({ kind: "ready", rows });
     } catch (failure) {
       if (current()) transcript.set({ kind: "error", message: failure instanceof RpcError && failure.code === -32000
-        ? t("This account cannot read the child transcript.", "当前账号无权读取子会话记录。")
-        : t("Child transcript could not be loaded.", "无法读取子会话记录。") });
+        ? t("agents.panel.subagent_this_account_cannot_read_the_child")
+        : t("agents.panel.subagent_child_transcript_could_not_be_loaded") });
     }
   }
   effect(() => { void load(); });
@@ -154,12 +158,12 @@ function ChildTranscript(props: { sdk: PanelSdk; session: string; currentSession
   };
   return <View class="gap-2 border-t border-border pt-2">
     <View class="flex-row flex-wrap items-center gap-2">
-      <Text class="font-semibold text-foreground">{t("Child transcript", "子会话记录")}</Text>
-      <PanelAction disabled={transcript().kind === "loading"} onPress={() => void load()}><Text>{t("Refresh transcript", "刷新会话记录")}</Text></PanelAction>
+      <Text class="font-semibold text-foreground">{t("agents.panel.subagent_child_transcript")}</Text>
+      <PanelAction disabled={transcript().kind === "loading"} onPress={() => void load()}><Text>{t("agents.panel.subagent_refresh_transcript")}</Text></PanelAction>
     </View>
-    <If when={transcript().kind === "loading"}><PanelStatus message={t("Loading child transcript…", "正在加载子会话记录…")} /></If>
+    <If when={transcript().kind === "loading"}><PanelStatus message={t("agents.panel.subagent_loading_child_transcript")} /></If>
     <If when={error()}>{(message) => <PanelStatus message={message()} error />}</If>
-    <If when={rows()?.length === 0}><Text class="text-muted-foreground">{t("No text in the child transcript.", "子会话没有文本记录。")}</Text></If>
+    <If when={rows()?.length === 0}><Text class="text-muted-foreground">{t("agents.panel.subagent_no_text_in_the_child_transcript")}</Text></If>
     <Each of={rows() ?? []} key={(row) => row.index}>{(row) => <View class="gap-1">
       <Text class="font-semibold text-muted-foreground">{row().role}</Text>
       <Text class="text-foreground">{row().content}</Text>
@@ -175,7 +179,7 @@ type TreeControls = {
   toggle: (key: string) => void;
   move: (key: string, direction: string) => void;
   rowRefs: Map<string, ViewRef>;
-  t: Translate;
+  t: Translator;
 };
 
 function SubagentBranch(props: { branch(): Branch; session: string; nested?: boolean; controls: TreeControls }) {
@@ -189,11 +193,9 @@ function SubagentBranch(props: { branch(): Branch; session: string; nested?: boo
     <View class="flex-row items-start gap-1" captureKeys={branchKeys}
       onKeyDown={({ key: direction }) => props.controls.move(key(), direction)}>
       <If when={props.branch().children.length > 0}>
-        <PanelAction tone="quiet" expanded={expanded()} accessibilityLabel={t(
-          `${expanded() ? "Collapse" : "Expand"} branch · ${node().task}`, `${expanded() ? "收起" : "展开"}分支 · ${node().task}`,
-        )} onPress={() => props.controls.toggle(key())}><Text>{expanded() ? "▾" : "▸"}</Text></PanelAction>
+        <PanelAction tone="quiet" expanded={expanded()} accessibilityLabel={expanded() ? t("agents.panel.collapse_branch", { task: String(node().task) }) : t("agents.panel.expand_branch", { task: String(node().task) })} onPress={() => props.controls.toggle(key())}><Text>{expanded() ? "▾" : "▸"}</Text></PanelAction>
       </If>
-      <NavigationRow label={t(`Show subagent details · ${node().task}`, `查看子 Agent 详情 · ${node().task}`)}
+      <NavigationRow label={t("agents.panel.subagent_show_subagent_details_task", { task: String(node().task) })}
         class="min-w-0 flex-1" selected={props.controls.selected()?.session === props.session && props.controls.selected()?.node === node().node_id}
         onPress={() => props.controls.select({ session: props.session, node: node().node_id })}
         buttonRef={(ref) => props.controls.rowRefs.set(key(), ref)}>
@@ -206,21 +208,15 @@ function SubagentBranch(props: { branch(): Branch; session: string; nested?: boo
             <View class="h-3 w-1 rounded" style={{ backgroundColor: branchHeatColor(props.branch().rollup.hotness) }} />
             <Text class="min-w-0 flex-1 truncate font-semibold text-foreground">{node().task}</Text>
           </View>
-          <Text class="text-xs text-muted-foreground">{t(
-            `${node().lifecycle.replaceAll("_", " ")} · ${node().tool_count} tool calls`,
-            `${lifecycleLabels[node().lifecycle] ?? node().lifecycle} · ${node().tool_count} 次工具调用`,
-          )}</Text>
+          <Text class="text-xs text-muted-foreground">{t("agents.panel.lifecycle_calls", { state: String(lifecycleLabel(node().lifecycle, t)), count: String(node().tool_count) })}</Text>
           <Text class="font-mono text-xs text-muted-foreground">{[
-            node().model, node().total_tokens != null ? t(`${formatTokens(node().total_tokens!)} tokens`, `${formatTokens(node().total_tokens!)} 个 Token`) : null,
+            node().model, node().total_tokens != null ? t("agents.panel.subagent_value1_tokens", { value1: String(formatTokens(node().total_tokens!)) }) : null,
             formatDuration(node().elapsed_ms),
           ].filter(Boolean).join(" · ")}</Text>
           <If when={activity(node(), t)}>{(value) => <Text class="text-xs text-muted-foreground">{value()}</Text>}</If>
-          <Text class="text-xs text-muted-foreground">{t(
-            `Branch activity · ${props.branch().rollup.hotness.toFixed(2)} tool calls/s`,
-            `分支活跃度 · ${props.branch().rollup.hotness.toFixed(2)} 次工具调用/秒`,
-          )}</Text>
+          <Text class="text-xs text-muted-foreground">{t("agents.panel.subagent_branch_activity_value1_tool_calls_s", { value1: String(props.branch().rollup.hotness.toFixed(2)) })}</Text>
           <If when={props.branch().rollup.descendant_count > 1}>
-            <Text class="text-xs text-muted-foreground">{t(`${props.branch().rollup.descendant_count} agents in branch`, `分支共 ${props.branch().rollup.descendant_count} 个 Agent`)}</Text>
+            <Text class="text-xs text-muted-foreground">{t("agents.panel.subagent_descendant_count_agents_in_branch", { descendant_count: String(props.branch().rollup.descendant_count) })}</Text>
           </If>
           <If when={node().result_preview}>{(preview) => <Text class="truncate text-xs text-muted-foreground">→ {preview()}</Text>}</If>
         </View>
@@ -234,26 +230,25 @@ function SubagentBranch(props: { branch(): Branch; session: string; nested?: boo
   </View>;
 }
 
-function SubagentDetail(props: { branch(): Branch; sdk: PanelSdk; t: Translate }) {
+function SubagentDetail(props: { branch(): Branch; sdk: PanelSdk; t: Translator }) {
   const { t } = props;
   const node = () => props.branch().node;
   const transcriptSession = signal<string | null>(null);
   effect(() => { if (transcriptSession() && transcriptSession() !== node().child_session) transcriptSession.set(null); });
   return <Scroll class="min-h-0 flex-1" scrollbar><View class="gap-3 p-4">
     <Text class="font-semibold text-foreground">{node().task}</Text>
-    <Text style={{ color: token(lifecycleVisuals[node().lifecycle]?.role ?? "muted-foreground") }}>{lifecycleVisuals[node().lifecycle]?.glyph} {t(node().lifecycle.replaceAll("_", " "), lifecycleLabels[node().lifecycle] ?? node().lifecycle)}</Text>
-    <If when={node().model}>{(model) => <Text class="text-muted-foreground">{t(`Model · ${model()}`, `模型 · ${model()}`)}</Text>}</If>
-    <Text class="text-muted-foreground">{t(`${node().tool_count} tool calls`, `${node().tool_count} 次工具调用`)}</Text>
-    <Text class="text-muted-foreground">{t(`Elapsed · ${formatDuration(node().elapsed_ms)}`, `耗时 · ${formatDuration(node().elapsed_ms)}`)}</Text>
-    <If when={node().total_tokens != null}><Text class="text-muted-foreground">{t(`${formatTokens(node().total_tokens!)} tokens`, `${formatTokens(node().total_tokens!)} 个 Token`)}</Text></If>
+    <Text style={{ color: token(lifecycleVisuals[node().lifecycle]?.role ?? "muted-foreground") }}>{lifecycleVisuals[node().lifecycle]?.glyph} {lifecycleLabel(node().lifecycle, t)}</Text>
+    <If when={node().model}>{(model) => <Text class="text-muted-foreground">{t("agents.panel.subagent_model_model", { model: String(model()) })}</Text>}</If>
+    <Text class="text-muted-foreground">{t("agents.panel.subagent_tool_count_tool_calls", { tool_count: String(node().tool_count) })}</Text>
+    <Text class="text-muted-foreground">{t("agents.panel.subagent_elapsed_value1", { value1: String(formatDuration(node().elapsed_ms)) })}</Text>
+    <If when={node().total_tokens != null}><Text class="text-muted-foreground">{t("agents.panel.subagent_value1_tokens", { value1: String(formatTokens(node().total_tokens!)) })}</Text></If>
     <If when={activity(node(), t)}>{(value) => <Text class="text-muted-foreground">{value()}</Text>}</If>
-    <Text class="text-muted-foreground">{t(`Branch · ${props.branch().rollup.descendant_count} agents · ${props.branch().rollup.max_depth_from_here} levels below`,
-      `分支 · ${props.branch().rollup.descendant_count} 个 Agent · 向下 ${props.branch().rollup.max_depth_from_here} 层`)}</Text>
-    <Text class="text-muted-foreground">{t(`Branch activity · ${props.branch().rollup.hotness.toFixed(2)} tool calls/s`, `分支活跃度 · ${props.branch().rollup.hotness.toFixed(2)} 次工具调用/秒`)}</Text>
+    <Text class="text-muted-foreground">{t("agents.panel.subagent_branch_descendant_count_agents_max_depth", { descendant_count: String(props.branch().rollup.descendant_count), max_depth_from_here: String(props.branch().rollup.max_depth_from_here) })}</Text>
+    <Text class="text-muted-foreground">{t("agents.panel.subagent_branch_activity_value1_tool_calls_s", { value1: String(props.branch().rollup.hotness.toFixed(2)) })}</Text>
     <If when={node().result_preview}>{(preview) => <Text class="text-foreground">{preview()}</Text>}</If>
-    <If when={node().child_session} else={<PanelStatus message={t("No child session was recorded.", "没有子会话记录。")} />}>
+    <If when={node().child_session} else={<PanelStatus message={t("agents.panel.subagent_no_child_session_was_recorded")} />}>
       <If when={!transcriptSession()}>
-        <PanelAction onPress={() => transcriptSession.set(node().child_session ?? null)}><Text>{t("Open transcript", "打开会话记录")}</Text></PanelAction>
+        <PanelAction onPress={() => transcriptSession.set(node().child_session ?? null)}><Text>{t("agents.panel.subagent_open_transcript")}</Text></PanelAction>
       </If>
     </If>
     <Each of={transcriptSession() ? [transcriptSession()!] : []} key={(session) => session}>
@@ -262,9 +257,9 @@ function SubagentDetail(props: { branch(): Branch; sdk: PanelSdk; t: Translate }
   </View></Scroll>;
 }
 
-export function Subagents(props: { sdk: PanelSdk; chinese?: () => boolean; compact?: boolean }) {
+export function Subagents(props: { sdk: PanelSdk; t: Translator; compact?: boolean }) {
   const { sdk } = props;
-  const t: Translate = (en, zh) => props.chinese?.() ? zh : en;
+  const { t } = props;
   const nodes = signal<unknown[] | null>(null);
   const sort = signal("status");
   const filter = signal("all");
@@ -376,8 +371,8 @@ export function Subagents(props: { sdk: PanelSdk; chinese?: () => boolean; compa
       if (disposed || !sdk.active()) return;
       nodes.set(null);
       error.set(failure instanceof RpcError && failure.code === -32000
-        ? t("Subagents are unavailable for this account.", "当前账号无权查看子 Agent。")
-        : t("Subagents could not be loaded.", "无法加载子 Agent。"));
+        ? t("agents.panel.subagent_subagents_are_unavailable_for_this_account")
+        : t("agents.panel.subagent_subagents_could_not_be_loaded"));
     } finally {
       if (!disposed) {
         loading.set(false);
@@ -412,42 +407,42 @@ export function Subagents(props: { sdk: PanelSdk; chinese?: () => boolean; compa
 
   return (
     <View class={PANEL_PAGE_BODY}>
-      <PanelHeader title={t("Subagents", "子 Agent")}>
-        <PanelAction onPress={() => void refresh()} label={t("Refresh subagents", "刷新子 Agent")} />
+      <PanelHeader title={t("agents.panel.subagent_subagents")}>
+        <PanelAction onPress={() => void refresh()} label={t("agents.panel.subagent_refresh_subagents")} />
       </PanelHeader>
-      <Text class="text-sm text-muted-foreground">{t("Counts cover all visible agents in each session.", "统计涵盖每个会话中所有有权查看的 Agent。")}</Text>
-      <PanelRadioGroup label={t("Filter subagents", "筛选子 Agent")} axis="horizontal">
+      <Text class="text-sm text-muted-foreground">{t("agents.panel.subagent_counts_cover_all_visible_agents_in")}</Text>
+      <PanelRadioGroup label={t("agents.panel.subagent_filter_subagents")} axis="horizontal">
         <Each of={filters} key={(option) => option.value}>
-          {(option) => <PanelRadio label={t(option().label, option().zh)} checked={filter() === option().value}
+          {(option) => <PanelRadio label={option().label(t)} checked={filter() === option().value}
             choose={() => filter.set(option().value)} />}
         </Each>
       </PanelRadioGroup>
-      <PanelRadioGroup label={t("Sort subagents", "排序子 Agent")} axis="horizontal">
+      <PanelRadioGroup label={t("agents.panel.subagent_sort_subagents")} axis="horizontal">
         <Each of={sorts} key={(option) => option.value}>
-          {(option) => <PanelRadio label={t(option().label, option().zh)} checked={sort() === option().value}
+          {(option) => <PanelRadio label={option().label(t)} checked={sort() === option().value}
             choose={() => sort.set(option().value)} />}
         </Each>
       </PanelRadioGroup>
-      <If when={loading()}><PanelStatus message={t("Loading subagents…", "正在加载子 Agent…")} /></If>
-      <If when={error() ?? (nodes() !== null && snapshot() === null ? t("Subagents could not be loaded.", "无法加载子 Agent。") : null)}>
+      <If when={loading()}><PanelStatus message={t("agents.panel.subagent_loading_subagents")} /></If>
+      <If when={error() ?? (nodes() !== null && snapshot() === null ? t("agents.panel.subagent_subagents_could_not_be_loaded") : null)}>
         {(message) => <PanelStatus message={message()} error />}
       </If>
       <If when={sessionsHidden()}>
-        <PanelStatus error message={t("The Dashboard session directory is unavailable.", "暂时无法打开仪表盘的会话目录。")} />
+        <PanelStatus error message={t("agents.panel.subagent_the_dashboard_session_directory_is_unavailable")} />
       </If>
       <PanelListDetail id="subagents" compact={props.compact} selected={() => selectedBranch() !== null}
-        detailLabel={t("Subagent details", "子 Agent 详情")} backLabel={t("Back to subagents", "返回子 Agent 列表")}
+        detailLabel={t("agents.panel.subagent_subagent_details")} backLabel={t("agents.panel.subagent_back_to_subagents")}
         back={() => selected.set(null)} returnFocus={() => { if (focusKey) rowRefs.get(focusKey)?.focus(); }}
         list={() => <Scroll class="min-h-0 flex-1" scrollbar>
         <View class="gap-3">
           <If when={allSessions()}>{(summary) => <SubagentSummary summary={summary} t={t} allSessions />}</If>
           <If when={snapshot()?.length === 0}>
-            <PanelEmpty text={filter() === "all" ? t("No subagents in visible sessions.", "可见会话中没有子 Agent。") : t("No subagents match this filter.", "没有符合筛选条件的子 Agent。")} />
+            <PanelEmpty text={filter() === "all" ? t("agents.panel.subagent_no_subagents_in_visible_sessions") : t("agents.panel.subagent_no_subagents_match_this_filter")} />
           </If>
           <Each of={snapshot() ?? []} key={(tree) => tree.session}>
             {(tree) => <PanelSection>
               <PanelAction tone="quiet" class="justify-start self-start"
-                accessibilityLabel={t(`Show ${sessionName(tree().session)} in Sessions`, `在会话中打开 ${sessionName(tree().session)}`)}
+                accessibilityLabel={t("agents.panel.subagent_show_value1_in_sessions", { value1: String(sessionName(tree().session)) })}
                 onPress={() => sessionsHidden.set(!sdk.navigate("aleph:overview", { section: "sessions", session_key: tree().session }))}>
                 <Text class="text-sm font-semibold text-foreground">{sessionName(tree().session)}</Text>
               </PanelAction>

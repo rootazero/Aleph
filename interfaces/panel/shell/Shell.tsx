@@ -1434,7 +1434,7 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
+      return workspace(<Overview t={props.t} sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
         clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect} disconnect={props.disconnect}
         setSidebarContent={props.setSidebarContent} registerFilterFocus={props.registerFilterFocus}
         route={platform.os === "web" && host.available() ? props.route : undefined} />);
@@ -1447,7 +1447,7 @@ function ModuleSlot(props: {
         return route && "canvas" in route ? route.canvas : props.canvasIntent();
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
-      return workspace(<Agents sdk={sdk} chinese={props.chinese} navigate={props.navigateAgent}
+      return workspace(<Agents sdk={sdk} t={props.t} navigate={props.navigateAgent}
         setSidebarContent={props.setSidebarContent} route={props.navigateAgent ? () => {
           const route = props.route();
           return route && "module" in route && route.module === "aleph:agents" ? route : null;

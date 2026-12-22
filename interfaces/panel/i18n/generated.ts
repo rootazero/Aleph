@@ -2,6 +2,245 @@
 export type Locale = "en" | "zh-Hans";
 export const localeOptions = [{"tag":"en","configValue":"en","nativeName":"English","aliases":[]},{"tag":"zh-Hans","configValue":"zh","nativeName":"简体中文","aliases":["zh","zh-CN"]}];
 export type Args = {
+  "agents.panel.add_new_agent": undefined;
+  "agents.panel.category_all": undefined;
+  "agents.panel.category_channel": undefined;
+  "agents.panel.category_standalone": undefined;
+  "agents.panel.collapse_branch": { "task": string };
+  "agents.panel.elapsed_ms": { "duration": string };
+  "agents.panel.expand_branch": { "task": string };
+  "agents.panel.files_all_files": undefined;
+  "agents.panel.files_could_not_confirm_the_save": undefined;
+  "agents.panel.files_could_not_create_this_file_reload": undefined;
+  "agents.panel.files_could_not_list_workspace_files": undefined;
+  "agents.panel.files_could_not_read_this_file": undefined;
+  "agents.panel.files_create": undefined;
+  "agents.panel.files_create_filename": { "filename": string };
+  "agents.panel.files_file_saved": undefined;
+  "agents.panel.files_file_saved_could_not_reload_it": undefined;
+  "agents.panel.files_loading_file": undefined;
+  "agents.panel.files_loading_workspace_files": undefined;
+  "agents.panel.files_open_file_filename": { "filename": string };
+  "agents.panel.files_retry_reading_file": undefined;
+  "agents.panel.files_retry_workspace_files": undefined;
+  "agents.panel.files_return_to_file_list": undefined;
+  "agents.panel.files_save": undefined;
+  "agents.panel.files_saving": undefined;
+  "agents.panel.files_select_a_file_to_view_or": undefined;
+  "agents.panel.files_size_bytes_bytes": { "size_bytes": string };
+  "agents.panel.files_workspace_file_access_requires_administrator_permission": undefined;
+  "agents.panel.files_workspace_file_contents": undefined;
+  "agents.panel.files_workspace_files": undefined;
+  "agents.panel.lifecycle_calls": { "count": string, "state": string };
+  "agents.panel.links_active": undefined;
+  "agents.panel.links_ask_any_agent_to_create_a": undefined;
+  "agents.panel.links_bound": undefined;
+  "agents.panel.links_channel_binding": undefined;
+  "agents.panel.links_could_not_load_agent_information": undefined;
+  "agents.panel.links_disbanded": undefined;
+  "agents.panel.links_go_to_settings_channels_to_bind": undefined;
+  "agents.panel.links_loading_channel_bindings": undefined;
+  "agents.panel.links_loading_teams": undefined;
+  "agents.panel.links_no_team_memberships": undefined;
+  "agents.panel.links_not_bound": undefined;
+  "agents.panel.links_retry": undefined;
+  "agents.panel.links_this_agent_page_requires_administrator_permission": undefined;
+  "agents.panel.manage_agent_template": undefined;
+  "agents.panel.manage_confirm_deletion": undefined;
+  "agents.panel.manage_create_agent": undefined;
+  "agents.panel.manage_creating": undefined;
+  "agents.panel.manage_delete_agent": undefined;
+  "agents.panel.manage_delete_display_name_and_move_its": { "display_name": string };
+  "agents.panel.manage_deleting": undefined;
+  "agents.panel.manage_new_agent": undefined;
+  "agents.panel.manage_new_agent_id": undefined;
+  "agents.panel.roster_agent_category": undefined;
+  "agents.panel.roster_agent_channels": undefined;
+  "agents.panel.roster_agent_details": undefined;
+  "agents.panel.roster_agent_details_are_unavailable": undefined;
+  "agents.panel.roster_agent_directory": undefined;
+  "agents.panel.roster_agent_directory_is_unavailable": undefined;
+  "agents.panel.roster_agent_management_requires_administrator_permission": undefined;
+  "agents.panel.roster_agent_overview": undefined;
+  "agents.panel.roster_agent_scheduled_jobs": undefined;
+  "agents.panel.roster_agent_sessions": undefined;
+  "agents.panel.roster_agent_skills": undefined;
+  "agents.panel.roster_agent_teams": undefined;
+  "agents.panel.roster_agent_trace": undefined;
+  "agents.panel.roster_agent_workspace_files": undefined;
+  "agents.panel.roster_agents": undefined;
+  "agents.panel.roster_all_agents": undefined;
+  "agents.panel.roster_change_default_agent": undefined;
+  "agents.panel.roster_channels": undefined;
+  "agents.panel.roster_choose": undefined;
+  "agents.panel.roster_could_not_confirm_the_agent_change": undefined;
+  "agents.panel.roster_default": undefined;
+  "agents.panel.roster_default_agent": undefined;
+  "agents.panel.roster_default_update_unconfirmed_refresh_the_directory": undefined;
+  "agents.panel.roster_files": undefined;
+  "agents.panel.roster_loading_agent_details": undefined;
+  "agents.panel.roster_loading_agents": undefined;
+  "agents.panel.roster_no_agents": undefined;
+  "agents.panel.roster_no_agents_in_this_category": undefined;
+  "agents.panel.roster_open_agent_id": { "id": string };
+  "agents.panel.roster_overview": undefined;
+  "agents.panel.roster_refresh": undefined;
+  "agents.panel.roster_refresh_agents": undefined;
+  "agents.panel.roster_retry_details": undefined;
+  "agents.panel.roster_set_default": undefined;
+  "agents.panel.roster_skills": undefined;
+  "agents.panel.roster_teams": undefined;
+  "agents.panel.roster_the_dashboard_workspace_is_unavailable": undefined;
+  "agents.panel.roster_the_linked_agent_is_unavailable": undefined;
+  "agents.panel.roster_the_sessions_workspace_is_unavailable": undefined;
+  "agents.panel.roster_workspace_files_file_count": { "file_count": string };
+  "agents.panel.run_id": { "id": string };
+  "agents.panel.settings_agent_access_updated_for_new_runs": undefined;
+  "agents.panel.settings_agent_description": undefined;
+  "agents.panel.settings_agent_emoji": undefined;
+  "agents.panel.settings_agent_id": undefined;
+  "agents.panel.settings_agent_name": undefined;
+  "agents.panel.settings_agent_settings_require_administrator_permission": undefined;
+  "agents.panel.settings_agent_settings_saved": undefined;
+  "agents.panel.settings_agent_settings_saved_could_not_confirm": undefined;
+  "agents.panel.settings_all_authenticated_users": undefined;
+  "agents.panel.settings_configured_models_are_unavailable": undefined;
+  "agents.panel.settings_could_not_save_agent_settings": undefined;
+  "agents.panel.settings_describe_this_agent_in_a_few": undefined;
+  "agents.panel.settings_description": undefined;
+  "agents.panel.settings_emoji": undefined;
+  "agents.panel.settings_identity": undefined;
+  "agents.panel.settings_inherit_system_default": undefined;
+  "agents.panel.settings_loading_configured_models": undefined;
+  "agents.panel.settings_loading_users": undefined;
+  "agents.panel.settings_model_configuration": undefined;
+  "agents.panel.settings_only_authenticated_users_on_this_list": undefined;
+  "agents.panel.settings_primary_model": undefined;
+  "agents.panel.settings_restart_the_gateway_to_apply_agent": undefined;
+  "agents.panel.settings_restart_the_gateway_to_apply_identity": undefined;
+  "agents.panel.settings_retry_agent_settings_confirmation": undefined;
+  "agents.panel.settings_save_agent_settings": undefined;
+  "agents.panel.settings_the_user_roster_is_empty_use": undefined;
+  "agents.panel.settings_unavailable_model_model": { "model": string };
+  "agents.panel.settings_unknown_principal": undefined;
+  "agents.panel.settings_user_roster_is_unavailable": undefined;
+  "agents.panel.settings_who_can_start_runs_as_this": undefined;
+  "agents.panel.short_agent_name": undefined;
+  "agents.panel.skills_agent_skill_configuration_requires_administrator_permission": undefined;
+  "agents.panel.skills_agent_skill_configuration_saved": undefined;
+  "agents.panel.skills_allow_name": { "name": string };
+  "agents.panel.skills_allowed": undefined;
+  "agents.panel.skills_could_not_confirm_the_saved_skill": undefined;
+  "agents.panel.skills_could_not_load_agent_skills": undefined;
+  "agents.panel.skills_disable_name": { "name": string };
+  "agents.panel.skills_disabled": undefined;
+  "agents.panel.skills_find_agent_skills": undefined;
+  "agents.panel.skills_loading_agent_skills": undefined;
+  "agents.panel.skills_no_matching_skills": undefined;
+  "agents.panel.skills_no_skills_to_configure": undefined;
+  "agents.panel.skills_refresh_skills": undefined;
+  "agents.panel.skills_reloaded_the_current_agent_configuration": undefined;
+  "agents.panel.skills_save_skills": undefined;
+  "agents.panel.skills_the_skills_provider_is_disabled": undefined;
+  "agents.panel.skills_the_skills_provider_is_dormant_refresh": undefined;
+  "agents.panel.skills_the_skills_provider_is_unavailable": undefined;
+  "agents.panel.state_cancelled": undefined;
+  "agents.panel.state_completed": undefined;
+  "agents.panel.state_failed": undefined;
+  "agents.panel.state_running": undefined;
+  "agents.panel.state_timed_out": undefined;
+  "agents.panel.subagent_agent_depth_distribution": undefined;
+  "agents.panel.subagent_all": undefined;
+  "agents.panel.subagent_all_visible_sessions": undefined;
+  "agents.panel.subagent_back_to_subagents": undefined;
+  "agents.panel.subagent_branch_activity_value1_tool_calls_s": { "value1": string };
+  "agents.panel.subagent_branch_descendant_count_agents_max_depth": { "descendant_count": string, "max_depth_from_here": string };
+  "agents.panel.subagent_child_transcript": undefined;
+  "agents.panel.subagent_child_transcript_could_not_be_loaded": undefined;
+  "agents.panel.subagent_combined_elapsed_time_value1": { "value1": string };
+  "agents.panel.subagent_counts_cover_all_visible_agents_in": undefined;
+  "agents.panel.subagent_depth": undefined;
+  "agents.panel.subagent_depth_depth_count": { "count": string, "depth": string };
+  "agents.panel.subagent_descendant_count_agents_in_branch": { "descendant_count": string };
+  "agents.panel.subagent_elapsed_value1": { "value1": string };
+  "agents.panel.subagent_failed": undefined;
+  "agents.panel.subagent_filter_subagents": undefined;
+  "agents.panel.subagent_latest_tool_last_tool": { "last_tool": string };
+  "agents.panel.subagent_leaves": undefined;
+  "agents.panel.subagent_loading_child_transcript": undefined;
+  "agents.panel.subagent_loading_subagents": undefined;
+  "agents.panel.subagent_model_model": { "model": string };
+  "agents.panel.subagent_no_child_session_was_recorded": undefined;
+  "agents.panel.subagent_no_subagents_in_visible_sessions": undefined;
+  "agents.panel.subagent_no_subagents_match_this_filter": undefined;
+  "agents.panel.subagent_no_text_in_the_child_transcript": undefined;
+  "agents.panel.subagent_open_transcript": undefined;
+  "agents.panel.subagent_refresh_subagents": undefined;
+  "agents.panel.subagent_refresh_transcript": undefined;
+  "agents.panel.subagent_running": undefined;
+  "agents.panel.subagent_share_of_agents_at_depth_depth": { "depth": string };
+  "agents.panel.subagent_show_subagent_details_task": { "task": string };
+  "agents.panel.subagent_show_value1_in_sessions": { "value1": string };
+  "agents.panel.subagent_sort_subagents": undefined;
+  "agents.panel.subagent_subagent_details": undefined;
+  "agents.panel.subagent_subagents": undefined;
+  "agents.panel.subagent_subagents_are_unavailable_for_this_account": undefined;
+  "agents.panel.subagent_subagents_could_not_be_loaded": undefined;
+  "agents.panel.subagent_summary": { "active": string, "count": number, "depth": string, "tools": string };
+  "agents.panel.subagent_the_dashboard_session_directory_is_unavailable": undefined;
+  "agents.panel.subagent_thinking": undefined;
+  "agents.panel.subagent_this_account_cannot_read_the_child": undefined;
+  "agents.panel.subagent_tool_count_tool_calls": { "tool_count": string };
+  "agents.panel.subagent_tools": undefined;
+  "agents.panel.subagent_value1_tokens": { "value1": string };
+  "agents.panel.team_members": { "count": number, "leader": string };
+  "agents.panel.template_assistant": undefined;
+  "agents.panel.template_companion": undefined;
+  "agents.panel.template_expert": undefined;
+  "agents.panel.template_maker": undefined;
+  "agents.panel.trace_agent": undefined;
+  "agents.panel.trace_agent_trace": undefined;
+  "agents.panel.trace_back_to_trace": undefined;
+  "agents.panel.trace_browse_trace_history": undefined;
+  "agents.panel.trace_clear_live_trace": undefined;
+  "agents.panel.trace_close_trace_history": undefined;
+  "agents.panel.trace_duration": undefined;
+  "agents.panel.trace_enter_a_task_id_to_replay": { "agent": string };
+  "agents.panel.trace_event_count_events": { "event_count": string };
+  "agents.panel.trace_events": undefined;
+  "agents.panel.trace_last_event": undefined;
+  "agents.panel.trace_live_trace": undefined;
+  "agents.panel.trace_live_trace_shows_every_agent_event": undefined;
+  "agents.panel.trace_live_trace_was_interrupted_replay_can": undefined;
+  "agents.panel.trace_load_older_traces": undefined;
+  "agents.panel.trace_load_replay": undefined;
+  "agents.panel.trace_load_this_trace": undefined;
+  "agents.panel.trace_loading_trace": undefined;
+  "agents.panel.trace_loading_trace_history": undefined;
+  "agents.panel.trace_next_step": undefined;
+  "agents.panel.trace_no_displayable_trace_steps": undefined;
+  "agents.panel.trace_no_recorded_traces": undefined;
+  "agents.panel.trace_pause_replay": undefined;
+  "agents.panel.trace_play_replay": undefined;
+  "agents.panel.trace_previous_step": undefined;
+  "agents.panel.trace_replay_speed": undefined;
+  "agents.panel.trace_replay_step_step_kind_status": { "kind": string, "status": string, "step": string };
+  "agents.panel.trace_retry_trace_history": undefined;
+  "agents.panel.trace_status": undefined;
+  "agents.panel.trace_step": undefined;
+  "agents.panel.trace_step_value1_of_length": { "length": string, "value1": string };
+  "agents.panel.trace_task_id": undefined;
+  "agents.panel.trace_this_trace_could_not_be_loaded": undefined;
+  "agents.panel.trace_trace_event_details": undefined;
+  "agents.panel.trace_trace_event_step_kind_status": { "kind": string, "status": string, "step": string };
+  "agents.panel.trace_trace_history_could_not_be_loaded": undefined;
+  "agents.panel.trace_trace_history_requires_operator_access": undefined;
+  "agents.panel.trace_trace_replay_requires_operator_access": undefined;
+  "agents.panel.trace_trace_replay_step": undefined;
+  "agents.panel.trace_trace_task_details": undefined;
+  "agents.panel.trace_trace_task_id": undefined;
+  "agents.panel.trace_trace_task_task_id_status_event": { "event_count": string, "status": string, "task_id": string };
+  "agents.panel.trace_waiting_for_agent_trace_events": undefined;
   "chat.message_count": { "count": number };
   "chat.panel.activity": undefined;
   "chat.panel.agent_cancelled": undefined;
@@ -972,8 +1211,10 @@ export type Args = {
   "web.pair_params": undefined;
   "web.pair_refused": { "status": string };
 };
-export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
-export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string);
+type StaticKey = { [K in keyof Args]: Args[K] extends undefined ? K : never }[keyof Args];
+type ParameterKey = Exclude<keyof Args, StaticKey>;
+export type MessageRef = { key: StaticKey; args: undefined } | { [K in ParameterKey]: { key: K, args: Args[K] } }[ParameterKey];
+export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | [StaticKey] | { [K in ParameterKey]: [K, Args[K]] }[ParameterKey]) => string);
 export function terminationReason(t: Translator, token: string): string {
   switch (token) {
     case "budget_exhausted_partial_result": return t("errors.terminate.budget_exhausted_partial_result");
@@ -1017,6 +1258,1679 @@ export function createTranslator(current: () => Locale): Translator {
       key = key.key;
     }
     switch (key) {
+      case "agents.panel.add_new_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "＋ New Agent";
+          case "zh-Hans": return "＋ 新建智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.category_all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All";
+          case "zh-Hans": return "全部";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.category_channel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel";
+          case "zh-Hans": return "通道";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.category_standalone":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Standalone";
+          case "zh-Hans": return "独立";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.collapse_branch":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "task") || typeof args["task"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Collapse branch · " + String(args["task"]);
+          case "zh-Hans": return "收起分支 · " + String(args["task"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.elapsed_ms":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "duration") || typeof args["duration"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["duration"]) + "ms";
+          case "zh-Hans": return String(args["duration"]) + " 毫秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.expand_branch":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "task") || typeof args["task"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Expand branch · " + String(args["task"]);
+          case "zh-Hans": return "展开分支 · " + String(args["task"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_all_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All files";
+          case "zh-Hans": return "全部文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_could_not_confirm_the_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the save.";
+          case "zh-Hans": return "未能确认文件保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_could_not_create_this_file_reload":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not create this file. Reload the list before retrying.";
+          case "zh-Hans": return "无法创建文件。请重新加载列表后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_could_not_list_workspace_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not list workspace files.";
+          case "zh-Hans": return "无法加载工作区文件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_could_not_read_this_file":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read this file.";
+          case "zh-Hans": return "无法读取文件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_create":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create";
+          case "zh-Hans": return "创建";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_create_filename":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "filename") || typeof args["filename"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create " + String(args["filename"]);
+          case "zh-Hans": return "创建 " + String(args["filename"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_file_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "File saved.";
+          case "zh-Hans": return "已保存文件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_file_saved_could_not_reload_it":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "File saved. Could not reload it.";
+          case "zh-Hans": return "已保存文件，但无法重新读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_loading_file":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading file…";
+          case "zh-Hans": return "正在读取文件…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_loading_workspace_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading workspace files…";
+          case "zh-Hans": return "正在加载工作区文件…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_open_file_filename":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "filename") || typeof args["filename"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open file " + String(args["filename"]);
+          case "zh-Hans": return "打开文件 " + String(args["filename"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_retry_reading_file":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry reading file";
+          case "zh-Hans": return "重试读取文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_retry_workspace_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry workspace files";
+          case "zh-Hans": return "重试加载工作区文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_return_to_file_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Return to file list";
+          case "zh-Hans": return "返回文件列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save";
+          case "zh-Hans": return "保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_saving":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saving…";
+          case "zh-Hans": return "正在保存…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_select_a_file_to_view_or":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a file to view or edit.";
+          case "zh-Hans": return "选择一个文件以查看或编辑。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_size_bytes_bytes":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "size_bytes") || typeof args["size_bytes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["size_bytes"]) + " bytes";
+          case "zh-Hans": return String(args["size_bytes"]) + " 字节";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_workspace_file_access_requires_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace file access requires administrator permission.";
+          case "zh-Hans": return "需要管理员权限才能访问工作区文件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_workspace_file_contents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace file contents";
+          case "zh-Hans": return "工作区文件内容";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.files_workspace_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace files";
+          case "zh-Hans": return "工作区文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.lifecycle_calls":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string" || !Object.hasOwn(args, "state") || typeof args["state"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["state"]) + " · " + String(args["count"]) + " tool calls";
+          case "zh-Hans": return String(args["state"]) + " · " + String(args["count"]) + " 次工具调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_active":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Active";
+          case "zh-Hans": return "活跃";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_ask_any_agent_to_create_a":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ask any agent to create a team that includes this agent as a member.";
+          case "zh-Hans": return "可以请任意智能体创建一个包含此智能体的团队。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_bound":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "BOUND";
+          case "zh-Hans": return "已绑定";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_channel_binding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel Binding";
+          case "zh-Hans": return "通道绑定";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_could_not_load_agent_information":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load Agent information.";
+          case "zh-Hans": return "无法加载智能体信息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_disbanded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disbanded";
+          case "zh-Hans": return "已解散";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_go_to_settings_channels_to_bind":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Go to Settings → Channels to bind this agent.";
+          case "zh-Hans": return "前往设置 → 通道绑定此智能体。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_loading_channel_bindings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading channel bindings…";
+          case "zh-Hans": return "正在加载通道绑定…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_loading_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading teams…";
+          case "zh-Hans": return "正在加载团队…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_no_team_memberships":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No team memberships";
+          case "zh-Hans": return "未加入团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_not_bound":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not Bound";
+          case "zh-Hans": return "未绑定";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry";
+          case "zh-Hans": return "重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.links_this_agent_page_requires_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This Agent page requires administrator permission.";
+          case "zh-Hans": return "需要管理员权限才能查看此智能体页面。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_agent_template":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent template";
+          case "zh-Hans": return "智能体模板";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_confirm_deletion":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm deletion";
+          case "zh-Hans": return "确认删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_create_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create Agent";
+          case "zh-Hans": return "创建智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_creating":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Creating…";
+          case "zh-Hans": return "正在创建…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_delete_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete Agent";
+          case "zh-Hans": return "删除智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_delete_display_name_and_move_its":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "display_name") || typeof args["display_name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete " + String(args["display_name"]) + " and move its workspace to trash?";
+          case "zh-Hans": return "删除 " + String(args["display_name"]) + " 并将其工作区移至废纸篓？";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_deleting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deleting…";
+          case "zh-Hans": return "正在删除…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_new_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New Agent";
+          case "zh-Hans": return "新建智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.manage_new_agent_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New Agent ID";
+          case "zh-Hans": return "新智能体 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_category":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent category";
+          case "zh-Hans": return "智能体分类";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent channels";
+          case "zh-Hans": return "智能体通道";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent details";
+          case "zh-Hans": return "智能体详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_details_are_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent details are unavailable.";
+          case "zh-Hans": return "无法加载智能体详情。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent directory";
+          case "zh-Hans": return "智能体目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_directory_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent directory is unavailable.";
+          case "zh-Hans": return "无法加载智能体目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_management_requires_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent management requires administrator permission.";
+          case "zh-Hans": return "需要管理员权限才能管理智能体。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent overview";
+          case "zh-Hans": return "智能体概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_scheduled_jobs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent scheduled jobs";
+          case "zh-Hans": return "智能体计划任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent sessions";
+          case "zh-Hans": return "智能体会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent skills";
+          case "zh-Hans": return "智能体技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent teams";
+          case "zh-Hans": return "智能体团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent trace";
+          case "zh-Hans": return "智能体追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agent_workspace_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent workspace files";
+          case "zh-Hans": return "智能体工作区文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agents";
+          case "zh-Hans": return "智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_all_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All agents";
+          case "zh-Hans": return "返回目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_change_default_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Change default agent";
+          case "zh-Hans": return "更改默认智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channels";
+          case "zh-Hans": return "通道";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_choose":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose";
+          case "zh-Hans": return "选择";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_could_not_confirm_the_agent_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the Agent change. Refresh the directory before retrying.";
+          case "zh-Hans": return "未能确认智能体变更。请刷新目录后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "★ Default";
+          case "zh-Hans": return "★ 默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_default_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default agent";
+          case "zh-Hans": return "默认智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_default_update_unconfirmed_refresh_the_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default update unconfirmed. Refresh the directory before retrying.";
+          case "zh-Hans": return "未能确认默认智能体。请刷新目录后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Files";
+          case "zh-Hans": return "文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_loading_agent_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading agent details…";
+          case "zh-Hans": return "正在加载智能体详情…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_loading_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading agents…";
+          case "zh-Hans": return "正在加载智能体…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_no_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No agents";
+          case "zh-Hans": return "没有智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_no_agents_in_this_category":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No agents in this category";
+          case "zh-Hans": return "此分类没有智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_open_agent_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open agent " + String(args["id"]);
+          case "zh-Hans": return "打开智能体 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Overview";
+          case "zh-Hans": return "概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh";
+          case "zh-Hans": return "刷新";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_refresh_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh agents";
+          case "zh-Hans": return "刷新智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_retry_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry details";
+          case "zh-Hans": return "重试详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_set_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set default";
+          case "zh-Hans": return "设为默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skills";
+          case "zh-Hans": return "技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Teams";
+          case "zh-Hans": return "团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_the_dashboard_workspace_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Dashboard workspace is unavailable.";
+          case "zh-Hans": return "概览工作区不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_the_linked_agent_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The linked agent is unavailable.";
+          case "zh-Hans": return "找不到链接中的智能体。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_the_sessions_workspace_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The sessions workspace is unavailable.";
+          case "zh-Hans": return "会话工作区不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.roster_workspace_files_file_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "file_count") || typeof args["file_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace files · " + String(args["file_count"]);
+          case "zh-Hans": return "工作区文件 · " + String(args["file_count"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.run_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run ID · " + String(args["id"]);
+          case "zh-Hans": return "运行 ID · " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_agent_access_updated_for_new_runs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent access updated for new runs.";
+          case "zh-Hans": return "智能体访问权限已应用于新的运行。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_agent_description":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent description";
+          case "zh-Hans": return "智能体描述";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_agent_emoji":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent emoji";
+          case "zh-Hans": return "智能体表情";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_agent_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent ID";
+          case "zh-Hans": return "智能体 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_agent_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent name";
+          case "zh-Hans": return "智能体名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_agent_settings_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent settings require administrator permission.";
+          case "zh-Hans": return "需要管理员权限才能修改智能体设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_agent_settings_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent settings saved.";
+          case "zh-Hans": return "智能体设置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_agent_settings_saved_could_not_confirm":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent settings saved. Could not confirm the current values.";
+          case "zh-Hans": return "智能体设置已保存，但无法确认当前值。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_all_authenticated_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All authenticated users";
+          case "zh-Hans": return "所有已认证用户";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_configured_models_are_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configured models are unavailable.";
+          case "zh-Hans": return "无法获取已配置模型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_could_not_save_agent_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not save Agent settings.";
+          case "zh-Hans": return "无法保存智能体设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_describe_this_agent_in_a_few":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Describe this Agent in a few words";
+          case "zh-Hans": return "用一句话说明此智能体的职责";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_description":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Description";
+          case "zh-Hans": return "描述";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_emoji":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Emoji";
+          case "zh-Hans": return "表情";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_identity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Identity";
+          case "zh-Hans": return "身份信息";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_inherit_system_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inherit system default";
+          case "zh-Hans": return "继承系统默认模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_loading_configured_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading configured models…";
+          case "zh-Hans": return "正在加载已配置模型…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_loading_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading users…";
+          case "zh-Hans": return "正在加载用户…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_model_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model Configuration";
+          case "zh-Hans": return "模型配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_only_authenticated_users_on_this_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only authenticated users on this list can start runs.";
+          case "zh-Hans": return "仅名单内的已认证用户可以发起运行。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_primary_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Primary model";
+          case "zh-Hans": return "主模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_restart_the_gateway_to_apply_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart the Gateway to apply Agent access changes.";
+          case "zh-Hans": return "重启 Gateway 以应用智能体访问权限变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_restart_the_gateway_to_apply_identity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart the Gateway to apply identity and model changes.";
+          case "zh-Hans": return "重启 Gateway 以应用身份和模型变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_retry_agent_settings_confirmation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry Agent settings confirmation";
+          case "zh-Hans": return "重试确认智能体设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_save_agent_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save Agent settings";
+          case "zh-Hans": return "保存智能体设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_the_user_roster_is_empty_use":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The user roster is empty. Use al users create <name> to create a user.";
+          case "zh-Hans": return "用户目录为空。使用 al users create <name> 创建用户。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_unavailable_model_model":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "model") || typeof args["model"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unavailable model: " + String(args["model"]);
+          case "zh-Hans": return "不可用的模型：" + String(args["model"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_unknown_principal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unknown principal";
+          case "zh-Hans": return "用户目录中无此主体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_user_roster_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "User roster is unavailable.";
+          case "zh-Hans": return "无法获取用户目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.settings_who_can_start_runs_as_this":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Who can start runs as this Agent";
+          case "zh-Hans": return "谁可以用此智能体发起运行";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.short_agent_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent name";
+          case "zh-Hans": return "名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_agent_skill_configuration_requires_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent skill configuration requires administrator permission.";
+          case "zh-Hans": return "需要管理员权限才能配置智能体技能。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_agent_skill_configuration_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent skill configuration saved.";
+          case "zh-Hans": return "已保存智能体技能配置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_allow_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow " + String(args["name"]);
+          case "zh-Hans": return "允许 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_allowed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed";
+          case "zh-Hans": return "允许";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_could_not_confirm_the_saved_skill":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the saved skill configuration.";
+          case "zh-Hans": return "未能确认技能配置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_could_not_load_agent_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load Agent skills.";
+          case "zh-Hans": return "无法加载智能体技能。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_disable_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable " + String(args["name"]);
+          case "zh-Hans": return "禁用 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disabled";
+          case "zh-Hans": return "已禁用";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_find_agent_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Find Agent skills";
+          case "zh-Hans": return "搜索智能体技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_loading_agent_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading Agent skills…";
+          case "zh-Hans": return "正在加载智能体技能…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_no_matching_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching skills";
+          case "zh-Hans": return "没有匹配的技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_no_skills_to_configure":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No skills to configure";
+          case "zh-Hans": return "没有可配置的技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_refresh_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh skills";
+          case "zh-Hans": return "刷新技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_reloaded_the_current_agent_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reloaded the current Agent configuration.";
+          case "zh-Hans": return "已重新加载当前智能体配置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_save_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save skills";
+          case "zh-Hans": return "保存技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_the_skills_provider_is_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Skills provider is disabled.";
+          case "zh-Hans": return "技能服务已禁用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_the_skills_provider_is_dormant_refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Skills provider is dormant. Refresh to start it.";
+          case "zh-Hans": return "技能服务处于休眠。刷新可启动服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.skills_the_skills_provider_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Skills provider is unavailable.";
+          case "zh-Hans": return "技能服务不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.state_cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "cancelled";
+          case "zh-Hans": return "已取消";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.state_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "completed";
+          case "zh-Hans": return "已完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.state_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.state_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.state_timed_out":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "timed out";
+          case "zh-Hans": return "已超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_agent_depth_distribution":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent depth distribution";
+          case "zh-Hans": return "Agent 深度分布";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All subagents";
+          case "zh-Hans": return "全部子 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_all_visible_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All visible sessions";
+          case "zh-Hans": return "所有可见会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_back_to_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to subagents";
+          case "zh-Hans": return "返回子 Agent 列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_branch_activity_value1_tool_calls_s":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Branch activity · " + String(args["value1"]) + " tool calls/s";
+          case "zh-Hans": return "分支活跃度 · " + String(args["value1"]) + " 次工具调用/秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_branch_descendant_count_agents_max_depth":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "descendant_count") || typeof args["descendant_count"] !== "string" || !Object.hasOwn(args, "max_depth_from_here") || typeof args["max_depth_from_here"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Branch · " + String(args["descendant_count"]) + " agents · " + String(args["max_depth_from_here"]) + " levels below";
+          case "zh-Hans": return "分支 · " + String(args["descendant_count"]) + " 个 Agent · 向下 " + String(args["max_depth_from_here"]) + " 层";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_child_transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Child transcript";
+          case "zh-Hans": return "子会话记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_child_transcript_could_not_be_loaded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Child transcript could not be loaded.";
+          case "zh-Hans": return "无法读取子会话记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_combined_elapsed_time_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Combined elapsed time · " + String(args["value1"]);
+          case "zh-Hans": return "累计耗时 · " + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_counts_cover_all_visible_agents_in":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Counts cover all visible agents in each session.";
+          case "zh-Hans": return "统计涵盖每个会话中所有有权查看的 Agent。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_depth":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Depth";
+          case "zh-Hans": return "深度";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_depth_depth_count":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string" || !Object.hasOwn(args, "depth") || typeof args["depth"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Depth " + String(args["depth"]) + " · " + String(args["count"]);
+          case "zh-Hans": return "深度 " + String(args["depth"]) + " · " + String(args["count"]) + " 个";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_descendant_count_agents_in_branch":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "descendant_count") || typeof args["descendant_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["descendant_count"]) + " agents in branch";
+          case "zh-Hans": return "分支共 " + String(args["descendant_count"]) + " 个 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_elapsed_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Elapsed · " + String(args["value1"]);
+          case "zh-Hans": return "耗时 · " + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_filter_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Filter subagents";
+          case "zh-Hans": return "筛选子 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_latest_tool_last_tool":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "last_tool") || typeof args["last_tool"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Latest tool · " + String(args["last_tool"]);
+          case "zh-Hans": return "最近使用的工具 · " + String(args["last_tool"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_leaves":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Leaves";
+          case "zh-Hans": return "叶节点";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_loading_child_transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading child transcript…";
+          case "zh-Hans": return "正在加载子会话记录…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_loading_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading subagents…";
+          case "zh-Hans": return "正在加载子 Agent…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_model_model":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "model") || typeof args["model"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model · " + String(args["model"]);
+          case "zh-Hans": return "模型 · " + String(args["model"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_no_child_session_was_recorded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No child session was recorded.";
+          case "zh-Hans": return "没有子会话记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_no_subagents_in_visible_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No subagents in visible sessions.";
+          case "zh-Hans": return "可见会话中没有子 Agent。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_no_subagents_match_this_filter":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No subagents match this filter.";
+          case "zh-Hans": return "没有符合筛选条件的子 Agent。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_no_text_in_the_child_transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No text in the child transcript.";
+          case "zh-Hans": return "子会话没有文本记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_open_transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open transcript";
+          case "zh-Hans": return "打开会话记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_refresh_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh subagents";
+          case "zh-Hans": return "刷新子 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_refresh_transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh transcript";
+          case "zh-Hans": return "刷新会话记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_share_of_agents_at_depth_depth":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "depth") || typeof args["depth"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Share of agents at depth " + String(args["depth"]);
+          case "zh-Hans": return "深度 " + String(args["depth"]) + " 的 Agent 占比";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_show_subagent_details_task":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "task") || typeof args["task"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show subagent details · " + String(args["task"]);
+          case "zh-Hans": return "查看子 Agent 详情 · " + String(args["task"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_show_value1_in_sessions":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show " + String(args["value1"]) + " in Sessions";
+          case "zh-Hans": return "在会话中打开 " + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_sort_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sort subagents";
+          case "zh-Hans": return "排序子 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_subagent_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagent details";
+          case "zh-Hans": return "子 Agent 详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagents";
+          case "zh-Hans": return "子 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_subagents_are_unavailable_for_this_account":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagents are unavailable for this account.";
+          case "zh-Hans": return "当前账号无权查看子 Agent。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_subagents_could_not_be_loaded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagents could not be loaded.";
+          case "zh-Hans": return "无法加载子 Agent。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_summary":
+        if (!args || Object.keys(args).length !== 4 || !Object.hasOwn(args, "active") || typeof args["active"] !== "string" || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0 || !Object.hasOwn(args, "depth") || typeof args["depth"] !== "string" || !Object.hasOwn(args, "tools") || typeof args["tools"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " agent · " + String(args["active"]) + " active · " + String(args["tools"]) + " tool calls · max depth " + String(args["depth"]) : String(args["count"]) + " agents · " + String(args["active"]) + " active · " + String(args["tools"]) + " tool calls · max depth " + String(args["depth"]);
+          case "zh-Hans": return String(args["count"]) + " 个 Agent · " + String(args["active"]) + " 个运行中 · " + String(args["tools"]) + " 次工具调用 · 最大深度 " + String(args["depth"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_the_dashboard_session_directory_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Dashboard session directory is unavailable.";
+          case "zh-Hans": return "暂时无法打开仪表盘的会话目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_thinking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Thinking…";
+          case "zh-Hans": return "思考中…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_this_account_cannot_read_the_child":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This account cannot read the child transcript.";
+          case "zh-Hans": return "当前账号无权读取子会话记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_tool_count_tool_calls":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "tool_count") || typeof args["tool_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["tool_count"]) + " tool calls";
+          case "zh-Hans": return String(args["tool_count"]) + " 次工具调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_tools":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tool calls";
+          case "zh-Hans": return "工具调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_value1_tokens":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["value1"]) + " tokens";
+          case "zh-Hans": return String(args["value1"]) + " 个 Token";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.team_members":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0 || !Object.hasOwn(args, "leader") || typeof args["leader"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? "Leader " + String(args["leader"]) + " · " + String(args["count"]) + " member" : "Leader " + String(args["leader"]) + " · " + String(args["count"]) + " members";
+          case "zh-Hans": return "负责人 " + String(args["leader"]) + " · " + String(args["count"]) + " 位成员";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.template_assistant":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "assistant";
+          case "zh-Hans": return "助手";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.template_companion":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "companion";
+          case "zh-Hans": return "伙伴";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.template_expert":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "expert";
+          case "zh-Hans": return "专家";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.template_maker":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "maker";
+          case "zh-Hans": return "创作者";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent";
+          case "zh-Hans": return "Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_agent_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent Trace";
+          case "zh-Hans": return "Agent 追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_back_to_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to trace";
+          case "zh-Hans": return "返回追踪列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_browse_trace_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browse trace history";
+          case "zh-Hans": return "浏览追踪历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_clear_live_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear live trace";
+          case "zh-Hans": return "清空实时追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_close_trace_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close trace history";
+          case "zh-Hans": return "关闭追踪历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_duration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Duration";
+          case "zh-Hans": return "耗时";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_enter_a_task_id_to_replay":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "agent") || typeof args["agent"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a task ID to replay recorded steps for " + String(args["agent"]) + ". Trace history covers all agents visible to operators.";
+          case "zh-Hans": return "输入任务 ID 回放 " + String(args["agent"]) + " 的记录步骤。追踪历史涵盖操作员可见的所有 Agent。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_event_count_events":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "event_count") || typeof args["event_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["event_count"]) + " events";
+          case "zh-Hans": return String(args["event_count"]) + " 个事件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_events":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Events";
+          case "zh-Hans": return "事件数";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_last_event":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last event";
+          case "zh-Hans": return "最近事件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_live_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Live trace";
+          case "zh-Hans": return "实时追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_live_trace_shows_every_agent_event":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Live trace shows every agent event visible to this connection.";
+          case "zh-Hans": return "实时追踪显示此连接可见的所有 Agent 事件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_live_trace_was_interrupted_replay_can":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Live trace was interrupted. Replay can recover recorded steps.";
+          case "zh-Hans": return "实时追踪已中断。可通过回放恢复记录步骤。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_load_older_traces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load older traces";
+          case "zh-Hans": return "加载更早追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_load_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load replay";
+          case "zh-Hans": return "加载回放";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_load_this_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load this trace";
+          case "zh-Hans": return "加载此追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_loading_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading trace…";
+          case "zh-Hans": return "正在加载追踪…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_loading_trace_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading trace history…";
+          case "zh-Hans": return "正在加载追踪历史…";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_next_step":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next step";
+          case "zh-Hans": return "下一步";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_no_displayable_trace_steps":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No displayable trace steps.";
+          case "zh-Hans": return "没有可显示的追踪步骤。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_no_recorded_traces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No recorded traces.";
+          case "zh-Hans": return "没有已记录的追踪。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_pause_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pause replay";
+          case "zh-Hans": return "暂停回放";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_play_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Play replay";
+          case "zh-Hans": return "播放回放";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_previous_step":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Previous step";
+          case "zh-Hans": return "上一步";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_replay_speed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Replay speed";
+          case "zh-Hans": return "回放速度";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_replay_step_step_kind_status":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "kind") || typeof args["kind"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string" || !Object.hasOwn(args, "step") || typeof args["step"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Replay step " + String(args["step"]) + ": " + String(args["kind"]) + ", " + String(args["status"]);
+          case "zh-Hans": return "回放步骤 " + String(args["step"]) + "：" + String(args["kind"]) + "，" + String(args["status"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_retry_trace_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry trace history";
+          case "zh-Hans": return "重试追踪历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Status";
+          case "zh-Hans": return "状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_step":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Step";
+          case "zh-Hans": return "步骤";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_step_value1_of_length":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "length") || typeof args["length"] !== "string" || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Step " + String(args["value1"]) + " of " + String(args["length"]);
+          case "zh-Hans": return "第 " + String(args["value1"]) + " 步，共 " + String(args["length"]) + " 步";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_task_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task ID";
+          case "zh-Hans": return "任务 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_this_trace_could_not_be_loaded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This trace could not be loaded.";
+          case "zh-Hans": return "无法加载此追踪。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_event_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace event details";
+          case "zh-Hans": return "追踪事件详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_event_step_kind_status":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "kind") || typeof args["kind"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string" || !Object.hasOwn(args, "step") || typeof args["step"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace event " + String(args["step"]) + ": " + String(args["kind"]) + ", " + String(args["status"]);
+          case "zh-Hans": return "追踪事件 " + String(args["step"]) + "：" + String(args["kind"]) + "，" + String(args["status"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_history_could_not_be_loaded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace history could not be loaded.";
+          case "zh-Hans": return "无法加载追踪历史。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_history_requires_operator_access":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace history requires operator access.";
+          case "zh-Hans": return "追踪历史需要操作员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_replay_requires_operator_access":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace replay requires operator access.";
+          case "zh-Hans": return "追踪回放需要操作员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_replay_step":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace replay step";
+          case "zh-Hans": return "追踪回放步骤";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_task_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace task details";
+          case "zh-Hans": return "追踪任务详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_task_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace task ID";
+          case "zh-Hans": return "追踪任务 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_trace_task_task_id_status_event":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "event_count") || typeof args["event_count"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string" || !Object.hasOwn(args, "task_id") || typeof args["task_id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace task " + String(args["task_id"]) + ", " + String(args["status"]) + ", " + String(args["event_count"]) + " events";
+          case "zh-Hans": return "追踪任务 " + String(args["task_id"]) + "，" + String(args["status"]) + "，" + String(args["event_count"]) + " 个事件";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.trace_waiting_for_agent_trace_events":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for agent trace events…";
+          case "zh-Hans": return "正在等待 Agent 追踪事件…";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.message_count":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {

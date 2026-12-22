@@ -96,6 +96,7 @@ function OverviewHome(props: {
 }
 
 export function Overview(props: {
+  t: import("../i18n").Translator;
   sdk: PanelSdk;
   route?: () => PanelRoute | null;
   setSidebarContent?: SetWorkbenchSidebarContent;
@@ -208,13 +209,13 @@ export function Overview(props: {
           <If when={scheduledSection(page())}>
             <Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />
           </If>
-          <If when={page() === "trace"}><AgentTrace sdk={sdk} chinese={props.chinese} contextAgentId={activeLandingAgent() ?? undefined} /></If>
+          <If when={page() === "trace"}><AgentTrace sdk={sdk} t={props.t} contextAgentId={activeLandingAgent() ?? undefined} /></If>
           <If when={page() === "extensions"}><Extensions sdk={sdk} chinese={props.chinese}
             setSidebarContent={props.setSidebarContent ? setExtensionSidebar : undefined}
             backToChat={() => { sdk.navigate("aleph:chat"); }} /></If>
           <If when={page() === "usage"}><UsageMetrics sdk={sdk} chinese={props.chinese} /></If>
           <If when={page() === "logs"}><GatewayLogs sdk={sdk} chinese={props.chinese} /></If>
-          <If when={page() === "subagents"}><Subagents sdk={sdk} chinese={props.chinese} /></If>
+          <If when={page() === "subagents"}><Subagents sdk={sdk} t={props.t} /></If>
         </PaneFrame>
       </If>
     </View>

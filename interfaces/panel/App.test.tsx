@@ -1,3 +1,4 @@
+import { createTranslator } from "./i18n";
 import { designSelectionFixture } from "./modules/chat/designSelectionFixture";
 // The shell's flows against a stand-in embedding host: `aleph.rpc` answers
 // like the Gateway's v1 method set, `aleph.connection` like a host that is
@@ -9332,7 +9333,7 @@ test("Agent settings ordinary delayed detail rebases baseline without replacing 
     sdk: { active: () => true, invoke: async () => null },
     active: () => true,
     definition: { id: "quality", name: "Release reviewer", identity: { emoji: "A", description: "Old description" }, model: { provider: "old", model: "old" }, allowed_users: ["old"] },
-    options: { catalog: async () => [], principals: async () => [] }, chinese: () => false,
+    options: { catalog: async () => [], principals: async () => [] }, t: createTranslator(() => "en"),
     beginWrite: () => true, endWrite: () => {}, onConfirmed: () => {},
   });
   let release!: (value: ReturnType<typeof state.baseline>) => void;
@@ -20037,4 +20038,21 @@ test("i18n_host_pair_switch re-renders a refusal and preserves legacy diagnostic
   legacy = true;
   await app.press("Pair with ticket");
   await app.waitFor("External <detail>");
+});
+
+test("i18n_agents_switch preserves the agent draft and translates the current failure", async () => {
+  const app = await agentReconciliationFixture({ "agents.create": () => ({ success: false }) }).open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("label:New Agent");
+  await app.type("label:New Agent ID", "created");
+  await app.press("Create Agent");
+  await app.waitFor("Could not confirm the Agent change. Refresh the directory before retrying.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:新智能体 ID");
+  await app.waitFor("未能确认智能体变更。请刷新目录后重试。");
+  expect(app.value("label:新智能体 ID")).toBe("created");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Could not confirm the Agent change. Refresh the directory before retrying.");
+  expect(app.value("label:New Agent ID")).toBe("created");
+  expect(rpcCalls(app, "agents.create")).toBe(1);
 });
