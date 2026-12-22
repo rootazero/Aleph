@@ -533,4 +533,6 @@ python3 qa/workbench_dual.py "$server" "$out/all" --case all
 - `target/cell-revision/` 独立保留本轮证据。`red.log` 0/3、`green.log` 3/3，归档加入远端对照后 `client.log` 4/4。`WorkbenchEditing.test.tsx` 全文件 71/71，`nsh check interfaces/panel` 通过。
 - `just panel-tsx-test` 首轮 1,092/1,093，仅设计稿切换视图时恢复待确认图片提示词一项在 30 秒超时。该项单独复跑 6.1 秒通过。未修改代码或超时设置，第二轮 `panel2.log` 记录该项 5.7 秒通过，NSH 1,093/1,093、类型检查通过、Web 59/59。首轮超时原因未定，保留两轮日志和每轮 16,785 条 signal 写入警告。
 - 从 `1dad497df9` 重建发行服务器和桌面宿主。`served-all/compared.json` 记录隔离启动后从 `/v1/panel/` 读取的 124 个文件，入口仅归一动态引导 nonce，全部匹配。`embedded.json` 记录宿主内嵌的 `bundle.js` 和 `capabilities.json` 均与新包逐字节相同。两端脚本均核对了修订读取逻辑。
-- 本轮只改共享 Panel 和测试。上节的全量 RPC 结果属于 `07fefa621c` 发行服务和 `5271b46c29` 测试脚本。本次未重跑全量 RPC、Core、独立桌面 GUI 或安装包。
+- 专项修复后，用 `1dad497df9` 的发行服务器和浏览器提供程序、`dcf44d0d09` 的 QA 脚本补跑 `--case all`。13 个场景共 36 轮，退出码 0。98 项资源操作中，84 项通过真实协议验证，11 项通过整页夹具验证，3 项不适用。没有失败或未验证项。这里的覆盖范围仅为资源操作矩阵。
+- 证据位于 `target/cell-revision/final-dcf44d0d09/`。首次安装校验因原摘要清单缺少提供程序而停止，尚未启动服务。以本次发行目录生成独立的 `bundle.sha256`，核验临时安装副本后运行 `install.py`。`all/result.json` 记录逐项结果，`all.log` 保留 3 次连接重置及 2 次断管，原因未逐项确认。临时安装目录已清理。
+- 本轮产品改动仅涉及共享 Panel。前一轮 RPC 使用 `07fefa621c` 发行服务和 `5271b46c29` 测试脚本。未在本轮重跑全量 Core、E1 至 E6、独立桌面 GUI 或安装包。
