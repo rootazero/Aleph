@@ -15247,8 +15247,11 @@ test("Chat activity visible receipt ignores obscured history and an old account"
   await app.host.send("aleph.chat.foreground", false);
   await app.press("label:Open chat Release notes");
   await app.waitFor("Earlier answer");
-  await openChatView(app, "Context");
+  await app.press("label:Open workspace");
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
   await app.host.send("aleph.chat.foreground", true);
+  await app.waitFor("label:Workspace views >> Context");
+  await app.press("label:Workspace views >> Context");
   await app.wait(100);
   expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
   old = true;
@@ -16503,14 +16506,14 @@ test("desktop light completed run keeps the new research result over an older se
   await openChatView(app, "Files");
   study = "next-study";
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: study, revision: "1" } });
-  await app.waitFor("New research result");
+  await app.waitFor("Open Research · next-study");
   await run.finish(app, 1);
   expect(app.shows("label:Close conversation files")).toBe(true);
-  expect(app.shows("New research result")).toBe(true);
-  await app.press("New research result");
+  expect(app.shows("Open Research · next-study")).toBe(true);
+  await app.press("Open Research · next-study");
   await app.waitFor("Which is faster?");
   expect(rpcParams(app, "research.get").map(p => p.study_id)).toEqual(["prior-study", "next-study"]);
-  expect(app.shows("New research result")).toBe(false);
+  expect(app.shows("Open Research · next-study")).toBe(false);
 });
 
 test("desktop light completed run opens its research result while the next run is starting", async () => {
@@ -16524,18 +16527,18 @@ test("desktop light completed run opens its research result while the next run i
   await openChatView(app, "Files");
   available = true;
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "1" } });
-  await app.waitFor("New research result");
+  await app.waitFor("Open Research · study");
   await run.finish(app, 1);
   const lists = rpcCalls(app, "research.list");
   await app.type("label:Message", "Next study");
   await app.press("Send");
   await app.waitUntil(() => rpcCalls(app, "research.list") > lists);
   expect(app.shows("label:Close conversation files")).toBe(true);
-  await app.press("New research result");
+  await app.press("Open Research · study");
   await app.waitFor("Compare runtimes");
   expect(app.shows("Which is faster?")).toBe(true);
   expect(rpcParams(app, "research.get").map(p => p.study_id)).toEqual(["study"]);
-  expect(app.shows("New research result")).toBe(false);
+  expect(app.shows("Open Research · study")).toBe(false);
 });
 
 test("desktop light completed run cannot replace a newly opened research study", async () => {
@@ -16550,9 +16553,9 @@ test("desktop light completed run cannot replace a newly opened research study",
   await openChatView(app, "Files");
   study = researchSnapshot();
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "1" } });
-  await app.waitFor("New research result");
+  await app.waitFor("Open Research · study");
   await run.finish(app, 1);
-  expect(app.shows("New research result")).toBe(true);
+  expect(app.shows("Open Research · study")).toBe(true);
   await app.press("label:Open chat Release notes");
   await app.waitFor("label:Open workspace");
   study = { ...researchSnapshot(), run_id: "next", study_id: "latest" };
@@ -16572,11 +16575,11 @@ test("desktop light review only notifies Files of a newer research revision", as
   await app.waitFor("Revision 9");
   await openChatView(app, "Files");
   await app.waitFor("label:Close conversation files");
-  expect(app.shows("New research result")).toBe(false);
+  expect(app.shows("Open Research · study")).toBe(false);
   revision = "10";
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision } });
-  await app.waitFor("New research result");
-  await app.press("New research result");
+  await app.waitFor("Open Research · study");
+  await app.press("Open Research · study");
   await app.waitFor("Revision 10");
 });
 
@@ -16589,10 +16592,10 @@ test("desktop light notifies about live research without replacing selected file
   await app.waitFor("label:Close conversation files");
   available = true;
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "1" } });
-  await app.waitFor("New research result");
+  await app.waitFor("Open Research · study");
   expect(app.shows("label:Close conversation files")).toBe(true);
   expect(rpcCalls(app, "research.get")).toBe(0);
-  await app.press("New research result");
+  await app.press("Open Research · study");
   await app.waitFor("Which is faster?");
 });
 
@@ -17043,6 +17046,7 @@ test("Chat refreshes inherited Auto and Design preview without pinning an old ro
   let mode: string | null = null;
   const { handlers } = chatGateway({
     "config.get_tool_permissions": () => ({ mode: "work", modes: [{ id: "auto" }, { id: "work" }] }),
+    "browser.design_preview": () => ({ resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] }),
     "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", run_id: "r-1" }],
       session: { mode, default_mode: defaultMode, mode_route: { run_id: "r-1", mode: "design", reason: "model" } } }),
   });
@@ -17061,21 +17065,23 @@ test("Chat refreshes inherited Auto and Design preview without pinning an old ro
   await app.waitFor("label:Workspace views >> Design preview");
   expect(rpcParams(app, "browser.design_preview")).toHaveLength(0);
   await app.press("label:Workspace views >> Design preview");
+  await app.waitFor("Open preview 1");
   await app.press("label:Collapse workspace");
   defaultMode = "work";
   await refresh();
   await app.waitFor("Mode · Default");
-  await app.press("label:Open workspace");
-  await app.waitFor("label:Close workspace");
-  expect(app.shows("role:header[File tray]")).toBe(true);
   expect(app.shows("Last turn Design")).toBe(false);
-  expect(app.shows("label:Workspace views >> Design preview")).toBe(false);
+  expect(rpcCalls(app, "browser.design_preview")).toBe(1);
+  await app.press("label:Open workspace");
+  await app.waitFor("Open preview 1");
+  expect(rpcCalls(app, "browser.design_preview")).toBe(2);
   mode = "work";
   defaultMode = "auto";
   await refresh();
   await app.waitFor("Mode · Work");
   expect(app.shows("Last turn Design")).toBe(false);
-  expect(app.shows("label:Workspace views >> Design preview")).toBe(false);
+  expect(app.shows("Open preview 1")).toBe(true);
+  expect(rpcCalls(app, "browser.design_preview")).toBe(2);
   expect(rpcParams(app, "sessions.patch")).toHaveLength(0);
 });
 
@@ -18576,10 +18582,10 @@ test("workbench regression denied Canvas offer preserves Files", async () => {
   await app.type("label:Message", "Draw");
   await app.press("Send");
   await app.waitFor("Stop");
-  await app.press("label:Open conversation files");
+  await openChatView(app, "Files");
   await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", session_key: "s-1", seq: 2,
     event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
-      result: { Success: { output: JSON.stringify({ canvas_id: "private" }) } } } } });
+      result: { Success: { output: JSON.stringify({ action: "create", canvas_id: "private" }) } } } } });
   await app.waitUntil(() => rpcCalls(app, "canvas.get") === 1);
   await app.wait(100);
   expect(app.shows("label:Close conversation files")).toBe(true);
@@ -18647,7 +18653,7 @@ test("workspace empty directory keeps focus and a Canvas hint rechecks only its 
   await app.waitFor("No canvases");
   await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", session_key: "s-1", seq: 2,
     event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
-      result: { Success: { output: JSON.stringify({ canvas_id: "specific" }) } } } } });
+      result: { Success: { output: JSON.stringify({ action: "create", canvas_id: "specific" }) } } } } });
   await app.waitFor("Open Canvas · specific");
   expect(app.shows("No canvases")).toBe(true);
   expect(app.shows("Back to canvases")).toBe(false);
@@ -18662,13 +18668,13 @@ test("workspace tray cannot restore a different subject's files", async () => {
   const app = await openPanel({ storage: {}, host: { handlers: {
     ...gateway({ "artifacts.tray": () => ({ items }) }), "aleph.connection": () => state,
   } } });
-  await app.press("label:Open file tray");
+  await openChatView(app, "Tray");
   await app.waitFor("label:Attach private.md");
   items = [];
   await app.host.send("aleph.connection", { ...state, subject: "another" });
-  await app.waitFor("label:Open file tray");
+  await app.waitFor("label:Open workspace");
   expect(app.shows("label:Attach private.md")).toBe(false);
-  await app.press("label:Open file tray");
+  await openChatView(app, "Tray");
   await app.waitUntil(() => rpcCalls(app, "artifacts.tray") === 2);
   expect(app.shows("label:Attach private.md")).toBe(false);
 });
@@ -18680,7 +18686,7 @@ test("workspace restores composer focus when the opener loses authorization", as
     "browser.workspace": () => ({ type: "tabs", tabs: [] }),
   });
   const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {} });
-  await app.press("id:panel-main-pane >> label:Browser");
+  await openChatView(app, "Browser");
   await app.waitFor("label:Back to Chat");
   await app.wait(100);
   granted = false;
@@ -18710,7 +18716,7 @@ for (const change of ["none", "switch", "tab", "document", "generation", "url", 
         frame: { document_epoch: change === "missing epoch" ? undefined : checking && change === "document" ? 8 : 7,
           viewport: { width: 320, height: 240 }, jpeg_base64_chunks: [checking ? "different" : screenshot] } };
     } }).handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {}, reducedMotion: true });
-    await app.press("id:panel-main-pane >> label:Browser");
+    await openChatView(app, "Browser");
     await app.waitFor("id:desktop-browser-frame");
     checking = true;
     const click = app.press("Website feedback");
@@ -18758,7 +18764,7 @@ test("workspace releases hidden viewers after a tab switch", async () => {
   const app = await openChat({ ...chatGateway({ "browser.workspace": params => (params as { action: string }).action === "list"
     ? { type: "tabs", tabs: [tab] } : { type: "tab", tab } }).handlers,
     "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {}, reducedMotion: true });
-  await app.press("id:panel-main-pane >> label:Browser");
+  await openChatView(app, "Browser");
   await app.waitUntil(() => rpcCalls(app, "browser.workspace") > 1);
   await app.press("label:Workspace views >> Canvas");
   await app.waitFor("New canvas");
@@ -18778,13 +18784,13 @@ for (const platform of ["linux", "macos", "web"] as const) test(`workspace resiz
   await app.wait(100);
   await app.press("label:Reset workspace width");
   await app.keyboard.press("ArrowLeft");
-  expect(width()).toBe(initial + 24);
+  await app.waitUntil(() => width() === initial + 24);
   await app.press("label:Reset workspace width");
-  expect(width()).toBe(initial);
+  await app.waitUntil(() => width() === initial);
   await app.drag("label:Resize workspace", { x: -70 });
-  expect(width()).toBeGreaterThan(initial);
+  await app.waitUntil(() => width() > initial);
   await app.press("label:Reset workspace width");
-  expect(width()).toBe(initial);
+  await app.waitUntil(() => width() === initial);
 });
 
 test("workspace opens a Canvas link without a session and rechecks on return", async () => {
@@ -18893,9 +18899,12 @@ async function openLiveCanvasChat(platform: "macos" | "web") {
       return { canvas: { ...canvas, id: canvas_id, title: canvas_id === canvas.id ? canvas.title : "Second drawing" }, selection: [] };
     },
   }).handlers, { platform, reducedMotion: true });
-  const complete = (seq: number, output: object) => app.host.send("aleph.event", { topic: "stream.agent_trace",
+  const complete = (seq: number, output: { revision?: number; [field: string]: unknown }) => {
+    if (output.revision !== undefined) canvas.revision = output.revision;
+    return app.host.send("aleph.event", { topic: "stream.agent_trace",
     data: { run_id: "r-1", seq, event: { kind: "tool_call_completed", call: { tool_name: "canvas", tool_id: `call-${seq}` },
       result: { Success: { output: JSON.stringify({ canvas_id: canvas.id, ...output }) } } } } });
+  };
   return { app, canvas, complete, run };
 }
 
@@ -18907,10 +18916,10 @@ test("desktop light completed run reopens the notified canvas after returning to
   await app.waitFor("No canvases");
   await openChatView(app, "Files");
   await complete(2, { action: "apply", revision: 2 });
-  await app.waitFor("New Canvas result");
+  await app.waitFor("Open Canvas · drawing");
   await run.finish(app, 3);
-  await app.press("New Canvas result");
-  expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual(["drawing", "drawing"]);
+  await app.press("Open Canvas · drawing");
+  expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual(["drawing", "drawing", "drawing"]);
   await app.waitFor("Back to canvases");
 });
 
@@ -18920,23 +18929,23 @@ test("desktop light completed run keeps the new Canvas result over an older sele
   await app.waitFor("Back to canvases");
   await openChatView(app, "Files");
   await complete(2, { action: "create", canvas_id: "drawing-b" });
-  await app.waitFor("New Canvas result");
+  await app.waitFor("Open Canvas · drawing-b");
   await run.finish(app, 3);
   expect(app.shows("label:Close conversation files")).toBe(true);
-  expect(app.shows("New Canvas result")).toBe(true);
-  await app.press("New Canvas result");
+  expect(app.shows("Open Canvas · drawing-b")).toBe(true);
+  await app.press("Open Canvas · drawing-b");
   await app.waitFor("Second drawing");
-  expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual(["drawing", "drawing-b"]);
-  expect(app.shows("New Canvas result")).toBe(false);
+  expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual(["drawing", "drawing-b", "drawing-b"]);
+  expect(app.shows("Open Canvas · drawing-b")).toBe(false);
 });
 
 for (const reset of ["session", "connection", "account"]) test(`desktop light completed run clears the result on ${reset} change`, async () => {
   const { app, complete, run } = await openLiveCanvasChat("macos");
   await openChatView(app, "Files");
   await complete(1, { action: "create" });
-  await app.waitFor("New Canvas result");
+  await app.waitFor("Open Canvas · drawing");
   await run.finish(app, 2);
-  expect(app.shows("New Canvas result")).toBe(true);
+  expect(app.shows("Open Canvas · drawing")).toBe(true);
   if (reset === "connection") {
     await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
   } else {
@@ -18948,8 +18957,9 @@ for (const reset of ["session", "connection", "account"]) test(`desktop light co
     await openChatView(app, "Files");
   }
   await app.waitFor("label:Close conversation files");
-  expect(app.shows("New Canvas result")).toBe(false);
-  expect(rpcCalls(app, "canvas.get")).toBe(0);
+  expect(app.shows("Open Canvas · drawing")).toBe(false);
+  // The offer was checked once before the switch. No new read may cross it.
+  expect(rpcParams(app, "canvas.get")).toEqual([{ canvas_id: "drawing" }]);
 });
 
 test("desktop light review preserves Files after a canvas route and a live result", async () => {
@@ -18960,19 +18970,19 @@ test("desktop light review preserves Files after a canvas route and a live resul
   await app.waitFor("label:Close conversation files");
   await complete(1, { action: "apply", revision: 1 });
   expect(app.shows("label:Close conversation files")).toBe(true);
-  expect(app.shows("New Canvas result")).toBe(true);
+  expect(app.shows("Open Canvas · drawing")).toBe(true);
   await app.host.send("aleph.route.changed", { canvas: "drawing-b" });
   await app.waitFor("Back to canvases");
-  expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual([canvas.id, "drawing-b"]);
+  expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual([canvas.id, canvas.id, "drawing-b"]);
   await app.waitFor("Second drawing");
-  expect(app.shows("New Canvas result")).toBe(false);
+  expect(app.shows("Open Canvas · drawing")).toBe(false);
   await openChatView(app, "Files");
   await openCanvasWorkspace(app);
   await app.waitFor("Second drawing");
-  expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual([canvas.id, "drawing-b"]);
+  expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual([canvas.id, canvas.id, "drawing-b", "drawing-b"]);
 });
 
-test("desktop light review ignores asset reads after closing Canvas but opens a new edit", async () => {
+test("desktop light review ignores asset reads after closing Canvas and respects dismissal for the rest of the run", async () => {
   const { app, canvas, complete } = await openLiveCanvasChat("macos");
   await complete(1, { action: "create", title: canvas.title, revision: 0 });
   await app.waitFor("Back to canvases");
@@ -18980,7 +18990,8 @@ test("desktop light review ignores asset reads after closing Canvas but opens a 
   await complete(2, { action: "read_asset", asset_id: "html", mime_type: "text/html", text: "<p>Drawing</p>" });
   expect(app.shows("label:Open workspace")).toBe(true);
   await complete(3, { action: "apply", revision: 1 });
-  await app.waitFor("label:Close Canvas library");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  expect(rpcCalls(app, "canvas.get")).toBe(1);
 });
 
 test("Chat reveals live Canvas output and respects dismissal of the same result", async () => {
@@ -19022,13 +19033,13 @@ test("Chat reveals live Canvas output and respects dismissal of the same result"
   expect(app.shows("label:Open workspace")).toBe(true);
   expect(rpcParams(app, "canvas.get")).toEqual([{ canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }]);
   await completion(run, 5, "same-run-drawing", "s-1", "second-call");
-  await app.waitFor("label:Close Canvas library");
-  await app.press("label:Close Canvas library");
+  expect(app.shows("label:Open workspace")).toBe(true);
   await openChatView(app, "Files");
   await completion(run, 6, "while-reading");
-  await app.waitFor("New Canvas result");
+  expect(app.shows("Open Canvas · while-reading")).toBe(false);
   expect(app.shows("label:Close conversation files")).toBe(true);
-  expect(rpcCalls(app, "canvas.get")).toBe(3);
+  // Reopening the last workspace verifies the first drawing again.
+  expect(rpcParams(app, "canvas.get").map(p => p.canvas_id)).toEqual(["first-drawing", "new-drawing", "first-drawing"]);
   await app.press("label:Close conversation files");
   await completion(run, 7, "while-reading");
   expect(app.shows("label:Open workspace")).toBe(true);
@@ -19050,7 +19061,7 @@ test("Chat reveals live Canvas output and respects dismissal of the same result"
   await app.waitFor("Back to canvases");
   await app.waitUntil(() => rpcCalls(app, "canvas.get") === 4);
   expect(rpcParams(app, "canvas.get")).toEqual([
-    { canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "same-run-drawing" }, { canvas_id: "second-drawing" },
+    { canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "first-drawing" }, { canvas_id: "second-drawing" },
   ]);
 });
 
@@ -20415,8 +20426,8 @@ test("desktop light review returns keyboard focus to the waiting approval after 
   await app.waitFor(opener, { state: "gone" });
   await app.press("label:Close workspace");
   await app.clock!.runFor(64);
-  await app.keyboard.press("enter");
-  await app.waitFor("label:Close workspace");
+  await app.keyboard.press("a");
+  expect(app.value("label:Message")).toBe("a");
 });
 
 test("Chat resolves only a current approval using Core’s offered decisions", async () => {

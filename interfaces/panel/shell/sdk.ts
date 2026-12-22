@@ -486,13 +486,15 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       const id = JSON.stringify([method, params]);
       const pending = pendingReads.get(id);
       if (pending) return pending;
+      // A turn can invalidate the same snapshot across several animation frames.
+      // Bound the wait from the first event and retain invalidations after dispatch.
       const read = {
         queued: true,
-        result: new Promise<unknown>(resolve => requestAnimationFrame(() => {
+        result: new Promise<unknown>(resolve => setTimeout(() => {
           read.queued = false;
           pendingReads.delete(id);
           resolve(sdk.invoke(method, params));
-        })),
+        }, 100)),
       };
       pendingReads.set(id, read);
       return read;

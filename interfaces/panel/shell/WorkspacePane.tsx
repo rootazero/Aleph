@@ -1,4 +1,4 @@
-import { computed, effect, linkedSignal, signal, Text, untracked, View, type JSX, type ViewRef } from "nsh";
+import { cleanup, computed, effect, keymap, linkedSignal, signal, Text, untracked, View, type JSX, type ViewRef } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { claimBandWorkspace, PaneFrame, PanelAction, touchLayout, type BandWorkspace } from "../ui";
 import { PanelWorkspaceTitle } from "../ui/TitleBand";
@@ -98,14 +98,17 @@ export function WorkspacePane(props: {
     });
   });
 
-  function adjust(key: string) {
-    switch (key.toLowerCase()) {
-      case "arrowleft": props.onCommitWidth(clamp(width() + RESIZE_STEP)); break;
-      case "arrowright": props.onCommitWidth(clamp(width() - RESIZE_STEP)); break;
-      case "home": props.onCommitWidth(WORKSPACE_MIN); break;
-      case "end": props.onCommitWidth(maximum()); break;
-    }
-  }
+  let resizer: ViewRef | undefined;
+  const adjusting = signal(false);
+  effect(() => {
+    if (!props.open || props.hidden || compact() || !adjusting()) return;
+    cleanup(keymap.bind({
+      arrowleft: () => props.onCommitWidth(clamp(width() + RESIZE_STEP)),
+      arrowright: () => props.onCommitWidth(clamp(width() - RESIZE_STEP)),
+      home: () => props.onCommitWidth(WORKSPACE_MIN),
+      end: () => props.onCommitWidth(maximum()),
+    }, { when: "notEditing", overFocused: true }));
+  });
 
   return (
     <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"} style={{ marginTop: -inset() }}
@@ -148,10 +151,12 @@ export function WorkspacePane(props: {
                   <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
                 </If>
                 <If when={!compact()}>
-                  <View captureKeys={["ArrowLeft", "ArrowRight", "Home", "End"]} onKeyDown={({ key }) => adjust(key)}>
+                  <View focusable ref={node => { resizer = node; }}
+                    accessibilityLabel={props.chinese ? "键盘调整工作区宽度" : "Resize workspace with keyboard"}
+                    onFocus={() => adjusting.set(true)} onBlur={() => adjusting.set(false)}>
                     <PanelAction tone="quiet" accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
                       accessibilityHint={props.chinese ? "用左右方向键调宽" : "Use the left and right arrow keys to resize"}
-                      onPress={() => props.onCommitWidth(null)}>
+                      onPress={() => { resizer?.focus(); props.onCommitWidth(null); }}>
                       <Text class="text-muted-foreground">{props.chinese ? "重置宽度" : "Reset width"}</Text>
                     </PanelAction>
                   </View>

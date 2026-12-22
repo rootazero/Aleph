@@ -263,6 +263,7 @@ export function Chat(props: {
     pendingSendEvents.set(run, { ...prior, ...event });
   };
   const workbench = createWorkbench({
+    fullTranscript: () => fullTranscript(),
     sdk, chinese: () => chinese(), session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
     hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing, dirty: () => !!draft() || attachments.files().length > 0,
@@ -1129,9 +1130,7 @@ export function Chat(props: {
       const { action, canvas_id: canvasId } = (output ?? {}) as { action?: unknown; canvas_id?: unknown };
       if ((action === "create" || action === "apply" || action === "insert_image" || action === "insert_html") &&
           typeof canvasId === "string" && canvasId.trim()) {
-        const callId = data.event.call.tool_id;
-        const id = typeof callId === "string" && callId.trim() ? callId : canvasId;
-        const canvas = { scope: sdk.connectionScope(), run: data.run_id, session: data.session_key, seq: data.seq, id, canvasId };
+        const canvas = { run: data.run_id, session: data.session_key, seq: data.seq, id: canvasId };
         if (data.run_id === run) revealCanvas(canvas);
         else if ((pendingSendEvents?.get(canvas.run)?.canvas?.seq ?? -1) < canvas.seq) {
           holdSendEvent(canvas.run, { canvas });
@@ -1216,6 +1215,7 @@ export function Chat(props: {
       ++childNavigation;
       invalidateHistory();
       recovering.set(true);
+      workbench.hint.set(null);
       pendingSendEvents?.forEach((events) => { delete events.canvas; delete events.context; delete events.window; });
       requestWindow.update((prior) => prior && { ...prior, omitted: [] });
       contextProgress.update(interruptContextProgress);
@@ -2108,8 +2108,8 @@ export function Chat(props: {
       }
       case "context":
         if (!sessionKey()) throw new Error("No session attached.");
-        if (fullTranscript() && filesAvailable()) showContext.set(true);
-        else showContext.set(true);
+        if (!fullTranscript()) showContext.set(true);
+        else if (!workbench.directory("context")) throw new Error("Context unavailable");
         break;
       case "requests":
         if (!approvals.pendingCount() && !clarification.pending()) throw new Error("No pending requests.");
@@ -3528,6 +3528,7 @@ export function Chat(props: {
         </GrowingComposer>
       </View>
       </PanelBleed>} render={{
+        context: () => contextPanel(closeWorkspace),
         catalog: () => <CatalogPanel sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}

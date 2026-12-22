@@ -96,13 +96,18 @@ export function RunActivity(props: {
       void refresh();
     }
   });
+  let terminalRefresh: ReturnType<typeof setTimeout> | undefined;
   const stream = sdk.on("stream.", ({ topic }) => {
-    if (!props.team && (topic === "stream.run_complete" || topic === "stream.run_error")) void refresh();
+    if (props.team || (topic !== "stream.run_complete" && topic !== "stream.run_error") || terminalRefresh !== undefined) return;
+    terminalRefresh = setTimeout(() => {
+      terminalRefresh = undefined;
+      void refresh();
+    }, 500);
   });
   const connection = sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();
   });
-  cleanup(() => { disposed = true; off(); stream(); connection(); });
+  cleanup(() => { disposed = true; clearTimeout(terminalRefresh); off(); stream(); connection(); });
 
   function answerForm(question: () => Question, row: Activity, task: string) {
     const run = row.run_id!;

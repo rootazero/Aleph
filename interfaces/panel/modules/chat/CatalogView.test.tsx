@@ -119,7 +119,8 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     }
     await app.press("label:Choose chat model");
     await app.press("label:Choose Fixture First");
-    await app.waitFor("Fixture · First");
+    if (width === 540) await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · First");
+    else await app.waitFor("Fixture · First");
     await app.type("label:Message", "untouched draft");
     await app.press("label:Open workspace");
     await app.waitFor("survey");
@@ -212,9 +213,8 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       await app.press("label:Back to sessions");
       await app.press("label:Open chat Catalog room");
       await app.waitFor("Catalog ready");
-      await app.press("label:Choose chat model");
-      await app.press("label:Choose Fixture Second");
-      await app.waitFor("Fixture · Second");
+      expect(app.accessibility("label:Choose chat model")?.disabled).toBe(true);
+      expect(app.accessibility("label:Choose chat model")?.description).toBe("Use Agent model");
       await app.press("label:Open workspace");
       if (app.shows("survey")) await app.press("survey");
       await app.waitFor("查询原请求结果");
@@ -225,6 +225,13 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       await app.waitFor("未查到原请求结果，请核对会话记录后再决定是否新提交");
       await app.press("已核对记录，允许新提交");
       expect(app.shows("未查到原请求结果，请核对会话记录后再决定是否新提交")).toBe(false);
+      await app.press("label:Close forms");
+      await app.press("label:Choose chat model");
+      await app.press("label:Choose Fixture Second");
+      await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · Second");
+      await app.press("label:Open workspace");
+      if (app.shows("survey")) await app.press("survey");
+      await app.waitFor("核对 · Go");
       await app.press("核对 · Go");
       await app.waitFor("确认发送");
       await app.press("确认发送");
