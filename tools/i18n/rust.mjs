@@ -118,7 +118,9 @@ function fixtureTests(catalog, fixtures) {
     }
     const args = [`crate::Locale::resolve(${quote(f.locale)})`, ...Object.keys(params).map(arg => quote(f.args[arg]))];
     const fn = translation(catalog, 'translate', params, translations);
-    return `#[test]\nfn ${f.key.replaceAll('.', '_')}_${index}() {\n${indent(fn)}\n    assert_eq!(translate(${args.join(', ')}), ${quote(f.expected)});\n}`;
+    // Numeric scalars are independent of the Rust string escaping under test.
+    const scalars = Array.from(f.expected, c => c.codePointAt(0)).join(', ');
+    return `#[test]\nfn ${f.key.replaceAll('.', '_')}_${index}() {\n${indent(fn)}\n    let actual = translate(${args.join(', ')});\n    assert_eq!(actual, ${quote(f.expected)});\n    assert_eq!(actual.chars().map(u32::from).collect::<Vec<_>>(), [${scalars}]);\n}`;
   });
   return `#[cfg(test)]\nmod fixtures {\n${indent(tests.join('\n\n'))}\n}`;
 }

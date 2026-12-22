@@ -86,7 +86,9 @@ mod fixtures {
                 },
             }
         }
-        assert_eq!(translate(crate::Locale::resolve("zh-Hans"), 1), "1 message");
+        let actual = translate(crate::Locale::resolve("zh-Hans"), 1);
+        assert_eq!(actual, "1 message");
+        assert_eq!(actual.chars().map(u32::from).collect::<Vec<_>>(), [49, 32, 109, 101, 115, 115, 97, 103, 101]);
     }
 
     #[test]
@@ -97,7 +99,9 @@ mod fixtures {
                 crate::Locale::ZhHans => format!("{} / {}", arg_name, arg_name),
             }
         }
-        assert_eq!(translate(crate::Locale::resolve("en"), "{count} 🌏"), "{count} 🌏 / {count} 🌏");
+        let actual = translate(crate::Locale::resolve("en"), "{count} 🌏");
+        assert_eq!(actual, "{count} 🌏 / {count} 🌏");
+        assert_eq!(actual.chars().map(u32::from).collect::<Vec<_>>(), [123, 99, 111, 117, 110, 116, 125, 32, 127759, 32, 47, 32, 123, 99, 111, 117, 110, 116, 125, 32, 127759]);
     }
 
     #[test]
@@ -108,7 +112,9 @@ mod fixtures {
                 crate::Locale::ZhHans => "A\u{2028}B\u{2029}C".to_owned(),
             }
         }
-        assert_eq!(translate(crate::Locale::resolve("en")), "A\u{2028}B\u{2029}C");
+        let actual = translate(crate::Locale::resolve("en"));
+        assert_eq!(actual, "A\u{2028}B\u{2029}C");
+        assert_eq!(actual.chars().map(u32::from).collect::<Vec<_>>(), [65, 8232, 66, 8233, 67]);
     }
 
     #[test]
@@ -119,7 +125,9 @@ mod fixtures {
                 crate::Locale::ZhHans => "A\u{8}B\u{c}C\\b\\f".to_owned(),
             }
         }
-        assert_eq!(translate(crate::Locale::resolve("en")), "A\u{8}B\u{c}C\\b\\f");
+        let actual = translate(crate::Locale::resolve("en"));
+        assert_eq!(actual, "A\u{8}B\u{c}C\\b\\f");
+        assert_eq!(actual.chars().map(u32::from).collect::<Vec<_>>(), [65, 8, 66, 12, 67, 92, 98, 92, 102]);
     }
 
     #[test]
@@ -130,6 +138,8 @@ mod fixtures {
                 crate::Locale::ZhHans => format!("{} {{{}}}", arg_text, arg_name),
             }
         }
-        assert_eq!(translate(crate::Locale::resolve("zh-Hans"), "<a>{count}", "🌏"), "🌏 {<a>{count}}");
+        let actual = translate(crate::Locale::resolve("zh-Hans"), "<a>{count}", "🌏");
+        assert_eq!(actual, "🌏 {<a>{count}}");
+        assert_eq!(actual.chars().map(u32::from).collect::<Vec<_>>(), [127759, 32, 123, 60, 97, 62, 123, 99, 111, 117, 110, 116, 125, 125]);
     }
 }

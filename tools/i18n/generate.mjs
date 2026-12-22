@@ -1,3 +1,4 @@
+import { generateJavascript, generateFixtureTests } from './javascript.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -20,6 +21,9 @@ const index = {
 };
 const fixtures = JSON.parse(readFileSync(new URL('./fixtures.json', import.meta.url), 'utf8'));
 const outputs = new Map([
+  ['interfaces/panel/i18n/generated.ts', generateJavascript(catalog, true)],
+  ['interfaces/panel/i18n/fixtures.generated.ts', generateFixtureTests(catalog, fixtures)],
+  ['interfaces/panel/web/i18n.generated.js', generateJavascript(catalog)],
   ['tools/i18n/catalog.generated.json', `${JSON.stringify(index, null, 2)}\n`],
   ['shared/i18n/src/generated.rs', generateRust(catalog, fixtures)],
 ]);

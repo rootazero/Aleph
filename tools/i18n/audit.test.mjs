@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { scan, additions, checkCalls } from './audit.mjs';
+
+const panel = 'interfaces/panel/modules/chat/Chat.tsx';
+test('audit_detects_copy', () => {
+  const findings = [
+    ...scan(panel, `label("重试", "Retry"); <Button>Send</Button>
+      <Icon aria-label="关闭" />; console.log("debug");`),
+    ...scan('src/tasks/notify.rs', `notify("Job done"); tracing::info!("finished");`),
+    ...scan('interfaces/panel/fixtures/Chat.tsx', '<Button>Fixture</Button>'),
+    ...scan('src/tasks/tests.rs', 'notify("fixture");'),
+  ];
+  assert.equal(findings.length, 4);
+  assert.deepEqual(findings.map(f => f.domain), ['chat', 'chat', 'chat', 'tasks']);
+  assert.ok(findings.every(f => f.path && f.position && f.line && f.fingerprint && f.copy));
+});
+
+test('inventory survives line shifts but rejects duplicate and edited copy', () => {
+  const button = '<Button>Send</Button>';
+  const baseline = scan(panel, button);
+  assert.equal(additions(scan(panel, '\n' + button), baseline).length, 0);
+  assert.equal(additions(scan(panel, button + button), baseline).length, 1);
+  assert.equal(additions(scan(panel, '<Button>Save</Button>'), baseline).length, 1);
+});
+
+test('web calls are checked before execution', () => {
+  const keys = { 'chat.send': {}, 'chat.message_count': { count: 'integer' } };
+  assert.doesNotThrow(() => checkCalls(`const translate = createTranslator(current);
+    translate('chat.send'); translate("chat.message_count", {count: 2})`, keys));
+  for (const call of [`t('chat.unknown')`, `t('chat.message_count')`, `t('chat.message_count', {count:'2'})`, `t('chat.send', {})`]) {
+    assert.throws(() => checkCalls(call, keys), /Invalid translation/);
+  }
+});
+
+test('audit separates delivery, HTML fallback and production Rust from tests and model input', () => {
+  const rows = scan('src/gateway/interfaces/telegram/approval.rs', `
+    let message = "⚠️ *Command Approval Required*\\
+      for this tool";
+    #[cfg(all(test, unix))]
+    mod tests {
+      notify("Fixture");
+    }
+    notify("Done");`);
+  assert.deepEqual(rows.map(row => row.copy), ['⚠️ *Command Approval Required*for this tool', 'Done']);
+  assert.equal(scan('src/gateway/server/connection/web_v1.rs', 'r#"<body><a href="/">Open Panel</a></body>"#').length, 1);
+  assert.equal(scan('src/gateway/i18n.rs', `pub fn t() {
+    (Msg::TopicGenerationPrompt { conversation }, Locale::En) => format!("Make a title"),
+  }`).length, 0);
+  assert.equal(scan(panel, 'const x = signal<Result>(null); console.log("hi");').length, 0);
+});
+
+test('JSX actions, multiline captions, HTML failures and repeated helper calls', () => {
+  const rows = scan(panel, `<Button onPress={() => save()}>Save</Button>
+    <Text>
+      Connection lost
+    </Text>
+    <Text>{t("Retry", "重试")}{t("Open", "打开")}</Text>`);
+  assert.deepEqual(rows.map(row => row.copy), ['Save', 'Connection lost', 't("Retry", "重试")', 't("Open", "打开")']);
+  assert.equal(scan('interfaces/panel/web/host.js', 'document.body.textContent = "Unable to start";').length, 1);
+});
