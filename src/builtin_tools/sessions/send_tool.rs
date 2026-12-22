@@ -1133,7 +1133,7 @@ mod tests {
             use crate::gateway::handoff::{desktop_key, model_prefix, AdmittedTurn};
             use crate::session::SessionService;
             if desktop_key(&request.session_key) {
-                let service = crate::session::in_process::install_test_session_service();
+                let service = crate::session::in_process::new_test_session_service();
                 let view = service.raw_snapshot(&request.session_key).await.unwrap();
                 assert!(
                     model_prefix(service.as_ref(), &request.session_key, &view, &view.events)
