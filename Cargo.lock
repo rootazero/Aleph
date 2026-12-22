@@ -483,6 +483,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-i18n"
+version = "26.9.1"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "aleph-logging"
 version = "26.9.1"
 dependencies = [

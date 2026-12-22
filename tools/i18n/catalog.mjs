@@ -71,7 +71,7 @@ function compileText(text, key, params) {
   return parts;
 }
 
-function compile(value, key, rules) {
+export function compile(value, key, rules) {
   const params = new Map();
   if (!object(value)) {
     const template = compileText(value, key, params);

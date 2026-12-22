@@ -5,5 +5,6 @@
   { "locale": "zh-CN", "key": "chat.message_count", "args": { "count": 1 }, "expected": "1 条消息" },
   { "locale": "und", "key": "chat.send", "args": {}, "expected": "Send" },
   { "locale": "zh-Hans", "key": "chat.message_count", "missing": true, "args": { "count": 1 }, "expected": "1 message" },
+  { "locale": "en", "key": "fixture.repeat", "templates": { "en": "{name} / {name}" }, "args": { "name": "{count} 🌏" }, "expected": "{count} 🌏 / {count} 🌏" },
   { "locale": "zh-Hans", "key": "fixture.order", "templates": { "en": "{{{name}}} {text}", "zh-Hans": "{text} {{{name}}}" }, "args": { "name": "<a>{count}", "text": "🌏" }, "expected": "🌏 {<a>{count}}" }
 ]
