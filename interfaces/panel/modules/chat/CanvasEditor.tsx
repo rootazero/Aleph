@@ -93,6 +93,9 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
   cx.restore();
 }
 
+// Shape defaults are persisted content, just like a title entered by the user.
+const DEFAULT_SHAPE_CONTENT = { frame: "Slide frame", note: "Note", text: "Text" };
+
 export function CanvasEditor(props: {
   t: Translator;
   intent?: "canvas" | "design";
@@ -489,11 +492,11 @@ export function CanvasEditor(props: {
       y: Math.max(0, frame.height / 2 - y - 45), w: 150, h: 90, z,
     };
     if (kind === "geo") shape.form = "rect";
-    else if (kind === "frame") { shape.title = props.t("chat.panel.canvas_slide_frame"); shape.w = 480; shape.h = 270; }
+    else if (kind === "frame") { shape.title = DEFAULT_SHAPE_CONTENT.frame; shape.w = 480; shape.h = 270; }
     else if (kind === "ai_image_frame") {
       shape.prompt = "";
       shape.status = "draft";
-    } else shape.text = kind === "note" ? props.t("chat.panel.canvas_note") : props.t("chat.panel.canvas_text");
+    } else shape.text = kind === "note" ? DEFAULT_SHAPE_CONTENT.note : DEFAULT_SHAPE_CONTENT.text;
     if (design) drawingSurface?.focus();
     selection.set(shape.id);
     upsert(shape);

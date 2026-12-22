@@ -7,6 +7,9 @@ import { moveDeckSlide } from "./canvasGeometry";
 export type CanvasDeck = { id: string; title: string; frame_ids: string[] };
 type Frame = { id: string; title?: string };
 
+// Initial content is persisted in the document independently of the UI locale.
+const DEFAULT_DECK_TITLE = "New deck";
+
 export function CanvasDecks(props: {
   t: Translator;
   decks(): CanvasDeck[];
@@ -29,7 +32,7 @@ export function CanvasDecks(props: {
   return <View class="gap-2">
     <View class="flex-row flex-wrap items-center gap-2">
       <PanelAction disabled={!props.ready()} onPress={() => {
-        const value = { id: newIdempotencyKey(), title: props.t("chat.panel.canvas_new_deck"), frame_ids: [] };
+        const value = { id: newIdempotencyKey(), title: DEFAULT_DECK_TITLE, frame_ids: [] };
         selected.set(value.id);
         draft.set(value.title);
         save(value);
@@ -58,7 +61,7 @@ export function CanvasDecks(props: {
       </View>}</Each>
       <Each of={props.frames().filter(frame => !current().frame_ids.includes(frame.id))} key={frame => frame.id}>{frame =>
         <PanelAction disabled={!props.ready()} accessibilityLabel={props.t("chat.panel.canvas_add_slide", { title: String(frame().title || frame().id) })}
-          onPress={() => save({ ...current(), frame_ids: [...current().frame_ids, frame().id] })}><Text>{props.t("chat.panel.canvas_add")}{frame().title || frame().id}</Text></PanelAction>
+          onPress={() => save({ ...current(), frame_ids: [...current().frame_ids, frame().id] })}><Text>{props.t("chat.panel.canvas_add", { title: frame().title || frame().id })}</Text></PanelAction>
       }</Each>
       <If when={!props.frames().length}><Text class="text-sm text-muted-foreground">{props.t("chat.panel.canvas_deck_hint")}</Text></If>
     </PanelSection>}</If>

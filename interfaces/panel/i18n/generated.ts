@@ -265,7 +265,7 @@ export type Args = {
   "chat.panel.browser_unavailable": undefined;
   "chat.panel.busy": undefined;
   "chat.panel.cache": undefined;
-  "chat.panel.canvas_add": undefined;
+  "chat.panel.canvas_add": { "title": string };
   "chat.panel.canvas_add_frame": undefined;
   "chat.panel.canvas_add_image": undefined;
   "chat.panel.canvas_add_image_frame": undefined;
@@ -326,7 +326,6 @@ export type Args = {
   "chat.panel.canvas_new_deck": undefined;
   "chat.panel.canvas_new_design": undefined;
   "chat.panel.canvas_next": undefined;
-  "chat.panel.canvas_note": undefined;
   "chat.panel.canvas_open": undefined;
   "chat.panel.canvas_open_failed": undefined;
   "chat.panel.canvas_open_html": undefined;
@@ -366,9 +365,7 @@ export type Args = {
   "chat.panel.canvas_shorter": undefined;
   "chat.panel.canvas_sketch": undefined;
   "chat.panel.canvas_slide": { "index": string, "title": string, "total": string };
-  "chat.panel.canvas_slide_frame": undefined;
   "chat.panel.canvas_taller": undefined;
-  "chat.panel.canvas_text": undefined;
   "chat.panel.canvas_text_changed": undefined;
   "chat.panel.canvas_title": undefined;
   "chat.panel.canvas_unconfirmed": undefined;
@@ -3341,10 +3338,10 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.canvas_add":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Add";
-          case "zh-Hans": return "添加";
+          case "en": return "Add " + String(args["title"]);
+          case "zh-Hans": return "添加 " + String(args["title"]);
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.canvas_add_frame":
@@ -3767,13 +3764,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "下一张幻灯片";
         }
         throw new RangeError("Unknown locale");
-      case "chat.panel.canvas_note":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Note";
-          case "zh-Hans": return "便签";
-        }
-        throw new RangeError("Unknown locale");
       case "chat.panel.canvas_open":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -4047,25 +4037,11 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "第 " + String(args["index"]) + " 张，共 " + String(args["total"]) + " 张 · " + String(args["title"]);
         }
         throw new RangeError("Unknown locale");
-      case "chat.panel.canvas_slide_frame":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Slide frame";
-          case "zh-Hans": return "幻灯片画框";
-        }
-        throw new RangeError("Unknown locale");
       case "chat.panel.canvas_taller":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return "Taller";
           case "zh-Hans": return "增高";
-        }
-        throw new RangeError("Unknown locale");
-      case "chat.panel.canvas_text":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Text";
-          case "zh-Hans": return "文本";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.canvas_text_changed":

@@ -363,7 +363,9 @@
     "chat.panel.browser_unavailable": {},
     "chat.panel.busy": {},
     "chat.panel.cache": {},
-    "chat.panel.canvas_add": {},
+    "chat.panel.canvas_add": {
+      "title": "string"
+    },
     "chat.panel.canvas_add_frame": {},
     "chat.panel.canvas_add_image": {},
     "chat.panel.canvas_add_image_frame": {},
@@ -436,7 +438,6 @@
     "chat.panel.canvas_new_deck": {},
     "chat.panel.canvas_new_design": {},
     "chat.panel.canvas_next": {},
-    "chat.panel.canvas_note": {},
     "chat.panel.canvas_open": {},
     "chat.panel.canvas_open_failed": {},
     "chat.panel.canvas_open_html": {},
@@ -492,9 +493,7 @@
       "title": "string",
       "total": "string"
     },
-    "chat.panel.canvas_slide_frame": {},
     "chat.panel.canvas_taller": {},
-    "chat.panel.canvas_text": {},
     "chat.panel.canvas_text_changed": {},
     "chat.panel.canvas_title": {},
     "chat.panel.canvas_unconfirmed": {},

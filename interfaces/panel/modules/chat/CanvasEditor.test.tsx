@@ -580,3 +580,23 @@ for (const change of ["deleted", "replaced", "changed type"]) test(`design keeps
   expect(app.enabled("Add text")).toBe(true);
   expect(writes).toHaveLength(1);
 });
+
+test("i18n_canvas_switch translates add actions without changing deck and shape defaults", async () => {
+  const host = fixture();
+  const app = await openCanvas(host);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.press("新建演示文稿");
+  expect(host.batches[0]).toMatchObject({ ops: [{ op: "upsert_deck", deck: { title: "New deck" } }] });
+  await app.waitFor("text:添加 First slide");
+  await app.waitFor("label:添加幻灯片 First slide");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("text:Add First slide");
+  await app.waitFor("label:Add slide First slide");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.press("添加便签");
+  await app.press("添加文本");
+  await app.press("添加幻灯片画框");
+  expect(host.batches[1]).toMatchObject({ ops: [{ op: "upsert_shape", shape: { text: "Note" } }] });
+  expect(host.batches[2]).toMatchObject({ ops: [{ op: "upsert_shape", shape: { text: "Text" } }] });
+  expect(host.batches[3]).toMatchObject({ ops: [{ op: "upsert_shape", shape: { title: "Slide frame" } }] });
+});
