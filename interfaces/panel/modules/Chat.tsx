@@ -2438,8 +2438,7 @@ export function Chat(props: {
   const canCreateTeam = () => canChangeConversation() && (!desktopHost || sessionKey() === null ||
     (historyReady() && !historyFailed() && !recovering() && sessionAgent() !== null &&
       agentChange()?.state !== "switching" && agentChange()?.state !== "checking"));
-  const createTeam = (rowClass?: () => string) => <TeamRosterPopover sdk={sdk} chinese={chinese} leader={teamLeader}
-    triggerClass={rowClass?.()}
+  const createTeam = () => <TeamRosterPopover sdk={sdk} chinese={chinese} leader={teamLeader}
     conversation={sessionKey} density={props.desktop?.density?.()} disabled={() => !canCreateTeam()}
     onCreated={openTeam} />;
   const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}

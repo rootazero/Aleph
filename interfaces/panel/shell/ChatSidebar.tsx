@@ -1,4 +1,4 @@
-import { pixelRatio, Scroll, signal, Text, View, windowSize, type JSX, type ViewRef } from "nsh";
+import { pixelRatio, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { DesktopUpdateAction, type DesktopUpdate } from "./desktopUpdate";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
 import { AlephMark } from "../ui/AlephMark";
@@ -8,7 +8,7 @@ import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
 import { WorkbenchIcon } from "./WorkbenchIcon";
 
 export type ChatSidebarContent = {
-  createTeam: (rowClass: () => string) => JSX.Element;
+  createTeam: () => JSX.Element;
   sessions: () => JSX.Element;
   compactActions: () => JSX.Element;
   newConversation: () => void;
@@ -50,8 +50,6 @@ export function ChatSidebar(props: MoreModulesProps & {
   children: JSX.Element;
 }) {
   const offset = () => props.rail - props.edge;
-  const rowClass = () => windowSize().height < 650
-    ? "" : ({ compact: "min-h-9", cozy: "min-h-10", spacious: "min-h-11" })[props.density()];
   const menuOpen = signal(false);
   const menuWidth = signal(0);
   let menuTrigger: ViewRef | undefined;
@@ -72,7 +70,7 @@ export function ChatSidebar(props: MoreModulesProps & {
       class={chat ? "bg-background" : ""} returnFocus={() => menuTrigger} popupStyle={{ width: menuWidth() }}
       trigger={
         <NavigationRow label={chat ? label("更多", "More") : label("聊天工具与页面", "Chat tools and pages")} selected={false}
-          class={chat ? rowClass() : ""} expanded={menuOpen()} density={props.density()} buttonRef={(ref) => { menuTrigger = ref; }}>
+          expanded={menuOpen()} density={props.density()} buttonRef={(ref) => { menuTrigger = ref; }}>
           <If when={chat}><WorkbenchIcon name="capabilities" color="muted-foreground" /></If>
           <Text class="flex-1 text-sm text-sidebar-foreground">{chat ? label("更多", "More") : props.currentLabel() ?? label("对话", "Chat")}</Text>
           <WorkbenchIcon name={menuOpen() === chat ? "expand" : "collapse"} color="muted-foreground" />
@@ -104,22 +102,22 @@ export function ChatSidebar(props: MoreModulesProps & {
       </PanelRailHeader>
       <If when={props.chat()} else={props.children}>
         {(chat) => <View class="flex-1 gap-1.5">
-          <View class="gap-0.5">
-            <NavigationRow label={label("新建聊天", "Start new conversation")} class={rowClass()} density={props.density()}
+          <View>
+            <NavigationRow label={label("新建聊天", "Start new conversation")} density={props.density()}
               disabled={chat().disabled()} onPress={() => chat().newConversation()}>
               <WorkbenchIcon name="compose" color="muted-foreground" />
               <Text class="text-sm text-sidebar-foreground">{label("新建聊天", "New chat")}</Text>
             </NavigationRow>
-            <If when={live("aleph:teams")}>{chat().createTeam(rowClass)}</If>
+            <If when={live("aleph:teams")}>{chat().createTeam()}</If>
             <If when={live("aleph:projects")}>
-              <NavigationRow label={label("项目管理", "Projects")} selected={false} class={rowClass()}
+              <NavigationRow label={label("项目管理", "Projects")} selected={false}
                 density={props.density()} onPress={() => props.navigate("aleph:projects")}>
                 <WorkbenchIcon name="projects" color="muted-foreground" />
                 <Text class="text-sm text-sidebar-foreground">{label("项目管理", "Projects")}</Text>
               </NavigationRow>
             </If>
             <If when={live("aleph:overview")}>
-              <NavigationRow label="Aleph Hub" selected={false} class={rowClass()} density={props.density()} onPress={props.openHub}>
+              <NavigationRow label="Aleph Hub" selected={false} density={props.density()} onPress={props.openHub}>
                 <WorkbenchIcon name="overview" color="muted-foreground" />
                 <Text class="text-sm text-sidebar-foreground">Aleph Hub</Text>
               </NavigationRow>

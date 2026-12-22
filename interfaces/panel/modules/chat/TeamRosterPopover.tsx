@@ -15,7 +15,6 @@ export function TeamRosterPopover(props: {
   conversation: () => string | null;
   disabled: () => boolean;
   density?: Density;
-  triggerClass?: string;
   onCreated: (team: TeamConversation) => void;
 }) {
   const label = (en: string, zh: string) => props.chinese() ? zh : en;
@@ -98,7 +97,7 @@ export function TeamRosterPopover(props: {
     open.set(next);
     if (next) void load();
   }} returnFocus={() => trigger} placement="right" align="start" class="w-64 p-3"
-  trigger={<NavigationRow label={title()} class={props.triggerClass} density={props.density} expanded={open()}
+  trigger={<NavigationRow label={title()} density={props.density} expanded={open()}
     disabled={props.disabled()} buttonRef={ref => { trigger = ref; }}>
     <WorkbenchIcon name="teams" color="muted-foreground" />
     <Text class="text-sm text-sidebar-foreground">{title()}</Text>

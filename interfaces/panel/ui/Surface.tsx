@@ -89,6 +89,11 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   </View>;
 }
 
+// Adjacent navigation rows share one pitch. Let large fonts and summaries grow.
+export function navigationRowHeight(density: Density = "compact") {
+  return touchLayout() ? 44 : DENSITY_CLASSES[density].navigationHeight;
+}
+
 export function NavigationRow(props: {
   label: string;
   selected?: boolean;
@@ -106,7 +111,8 @@ export function NavigationRow(props: {
     selected={props.selected} disabled={props.disabled}
     onPress={props.onPress} ref={props.buttonRef} onLayout={props.onLayout}
     accessibilityState={{ selected: props.selected, expanded: props.expanded }}
-    class={`relative w-full flex-row items-center justify-start gap-2 ${rowSurface(props.selected)} ${touchLayout() ? "min-h-11" : ""} ${DENSITY_CLASSES[props.density ?? "cozy"].row} ${props.class ?? ""}`}>
+    style={{ minHeight: navigationRowHeight(props.density) }}
+    class={`relative w-full flex-row items-center justify-start gap-2 ${rowSurface(props.selected)} ${DENSITY_CLASSES[props.density ?? "compact"].row} ${props.class ?? ""}`}>
     {props.children ?? <Text class="text-sm text-sidebar-foreground">{props.label}</Text>}
     <If when={props.selected}>
       {/* The leading bar: where the eye lands first in a left-to-right list. */}

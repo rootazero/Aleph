@@ -1,3 +1,4 @@
+import type { Density } from "../shell/prefs";
 import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, View } from "nsh";
 import { NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelInput, PanelSection, PanelStatus } from "../ui";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
@@ -106,6 +107,7 @@ type InstallResult = Partial<Disclosure> & {
 };
 
 export function Extensions(props: {
+  density?: () => Density;
   sdk: PanelSdk;
   chinese?: () => boolean;
   setSidebarContent?: SetWorkbenchSidebarContent;
@@ -383,7 +385,7 @@ export function Extensions(props: {
 
   const sidebarActive = () => Boolean(props.setSidebarContent) && !compact();
   const facets = (sidebar: boolean) => CATALOG_CATEGORIES.map(([key, en, zh]) => (
-    <NavigationRow label={label(en, zh)} selected={showCatalog() && category() === key}
+    <NavigationRow density={props.density?.()} label={label(en, zh)} selected={showCatalog() && category() === key}
       disabled={extensionsPending() || Boolean(review())} onPress={() => openCatalog(key)}
       class={sidebar ? "w-full" : "shrink-0"}>
       <Text class="text-sm text-sidebar-foreground">{label(en, zh)}</Text>
@@ -394,7 +396,7 @@ export function Extensions(props: {
     if (!publish || !sidebarActive()) return;
     publish(() => <View role="navigation" accessibilityLabel={label("Extension catalog navigation", "扩展目录导航")} class="min-h-0 flex-1 gap-2 p-3">
       <PanelAction tone="quiet" class="shrink-0 self-start" label={label("Back to Chat", "返回聊天")} disabled={extensionsPending()} onPress={props.backToChat} />
-      <Scroll class="flex-1" scrollbar><View class="gap-1">{facets(true)}</View></Scroll>
+      <Scroll class="flex-1" scrollbar><View>{facets(true)}</View></Scroll>
     </View>);
     return () => publish(null);
   });

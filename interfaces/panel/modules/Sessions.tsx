@@ -8,7 +8,7 @@ import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import type { Density } from "../shell/prefs";
 import type { Intent, PanelSdk, SessionRefresh } from "../shell/sdk";
 import {
-  EdgeFade, NavigationRow, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowActionClass, rowSurface, springNextLayout,
+  EdgeFade, NavigationRow, navigationRowHeight, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowActionClass, rowSurface, springNextLayout,
 } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { SessionActivityBadge, type SessionActivity } from "./chat/SessionActivity";
@@ -373,7 +373,6 @@ export function Sessions(props: {
   }
 
   const today = signal(new Date(Date.now()));
-  const rowHeight = () => ({ compact: 38, cozy: 43, spacious: 48 })[props.density?.() ?? "compact"];
   if (desktop) {
     let rollover: ReturnType<typeof setTimeout>;
     function scheduleMidnight() {
@@ -443,7 +442,7 @@ export function Sessions(props: {
     return <View>
       <If when={headings().get(key)}>{day => <Text class="px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground">{day()}</Text>}</If>
       <View testID={`history-${key}`} class="relative flex-row items-center rounded-(--radius)" style={{
-        minHeight: rowHeight(), backgroundColor: controls() ? token(selected() ? "sidebar-accent" : "background") : undefined,
+        minHeight: navigationRowHeight(props.density?.()), backgroundColor: controls() ? token(selected() ? "sidebar-accent" : "background") : undefined,
       }} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}
         onFocusIn={() => focused.set(true)} onFocusOut={() => {
           focused.set(false);
@@ -655,7 +654,7 @@ export function Sessions(props: {
       </If>
       <If when={grouped && (displayedTeams()?.length ?? 0) > 0}>
         <View class={`gap-1 border-b ${PANEL_DIVIDER} pb-2`}>
-          <NavigationRow label={label("群聊列表", "Team chat list")} expanded={groupsExpanded()}
+          <NavigationRow density={props.density?.()} label={label("群聊列表", "Team chat list")} expanded={groupsExpanded()}
             onPress={() => groupsExpanded.update(value => !value)}>
             <WorkbenchIcon name={groupsExpanded() ? "expand" : "collapse"} color="muted-foreground" />
             <Text class="text-xs text-muted-foreground">{label("群聊", "Team chats")} {displayedTeams()?.length}</Text>

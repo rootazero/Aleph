@@ -92,7 +92,7 @@ export function SidebarModules(props: SidebarModulesProps) {
           registerFocus={props.registerFilterFocus} />
       </If>
       <Scroll class="flex-1">
-        <View class={DENSITY_CLASSES[props.density()].gap}>
+        <View>
           <If when={actions()}>{render => render()()}</If>
           <Each of={slots()} key={(slot) => `${slot.key}#${slot.state}`}>
           {(slot) => (

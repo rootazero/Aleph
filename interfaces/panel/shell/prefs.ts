@@ -103,10 +103,10 @@ export type Prefs = {
 
 // Row padding and gaps per density. NSH fixes its spacing unit at build
 // time, so density is a class choice rather than a theme token.
-export const DENSITY_CLASSES: Record<Density, { row: string; gap: string }> = {
-  compact: { row: "px-2 py-1", gap: "gap-1" },
-  cozy: { row: "px-3 py-1.5", gap: "gap-1.5" },
-  spacious: { row: "px-3 py-2", gap: "gap-2" },
+export const DENSITY_CLASSES: Record<Density, { row: string; gap: string; navigationHeight: number }> = {
+  compact: { row: "px-2 py-1", gap: "gap-1", navigationHeight: 30 },
+  cozy: { row: "px-3 py-1", gap: "gap-1.5", navigationHeight: 34 },
+  spacious: { row: "px-3 py-1.5", gap: "gap-2", navigationHeight: 38 },
 };
 
 /** Absence is safe to migrate. A failed read must not seed defaults. */

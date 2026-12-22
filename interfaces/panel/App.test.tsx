@@ -2125,6 +2125,24 @@ test("Desktop keeps native Browser and paired browser Panel navigation on the sa
   expect(rpcCalls(app, "panel.module.get")).toBe(0);
 });
 
+for (const [density, height] of [["compact", 30], ["cozy", 34], ["spacious", 38]] as const) {
+  test(`desktop sidebar rhythm follows ${density} density across chat and settings`, async () => {
+    const app = await openPanel({ width: 1200, height: 815, reducedMotion: true, storage: {
+      [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { density } }),
+    }, host: { handlers: gateway({
+      "sessions.list": () => ({ sessions: [{ key: "s-1", topic: "First" }, { key: "s-2", topic: "Second" }] }),
+    }) } });
+    await app.waitFor("label:Open chat Second");
+    const row = (label: string) => app.layout(`label:${label}`)!;
+    expect(row("Start new conversation").height).toBe(height);
+    expect(row("Open chat Second").y - row("Open chat First").y).toBe(height);
+    await app.press("label:Settings");
+    await app.waitFor("label:Settings page: Appearance");
+    expect(row("Settings page: Appearance").height).toBe(height);
+    expect(row("Settings page: Overview").height).toBe(height);
+  });
+}
+
 test("desktop light navigation", async () => {
   const projects = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
@@ -2137,8 +2155,8 @@ test("desktop light navigation", async () => {
   const rows = () => labels.map(label => app.layout(`label:${label}`)!);
   const navigation = rows();
   for (const [index, row] of navigation.entries()) {
-    expect(row.height).toBe(36);
-    expect(row.y).toBe(navigation[0].y + index * 38);
+    expect(row.height).toBe(30);
+    expect(row.y).toBe(navigation[0].y + index * 30);
     expect(row.x).toBe(navigation[0].x);
     expect(row.width).toBe(navigation[0].width);
   }
@@ -2362,7 +2380,7 @@ test("desktop light history rolls over at local midnight without changing long r
   }) } });
   await app.waitFor("label:Open chat Earlier");
   const first = app.layout(`label:Open chat ${longTitle}`)!;
-  expect(app.layout("label:Open chat Earlier")!.y - first.y).toBe(38);
+  expect(app.layout("label:Open chat Earlier")!.y - first.y).toBe(30);
   expect(app.shows("45 messages")).toBe(false);
   expect(app.count("text:Today")).toBe(1);
   expect(app.count("text:Yesterday")).toBe(1);

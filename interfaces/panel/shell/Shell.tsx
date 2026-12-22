@@ -1501,15 +1501,15 @@ function ModuleSlot(props: {
         return route && "canvas" in route ? route.canvas : props.canvasIntent();
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
-      return workspace(<Agents sdk={sdk} chinese={props.chinese} navigate={props.navigateAgent}
+      return workspace(<Agents sdk={sdk} density={props.density} chinese={props.chinese} navigate={props.navigateAgent}
         setSidebarContent={props.setSidebarContent} route={props.navigateAgent ? () => {
           const route = props.route();
           return route && "module" in route && route.module === "aleph:agents" ? route : null;
         } : undefined} />);
     case "aleph:teams":
-      return workspace(<Teams sdk={sdk} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
+      return workspace(<Teams sdk={sdk} density={props.density} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
     case "aleph:projects":
-      return workspace(<Projects sdk={sdk} chinese={props.chinese} chatAvailable={props.chatAvailable}
+      return workspace(<Projects sdk={sdk} density={props.density} chinese={props.chinese} chatAvailable={props.chatAvailable}
         setSidebarContent={props.setSidebarContent}
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);
@@ -1520,9 +1520,9 @@ function ModuleSlot(props: {
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
         }} />);
     case TERMINAL:
-      return workspace(<Terminal sdk={sdk} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
+      return workspace(<Terminal sdk={sdk} density={props.density} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
     case "aleph:memory-nebula":
-      return <MemoryNebula sdk={sdk} route={props.route} chinese={props.chinese}
+      return <MemoryNebula sdk={sdk} density={props.density} route={props.route} chinese={props.chinese}
         registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setSidebarContent}
         openMemorySettings={props.openMemorySettings} batchScope={props.memoryBatchScopes}
         canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true}

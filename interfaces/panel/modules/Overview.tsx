@@ -147,7 +147,7 @@ export function Overview(props: {
     <View role="navigation" accessibilityLabel={props.chinese() ? "仪表盘导航" : "Dashboard navigation"}
       class={`min-h-0 ${workbench ? "flex-1" : `${PANEL_NAVIGATION} ${compact() ? "w-full" : "w-52"}`}`}>
       <Scroll class="flex-1" scrollbar>
-        <View class="gap-1 p-3">
+        <View class="p-3">
           <If when={!compact()}>
             <Text class="px-2 pb-2 font-semibold text-sidebar-foreground">{props.chinese() ? "仪表盘" : "Dashboard"}</Text>
           </If>
@@ -209,7 +209,7 @@ export function Overview(props: {
             <Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />
           </If>
           <If when={page() === "trace"}><AgentTrace sdk={sdk} chinese={props.chinese} contextAgentId={activeLandingAgent() ?? undefined} /></If>
-          <If when={page() === "extensions"}><Extensions sdk={sdk} chinese={props.chinese}
+          <If when={page() === "extensions"}><Extensions sdk={sdk} density={props.density} chinese={props.chinese}
             setSidebarContent={props.setSidebarContent ? setExtensionSidebar : undefined}
             backToChat={() => { sdk.navigate("aleph:chat"); }} /></If>
           <If when={page() === "usage"}><UsageMetrics sdk={sdk} chinese={props.chinese} /></If>

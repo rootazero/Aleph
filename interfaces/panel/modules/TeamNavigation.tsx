@@ -1,3 +1,4 @@
+import type { Density } from "../shell/prefs";
 import { Scroll, signal, Text, View } from "nsh";
 import { NavigationRow, PaneFrame, PanelInput } from "../ui";
 
@@ -26,6 +27,7 @@ export function teamPageTitle(page: TeamPage, chinese: boolean) {
 }
 
 export function TeamNavigation(props: {
+  density?: () => Density;
   teams: TeamSummary[] | null;
   teamId?: string;
   teamName: string;
@@ -47,8 +49,8 @@ export function TeamNavigation(props: {
 
   return <PaneFrame role="navigation" testID="team-navigation" label={t("Team pages", "团队页面")}
     class={props.embedded ? "min-w-0 flex-1 gap-2 border-r-0 px-2 pb-2" : props.wide ? "w-48 gap-2 p-2" : "flex-1 gap-2 p-3"}>
-    <View class="shrink-0 gap-0.5">
-      <Each of={pages()} key={([page]) => page}>{(entry) => <NavigationRow
+    <View class="shrink-0">
+      <Each of={pages()} key={([page]) => page}>{(entry) => <NavigationRow density={props.density?.()}
         label={teamPageTitle(entry()[0], props.chinese())} selected={props.page === entry()[0]}
         onPress={() => props.onPage(entry()[0])} />}</Each>
     </View>
@@ -61,8 +63,8 @@ export function TeamNavigation(props: {
         <PanelInput value={query()} accessibilityLabel={t("Search teams", "搜索团队")}
           placeholder={t("Search teams", "搜索团队")} onChange={({ value }) => query.set(value)} />
         <Scroll class="min-h-0 flex-1" scrollbar>
-          <View class="gap-0.5">
-            <Each of={matches()} key={(team) => team.id}>{(team) => <NavigationRow
+          <View>
+            <Each of={matches()} key={(team) => team.id}>{(team) => <NavigationRow density={props.density?.()}
               label={t(`Select team ${team().name}`, `选择团队 ${team().name}`)} selected={props.teamId === team().id}
               accessibilityDescription={team().status === "disbanded" ? t("Disbanded", "已解散") : t("Active", "活跃")}
               onPress={() => props.onTeam(team())}>

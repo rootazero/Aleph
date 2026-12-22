@@ -1,3 +1,4 @@
+import type { Density } from "../shell/prefs";
 import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, untracked, View, type JSX } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
@@ -64,6 +65,7 @@ type VaultNavigation = { phase: "detail" | "neighborhood" | "returning"; context
 type Agent = { id: string; name: string | null; emoji?: string | null; is_default?: boolean };
 
 export function MemoryNebula(props: {
+  density?: () => Density;
   sdk: PanelSdk;
   canMutate: () => boolean;
   canDeleteRaw: () => boolean;
@@ -567,26 +569,28 @@ export function MemoryNebula(props: {
   };
   const sidebar = () => <View class="gap-2 p-2">
     <If when={!compact()}><Text class="text-lg font-semibold text-sidebar-foreground">{label("记忆", "Memory Nebula")}</Text></If>
-    <NavigationRow label={activeAgentLabel() ? `${label("选择 Agent", "Choose Agent")}: ${activeAgentLabel()}` : label("选择 Agent", "Choose Agent")}
-      expanded={choosingAgent()} disabled={!!draft() || !agents().length} onPress={() => choosingAgent.update((open) => !open)}>
-      <WorkbenchIcon name="agents" />
-      <Text class="flex-1 text-sm text-sidebar-foreground">{activeAgentLabel() ?? label("选择 Agent", "Choose Agent")}</Text>
-      <WorkbenchIcon name={choosingAgent() ? "expand" : "collapse"} />
-    </NavigationRow>
-    <If when={choosingAgent()}><View class="gap-1 border-l border-sidebar-border pl-1">
-      <Each of={agents()} key={(agent) => agent.id}>{(agent) => <NavigationRow
-        label={agentLabel(agent())} selected={agent().id === partition()} disabled={!!draft()} onPress={() => changePartition(agent().id)}>
-        <Text class="flex-1 text-sm text-sidebar-foreground">{agentLabel(agent())}</Text>
-        <If when={agent().id === partition()}><WorkbenchIcon name="check" /></If>
-      </NavigationRow>}</Each>
-    </View></If>
-    <If when={agentError()}><NavigationRow label={label("重试加载 Agent", "Retry Agents")} onPress={() => void discoverAgents()} /></If>
-    <NavigationRow label={label("星图", "Galaxy")} selected={!vault()} disabled={!!draft()} onPress={() => changeView("galaxy")}>
-      <WorkbenchIcon name="galaxy" /><Text class="text-sm text-sidebar-foreground">{label("星图", "Galaxy")}</Text>
-    </NavigationRow>
-    <NavigationRow label={label("表格", "Browse notes")} selected={vault()} disabled={!!draft()} onPress={() => changeView("vault")}>
-      <WorkbenchIcon name="sessions" /><Text class="text-sm text-sidebar-foreground">{label("表格", "Browse notes")}</Text>
-    </NavigationRow>
+    <View>
+      <NavigationRow density={props.density?.()} label={activeAgentLabel() ? `${label("选择 Agent", "Choose Agent")}: ${activeAgentLabel()}` : label("选择 Agent", "Choose Agent")}
+        expanded={choosingAgent()} disabled={!!draft() || !agents().length} onPress={() => choosingAgent.update((open) => !open)}>
+        <WorkbenchIcon name="agents" />
+        <Text class="flex-1 text-sm text-sidebar-foreground">{activeAgentLabel() ?? label("选择 Agent", "Choose Agent")}</Text>
+        <WorkbenchIcon name={choosingAgent() ? "expand" : "collapse"} />
+      </NavigationRow>
+      <If when={choosingAgent()}><View class="border-l border-sidebar-border pl-1">
+        <Each of={agents()} key={(agent) => agent.id}>{(agent) => <NavigationRow density={props.density?.()}
+          label={agentLabel(agent())} selected={agent().id === partition()} disabled={!!draft()} onPress={() => changePartition(agent().id)}>
+          <Text class="flex-1 text-sm text-sidebar-foreground">{agentLabel(agent())}</Text>
+          <If when={agent().id === partition()}><WorkbenchIcon name="check" /></If>
+        </NavigationRow>}</Each>
+      </View></If>
+      <If when={agentError()}><NavigationRow density={props.density?.()} label={label("重试加载 Agent", "Retry Agents")} onPress={() => void discoverAgents()} /></If>
+      <NavigationRow density={props.density?.()} label={label("星图", "Galaxy")} selected={!vault()} disabled={!!draft()} onPress={() => changeView("galaxy")}>
+        <WorkbenchIcon name="galaxy" /><Text class="text-sm text-sidebar-foreground">{label("星图", "Galaxy")}</Text>
+      </NavigationRow>
+      <NavigationRow density={props.density?.()} label={label("表格", "Browse notes")} selected={vault()} disabled={!!draft()} onPress={() => changeView("vault")}>
+        <WorkbenchIcon name="sessions" /><Text class="text-sm text-sidebar-foreground">{label("表格", "Browse notes")}</Text>
+      </NavigationRow>
+    </View>
     <ListFilter label={raw() ? label("搜索原始记录", "Search raw records") : label("搜索笔记", "Search notes")}
       value={query} registerFocus={props.registerFilterFocus} onSubmit={() => void search()}
       onChange={(value) => {
@@ -604,10 +608,10 @@ export function MemoryNebula(props: {
         <PanelSlider label={label("连线密度", "Link density")} min={0} max={10} step={1} value={density()}
           change={(value) => density.set(value)} />
       </View>
-      <NavigationRow label={label("图中笔记", "Graph notes")} expanded={graphNotesOpen()}
+      <NavigationRow density={props.density?.()} label={label("图中笔记", "Graph notes")} expanded={graphNotesOpen()}
         onPress={() => graphNotesOpen.update((open) => !open)} />
     </If>
-    <NavigationRow label={label("记忆设置", "Memory settings")} onPress={props.openMemorySettings}>
+    <NavigationRow density={props.density?.()} label={label("记忆设置", "Memory settings")} onPress={props.openMemorySettings}>
       <WorkbenchIcon name="settings" /><Text class="text-sm text-sidebar-foreground">{label("记忆设置", "Memory settings")}</Text>
     </NavigationRow>
   </View>;
