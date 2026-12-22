@@ -8,6 +8,14 @@ export function createPanelI18n(hostLocale: () => string) {
   return { locale, t: createTranslator(locale), setGatewayLanguage: (value: string | null) => language.set(value) };
 }
 
+export class MessageError extends Error {
+  readonly ref: MessageRef;
+  constructor(t: Translator, ref: MessageRef) {
+    super(t(ref));
+    this.ref = ref;
+  }
+}
+
 export function resolveMessage(t: Translator, current: string | MessageRef): string {
   return typeof current === "string" ? current : t(current);
 }

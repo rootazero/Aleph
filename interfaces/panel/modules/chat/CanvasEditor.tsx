@@ -1,4 +1,4 @@
-import { messageSignal, type Translator } from "../../i18n";
+import { MessageError, messageSignal, type Translator } from "../../i18n";
 import { Canvas, cleanup, Clipboard, effect, host, keymap, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { PanelAction, PanelInput } from "../../ui";
 import type { Viewport } from "./Workbench";
@@ -591,8 +591,8 @@ export function CanvasEditor(props: {
     exporting.set(true);
     notice.set("");
     try {
-      if (items.some((item) => item.type === "image" && !image(item))) throw new Error(props.t("chat.panel.canvas_images_pending"));
-      if (items.some((item) => item.type === "html")) throw new Error(props.t("chat.panel.canvas_html_export"));
+      if (items.some((item) => item.type === "image" && !image(item))) throw new MessageError(props.t, { key: "chat.panel.canvas_images_pending", args: undefined });
+      if (items.some((item) => item.type === "html")) throw new MessageError(props.t, { key: "chat.panel.canvas_html_export", args: undefined });
       let content: string;
       if (format === "svg") {
         content = canvasSvg(bounds, items, sketch, image);
@@ -608,7 +608,7 @@ export function CanvasEditor(props: {
         context.translate(-bounds.x, -bounds.y);
         for (const item of items) drawShape(context, item, false, getOutline, image(item));
         const png = await raster.convertToBlob({ type: "image/png", scale: 1 });
-        if (!png.size || png.size > 8 * 1024 * 1024) throw new Error(props.t("chat.panel.canvas_export_limit"));
+        if (!png.size || png.size > 8 * 1024 * 1024) throw new MessageError(props.t, { key: "chat.panel.canvas_export_limit", args: undefined });
         content = encodeBase64(new Uint8Array(await png.arrayBuffer()));
       }
       if (!current()) return;
@@ -616,11 +616,11 @@ export function CanvasEditor(props: {
       const saved = native ? await PanelModel.saveNativeCanvasExport(format, content)
         : (await host.call<{ ok?: boolean }>("aleph.saveCanvasExport", { format, content }))?.ok;
       if (current()) {
-        if (!saved && !native) throw new Error(props.t("chat.panel.canvas_download_failed"));
+        if (!saved && !native) throw new MessageError(props.t, { key: "chat.panel.canvas_download_failed", args: undefined });
         if (saved) notice.set({ key: "chat.panel.canvas_exported", args: undefined });
       }
     } catch (error) {
-      if (current()) notice.set(error instanceof Error ? error.message : { key: "chat.panel.canvas_export_failed", args: undefined });
+      if (current()) notice.set(error instanceof MessageError ? error.ref : error instanceof Error ? error.message : { key: "chat.panel.canvas_export_failed", args: undefined });
     } finally {
       if (active()) exporting.set(false);
     }
@@ -653,13 +653,13 @@ export function CanvasEditor(props: {
       if (!active()) return;
       const originalBytes = Math.floor(original[2].replace(/=+$/, "").length * 3 / 4);
       if (!png.size || png.size > assetLimits.max || originalBytes + png.size > MAX_ATTACHMENT_BYTES) {
-        throw new Error(props.t("chat.panel.canvas_annotation_limit"));
+        throw new MessageError(props.t, { key: "chat.panel.canvas_annotation_limit", args: undefined });
       }
       const current = () => ready() && !saving() && document()?.canvas.revision === revision && props.canSend();
-      if (!current()) throw new Error(props.t("chat.panel.canvas_annotations_changed"));
+      if (!current()) throw new MessageError(props.t, { key: "chat.panel.canvas_annotations_changed", args: undefined });
       const annotated = await uploadImage(png, "image/png");
       if (!annotated || !active()) return;
-      if (!current()) throw new Error(props.t("chat.panel.canvas_annotations_changed"));
+      if (!current()) throw new MessageError(props.t, { key: "chat.panel.canvas_annotations_changed", args: undefined });
       const message = model.annotationMessage(image.id, annotated.id);
       if (!message) return;
       const result = await props.send(message, [
@@ -671,7 +671,7 @@ export function CanvasEditor(props: {
       else if (result === "refused") notice.set({ key: "chat.panel.canvas_annotation_refused", args: undefined });
       else notice.set({ key: "chat.panel.canvas_annotation_unknown", args: undefined });
     } catch (failure) {
-      if (active()) notice.set((failure as Error).message);
+      if (active()) notice.set(failure instanceof MessageError ? failure.ref : (failure as Error).message);
     } finally {
       if (active()) generating.set(false);
     }
@@ -686,10 +686,10 @@ export function CanvasEditor(props: {
       const [picked] = await Picker.pickFiles({ filters: [{ name: props.t("chat.panel.canvas_images"), extensions }], maxSize: assetLimits.max });
       if (!active() || !picked) return;
       const { file } = picked;
-      if (!file) throw new Error(props.t("chat.panel.canvas_file_limit"));
+      if (!file) throw new MessageError(props.t, { key: "chat.panel.canvas_file_limit", args: undefined });
       const extension = file.name.split(".").at(-1)?.toLowerCase().replace(/^jpeg$/, "jpg");
       const mime = assetLimits.images.find(([mime, suffix]) => mime === file.type || (!file.type && suffix === extension))?.[0];
-      if (!mime || file.size <= 0 || file.size > assetLimits.max) throw new Error(props.t("chat.panel.canvas_unsupported"));
+      if (!mime || file.size <= 0 || file.size > assetLimits.max) throw new MessageError(props.t, { key: "chat.panel.canvas_unsupported", args: undefined });
       const uploaded = await uploadImage(file, mime);
       if (!uploaded) return;
       const source = `data:${mime};base64,${uploaded.data}`;
@@ -697,7 +697,7 @@ export function CanvasEditor(props: {
       const { width, height } = await Image.getSize(source);
       if (!active() || !ready()) return;
       if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) {
-        throw new Error(props.t("chat.panel.canvas_dimensions"));
+        throw new MessageError(props.t, { key: "chat.panel.canvas_dimensions", args: undefined });
       }
       const z = model.nextZ();
       if (typeof z !== "string") return;
@@ -713,7 +713,7 @@ export function CanvasEditor(props: {
       selection.set(shape.id);
       upsert(shape);
     } catch (failure) {
-      if (active()) notice.set((failure as Error).message);
+      if (active()) notice.set(failure instanceof MessageError ? failure.ref : (failure as Error).message);
     } finally {
       if (active()) uploading.set(false);
     }

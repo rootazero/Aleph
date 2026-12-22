@@ -1,4 +1,4 @@
-import { messageSignal, type Translator } from "../../i18n";
+import { MessageError, messageSignal, type Translator } from "../../i18n";
 import { cleanup, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, panelCard, PanelCheck, PanelEmpty, PanelInput, PanelStatus, PanelTabs } from "../../ui";
@@ -40,7 +40,7 @@ export function ResearchPane(props: ResearchPaneProps) {
   const snapshot = signal<ResearchSnapshot | null>(null);
   const loading = signal(false);
   const updating = signal<ResearchAction["kind"] | null>(null);
-  const error = signal("");
+  const error = messageSignal(t);
   const status = messageSignal(props.t);
   const busy = () => loading() || updating() !== null;
   const inputBusy = () => busy() && updating() !== "pause";
@@ -51,7 +51,9 @@ export function ResearchPane(props: ResearchPaneProps) {
   let notified: string | null = null;
   let selected = props.selected?.generation === sdk.generation && props.selected.session_key === sessionKey ? props.selected : null;
   const current = () => alive && sdk.active() && props.sessionKey === sessionKey;
-  const message = (cause: unknown) => cause instanceof Error ? cause.message : t("chat.panel.research_pane_research_unavailable");
+  const message = (cause: unknown): string | import("../../i18n").MessageRef =>
+    cause instanceof MessageError ? cause.ref : cause instanceof Error ? cause.message
+      : { key: "chat.panel.research_pane_research_unavailable", args: undefined };
   cleanup(() => { alive = false; });
 
   function apply(item: ResearchSnapshot) {
@@ -81,7 +83,7 @@ export function ResearchPane(props: ResearchPaneProps) {
       }
       const item = await sdk.invoke("research.get", { session_key: sessionKey, study_id: selected.study_id }) as ResearchSnapshot;
       if (!current() || id !== request) return;
-      if (!apply(item)) throw new Error(t("chat.panel.research_pane_research_changed_refresh_to_review_it"));
+      if (!apply(item)) throw new MessageError(t, { key: "chat.panel.research_pane_research_changed_refresh_to_review_it", args: undefined });
     } catch (cause) {
       if (!current() || id !== request) return;
       snapshot.set(null);
@@ -128,7 +130,7 @@ export function ResearchPane(props: ResearchPaneProps) {
         if (notified || selected?.revision !== revision) return false;
         const { content } = response as { content: string; filename: string };
         const result = await saveMemoryExport(content, "markdown").catch(() => {
-          throw new Error(t("chat.panel.research_pane_could_not_save_the_research_report"));
+          throw new MessageError(t, { key: "chat.panel.research_pane_could_not_save_the_research_report", args: undefined });
         });
         if (sameRun()) status.set(result === "canceled" ? { key: "chat.panel.research_pane_export_canceled", args: undefined } :
           result === "saved" ? { key: "chat.panel.research_pane_report_saved", args: undefined } : { key: "chat.panel.research_pane_download_started", args: undefined });
@@ -143,7 +145,7 @@ export function ResearchPane(props: ResearchPaneProps) {
         if (sameRun()) {
           // A tool may settle between typing and the pause reaching Core.
           // Retry only a draft pause, on a strictly newer revision of this run.
-          if (draftPause && selected && selected.revision !== revision && message(cause).includes("revision conflict")) {
+          if (draftPause && selected && selected.revision !== revision && cause instanceof Error && cause.message.includes("revision conflict")) {
             pendingEdit.set(selected);
           } else {
             error.set(message(cause));

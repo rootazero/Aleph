@@ -1,4 +1,4 @@
-import { messageSignal, type Translator } from "../../i18n";
+import { MessageError, messageSignal, type Translator } from "../../i18n";
 import { cleanup, Image, signal, Text, View } from "nsh";
 import { PanelAction, PanelStatus } from "../../ui";
 import { ViewerModel } from "aleph/panel";
@@ -71,7 +71,7 @@ export function DesignPreview(props: {
     try {
       await action();
     } catch (error) {
-      if (current()) notice.set(error instanceof Error ? error.message : { key: "chat.panel.design_preview_preview_unavailable", args: undefined });
+      if (current()) notice.set(error instanceof MessageError ? error.ref : error instanceof Error ? error.message : { key: "chat.panel.design_preview_preview_unavailable", args: undefined });
     } finally {
       if (current()) busy.set(false);
     }
@@ -102,7 +102,7 @@ export function DesignPreview(props: {
     const result = await rpc<{ frame: string }>({ action: "frame", viewer_id: id });
     if (!current() || id !== viewer) return;
     const frame = model.selectionFrame(result.frame) as Frame | null;
-    if (!frame || frame.resource_id !== resourceId) throw new Error(props.t("chat.panel.design_preview_invalid_preview_frame"));
+    if (!frame || frame.resource_id !== resourceId) throw new MessageError(props.t, { key: "chat.panel.design_preview_invalid_preview_frame", args: undefined });
     displayed.set(frame);
   }
 

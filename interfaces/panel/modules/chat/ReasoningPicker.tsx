@@ -1,4 +1,4 @@
-import { messageSignal, type MessageRef, type Translator } from "../../i18n";
+import { MessageError, messageSignal, type MessageRef, type Translator } from "../../i18n";
 import { defaultKey } from "../../shell/commands";
 import { batch, cleanup, effect, keymap, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
@@ -80,7 +80,7 @@ export function createThinking(opts: {
       ...(model ? { model_override: { kind: "qualified", provider: model.provider, model: model.model } } : {}),
     }) as ThinkingView;
     if (!current(id) || ticket !== readId) return null;
-    if (!Array.isArray(next?.choices)) throw new Error(opts.t(unavailable()));
+    if (!Array.isArray(next?.choices)) throw new MessageError(opts.t, unavailable());
     accept(next);
     return next;
   }
@@ -128,7 +128,7 @@ export function createThinking(opts: {
       if (background) {
         const fresh = await background;
         if (!current(id) || !fresh) return false;
-        if (!compatible(confirmed, fresh) || (save && !fresh.can_save)) throw new Error(opts.t(changed()));
+        if (!compatible(confirmed, fresh) || (save && !fresh.can_save)) throw new MessageError(opts.t, changed());
         confirmed = fresh;
       }
       ++readId;
@@ -137,7 +137,7 @@ export function createThinking(opts: {
         const agent = opts.agent();
         const result = await sdk.invoke("session.create", agent ? { name: agent } : {}) as { session_key: string };
         if (!current(id)) return false;
-        if (!result?.session_key) throw new Error(opts.t(unavailable()));
+        if (!result?.session_key) throw new MessageError(opts.t, unavailable());
         key = result.session_key;
         if (opts.prepareSession) await opts.prepareSession(key, () => current(id));
         if (!current(id)) return false;
@@ -146,14 +146,14 @@ export function createThinking(opts: {
         const preview = confirmed;
         confirmed = await read();
         if (!confirmed || !current(id)) return false;
-        if (!compatible(preview, confirmed) || (save && !confirmed.can_save)) throw new Error(opts.t(changed()));
+        if (!compatible(preview, confirmed) || (save && !confirmed.can_save)) throw new MessageError(opts.t, changed());
       }
-      if (!confirmed.revision) throw new Error(opts.t(unavailable()));
+      if (!confirmed.revision) throw new MessageError(opts.t, unavailable());
       const next = await sdk.invoke(save ? "thinking.set" : "sessions.patch", {
         session_key: key, revision: confirmed.revision, model_key: confirmed.model_key, operation,
       }) as ThinkingView;
       if (!current(id)) return false;
-      if (!Array.isArray(next?.choices)) throw new Error(opts.t(unavailable()));
+      if (!Array.isArray(next?.choices)) throw new MessageError(opts.t, unavailable());
       accept(next);
       open.set(false);
       opts.notice(null);
@@ -161,7 +161,7 @@ export function createThinking(opts: {
       return true;
     } catch (failure) {
       if (!current(id)) return false;
-      const message = (failure as Error).message || unavailable();
+      const message = failure instanceof MessageError ? failure.ref : (failure as Error).message || unavailable();
       error.set(message);
       opts.notice(message);
       try { await read(); } catch { /* Keep the confirmed value on a failed refresh. */ }

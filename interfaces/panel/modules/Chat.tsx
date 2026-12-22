@@ -1,4 +1,4 @@
-import { messageSignal, terminationReason, type MessageRef, type Translator } from "../i18n";
+import { MessageError, messageSignal, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import type { CatalogSend } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
@@ -67,14 +67,6 @@ import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
-
-class ChatError extends Error {
-  readonly ref: MessageRef;
-  constructor(t: Translator, ref: MessageRef) {
-    super(t(ref));
-    this.ref = ref;
-  }
-}
 
 const HISTORY_LIMIT = 200;
 const COMMIT_REREAD_MS = 350;
@@ -606,7 +598,7 @@ export function Chat(props: {
   };
   const report = (failure: unknown) => {
     const error = failure as Error;
-    if (error.message !== "disposed") notice.set(error instanceof ChatError ? error.ref : error.message);
+    if (error.message !== "disposed") notice.set(error instanceof MessageError ? error.ref : error.message);
   };
   const planEvent = (generation: number, event: object) =>
     model.acceptPlanEvent(generation, event) as PlanPatch | null;
@@ -763,7 +755,7 @@ export function Chat(props: {
       ...(room ? { room_project_id: room } : {}),
       run_observation: cursor ? { cursor } : {},
     })) as History;
-    if (history?.session_key !== key || !Array.isArray(history.messages)) throw new ChatError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
+    if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
     return history;
   };
 
@@ -814,7 +806,7 @@ export function Chat(props: {
         ...history,
         live_status_stale: liveRevision !== revision,
       }, null) as Snapshot | null;
-      if (!snapshot) throw new ChatError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
+      if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) resetWindowRequests();
       batch(() => {
@@ -895,9 +887,9 @@ export function Chat(props: {
         ...(room ? { room_project_id: room } : {}),
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
-      if (history?.session_key !== key || !Array.isArray(history.messages)) throw new ChatError(props.t, { key: "chat.panel.history_invalid", args: undefined });
+      if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_invalid", args: undefined });
       const snapshot = model.prependHistory(history, before) as Snapshot | null;
-      if (!snapshot) throw new ChatError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
+      if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       replace(snapshot);
       if (!snapshot.needsLatest) void loadDetails(key, history.messages, false);
     } catch (failure) {
@@ -1419,7 +1411,7 @@ export function Chat(props: {
     const reply = await sdk.invoke("chat.queue.recovery.ack", {
       session_key: key, recovery_id: id, idempotency_key: idempotencyKey,
     }) as { status?: string } | null;
-    if (reply?.status !== "acknowledged") throw new ChatError(props.t, { key: "chat.panel.draft_missing", args: undefined });
+    if (reply?.status !== "acknowledged") throw new MessageError(props.t, { key: "chat.panel.draft_missing", args: undefined });
     if (!sdk.active()) return;
     pendingAcknowledgements.update(entries => {
       const next = new Map(entries);
@@ -1465,10 +1457,10 @@ export function Chat(props: {
         session_key: key, run_id: entry.run_id, action, idempotency_key: idempotencyKey,
       }) as ({ status?: string } & Partial<RecoverableDraft>) | null;
       if (action === "remove" ? reply?.status !== "removed" : reply?.status !== "recoverable") {
-        throw new ChatError(props.t, { key: "chat.panel.withdraw_unconfirmed", args: undefined });
+        throw new MessageError(props.t, { key: "chat.panel.withdraw_unconfirmed", args: undefined });
       }
       const item = { ...reply, run_id: entry.run_id };
-      if (action === "edit" && !isRecoverableDraft(item)) throw new ChatError(props.t, { key: "chat.panel.invalid_recovery", args: undefined });
+      if (action === "edit" && !isRecoverableDraft(item)) throw new MessageError(props.t, { key: "chat.panel.invalid_recovery", args: undefined });
       withdrawalKeys.delete(attempt);
       if (!current()) {
         if (sdk.active() && key === sessionKey()) void load();
@@ -1907,21 +1899,21 @@ export function Chat(props: {
         openModelPicker(arg); break;
       case "agents": {
         const key = sessionKey();
-        if (!key) throw new ChatError(props.t, { key: "chat.panel.no_session", args: undefined });
+        if (!key) throw new MessageError(props.t, { key: "chat.panel.no_session", args: undefined });
         void loadChildren(key);
         openWorkspaceFrom("activity");
         break;
       }
       case "context":
-        if (!sessionKey()) throw new ChatError(props.t, { key: "chat.panel.no_session", args: undefined });
+        if (!sessionKey()) throw new MessageError(props.t, { key: "chat.panel.no_session", args: undefined });
         showContext.set(true); break;
       case "requests":
-        if (!approvals.pendingCount() && !clarification.pending()) throw new ChatError(props.t, { key: "chat.panel.no_requests", args: undefined });
+        if (!approvals.pendingCount() && !clarification.pending()) throw new MessageError(props.t, { key: "chat.panel.no_requests", args: undefined });
         if (approvals.pendingCount()) openWorkspaceFrom("approvals");
         else focusComposer();
         break;
       case "browser":
-        if (!browserAvailable()) throw new ChatError(props.t, { key: "chat.panel.browser_unavailable", args: undefined });
+        if (!browserAvailable()) throw new MessageError(props.t, { key: "chat.panel.browser_unavailable", args: undefined });
         browserTab.set(null); openWorkspaceFrom("browser"); break;
       case "todo": {
         const tasks = plan()?.plan?.items ?? [];
@@ -1931,7 +1923,7 @@ export function Chat(props: {
           break;
         }
         if (arg === "retry") return retryPlan();
-        if (!tasks.length) throw new ChatError(props.t, { key: "chat.panel.no_tasks", args: undefined });
+        if (!tasks.length) throw new MessageError(props.t, { key: "chat.panel.no_tasks", args: undefined });
         if (arg === "next" || arg === "prev") {
           taskIndex = Math.min(tasks.length - 1, Math.max(0, taskIndex + (arg === "next" ? 1 : -1)));
           notice.set(`${taskIndex + 1}. ${tasks[taskIndex].text}`);
@@ -1945,7 +1937,7 @@ export function Chat(props: {
           const row = rows.get(key)?.();
           return name === "jump-user" ? row?.kind === "text" && row.role === "user" : row?.kind === "tool" && row.tool_call_id === arg;
         });
-        if (!key) throw new ChatError(props.t, { key: "chat.panel.no_message", args: undefined });
+        if (!key) throw new MessageError(props.t, { key: "chat.panel.no_message", args: undefined });
         cleared.set(new Set());
         if (name === "jump-user") jumpUser.set({ key });
         else { toolMode.set("all"); inspectTool.set({ key }); }
@@ -2069,7 +2061,7 @@ export function Chat(props: {
           if (!unchanged() || origin !== workbench.scope()) return;
           if (result?.type === "tabs" && result.tabs?.some(tab => tab.id === id)) {
             const opened = await workbench.openBrowser(origin, id, result.tabs);
-            if (!opened) throw new ChatError(props.t, { key: "chat.panel.browser_resource", args: undefined });
+            if (!opened) throw new MessageError(props.t, { key: "chat.panel.browser_resource", args: undefined });
             if (unchanged()) draft.set("");
             return;
           } else {
@@ -2083,16 +2075,16 @@ export function Chat(props: {
           providers: (query, ids) => providers.set({ query, ids, selected: ids[0], busy: false }),
           view: (word, argument) => actionView(word, argument, entries),
           checkedPrompt,
-          stop: async () => { if (!activeRun()) throw new ChatError(props.t, { key: "chat.panel.no_run", args: undefined }); await stop(true); },
+          stop: async () => { if (!activeRun()) throw new MessageError(props.t, { key: "chat.panel.no_run", args: undefined }); await stop(true); },
           quit: async () => {
-            if (!sdk.quitClient) throw new ChatError(props.t, { key: "chat.panel.disconnect_unavailable", args: undefined });
+            if (!sdk.quitClient) throw new MessageError(props.t, { key: "chat.panel.disconnect_unavailable", args: undefined });
             draft.set("");
             try { await sdk.quitClient(); } catch (failure) {
               if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
               throw failure;
             }
           },
-          select: key => { draft.set(""); if (!switchConversation(key)) throw new ChatError(props.t, { key: "chat.panel.open_failed", args: undefined }); },
+          select: key => { draft.set(""); if (!switchConversation(key)) throw new MessageError(props.t, { key: "chat.panel.open_failed", args: undefined }); },
           retryReceipt: () => retryProvenance()?.receipt,
           retry: async (text, receipt) => {
             if (receipt) await sendMessageInternal(text, undefined, undefined, { receipt });
@@ -2282,10 +2274,10 @@ export function Chat(props: {
       const path = initialDirectory();
       if (!path || projectConversation()) return;
       await directory.prepareSession(key, path, current);
-      if (initialDirectory() !== path) throw new ChatError(props.t, { key: "chat.panel.cwd_changed", args: undefined });
+      if (initialDirectory() !== path) throw new MessageError(props.t, { key: "chat.panel.cwd_changed", args: undefined });
     },
     bind: key => {
-      if (!sdk.rememberChat(key)) throw new ChatError(props.t, { key: "chat.panel.bind_failed", args: undefined });
+      if (!sdk.rememberChat(key)) throw new MessageError(props.t, { key: "chat.panel.bind_failed", args: undefined });
       ++conversationEpoch;
       model.reset(key);
       sessionKey.set(key);
@@ -2417,7 +2409,7 @@ export function Chat(props: {
     try {
       const result = await sdk.invoke("chat.clear", { session_key: key }) as { session_key?: string; cleared?: boolean } | null;
       if (!current()) return;
-      if (result?.session_key !== key || typeof result.cleared !== "boolean") throw new ChatError(props.t, { key: "chat.panel.clear_receipt", args: undefined });
+      if (result?.session_key !== key || typeof result.cleared !== "boolean") throw new MessageError(props.t, { key: "chat.panel.clear_receipt", args: undefined });
       await load();
     } catch (error) {
       if (current()) notice.set(error instanceof RpcError ? error.message
@@ -2435,10 +2427,10 @@ export function Chat(props: {
   const checkedPrompt = (prompt: { run: string; text: string } | null): string => {
     const provenance = retryProvenance();
     if (!provenance || provenance.session !== sessionKey() || !prompt?.text.trim() || provenance.run !== prompt.run || provenance.text !== prompt.text) {
-      throw new ChatError(props.t, { key: "chat.panel.prompt_source_missing", args: undefined });
+      throw new MessageError(props.t, { key: "chat.panel.prompt_source_missing", args: undefined });
     }
     if (provenance.attachments) {
-      throw new ChatError(props.t, { key: "chat.panel.prompt_files_missing", args: undefined });
+      throw new MessageError(props.t, { key: "chat.panel.prompt_files_missing", args: undefined });
     }
     return prompt.text;
   };

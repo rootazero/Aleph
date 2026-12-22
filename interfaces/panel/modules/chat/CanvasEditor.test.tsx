@@ -166,7 +166,7 @@ test("compact Chat opens Canvas from the workspace tabs", async () => {
   await app.waitFor("label:Open workspace");
 });
 
-async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false) {
+async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false, invalidFrame = false) {
   const feedback = mode === "feedback";
   let instance = "one";
   let settle!: (saved: boolean) => void;
@@ -219,7 +219,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
             const operation = params.operation as { action: string };
             if (operation.action === "list") return ok({ resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] });
             if (operation.action === "open") return ok({ viewer_id: "preview" });
-            if (operation.action === "frame") return ok({ frame: encoded });
+            if (operation.action === "frame") return ok({ frame: invalidFrame ? "invalid" : encoded });
             if (operation.action === "capture") return ok(capture);
             if (operation.action === "close") return ok({ closed: true });
             writes.push(params);
@@ -446,6 +446,19 @@ test("design keyboard, drag, size and export use the selected object", async () 
   const svg = String(exports[0].content);
   expect(svg.includes("Agent")).toBe(true);
   expect(svg.includes("#30a46c")).toBe(true);
+});
+
+test("i18n_chat_error_switch retains an invalid preview notice without requesting another frame", async () => {
+  const { app, previews } = await designFixture("feedback", "Add text", false, true);
+  await app.waitFor("Website feedback");
+  await app.press("Open preview 1");
+  await app.waitFor("Invalid preview frame.");
+  const reads = previews.length;
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("预览画面无效。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Invalid preview frame.");
+  expect(previews.length).toBe(reads);
 });
 
 test("feedback cannot write", async () => {

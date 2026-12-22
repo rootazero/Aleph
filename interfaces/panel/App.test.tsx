@@ -12372,11 +12372,17 @@ function researchGateway(mode: string, answers: Answers = {}, active: string | n
   });
 }
 
-test("Research auto selection rejects a higher revision from a different live run", async () => {
+test("i18n_chat_error_switch Research auto selection rejects a higher revision from a different live run", async () => {
   const app = await openChat(researchGateway("research", {
     "research.get": () => ({ ...researchSnapshot("2"), run_id: "r-2" }),
   }));
   await app.waitFor("Research changed. Refresh to review it.");
+  const reads = rpcCalls(app, "research.get");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("研究已变化，请刷新复核。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Research changed. Refresh to review it.");
+  expect(rpcCalls(app, "research.get")).toBe(reads);
   expect(app.shows("Approve query")).toBe(false);
 });
 

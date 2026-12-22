@@ -186,7 +186,7 @@ export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; r
     try {
       const csv = example ? sample : await Clipboard.readText();
       if (disposed || session_instance !== instance() || props.readOnly) return;
-      if (!dataset_id || !csv || !decimal(initial_cash, 16)) throw Error(props.t("chat.panel.trade_csv_required"));
+      if (!dataset_id || !csv || !decimal(initial_cash, 16)) throw new TradeFailure({ key: "chat.panel.trade_csv_required", args: undefined });
       await sendTrade(invoke, { key, session_instance, dataset_id, cursor: 0, base_revision: "0", request_id: newIdempotencyKey(),
         command: { type: "create", csv, initial_cash } }, memory);
       if (!disposed) { createRecovery.sync(memory); await directory(); if (!disposed && instance() === session_instance) selected.set(key); }
@@ -261,12 +261,12 @@ function RecordView(props: { t: Translator; sdk: PanelSdk; record: Key; instance
       if (next.session_instance !== session_instance || next.document.key.session !== key.session ||
           next.document.key.id !== key.id || next.document.key.kind !== key.kind) {
         card.set(null);
-        throw Error(props.t("chat.panel.trade_changed"));
+        throw new TradeFailure({ key: "chat.panel.trade_changed", args: undefined });
       }
       const sim = next.document.body;
       // Older cores send JSON numbers. A rounded timestamp cannot identify a candle.
       const unsafe = ({ timestamp }: Pick<Bar, "timestamp">) => typeof timestamp === "number" && !Number.isSafeInteger(timestamp);
-      if (sim.bars.some(unsafe) || sim.fills.some(unsafe)) throw Error(props.t("chat.panel.trade_precision"));
+      if (sim.bars.some(unsafe) || sim.fills.some(unsafe)) throw new TradeFailure({ key: "chat.panel.trade_precision", args: undefined });
       const allowed = next.can_edit && !props.readOnly;
       if (!record || allowed !== !!editableRecord) {
         if (record) save();
@@ -329,10 +329,10 @@ function RecordView(props: { t: Translator; sdk: PanelSdk; record: Key; instance
       const value = JSON.parse(await Clipboard.readText()) as TradeProposal;
       if (disabled()) return;
       if (typeof value.symbol !== "string" || !Object.hasOwn(body().positions, value.symbol) || !["buy", "sell"].includes(value.side) || !["limit", "market"].includes(value.type) ||
-          typeof value.quantity !== "string" || typeof (value.limit ?? "") !== "string" || typeof (value.budget ?? "") !== "string") throw Error(props.t("chat.panel.trade_invalid"));
+          typeof value.quantity !== "string" || typeof (value.limit ?? "") !== "string" || typeof (value.budget ?? "") !== "string") throw new TradeFailure({ key: "chat.panel.trade_invalid", args: undefined });
       choose(value.symbol); side.set(value.side); type.set(value.type); quantity.set(value.quantity);
       limit.set(value.limit ?? ""); budget.set(value.budget ?? null);
-    } catch (e) { if (!disposed) error.set({ key: "chat.panel.trade_clipboard", args: { error: String(e) } }); }
+    } catch (e) { if (!disposed) error.set(e instanceof TradeFailure ? e.ref : { key: "chat.panel.trade_clipboard", args: { error: String(e) } }); }
   }
   cleanup(sdk.on("workbench.changed", ({ data }) => {
     const event = data as { session_key: string; kind: string; id: string };

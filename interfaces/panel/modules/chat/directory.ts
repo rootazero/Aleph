@@ -1,4 +1,4 @@
-import type { MessageRef, Translator } from "../../i18n";
+import { MessageError, type MessageRef, type Translator } from "../../i18n";
 import { cleanup, computed, effect, signal, type Signal } from "nsh";
 import { type PanelSdk, RpcError } from "../../shell/sdk";
 
@@ -54,12 +54,12 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
   async function prepareSession(session_key: string, path: string, current: () => boolean) {
     const before = await sdk.invoke("sessions.directory", { session_key, action: "inspect" }) as Reply;
     if (!current()) return;
-    if (before?.error || before?.state !== "default" || !Number.isSafeInteger(before.revision)) throw new Error(t(failed()));
+    if (before?.error || before?.state !== "default" || !Number.isSafeInteger(before.revision)) throw new MessageError(t, failed());
     const reply = await sdk.invoke("sessions.directory", {
       session_key, action: "switch", path, expected_revision: before.revision,
     }) as Reply;
-    if (reply?.error) throw new Error(t(Object.hasOwn(errors, reply.error) ? errors[reply.error] : failed()));
-    if (reply?.state !== "selected" || !reply.cwd || !Number.isSafeInteger(reply.revision)) throw new Error(t(failed()));
+    if (reply?.error) throw new MessageError(t, Object.hasOwn(errors, reply.error) ? errors[reply.error] : failed());
+    if (reply?.state !== "selected" || !reply.cwd || !Number.isSafeInteger(reply.revision)) throw new MessageError(t, failed());
   }
 
   function guardSubmission() {
