@@ -43,21 +43,26 @@ cargo test --locked -p alephcore --lib tools::tool_search -- --nocapture
 
 基线固定输入，关闭描述截断。`defer_mcp_tools` 关、开分别配默认 `core` 与 `core = ["*"]`。每组只预热目录，再测新进程首轮和同进程新会话，反序重复，共 16 次读取。另在两种 `core` 下各测一次空搜索和停用后的旧调用。脚本只验证协议、参数来源和业务结果，不能估算自主发现率或费用。
 
-标准输出每例一行 JSON。`failed` 或 `not_run` 均导致非零退出，`earlier_failure` 表示前一例失败后未执行。失败或使用 `--keep` 时，标准错误给出 `pr-baseline-*` 目录，失败记录可能只有摘要。成功后将该目录的绝对路径赋给 `E`，在同一隔离环境中复核 20 例，并对首例的内存副本做一次错误提交对照。
+标准输出每例一行 JSON。`failed` 或 `not_run` 均导致非零退出，`earlier_failure` 表示前一例失败后未执行。失败或使用 `--keep` 时，标准错误给出 `pr-baseline-*` 目录，失败记录可能只有摘要。
+
+成功目录含 20 份 `pr-NN.json` 和 12 份 `ingress-pr-NN.json`。后者以该进程首例编号命名，记录从解析请求到 Gateway 和模型处理任务退出的全部入口。`seq` 从 1 开始，`summary.first_role`、`first_tools` 描述实际首包，`first_decision` 给出工具决策首包的入口序号。按固定提示和消息结构识别规划、模式选择及标题生成，不把辅助请求分摊给冷、热会话。未知请求、携带工具的辅助请求或缺少工具的决策请求均失败。
+
+逐例 `summary.decision_requests` 只计工具决策请求。重放从脱敏记录核对名称、目标 Schema、调用历史、MCP 结果边界和业务值。`measurements` 中的原始定义和结果字节在现场测量，与进程入口及摘要交叉核对。落盘时省略工具描述、结果附加字段和错误尾文，无法从投影重新计算原始字节数。
+
+成功后将该目录的绝对路径赋给 `E`。以下命令和基线入口共用 `replay_matrix`，检查预期文件、矩阵配置、会话摘要、入口顺序、分类计数和逐例摘要。随后改动首例内存副本的提交值，验证校验器拒绝它，再复核磁盘原件。
 
 ```bash
 uv run --offline --no-project --with 'websockets>=15' python -B - "$E" <<'PY'
-import copy, sys
+import sys
 from pathlib import Path
 sys.path.insert(0, str(Path('qa/mcp_provider').resolve()))
-from baseline import load_evidence
+from baseline import load_evidence, replay_matrix
 from baseline_evidence import verify_case
 
 root = Path(sys.argv[1])
-for i in range(1, 21):
-    verify_case(*load_evidence(root / f'pr-{i:02}.json'))
+print('通过例数', len(replay_matrix(root)))
 first = root / 'pr-01.json'
-modified = copy.deepcopy(load_evidence(first))
+modified = load_evidence(first)
 result = modified[1][-1]['messages'][-1]['content'][0]
 result['content'] = result['content'].replace('h2', 'h1', 1)
 try:
@@ -67,7 +72,7 @@ except AssertionError as error:
         raise
 else:
     raise SystemExit('wrong head accepted')
-verify_case(*load_evidence(first))
+print('复核原件通过例数', len(replay_matrix(root)))
 PY
 ```
 
