@@ -1462,6 +1462,81 @@ export type Args = {
   "settings.english": undefined;
   "settings.failed": { "names": string };
   "settings.language": undefined;
+  "settings.panel.launch_at_login_approve_aleph_in_system_settings_to_launch_at_login": undefined;
+  "settings.panel.launch_at_login_could_not_confirm_the_launch_at_login_setting": undefined;
+  "settings.panel.launch_at_login_launch_at_login": undefined;
+  "settings.panel.launch_at_login_launch_at_login_is_available_in_the_desktop_app": undefined;
+  "settings.panel.launch_at_login_launch_at_login_is_off": undefined;
+  "settings.panel.launch_at_login_launch_at_login_is_on": undefined;
+  "settings.panel.launch_at_login_launch_at_login_is_unavailable_on_this_device": undefined;
+  "settings.panel.launch_at_login_launch_at_login_requires_an_installed_aleph_app": undefined;
+  "settings.panel.launch_at_login_read_launch_at_login_status": undefined;
+  "settings.panel.launch_at_login_reading_launch_at_login_status": undefined;
+  "settings.panel.launch_at_login_turn_off_launch_at_login": undefined;
+  "settings.panel.launch_at_login_turn_on_launch_at_login": undefined;
+  "settings.panel.launch_at_login_updating_launch_at_login": undefined;
+  "settings.panel.page_acp": undefined;
+  "settings.panel.page_appearance": undefined;
+  "settings.panel.page_behavior": undefined;
+  "settings.panel.page_browser": undefined;
+  "settings.panel.page_capability_groups": undefined;
+  "settings.panel.page_channels": undefined;
+  "settings.panel.page_commands": undefined;
+  "settings.panel.page_embedding_providers": undefined;
+  "settings.panel.page_execution": undefined;
+  "settings.panel.page_general": undefined;
+  "settings.panel.page_generation_providers": undefined;
+  "settings.panel.page_label": { "name": string };
+  "settings.panel.page_mcp": undefined;
+  "settings.panel.page_menu": undefined;
+  "settings.panel.page_network": undefined;
+  "settings.panel.page_plugins": undefined;
+  "settings.panel.page_policies": undefined;
+  "settings.panel.page_reranking_providers": undefined;
+  "settings.panel.page_search": undefined;
+  "settings.panel.page_security": undefined;
+  "settings.panel.page_sessions": undefined;
+  "settings.panel.page_shortcuts": undefined;
+  "settings.panel.page_skills": undefined;
+  "settings.panel.page_workspaces": undefined;
+  "settings.panel.settings_back_to_settings": undefined;
+  "settings.panel.settings_connect_to_aleph_to_arrange_the_menu": undefined;
+  "settings.panel.settings_connect_to_aleph_to_configure_gateway_reply_delivery": undefined;
+  "settings.panel.settings_connect_to_aleph_to_open_this_settings_page": undefined;
+  "settings.panel.settings_control_how_fast_progressive_replies_appear_in_chat": undefined;
+  "settings.panel.settings_execution_capabilities": undefined;
+  "settings.panel.settings_overview_aleph_website": undefined;
+  "settings.panel.settings_overview_checking": undefined;
+  "settings.panel.settings_overview_configure_generation": undefined;
+  "settings.panel.settings_overview_configure_memory": undefined;
+  "settings.panel.settings_overview_configure_model_providers": undefined;
+  "settings.panel.settings_overview_configured": undefined;
+  "settings.panel.settings_overview_could_not_open_the_link": undefined;
+  "settings.panel.settings_overview_documentation": undefined;
+  "settings.panel.settings_overview_gateway_disconnected": undefined;
+  "settings.panel.settings_overview_generation": undefined;
+  "settings.panel.settings_overview_help": undefined;
+  "settings.panel.settings_overview_memory": undefined;
+  "settings.panel.settings_overview_model_providers": undefined;
+  "settings.panel.settings_overview_report_an_issue": undefined;
+  "settings.panel.settings_overview_set_up": undefined;
+  "settings.panel.settings_overview_settings_overview": undefined;
+  "settings.panel.settings_overview_setup_needed": undefined;
+  "settings.panel.settings_overview_status_unavailable": undefined;
+  "settings.panel.settings_sections_advanced": undefined;
+  "settings.panel.settings_sections_ai": undefined;
+  "settings.panel.settings_sections_basic": undefined;
+  "settings.panel.settings_sections_channels": undefined;
+  "settings.panel.settings_sections_extensions": undefined;
+  "settings.panel.settings_sections_services_cluster": undefined;
+  "settings.panel.settings_sidebar_no_matching_settings": undefined;
+  "settings.panel.settings_sidebar_overview": undefined;
+  "settings.panel.settings_sidebar_search_settings": undefined;
+  "settings.panel.settings_sidebar_settings_page": undefined;
+  "settings.panel.settings_sidebar_settings_page_overview": undefined;
+  "settings.panel.settings_this_device_could_not_save_your_settings_they_will_be_lost": undefined;
+  "settings.panel.settings_typing_speed": undefined;
+  "settings.panel.typing_rate": { "speed": string };
   "settings.refresh": undefined;
   "settings.reload": undefined;
   "settings.reloaded": undefined;
@@ -12001,6 +12076,531 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Interface language";
           case "zh-Hans": return "界面语言";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_approve_aleph_in_system_settings_to_launch_at_login":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve Aleph in System Settings to launch at login.";
+          case "zh-Hans": return "请在系统设置中允许 Aleph 登录时启动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_could_not_confirm_the_launch_at_login_setting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the launch at login setting.";
+          case "zh-Hans": return "无法确认开机启动状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_launch_at_login":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Launch at login";
+          case "zh-Hans": return "开机启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_launch_at_login_is_available_in_the_desktop_app":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Launch at login is available in the desktop app.";
+          case "zh-Hans": return "开机启动可在桌面应用中设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_launch_at_login_is_off":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Launch at login is off.";
+          case "zh-Hans": return "开机启动已关闭。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_launch_at_login_is_on":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Launch at login is on.";
+          case "zh-Hans": return "开机启动已开启。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_launch_at_login_is_unavailable_on_this_device":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Launch at login is unavailable on this device.";
+          case "zh-Hans": return "此设备无法设置开机启动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_launch_at_login_requires_an_installed_aleph_app":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Launch at login requires an installed Aleph app.";
+          case "zh-Hans": return "开机启动需要已安装的 Aleph 应用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_read_launch_at_login_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read launch at login status";
+          case "zh-Hans": return "重新读取开机启动状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_reading_launch_at_login_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reading launch at login status…";
+          case "zh-Hans": return "正在读取开机启动状态…";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_turn_off_launch_at_login":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Turn off launch at login";
+          case "zh-Hans": return "关闭开机启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_turn_on_launch_at_login":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Turn on launch at login";
+          case "zh-Hans": return "开启开机启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.launch_at_login_updating_launch_at_login":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Updating launch at login…";
+          case "zh-Hans": return "正在更新开机启动…";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_acp":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ACP";
+          case "zh-Hans": return "ACP";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_appearance":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Appearance";
+          case "zh-Hans": return "外观";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_behavior":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Behavior";
+          case "zh-Hans": return "行为";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_browser":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser";
+          case "zh-Hans": return "浏览器";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_capability_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Capability groups";
+          case "zh-Hans": return "能力组";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channels";
+          case "zh-Hans": return "频道管理";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_commands":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Built-in commands";
+          case "zh-Hans": return "内置命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_embedding_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding";
+          case "zh-Hans": return "嵌入";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_execution":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution";
+          case "zh-Hans": return "执行";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_general":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "General";
+          case "zh-Hans": return "常规";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_generation_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation";
+          case "zh-Hans": return "生成";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_label":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Settings page: " + String(args["name"]);
+          case "zh-Hans": return "设置页：" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_mcp":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "MCP";
+          case "zh-Hans": return "MCP";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_menu":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tab layout";
+          case "zh-Hans": return "页签布局";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_network":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Network & Cluster";
+          case "zh-Hans": return "网络与集群";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_plugins":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plugins";
+          case "zh-Hans": return "插件";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_policies":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Policies";
+          case "zh-Hans": return "策略";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_reranking_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking";
+          case "zh-Hans": return "重排序";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search";
+          case "zh-Hans": return "搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_security":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Security";
+          case "zh-Hans": return "安全";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session history";
+          case "zh-Hans": return "会话历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_shortcuts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shortcuts";
+          case "zh-Hans": return "快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skills";
+          case "zh-Hans": return "技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.page_workspaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspaces";
+          case "zh-Hans": return "工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_back_to_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to Settings";
+          case "zh-Hans": return "返回设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_connect_to_aleph_to_arrange_the_menu":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Aleph to arrange the menu.";
+          case "zh-Hans": return "连接 Aleph 后可调整页签。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_connect_to_aleph_to_configure_gateway_reply_delivery":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Aleph to configure Gateway reply delivery.";
+          case "zh-Hans": return "连接 Aleph 后可设置 Gateway 回复方式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_connect_to_aleph_to_open_this_settings_page":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Aleph to open this settings page.";
+          case "zh-Hans": return "连接 Aleph 后可查看此设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_control_how_fast_progressive_replies_appear_in_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Control how fast progressive replies appear in Chat.";
+          case "zh-Hans": return "控制聊天中逐步显示回复的速度。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_execution_capabilities":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution capabilities";
+          case "zh-Hans": return "执行能力";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_aleph_website":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph website";
+          case "zh-Hans": return "Aleph 官网";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_checking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking…";
+          case "zh-Hans": return "正在检查…";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_configure_generation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure generation";
+          case "zh-Hans": return "配置内容生成";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_configure_memory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure memory";
+          case "zh-Hans": return "配置记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_configure_model_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure model providers";
+          case "zh-Hans": return "配置模型提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_configured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configured";
+          case "zh-Hans": return "已配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_could_not_open_the_link":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not open the link.";
+          case "zh-Hans": return "无法打开链接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_documentation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Documentation";
+          case "zh-Hans": return "使用文档";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_gateway_disconnected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway disconnected";
+          case "zh-Hans": return "Gateway 未连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_generation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation";
+          case "zh-Hans": return "内容生成";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_help":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Help";
+          case "zh-Hans": return "帮助";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_memory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory";
+          case "zh-Hans": return "记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_model_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model providers";
+          case "zh-Hans": return "模型提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_report_an_issue":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Report an issue";
+          case "zh-Hans": return "报告问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_set_up":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set up ›";
+          case "zh-Hans": return "设置 ›";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_settings_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Settings overview";
+          case "zh-Hans": return "设置概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_setup_needed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Setup needed";
+          case "zh-Hans": return "待设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_overview_status_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Status unavailable";
+          case "zh-Hans": return "无法读取状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sections_advanced":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Advanced";
+          case "zh-Hans": return "高级";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sections_ai":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "AI";
+          case "zh-Hans": return "AI";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sections_basic":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Basic";
+          case "zh-Hans": return "基础";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sections_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channels";
+          case "zh-Hans": return "频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sections_extensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Extensions";
+          case "zh-Hans": return "扩展";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sections_services_cluster":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Services & Cluster";
+          case "zh-Hans": return "服务与集群";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sidebar_no_matching_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching settings";
+          case "zh-Hans": return "没有匹配的设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sidebar_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Overview";
+          case "zh-Hans": return "概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sidebar_search_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search settings";
+          case "zh-Hans": return "搜索设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sidebar_settings_page":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Settings page: ";
+          case "zh-Hans": return "设置页：";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_sidebar_settings_page_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Settings page: Overview";
+          case "zh-Hans": return "设置页：概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_this_device_could_not_save_your_settings_they_will_be_lost":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This device could not save your settings. They will be lost when the Panel restarts.";
+          case "zh-Hans": return "设备未能保存设置。当前设置将在 Panel 重启后丢失。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.settings_typing_speed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Typing speed";
+          case "zh-Hans": return "打字速度";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.typing_rate":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "speed") || typeof args["speed"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["speed"]) + " characters/s";
+          case "zh-Hans": return String(args["speed"]) + " 字符/秒";
         }
         throw new RangeError("Unknown locale");
       case "settings.refresh":

@@ -1210,7 +1210,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                   {(content) => content().render()}
                 </If>
               }>
-                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection}
+                <SettingsSidebar section={() => settingsSection() ?? "all"} t={i18n.t} select={selectSettingsSection}
                   density={() => current().density} registerFilterFocus={settingsFilter} />
               </If>
             </ChatSidebar>

@@ -20100,3 +20100,19 @@ test("i18n_memory_switch keeps an open curated entry and its draft", async () =>
   expect(app.value("label:Curated entry text")).toBe("Original entry {count}");
   expect(rpcCalls(app, "memory.curated.list")).toBe(1);
 });
+
+test("i18n_settings_switch keeps search and section names reactive", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.waitFor("label:Settings overview");
+  await app.type("label:Search settings", "secur");
+  await app.waitFor("label:Settings page: Security");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:设置页：安全");
+  expect(app.value("label:搜索设置")).toBe("secur");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Settings page: Security");
+  expect(app.value("label:Search settings")).toBe("secur");
+});

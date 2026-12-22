@@ -1,3 +1,4 @@
+import { createTranslator, localeOptions, resolveLocale, type Translator } from "../i18n";
 import { signal, Text, View } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
 import { NavigationRow, PanelScroll } from "../ui";
@@ -6,30 +7,31 @@ import { SETTINGS_GROUPS, settingsPage, type SettingsSection } from "./settingsS
 
 export function SettingsSidebar(props: {
   section: () => SettingsSection;
-  chinese: () => boolean;
+  t: Translator;
   select: (section: SettingsSection) => void;
   inline?: boolean;
   density?: () => Density;
   registerFilterFocus?: FilterFocusRegistration;
 }) {
   const query = signal("");
-  const locale = () => props.chinese() ? 1 : 0;
-  const searchLabel = () => props.chinese() ? "搜索设置" : "Search settings";
+  const translations = localeOptions.map(option => createTranslator(() => resolveLocale(option.tag)));
+  const searchLabel = () => props.t("settings.panel.settings_sidebar_search_settings");
   const groups = () => {
     const search = query().trim().toLowerCase();
-    return SETTINGS_GROUPS.map(({ title, pages }) => ({ title, pages: pages.filter((page) =>
-      !search || [...title, ...page].some((text) => text.toLowerCase().includes(search)),
+    return SETTINGS_GROUPS.map(({ id, title, pages }) => ({ id, title, pages: pages.filter((page) =>
+      !search || page[0].includes(search) || translations.some(t =>
+        title(t).toLowerCase().includes(search) || page[1](t).toLowerCase().includes(search)),
     ) })).filter(({ pages }) => pages.length > 0);
   };
   const pageList = () => <View class="gap-3 pb-2">
-        <Each of={groups()} key={(group) => group.title[0]}>
+        <Each of={groups()} key={(group) => group.id}>
           {(group) => <View class="gap-0.5">
-            <Text class="px-2 text-xs font-semibold text-muted-foreground">{group().title[locale()]}</Text>
+            <Text class="px-2 text-xs font-semibold text-muted-foreground">{group().title(props.t)}</Text>
             <Each of={group().pages} key={(page) => page[0]}>
               {(page) => {
                 const active = () => settingsPage(props.section())?.[0] === page()[0];
-                const label = () => page()[locale() + 1];
-                return <NavigationRow label={`${props.chinese() ? "设置页：" : "Settings page: "}${label()}`}
+                const label = () => page()[1](props.t);
+                return <NavigationRow label={props.t("settings.panel.page_label", { name: String(label()) })}
                   selected={active()} density={props.density?.()} onPress={() => props.select(page()[0])}>
                   <Text class="text-sm text-sidebar-foreground">{label()}</Text>
                 </NavigationRow>;
@@ -38,15 +40,15 @@ export function SettingsSidebar(props: {
           </View>}
         </Each>
         <If when={groups().length === 0}>
-          <Text class="px-2 text-sm text-muted-foreground">{props.chinese() ? "没有匹配的设置" : "No matching settings"}</Text>
+          <Text class="px-2 text-sm text-muted-foreground">{props.t("settings.panel.settings_sidebar_no_matching_settings")}</Text>
         </If>
   </View>;
 
   return <View class={props.inline ? "gap-2" : "flex-1 min-h-0 gap-2"}>
     <If when={!props.inline}>
-      <NavigationRow label={props.chinese() ? "设置页：概览" : "Settings page: Overview"}
+      <NavigationRow label={props.t("settings.panel.settings_sidebar_settings_page_overview")}
         selected={props.section() === "all"} density={props.density?.()} onPress={() => props.select("all")}>
-        <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "概览" : "Overview"}</Text>
+        <Text class="text-sm text-sidebar-foreground">{props.t("settings.panel.settings_sidebar_overview")}</Text>
       </NavigationRow>
     </If>
     <ListFilter label={searchLabel()} value={query} onChange={query.set} registerFocus={props.registerFilterFocus} />
