@@ -20011,3 +20011,24 @@ test("i18n_chat_switch keeps the narrow composer draft and send action", async (
   await app.press("label:Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ message: draft });
 });
+
+test("i18n_host_pair_switch re-renders a refusal and preserves legacy diagnostics", async () => {
+  let legacy = false;
+  const app = await openPanel({ locale: "en-US", host: { handlers: {
+    ...gateway(),
+    "aleph.connection": () => ({ state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true }),
+    "aleph.pair": () => ({ error: { code: -32000, message: legacy ? "External <detail>" : "pairing refused (HTTP 401)",
+      data: legacy ? { key: "future.refusal" } : { key: "web.pair_refused", args: { status: "401" } } } }),
+  } } });
+  await app.waitFor("Pair this browser with Aleph");
+  await app.type("text:Pairing ticket or device token", "ticket-123");
+  await app.press("Pair with ticket");
+  await app.waitFor("pairing refused (HTTP 401)");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("配对被拒绝（HTTP 401）");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("pairing refused (HTTP 401)");
+  legacy = true;
+  await app.press("Pair with ticket");
+  await app.waitFor("External <detail>");
+});

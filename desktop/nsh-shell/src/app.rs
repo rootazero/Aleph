@@ -565,6 +565,27 @@ struct Updates {
     status: tokio::sync::watch::Sender<serde_json::Value>,
 }
 
+enum InstallFailure {
+    Switching,
+    Other(String),
+}
+
+impl InstallFailure {
+    fn diagnostic(&self) -> &str {
+        match self {
+            Self::Switching => "connection switch in progress",
+            Self::Other(detail) => detail,
+        }
+    }
+
+    fn notification(&self, locale: aleph_i18n::Locale) -> String {
+        match self {
+            Self::Switching => aleph_i18n::native::switching(locale),
+            Self::Other(detail) => detail.clone(),
+        }
+    }
+}
+
 impl Updates {
     fn new(updater: Updater, switch: Switch) -> Self {
         #[cfg(feature = "tsx-panel")]
@@ -670,11 +691,11 @@ impl Updates {
             if let Err(error) = updates.run_install(available).await {
                 updates.offers.borrow_mut().failed();
                 updates.publish();
-                eprintln!("update failed: {error}");
+                eprintln!("update failed: {}", error.diagnostic());
                 notify(
                     update::NOTIFICATION,
                     aleph_i18n::native::update_failed(crate::host_locale()),
-                    error,
+                    error.notification(crate::host_locale()),
                 );
             }
         });
@@ -684,7 +705,7 @@ impl Updates {
     /// Downloads and verifies while the app and its server keep running;
     /// only the swap itself waits for the server to stop. A failed swap
     /// leaves the installed app as it was and starts the server again.
-    async fn run_install(&self, available: Arc<Available>) -> Result<(), String> {
+    async fn run_install(&self, available: Arc<Available>) -> Result<(), InstallFailure> {
         notify(
             update::NOTIFICATION,
             aleph_i18n::native::updating(crate::host_locale(), &available.version.to_string()),
@@ -694,14 +715,15 @@ impl Updates {
         let mut staged = Some(
             background(async move { updater.prepare(&available).await })
                 .await
-                .map_err(|_| "the update download stopped".to_owned())??,
+                .map_err(|_| InstallFailure::Other("the update download stopped".into()))?
+                .map_err(InstallFailure::Other)?,
         );
         if !self.switch.begin_operation() {
-            return Err(aleph_i18n::native::switching(crate::host_locale()));
+            return Err(InstallFailure::Switching);
         }
         let result = self.install_staged(&mut staged).await;
         self.switch.operation.set(false);
-        result
+        result.map_err(InstallFailure::Other)
     }
 
     async fn install_staged(
@@ -950,4 +972,17 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
             }
         });
     panel.into_element()
+}
+
+#[test]
+fn i18n_host_install_diagnostic_is_stable_across_locales() {
+    let error = InstallFailure::Switching;
+    let diagnostic = error.diagnostic().to_owned();
+    let en = error.notification(aleph_i18n::Locale::En);
+    let zh = error.notification(aleph_i18n::Locale::ZhHans);
+    assert_ne!(en, zh);
+    assert_eq!(diagnostic, "connection switch in progress");
+    assert_eq!(error.diagnostic(), diagnostic);
+    let external = InstallFailure::Other("unmodified diagnostic".into());
+    assert_eq!(external.notification(aleph_i18n::Locale::ZhHans), external.diagnostic());
 }

@@ -754,7 +754,7 @@ async function initializeHost(player, env) {
     const keys = Object.keys(data ?? {});
     const kind = keys.length === 1 ? keys[0] : null;
     if ((kind !== "bootstrap_ticket" && kind !== "device_token") || typeof data[kind] !== "string") {
-      return failure(INVALID_PARAMS, t("web.pair_params"));
+      return failure(INVALID_PARAMS, t("web.pair_params"), { key: "web.pair_params" });
     }
     const pairingState = state;
     let response;
@@ -766,10 +766,15 @@ async function initializeHost(player, env) {
         body: JSON.stringify({ [kind]: data[kind] }),
       });
     } catch {
-      return failure(HOST_UNAVAILABLE, t("web.pair_failed"));
+      return failure(HOST_UNAVAILABLE, t("web.pair_failed"), { key: "web.pair_failed" });
     }
-    if (response.status !== 204) return failure(AUTH_REQUIRED, t("web.pair_refused", { status: `${response.status}` }));
-    if (state !== pairingState) return failure(HOST_UNAVAILABLE, t("web.pair_changed"));
+    if (response.status !== 204) {
+      const status = String(response.status);
+      return failure(AUTH_REQUIRED, t("web.pair_refused", { status }), {
+        key: "web.pair_refused", args: { status },
+      });
+    }
+    if (state !== pairingState) return failure(HOST_UNAVAILABLE, t("web.pair_changed"), { key: "web.pair_changed" });
     connect();
     return { result: null };
   };

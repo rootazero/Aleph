@@ -1,3 +1,4 @@
+import { messageSignal, type MessageRef } from "../i18n";
 // Web exchanges a credential for a same-origin session. Desktop Remote
 // persists validated tokens in NSH Storage.
 import { host, Overlay, signal, Text, View } from "nsh";
@@ -82,21 +83,36 @@ function DesktopTokenWall(props: { t: import("../i18n").Translator; skipStored?:
   );
 }
 
+function pairFailure(error: NonNullable<PairAnswer["error"]>): string | MessageRef {
+  switch (error.data?.key) {
+    case "web.pair_failed": return { key: "web.pair_failed", args: undefined };
+    case "web.pair_params": return { key: "web.pair_params", args: undefined };
+    case "web.pair_changed": return { key: "web.pair_changed", args: undefined };
+    case "web.pair_refused": {
+      const status = error.data.args?.status;
+      if (typeof status === "string" && /^\d{3}$/.test(status)) {
+        return { key: "web.pair_refused", args: { status } };
+      }
+    }
+  }
+  return error.message;
+}
+
 export function PairingForm(props: { t: import("../i18n").Translator; remote: boolean; skipStored?: () => boolean }) {
   if (props.remote) return <DesktopTokenWall t={props.t} skipStored={props.skipStored} />;
 
   const credential = signal("");
-  const error = signal<string | null>(null);
+  const error = messageSignal(props.t);
   const busy = signal(false);
 
   // The browser's existing HttpOnly session exchange has separate ticket and
   // device-token methods. It is not the Desktop shared-token handshake.
   const pairBrowser = async (kind: "bootstrap_ticket" | "device_token") => {
     busy.set(true);
-    error.set(null);
+    error.set("");
     try {
       const answer = await host.call("aleph.pair", { [kind]: credential().trim() }) as PairAnswer;
-      if (answer.error) error.set(answer.error.message);
+      if (answer.error) error.set(pairFailure(answer.error));
       else credential.set("");
     } catch (failure) {
       error.set((failure as Error).message);

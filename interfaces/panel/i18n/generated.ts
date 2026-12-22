@@ -572,6 +572,10 @@ export type Args = {
   "startup.ticket": undefined;
   "startup.token": undefined;
   "startup.unavailable": undefined;
+  "web.pair_changed": undefined;
+  "web.pair_failed": undefined;
+  "web.pair_params": undefined;
+  "web.pair_refused": { "status": string };
 };
 export type MessageRef = { [K in keyof Args]: { key: K, args: Args[K] } }[keyof Args];
 export type Translator = { locale: () => Locale } & ((...call: [MessageRef] | { [K in keyof Args]: Args[K] extends undefined ? [K] : [K, Args[K]] }[keyof Args]) => string);
@@ -4606,6 +4610,34 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Aleph is not reachable from here";
           case "zh-Hans": return "无法连接 Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "web.pair_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "the Panel connection changed while pairing";
+          case "zh-Hans": return "配对期间面板连接已更改";
+        }
+        throw new RangeError("Unknown locale");
+      case "web.pair_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "pairing request failed";
+          case "zh-Hans": return "配对请求失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "web.pair_params":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "expected bootstrap_ticket or device_token";
+          case "zh-Hans": return "需要提供 bootstrap_ticket 或 device_token";
+        }
+        throw new RangeError("Unknown locale");
+      case "web.pair_refused":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "status") || typeof args["status"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "pairing refused (HTTP " + String(args["status"]) + ")";
+          case "zh-Hans": return "配对被拒绝（HTTP " + String(args["status"]) + "）";
         }
         throw new RangeError("Unknown locale");
       default: throw new RangeError("Unknown translation " + key);

@@ -561,10 +561,10 @@ test("pairing_exchanges_the_credential_then_reconnects", async () => {
   const refused = harness({ fetch: async () => ({ status: 401 }) });
   const other = await createHost(refused.player, refused.env);
   assert.deepEqual(await other.call("aleph.pair", { device_token: "d" }), {
-    error: { code: -32000, message: "pairing refused (HTTP 401)" },
+    error: { code: -32000, message: "pairing refused (HTTP 401)", data: { key: "web.pair_refused", args: { status: "401" } } },
   });
   assert.deepEqual(await other.call("aleph.pair", { password: "x" }), {
-    error: { code: -32602, message: "expected bootstrap_ticket or device_token" },
+    error: { code: -32602, message: "expected bootstrap_ticket or device_token", data: { key: "web.pair_params" } },
   });
 });
 
