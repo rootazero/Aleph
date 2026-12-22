@@ -129,12 +129,7 @@ pub(in crate::commands::start) async fn initialize_orchestrator(
     Arc<Orchestrator>,
     Option<alephcore::gateway::codex_token_refresher::CodexRefreshRoute>,
 )> {
-    // Install the process-wide UI locale from the same `[general] language`
-    // key that already drives the gateway's system messages and the model's
-    // response language (two lines apart, below). Strings a human reads that
-    // are built too deep to be handed a `Locale` — the clarification reply
-    // hint, the plan-approval verdict labels — resolve through it. Boot is the
-    // right place: this is the one call that happens once, before any run.
+    // The UI locale is independent of the model response preference.
     alephcore::gateway::i18n::install_locale(alephcore::gateway::i18n::Locale::from_config(
         config.general.language.as_deref(),
     ));
@@ -484,12 +479,10 @@ pub(in crate::commands::start) async fn initialize_orchestrator(
         estimate_overhead_cache: std::sync::Arc::new(
             alephcore::orchestrator::harness_bridge::context_estimate::OverheadCache::default(),
         ),
-        // Wire `[general] language` to the prompt. It already drove the gateway
-        // UI locale two lines away (`i18n::Locale::from_config`); the model half
-        // of the same setting was never connected, so `LanguageLayer` — fully
-        // implemented — had no writer and users who set `zh-Hans` still got
-        // whatever language the model guessed.
-        response_language: config.general.language.clone(),
+        response_language: config
+            .general
+            .effective_response_language()
+            .map(str::to_owned),
     });
 
     // Clones the same `Arc<AgentRegistry>` that the harness received so

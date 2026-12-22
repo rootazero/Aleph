@@ -877,6 +877,7 @@ dependencies = [
  "aleph-generation-api",
  "aleph-graph-provider-ipc",
  "aleph-harness-runtime",
+ "aleph-i18n",
  "aleph-logging",
  "aleph-mcp-provider-ipc",
  "aleph-protocol",

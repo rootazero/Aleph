@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// General configuration settings
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(remote = "Self")]
 pub struct GeneralConfig {
     /// Default provider to use when no routing rule matches
     #[serde(default)]
@@ -20,6 +21,9 @@ pub struct GeneralConfig {
     /// Preferred language override (e.g., 'en', 'zh-Hans'). If None, use system language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Missing in legacy files. "auto" leaves the response language unspecified.
+    #[serde(default)]
+    pub response_language: Option<String>,
     /// Browser system configuration (profiles, SSRF policy, Playwright CLI).
     #[serde(default)]
     pub browser: crate::browser::profile::BrowserSystemConfig,
@@ -37,11 +41,51 @@ pub struct GeneralConfig {
     pub session_store_backend: String,
 }
 
+impl GeneralConfig {
+    pub fn effective_response_language(&self) -> Option<&str> {
+        self.response_language
+            .as_deref()
+            .or(self.language.as_deref())
+            .filter(|tag| !tag.trim().is_empty() && *tag != "auto")
+    }
+
+    pub fn freeze_response_language(&mut self) {
+        if self
+            .response_language
+            .as_deref()
+            .is_none_or(|tag| tag.trim().is_empty())
+        {
+            self.response_language = Some(
+                self.effective_response_language()
+                    .unwrap_or("auto")
+                    .to_owned(),
+            );
+        }
+    }
+}
+
+// Capture the original UI value before any caller can edit it. The derived
+// remote mapping keeps JSON, TOML and the schema on a single field list.
+impl<'de> Deserialize<'de> for GeneralConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut general = Self::deserialize(deserializer)?;
+        general.freeze_response_language();
+        Ok(general)
+    }
+}
+
+impl Serialize for GeneralConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             default_provider: None,
             language: None,
+            response_language: Some("auto".into()),
             browser: Default::default(),
             fallback_providers: Vec::new(),
             session_store_backend: default_session_store_backend(),
@@ -95,6 +139,33 @@ impl Default for BehaviorConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn i18n_general_config_migration_and_direct_serialization() {
+        assert_eq!(
+            GeneralConfig::default().response_language.as_deref(),
+            Some("auto")
+        );
+        for (source, expected) in [
+            ("language = 'en'", Some("en")),
+            ("language = 'fr-CA'", Some("fr-CA")),
+            ("language = ''", None),
+            ("", None),
+            ("language = 'zh'\nresponse_language = 'auto'", None),
+        ] {
+            let mut general: GeneralConfig = toml::from_str(source).unwrap();
+            assert_eq!(general.effective_response_language(), expected);
+            general.language = Some("zh-Hans".into());
+            general.freeze_response_language();
+            let saved = toml::to_string(&general).unwrap();
+            let loaded: GeneralConfig = toml::from_str(&saved).unwrap();
+            assert_eq!(loaded.effective_response_language(), expected);
+            assert_eq!(
+                loaded.response_language.as_deref(),
+                Some(expected.unwrap_or("auto"))
+            );
+        }
+    }
 
     #[test]
     fn test_browser_config_in_general_config() {

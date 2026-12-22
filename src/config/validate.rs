@@ -371,24 +371,15 @@ impl Config {
         Ok(())
     }
 
-    /// Advise on unsupported language codes (warn-only; falls back to system language).
+    /// Resolve against the generated locale manifest, including its aliases and fallback.
     fn validate_language_preference(&self) {
-        // Validate language preference
-        if let Some(ref language) = self.general.language {
-            // List of supported language codes (must match .lproj directory names)
-            let supported_languages = ["en", "zh-Hans"];
-
-            if !supported_languages.contains(&language.as_str()) {
-                tracing::warn!(
-                    language = %language,
-                    supported = ?supported_languages,
-                    "Invalid language code '{}', falling back to system language. Supported languages: {:?}",
-                    language,
-                    supported_languages
-                );
-            } else {
-                debug!(language = %language, "Language preference validated");
-            }
+        if let Some(language) = self.general.language.as_deref() {
+            let resolved = aleph_i18n::Locale::resolve(language);
+            debug!(
+                language,
+                locale = resolved.tag(),
+                "Resolved UI language preference"
+            );
         }
     }
 

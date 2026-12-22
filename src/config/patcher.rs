@@ -171,7 +171,20 @@ impl<'a> PatchDestination<'a> {
             _ => {}
         }
         match self {
-            Self::Dotted(path) => set_nested_value(root, path, patch),
+            Self::Dotted(path) => {
+                set_nested_value(root, path, patch)?;
+                // Object patches delete null keys. Keep an explicit reset distinct
+                // from a legacy file that never had a response preference.
+                if (path == "general"
+                    && patch
+                        .get("response_language")
+                        .is_some_and(serde_json::Value::is_null))
+                    || (path == "general.response_language" && patch.is_null())
+                {
+                    root["general"]["response_language"] = serde_json::Value::from("auto");
+                }
+                Ok(())
+            }
             Self::Channel(target) => {
                 let channel = root
                     .get_mut("channels")
@@ -2529,6 +2542,34 @@ mod tests {
         let patcher = ConfigPatcher::new(config, config_path.clone(), backup);
 
         (patcher, config_path, backup_dir)
+    }
+
+    #[tokio::test]
+    async fn i18n_legacy_clear_then_restart() {
+        let tmp = TempDir::new().unwrap();
+        let (patcher, path, _) = setup_patcher(&tmp);
+        std::fs::write(&path, "[general]\nlanguage = 'zh-Hans'\n").unwrap();
+        *patcher.config.write().await = Config::load_from_file(&path).unwrap();
+        patcher.record_mtime();
+        let clear = || provider_patch("general", json!({"language": null}));
+        reject_provider_save(&patcher, clear()).await;
+        assert_eq!(
+            patcher.config.read().await.general.language.as_deref(),
+            Some("zh-Hans")
+        );
+        let result = patcher.apply(clear()).await.unwrap();
+        assert!(result.success);
+        let cfg = Config::load_from_file(&path).unwrap();
+        assert_eq!(cfg.general.language, None);
+        assert_eq!(cfg.general.effective_response_language(), Some("zh-Hans"));
+        let reset = provider_patch(
+            "general",
+            json!({"language": "en", "response_language": null}),
+        );
+        assert!(patcher.apply(reset).await.unwrap().success);
+        let cfg = Config::load_from_file(&path).unwrap();
+        assert_eq!(cfg.general.response_language.as_deref(), Some("auto"));
+        assert_eq!(cfg.general.language.as_deref(), Some("en"));
     }
 
     fn provider_patch(path: &str, patch: serde_json::Value) -> PatchRequest {
