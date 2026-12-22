@@ -14,6 +14,12 @@ Shared NSH Settings → Network uses `gateway:network`, backed by Runtime Resour
 
 [会话工作台](../../src/capability/workbench.rs)的稳定标识是 `aleph/chat/workbench`。右栏只接受内置声明。已有社区页面继续走页面导航。`workspace_v1` 和各视图协商标志用于判断客户端能否解释内容。Core 每次按会话、代次和具体操作检查权限。只读时仍可打开获准的内容。表单按钮由 `workbench.review` 核对，不能代替审批或交易确认。见[投影](../../src/gateway/handlers/panel_capabilities.rs)和[目录校验](../../src/workbench/catalog.rs)。
 
+只协商 `workspace_v1` 的旧面板可继续使用原八个视图。表格写入请升级到支持 `workspace_sheet_v1` 的客户端，先用编辑器目录读取 `session_instance`，再随写请求传回。缺少实例返回 `-32602`。同键会话重建后须重读实例并另行确认修改。工具调用继续使用 Core 的受信授权入口。
+
+独立表格和周报提交前按 Desktop IPC 和 Web v1 共同可读范围检查。单个普通字符串最多 65,536 个 UTF-8 字节，数组或对象最多 4,096 项，Web 完整消息上限为 1 MiB，预留响应封装空间。超过导入文件限制前也可能因原稿过大被拒绝。面板同时预检撤销批次。超长 HTML 预览按字符边界分块，整个预览响应仍需满足通道限制。导出产物另按文件接口读取。
+
+旧库中仅行数超过 4,096 的文字表格，编辑器与预览可在同一帧内用 `grouped_sheet` 分组回读。升级后的面板重组完整表格再显示。原始读取协议不变，旧客户端无法显示时请升级。分组不会放宽其他字段和完整消息的限制。旧表保留文字编辑和缩减能力，缩减到限额内后恢复普通读取。新建和导入不适用此例外。
+
 Capability 框架提供发现、准入与启停契约。共享 Panel 按扩展类型显示启停设置。插件和提供完整 Panel 页面的插件归「设置 → 插件」，MCP 服务归「设置 → MCP」，Skills 归「设置 → 技能」。页面插件通过显式声明把完整页面加入导航。
 
 The Capability framework supplies discovery, admission and activation contracts. Shared Panel settings organize switches by extension type. Settings → Plugins manages plugins, including those that supply complete Panel pages. Settings → MCP manages MCP servers, and Settings → Skills manages skills. Page plugins explicitly declare their pages for navigation. [插件启停 / Plugin activation](../../interfaces/panel/shell/GatewayPlugins.tsx) · [MCP](../../interfaces/panel/shell/GatewayMcp.tsx) · [Skills](../../interfaces/panel/shell/GatewaySkills.tsx) · [页面声明 / Page declarations](PLUGIN_SYSTEM.md#panel-页面插件--panel-page-plugins)

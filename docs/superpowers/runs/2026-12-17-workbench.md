@@ -468,3 +468,40 @@ python3 qa/workbench_dual.py "$server" "$out/all" --case all
 | iOS | 以查看和基础操作为目标 | 环境列出的模拟器和设备数量不代表实际运行。本轮没有 iOS 真机或模拟器交互证据 |
 
 本轮不满足全部发布条件。复测先解决中文输入、停用后的驻留内存和 Chromium 拖动延迟，再补足各平台实际交互证据。保留五个隔离夹具以复查这些结果。
+
+## 2026-12-22 终审修复复测
+
+本节记录终审后的新增验证。上文的原始数据、失败项和平台限制继续保留。本轮未重新采集 E1 至 E5、真机输入、Remote 图形宿主或跨平台性能。双端实测指一个隔离 Core 同时接入 Desktop IPC 和已配对 Gateway v1 客户端。Panel 交互由 NSH 夹具另测。
+
+### 版本与产物
+
+发行源码来自 `ec9320fba8223d2174ebf99fbfaea24dbea10328` 的 Git 归档。`target/workbench/after-ec9320fba8223d2174ebf99fbfaea24dbea10328/archive.commit` 绑定此版本。归档复用未完成构建的依赖缓存，构建前检查没有现成的服务或桌面宿主。`qa/workbench/baseline.py` 的 `release` 重新生成 Web 面板、含内嵌面板的服务、Provider 和打包 TSX 的桌面宿主。服务器编译期间 sccache 服务退出，自动改用本地编译，最终 `build2.exit` 为 0。
+
+| 产物 | SHA-256 |
+|---|---|
+| aleph-server | `cd8492667a4ac2a572ca138748e74e555d57dac2f9976f7f4a3ad81b372821c3` |
+| aleph-browser-provider | `9981fa6f785395464b8cd345ccdff7c67a06a01d1c43cf1a60151f9e792071e3` |
+| aleph-nsh-shell | `80b553a9b30229ed7662eebac860bc8e75be6af1eb98efc245d009e3f7bcfaab` |
+
+`all` 最终脚本为 `2e3b6b32decb56227bd2c78349d3571dcacfd330`。从发行版本至该提交只有 `qa/workbench_dual.py` 和 `qa/test_workbench_dual.py` 变动。`git diff --exit-code ec9320fba8 2e3b6b32de -- . ':!qa'` 通过。运行前核对三件产物。沿用任务 21 的私有安装目录和签名信任条件，核对临时服务和 Provider 摘要，退出后删除临时目录，再次校验来源。E6 在发行提交运行两次，脚本与二进制同版。结果路径分别为 `target/fix/2e3b6b32decb56227bd2c78349d3571dcacfd330/all/result.json`、`target/fix/ec9320fba8223d2174ebf99fbfaea24dbea10328/{E6,E6-confirmed}/result.json`。
+
+### 结果和边界
+
+| 验证入口 | 本次结果 |
+|---|---|
+| `cargo test --locked -p alephcore --lib workbench` 和 `census` | 101 和 120 项通过。覆盖旧实例、事务写等待中 Web 撤权、IPC 幸存查看者、重放、授权繁忙、元数据损坏与恢复。 |
+| `cargo test --locked -p alephcore --lib` | 22,584 通过，0 失败，46 忽略，无过滤，878.39 秒。使用独立 Git 副本、锁定的 `skills` 和 `plugins`、32 MiB 栈、4 个测试线程及系统临时目录真实路径。见 `target/fix/full2.log`。 |
+| `just panel-tsx-test` | NSH 1,084 项、类型检查和 Web 宿主 59 项通过。断线和切换后核对草稿、组合输入、原回执与多标的光标。 |
+| 协议、共享 UI、Panel、客户端、NSH 宿主五库 `--lib` | 1,262 通过，2 忽略。 |
+| `qa/workbench_dual.py --case all` | 13 场景 36 轮通过。矩阵 84 格来自实际 RPC，11 格来自 Panel 夹具，3 格不适用。独立核对 161 条 RPC 和 11 条 Panel 证据指针。 |
+| `qa/workbench/run.py --suite E6` | 两次均通过。每次重跑 `resources` 和 `ledger`。 |
+
+- 原发行版接受旧连接在同键会话重建后的迟到创建。修复后，两种顺序分别验证原有和重新连接的两端，每轮拒绝 8 次迟到创建或编辑。原有八项视图和受信工具竞态保留。
+- 原发行版导入 65,535 字节 CSV 后，HTML 预览超出单字符串限制。复测使用真实附件。65,535、65,536 字节及恰好 65,536 字节的中文混合文本可读、可预览、可编辑并还原。65,537 字节和 65,538 字节的中文样例均拒绝且未留下回执。密集表 983,040 字节正文可读，增加至 1,048,576 字节正文时完整帧超限，仍停在修订 2。旧表夹具直接在隔离库内写入 4,097 行，编辑器和预览单次读取 4,096 + 1 行，检查撤权、旧实例和冲突，末行编辑到修订 2，经另一端缩减至 4,096 行后，两端重连普通读取均为修订 3。
+- 首次全套 `all2` 有 12 个场景通过。第二种顺序触发 `export` 夹具原 500 次 `rpc_default` 窗口限流，返回 `-32002`。只把该夹具预算调到 650，产品设置保持原值。最终 `all3` 按调用方法计数，含握手、拒绝和重连，不含独立启停控制连接。IPC 先行时 160 + 144 = 304 次，Web 先行时 153 + 154 = 307 次。仅 `workbench.get` 的 109 与 111 次、`chat.history` 的 32 与 33 次有差别。每轮 `apply` 37 次、`import` 14 次、`create` 和 `export` 各 12 次，未出现自动重试。
+
+### 证据可信度与警告
+
+- 新生成的 E5 样本分别写入首次和纠正轮次的 `inference-sources.json`，记录生成提交、脚本摘要、样本摘要、Python 版本及参考树。重放比较样本和参考树，缺少原始清单的历史目录不能补签。固定 OpenUI 快照与现有只读目录比对一致。本轮未重写任何原始 E5 输出。
+- 新的 E1 至 E4 环境记录增加运行提交、Python、Node、NSH 版本和五个关键夹具及脚本摘要。旧数据仍按原记录解释。CI 的推送和合并请求路径分别做了单文件本地匹配测试。未推送分支，未验证远端工作流触发。
+- `target/fix/all3.log` 保留一次读取 HTTP 请求行时的连接重置，三次写分块或结束标记时的断管。`panel2.log` 保留 16,071 条 signal 写入警告，以及文档和 Node 模块类型提示。日志不足以把所有警告归因于本分支或预期关闭。首次限流及对应日志也保留在 `target/fix/all2.log`。本节结果不改变上文的整体验收限制。
