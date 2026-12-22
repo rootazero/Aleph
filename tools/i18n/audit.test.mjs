@@ -113,3 +113,11 @@ test('assigned translator retains its binding across a shadowing function', () =
   assert.doesNotThrow(() => checkCalls(source, {}));
   assert.throws(() => checkCalls(`${source} tr("chat.unknown");`, {}), /Invalid translation/);
 });
+
+test('render closures see translator assignments after their declaration', () => {
+  const keys = { 'chat.send': {} };
+  const source = 'let tr; function render(){ tr("chat.unknown") } tr=createTranslator(current); render()';
+  assert.throws(() => checkCalls(source, keys), /Invalid translation/);
+  assert.doesNotThrow(() => checkCalls(source.replace('chat.unknown', 'chat.send'), keys));
+  assert.doesNotThrow(() => checkCalls(source.replace('render(){', 'render(tr){'), keys));
+});

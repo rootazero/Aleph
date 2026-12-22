@@ -206,15 +206,20 @@ export function checkCalls(source, keys) {
     }
     if (required.size) invalid();
   }
-  function visit(node) {
+  // A closure can use a translator assigned later in the source file.
+  const calls = [];
+  function collect(node) {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
       const symbol = checker.getSymbolAtLocation(node.left);
       if (symbol && isTranslator(node.right)) assigned.add(symbol);
     }
-    if (ts.isCallExpression(node) && isTranslator(node.expression)) check(node);
-    ts.forEachChild(node, visit);
+    if (ts.isCallExpression(node)) calls.push(node);
+    ts.forEachChild(node, collect);
   }
-  visit(file);
+  collect(file);
+  for (const call of calls) {
+    if (isTranslator(call.expression)) check(call);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
