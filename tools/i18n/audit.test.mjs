@@ -59,3 +59,38 @@ test('JSX actions, multiline captions, HTML failures and repeated helper calls',
   assert.deepEqual(rows.map(row => row.copy), ['Save', 'Connection lost', 't("Retry", "重试")', 't("Open", "打开")']);
   assert.equal(scan('interfaces/panel/web/host.js', 'document.body.textContent = "Unable to start";').length, 1);
 });
+
+test('Shell Unavailable captures static text around dynamic children', () => {
+  const rows = scan('interfaces/panel/shell/Shell.tsx', `<Text class="text-foreground">{props.title} is unavailable</Text>
+    <Text>Before {name} and {count} after</Text><Text>{props.detail}</Text>`);
+  assert.deepEqual(rows.map(row => row.copy), ['is unavailable', 'Before', 'and', 'after']);
+});
+
+test('Chat accessibility condition does not classify nested icon attributes as copy', () => {
+  const rows = scan(panel, `<PanelAction tone="quiet" icon class={composerToolbarIconClass()}
+    accessibilityLabel={chinese() ? "会话操作" : "Conversation actions"}>
+    <WorkbenchIcon name="more" color="muted-foreground" />
+  </PanelAction>`);
+  assert.deepEqual(rows.map(row => row.copy), ['会话操作', 'Conversation actions']);
+});
+
+test('Web translator aliases preserve key and argument checks', () => {
+  const keys = {'chat.send': {}, 'chat.message_count': {count: 'integer'}};
+  const declarations = 'const tr = createTranslator(current); const alias = tr; ';
+  assert.throws(() => checkCalls(declarations + 'alias("chat.unknown")', keys), /Invalid translation/);
+  assert.throws(() => checkCalls(declarations + 'const next = alias; next("chat.message_count")', keys), /Invalid translation/);
+  assert.doesNotThrow(() => checkCalls(declarations + 'alias("chat.send")', keys));
+});
+
+test('Web failure diagnostics are marked for manual review', () => {
+  const rows = scan('interfaces/panel/web/host.js', 'return failure(HOST_UNAVAILABLE, "Panel export unavailable");');
+  assert.equal(rows[0].position, 'mixed-diagnostic');
+});
+
+test('nested JSX and continued language choices remain visible', () => {
+  const rows = scan(panel, `<If when={safe} else={<Text>Invalid preview</Text>}>
+    const detail = chinese()
+      ? "需要重试"
+      : "Try again";`);
+  assert.deepEqual(rows.map(row => row.copy), ['Invalid preview', '需要重试', 'Try again']);
+});

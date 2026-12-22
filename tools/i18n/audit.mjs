@@ -39,6 +39,7 @@ export function scan(path, source) {
   let prompt = false;
   let continuation = 0;
   let previous = '';
+  let localeChoice = false;
   let comment = false;
   for (const [index, raw] of lines.entries()) {
     if (index < continuation) continue;
@@ -62,6 +63,11 @@ export function scan(path, source) {
       results.push({path, line:index + 1, column:raw.search(/\S/) + offset + 1, position, domain, copy, fingerprint});
     };
     const prefix = previous + ' ';
+    // Carry a locale condition only into the continuation of its ternary.
+    const localePrefix = /^\?/.test(line) || /[?:]$/.test(previous) ? prefix : '';
+    const localePattern = /(?:chinese|isZh|isChinese|\bzh\b|\bzhHans\b)[^;]*\?[^;]*$/i;
+    const alternate = localeChoice && line.startsWith(':');
+    localeChoice = localePattern.test(localePrefix + line);
     if (!rust && /^<(?:Text|Button|Heading|Label)\b[^>]*>$/.test(previous) && /^[\p{L}][^{}<>]*$/u.test(line)) found('element', line, 0);
     previous = line;
     if (/^(?:(?:tracing|log)::)?(?:debug|trace|error|warn|info|println|eprintln|assert\w*)!\(|^console\./.test(line)) continue;
@@ -98,16 +104,25 @@ export function scan(path, source) {
       else if (rust && path.includes('/surface/') && /\.to_string\(\)/.test(line)) position = 'notification';
       else if (/\b(?:aria-label|aria-description|accessibilityLabel|accessibilityHint|accessibleName)\s*[:=]\s*\{?\s*$/.test(before)) position = 'accessibility';
       else if (/\b(?:title|body|label|caption|subtitle|placeholder|tooltip|description|hint|alt|textContent|innerText|innerHTML|buttonText|emptyText|confirmText|cancelText)\s*[:=]\s*(?:\{\s*|format!\(\s*|Some\(\s*|&\s*)*$/.test(before)) position = 'display';
-      else if (/\b(?:notify|notification|send_notification|show_notification|show_error|send_text|send_message|toast|alert|confirm|prompt|setError|setStatus|setNotice|setMessage|failure|reply|button|title|body|placeholder|tooltip|heading)\s*!?\([^();]*$/.test(before)) position = 'call';
-      else if (!rust && /(?:chinese|isZh|isChinese|\bzh\b|\bzhHans\b)[^;]*\?[^;]*$/i.test(before) && !/\b(?:class|style|key|id)=[^>]*$/.test(before)) position = 'locale-branch';
+      else if (!rust && /\bfailure\([^();]*$/.test(before)) position = 'mixed-diagnostic';
+      else if (/\b(?:notify|notification|send_notification|show_notification|show_error|send_text|send_message|toast|alert|confirm|prompt|setError|setStatus|setNotice|setMessage|reply|button|title|body|placeholder|tooltip|heading)\s*!?\([^();]*$/.test(before)) position = 'call';
+      else if (!rust && (alternate || localePattern.test(localePrefix + line.slice(0, m.index))) && !/\b(?:class|style|key|id)=[^>]*$/.test(line.slice(0, m.index))) position = 'locale-branch';
       else if (!rust && /(?:\b(?:label|copy|t|tr|text|l)\(\s*|<(?:Text|Button|Label|Heading)\b[^>]*>\s*\{[^}]*|\b(?:label|title|placeholder|aria-label)=\{[^}]*)$/.test(before)) position = 'expression';
       else if (rust && ['tasks','channels','approval','host'].includes(domain) && /\b(?:OutboundMessage::text|send_reply|reply_text|send_to_channel|send_direct|send_notification|respond|notify_user|send_proactive|show_message|MessageDialog::new|set_title|set_description)\([^;]*$/.test(before)) position = 'delivery';
       if (position) found(position, copy, m.index);
     }
     if ((!rust && /\.(?:tsx|html)$/.test(path)) || /<\//.test(line)) {
-      for (const m of line.matchAll(/(?<![\w.])<([A-Za-z][\w.-]*)\b(?:[^<>{}]|\{(?:[^{}]|\{[^{}]*\})*\})*>\s*([^<>{}\n]+?)(?=\s*(?:[<{]|$))/g)) {
-        if (m[0].includes('/>') || !/^(?:Text|Button|Label|Heading|PanelAction|h[1-6]|div|p|span|a|button|label|title|strong|small|body|li|option)$/.test(m[1])) continue;
-        if (!/^(?:void |[\s;)}]|\w+\()/.test(m[2])) found('element', m[2].trim(), m.index);
+      for (const m of line.matchAll(/(?<![\w.])<(?:Text|Button|Label|Heading|PanelAction|h[1-6]|div|p|span|a|button|label|title|strong|small|body|li|option)\b(?:[^<>{}]|\{(?:[^{}]|\{[^{}]*\})*\})*>/g)) {
+        if (m[0].includes('/>')) continue;
+        // Skip expression children while retaining every adjacent JSX text segment.
+        const children = /\{(?:[^{}]|\{[^{}]*\})*\}|[^<>{}]+/gy;
+        children.lastIndex = m.index + m[0].length;
+        let child;
+        while ((child = children.exec(line))) {
+          if (child[0].startsWith('{')) continue;
+          const text = child[0].trim();
+          if (!/^(?:void |[;)}]|\w+\()/.test(text)) found('element', text, child.index + child[0].search(/\S/));
+        }
       }
     }
   }
@@ -128,6 +143,9 @@ export function additions(findings, baseline) {
 export function checkCalls(source, keys) {
   const names = new Set(['t']);
   for (const m of source.matchAll(/\b(\w+)\s*=\s*createTranslator\s*\(/g)) names.add(m[1]);
+  for (const [, alias, original] of source.matchAll(/\b(\w+)\s*=\s*(\w+)\s*(?=[;,]|$)/gm)) {
+    if (names.has(original)) names.add(alias);
+  }
   for (const m of source.matchAll(/\b(\w+)\s*\(/g)) {
     if (!names.has(m[1])) continue;
     const call = source.slice(m.index + m[0].length).match(/^\s*(['"])([\w.]+)\1\s*(?:,\s*\{([^{}]*)\}\s*)?\)/);
