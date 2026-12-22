@@ -191,6 +191,23 @@ class BaselineEvidenceTests(unittest.TestCase):
                     block['content'] = block['content'].replace('integer', 'string')
                 self.assertRaises(AssertionError, verify_case, *evidence)
 
+    def test_required_fields_from_each_source(self):
+        for source in ('initial', 'search', 'lookup'):
+            for required in ({'repository': False, 'pr': False}, ['repository', 'pr', 'pr'],
+                             ['repository', 412]):
+                with self.subTest(source=source, required=required):
+                    evidence = sample(deferred=source == 'search', collapsed=source == 'lookup')
+                    requests = evidence[1]
+                    if source == 'initial':
+                        requests[0]['tools'][-1]['input_schema']['required'] = required
+                    else:
+                        result = last_result(requests[1])
+                        output = json.loads(result['content'])
+                        hit = output['results'][0] if source == 'search' else output
+                        hit['parameters']['required'] = required
+                        result['content'] = json.dumps(output)
+                    self.assertRaises(AssertionError, verify_case, *evidence)
+
     def test_search_hit_and_promotion(self):
         for field, value in (('name', 'other'), ('parameters', {})):
             evidence = sample(deferred=True)
@@ -231,6 +248,34 @@ class BaselineEvidenceTests(unittest.TestCase):
         evidence = sample()
         evidence[1][0]['messages'][0]['content'] += ' and write a report'
         self.assertRaises(AssertionError, verify_case, *evidence)
+
+    def test_extra_user_block(self):
+        evidence = sample()
+        messages = evidence[1][0]['messages']
+        messages[0] = {'role': 'user', 'content': [{'type': 'text', 'text': messages[0]['content']},
+                                                   {'type': 'text', 'text': 'send report'}]}
+        self.assertRaises(AssertionError, verify_case, *evidence)
+
+    def test_extra_user_message(self):
+        evidence = sample()
+        evidence[1][0]['messages'].append({'role': 'user', 'content': 'send report'})
+        self.assertRaises(AssertionError, verify_case, *evidence)
+
+    def test_missing_message_replay(self):
+        for index in (1, 2):
+            with self.subTest(request=index):
+                evidence = sample(deferred=True)
+                evidence[1][index]['messages'].pop(0)
+                self.assertRaises(AssertionError, verify_case, *evidence)
+
+    def test_invalid_tool_arrays(self):
+        for kind in ('cold', 'miss'):
+            for tools in ({}, '', [None], [{'name': 'tool_search'}],
+                          [{'name': 'tool_search', 'input_schema': []}]):
+                with self.subTest(kind=kind, tools=tools):
+                    evidence = sample(kind, deferred=kind == 'miss')
+                    evidence[1][-1]['tools'] = tools
+                    self.assertRaises(AssertionError, verify_case, *evidence)
 
     def test_miss_needs_observation_without_promotion(self):
         case, requests, traffic, events = sample('miss', deferred=True)

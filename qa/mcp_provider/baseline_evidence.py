@@ -13,13 +13,19 @@ def check(condition: bool, reason: str) -> None:
 
 
 def full_schema(schema: dict) -> None:
+    required = schema['required']
+    check(isinstance(required, list) and len(required) == len(ARGS)
+          and all(isinstance(field, str) for field in required) and set(required) == ARGS.keys(),
+          'invalid required PR fields')
     properties = schema['properties']
     check(schema['type'] == 'object' and properties['repository']['type'] == 'string'
-          and properties['pr']['type'] == 'integer' and set(schema['required']) == ARGS.keys(),
-          'incomplete PR input schema')
+          and properties['pr']['type'] == 'integer', 'incomplete PR input schema')
 
 
 def snapshot(tools: list[dict], target: str) -> dict:
+    check(isinstance(tools, list), 'expected native tool array')
+    check(all(isinstance(tool, dict) and isinstance(tool.get('input_schema'), dict) for tool in tools),
+          'invalid native tool definition')
     names = [tool['name'] for tool in tools]
     check(len(set(names)) == len(names) and all(isinstance(n, str) and n for n in names),
           'ambiguous tool names')
@@ -36,9 +42,19 @@ def snapshot(tools: list[dict], target: str) -> dict:
 
 
 def blocks(request: dict) -> list[dict]:
+    first, *messages = request['messages']
+    content = first['content']
+    if isinstance(content, list):
+        text, = content
+        check(text['type'] == 'text', 'expected user text')
+        content = text['text']
+    check(first['role'] == 'user' and content == MESSAGE, 'wrong user message or replay')
     history = []
-    for message in request['messages']:
+    for message in messages:
         content = message['content']
+        if message['role'] == 'user':
+            check(isinstance(content, list) and bool(content)
+                  and all(block['type'] == 'tool_result' for block in content), 'unexpected user input')
         if isinstance(content, str):
             continue
         for block in content:
@@ -67,17 +83,8 @@ def model_calls(case: dict, events: list[dict]) -> list[dict]:
     return calls
 
 
-def fixed_message(message: dict) -> bool:
-    content = message['content']
-    if isinstance(content, str):
-        return content == MESSAGE
-    return any(block['type'] == 'text' and block['text'] == MESSAGE for block in content)
-
-
 def replies(requests: list[dict], calls: list[dict]) -> list[dict]:
     check(len(requests) == len(calls) + 1, 'expected one follow-up per call')
-    check(any(message['role'] == 'user' and fixed_message(message)
-              for message in requests[0]['messages']), 'missing fixed user message')
     history = blocks(requests[0])
     check(not history, 'previous tool history in new session')
     results = []
