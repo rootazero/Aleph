@@ -1,3 +1,4 @@
+import { messageSignal, MessageError, type Translator } from "../../i18n";
 import { cleanup, effect, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { NavigationRow, PanelAction, PanelCheck, PanelInput, PanelPopover, PanelStatus } from "../../ui";
 import type { Density } from "../../shell/prefs";
@@ -10,21 +11,20 @@ type RosterAgent = { id: string; name?: string | null };
 
 export function TeamRosterPopover(props: {
   sdk: PanelSdk;
-  chinese: () => boolean;
+  t: Translator;
   leader: () => string | null;
   conversation: () => string | null;
   disabled: () => boolean;
   density?: Density;
   onCreated: (team: TeamConversation) => void;
 }) {
-  const label = (en: string, zh: string) => props.chinese() ? zh : en;
   const open = signal(false);
   const roster = signal<{ agents: RosterAgent[]; default_id?: string | null } | null>(null);
   const leaderId = () => props.leader() ?? roster()?.default_id ?? null;
   const selected = signal<string[]>([]);
   const name = signal("");
   const saving = signal(false);
-  const error = signal<string | null>(null);
+  const error = messageSignal(props.t);
   let trigger: ViewRef | undefined;
   let request = 0;
   let disposed = false;
@@ -39,7 +39,7 @@ export function TeamRosterPopover(props: {
     roster.set(null);
     selected.set([]);
     name.set("");
-    error.set(null);
+    error.set("");
     saving.set(false);
     attempt = undefined;
   });
@@ -49,17 +49,17 @@ export function TeamRosterPopover(props: {
   async function load() {
     const version = ++request;
     roster.set(null);
-    error.set(null);
+    error.set("");
     try {
       const reply = await props.sdk.invoke("agents.list", { runnable_only: true }) as { agents?: RosterAgent[]; default_id?: string | null } | null;
       if (!current(version)) return;
-      if (!Array.isArray(reply?.agents)) throw new Error(label("Invalid agent roster.", "智能体名册格式错误。"));
+      if (!Array.isArray(reply?.agents)) throw new MessageError(props.t, { key: "teams.panel.roster_popover_invalid_agent_roster", args: undefined });
       const leader = props.leader() ?? reply.default_id;
       const allowed = new Set(reply.agents.map(agent => agent.id));
       selected.update(ids => ids.filter(id => allowed.has(id) && id !== leader));
       roster.set({ agents: reply.agents, default_id: reply.default_id });
     } catch (failure) {
-      if (current(version)) error.set((failure as Error).message);
+      if (current(version)) error.set(failure instanceof MessageError ? failure.ref : (failure as Error).message);
     }
   }
 
@@ -73,18 +73,18 @@ export function TeamRosterPopover(props: {
     const payload = JSON.stringify(params);
     if (attempt?.payload !== payload) attempt = { payload, key: newIdempotencyKey() };
     saving.set(true);
-    error.set(null);
+    error.set("");
     try {
       const result = await props.sdk.invoke("teams.create_from_roster", { ...params, idempotency_key: attempt.key }) as { team_id?: string } | null;
       if (!current(version)) return;
-      if (typeof result?.team_id !== "string" || !result.team_id) throw new Error(label("Unable to confirm team creation.", "无法确认群聊已创建。"));
+      if (typeof result?.team_id !== "string" || !result.team_id) throw new MessageError(props.t, { key: "teams.panel.roster_popover_unable_to_confirm_team_creation", args: undefined });
       open.set(false);
       selected.set([]);
       name.set("");
       attempt = undefined;
-      props.onCreated({ id: result.team_id, name: teamName || label("Group chat", "群聊") });
+      props.onCreated({ id: result.team_id, name: teamName || props.t("teams.panel.roster_popover_group_chat") });
     } catch (failure) {
-      if (current(version)) error.set((failure as Error).message);
+      if (current(version)) error.set(failure instanceof MessageError ? failure.ref : (failure as Error).message);
     } finally {
       if (current(version)) saving.set(false);
     }
@@ -92,7 +92,7 @@ export function TeamRosterPopover(props: {
 
   const candidates = () => roster()?.agents.filter(agent => agent.id !== leaderId()) ?? [];
   const leaderAvailable = () => roster()?.agents.some(agent => agent.id === leaderId()) === true;
-  const title = () => label("Team chats", "团队群聊");
+  const title = () => props.t("teams.panel.roster_popover_team_chats");
   return <PanelPopover open={open()} setOpen={next => {
     if (saving()) return;
     open.set(next);
@@ -105,17 +105,17 @@ export function TeamRosterPopover(props: {
   </NavigationRow>}>
     <View class="gap-2">
       <PanelInput value={name()} disabled={saving()} onChange={({ value }) => name.set(value)}
-        accessibilityLabel={label("Group name (optional)", "群聊名称（可选）")} placeholder={label("Group name (optional)", "群聊名称（可选）")} />
+        accessibilityLabel={props.t("teams.panel.roster_popover_group_name_optional")} placeholder={props.t("teams.panel.roster_popover_group_name_optional")} />
       <If when={roster() === null && error() === null}>
-        <Text class="text-sm text-muted-foreground">{label("Loading agents…", "正在加载智能体…")}</Text>
+        <Text class="text-sm text-muted-foreground">{props.t("teams.panel.roster_popover_loading_agents")}</Text>
       </If>
       <If when={roster() !== null}>
-        <Text class="text-sm text-muted-foreground">{label("Leader", "组长")} · {roster()?.agents.find(agent => agent.id === leaderId())?.name || leaderId()}</Text>
+        <Text class="text-sm text-muted-foreground">{props.t("teams.panel.roster_popover_leader")} · {roster()?.agents.find(agent => agent.id === leaderId())?.name || leaderId()}</Text>
         <If when={!leaderAvailable()}>
-          <Text class="text-sm text-destructive">{label("The current agent is unavailable for this team.", "当前智能体无法加入此群聊。")}</Text>
+          <Text class="text-sm text-destructive">{props.t("teams.panel.roster_popover_the_current_agent_is_unavailable_for_this")}</Text>
         </If>
         <If when={candidates().length === 0}>
-          <Text class="text-sm text-muted-foreground">{label("No other agents available.", "暂无其他可用智能体。")}</Text>
+          <Text class="text-sm text-muted-foreground">{props.t("teams.panel.roster_popover_no_other_agents_available")}</Text>
         </If>
         <If when={candidates().length > 0}>
           <Scroll class="max-h-44">
@@ -131,8 +131,8 @@ export function TeamRosterPopover(props: {
       <If when={error()}>{message => <PanelStatus error message={message()} />}</If>
       <If when={error() && roster() === null} else={<PanelAction tone="primary"
         disabled={saving() || props.disabled() || !leaderAvailable() || !selected().length}
-        onPress={() => void create()} label={label("Create group chat", "创建群聊")} />}>
-        <PanelAction onPress={() => void load()} label={label("Retry agent list", "重试加载智能体")} />
+        onPress={() => void create()} label={props.t("teams.panel.roster_popover_create_group_chat")} />}>
+        <PanelAction onPress={() => void load()} label={props.t("teams.panel.roster_popover_retry_agent_list")} />
       </If>
     </View>
   </PanelPopover>;

@@ -2218,10 +2218,10 @@ export function Chat(props: {
     team.set(selected);
     hideWorkspace();
   };
-  const createTeam = () => <TeamRosterPopover sdk={sdk} chinese={chinese} leader={teamLeader}
+  const createTeam = () => <TeamRosterPopover sdk={sdk} t={props.t} leader={teamLeader}
     conversation={sessionKey} density={props.desktop?.density?.()} disabled={() => !canChangeConversation()}
     onCreated={openTeam} />;
-  const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
+  const sessionWorkspace = () => <Sessions t={props.t} sdk={sdk} desktop={desktop()} chinese={chinese}
     registerFilterFocus={props.registerFilterFocus}
     filterAgentId={() => filterAgentId()}
     teamAgent={teamLeader} selectedTeam={() => team()?.id ?? null} unreadTeam={id => unreadTeams().has(id)}
@@ -2930,7 +2930,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() ? sessionKey() : null}>
-          {(key) => <RunActivity t={props.t} sdk={sdk} session={key()} chinese={chinese} revision={workflowRevision()} projectId={roomProjectId()} onAnswered={() => void load()} onOpenTask={(runId, id, target) => {
+          {(key) => <RunActivity t={props.t} sdk={sdk} session={key()} revision={workflowRevision()} projectId={roomProjectId()} onAnswered={() => void load()} onOpenTask={(runId, id, target) => {
             if (!target) return;
             openTeam(target, { runId, id });
           }} />}

@@ -20056,3 +20056,27 @@ test("i18n_agents_switch preserves the agent draft and translates the current fa
   expect(app.value("label:New Agent ID")).toBe("created");
   expect(rpcCalls(app, "agents.create")).toBe(1);
 });
+
+test("i18n_teams_switch keeps the directory error and updates the open template dialog", async () => {
+  const app = await openPanel({ width: 390, locale: "en-US", host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => new FixtureRefusal("denied"),
+    "teams.list_templates": () => ({ templates: [{ name: "Release review", description: "Check the release",
+      default_goal: "Publish approved notes", leader_id: "reviewer", member_count: 2, task_count: 3 }] }),
+  }) } });
+  await openModuleTab(app, "Teams");
+  await app.waitFor("Unable to read teams.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("无法读取团队。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.press("Create from template");
+  await app.press("label:Team template");
+  await app.press("role:option[Release review]");
+  await app.type("label:New team name", "Draft {name}");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:新团队名称");
+  expect(app.value("label:新团队名称")).toBe("Draft {name}");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  expect(app.value("label:New team name")).toBe("Draft {name}");
+  expect(rpcCalls(app, "teams.list")).toBe(1);
+});

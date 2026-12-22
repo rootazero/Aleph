@@ -486,7 +486,7 @@ export function TeamConversationView(props: {
           </View>}
         </List>}
       </If>
-      <RunActivity t={props.t} sdk={sdk} team={props.team()} session={props.team().id} chinese={props.chinese} receipt={orchestration()} revision={revision()} onAnswered={() => void load()} onOpenTask={openTask} />
+      <RunActivity t={props.t} sdk={sdk} team={props.team()} session={props.team().id} receipt={orchestration()} revision={revision()} onAnswered={() => void load()} onOpenTask={openTask} />
       <If when={run()}><PanelAction class="self-start" disabled={pending()} onPress={() => void stop()} label={props.t("chat.panel.team_stop")} /></If>
       <If when={unknown()}>
         <If when={unknownCommand()} else={<PanelAction class="self-start" onPress={() => { unknown.set(false); notice.set(""); }} label={props.t("chat.panel.resume_composing")} />}>
@@ -506,7 +506,7 @@ export function TeamConversationView(props: {
           accessibilityLabel={props.t("chat.panel.team_show_task_status_for_subject", { subject: String(task().subject) })}
           onPress={() => { taskRequest.set({ id: task().id }); workspace.set("tasks"); }}>
           <Text class="min-w-0 truncate text-foreground">{task().subject}</Text>
-          <Text class="shrink-0 text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+          <Text class="shrink-0 text-muted-foreground">{taskStatusLabel(task().status, props.t)}</Text>
           <If when={(tasks()?.length ?? 0) > 1}>
             <Text class="shrink-0 text-muted-foreground">+{(tasks()?.length ?? 1) - 1}</Text>
           </If>
@@ -531,9 +531,9 @@ export function TeamConversationView(props: {
             ]} />
         }</If>
         <Each of={[props.team()]} key={(team) => team.id}>{(team) => <>
-          <Teams sdk={sdk} chinese={props.chinese} scopedTeam={team()}
+          <Teams sdk={sdk} t={props.t} scopedTeam={team()}
             visible={workspace() === "tasks"} onTasks={tasks.set} taskRequest={taskRequest()} runId={taskRequest()?.runId} taskId={taskRequest()?.id} />
-          <If when={workspace() === "deliverables"}><TeamDeliverables onOpenTask={openTask} sdk={sdk} teamId={team().id} chinese={props.chinese} /></If>
+          <If when={workspace() === "deliverables"}><TeamDeliverables onOpenTask={openTask} sdk={sdk} teamId={team().id} t={props.t} /></If>
         </>}</Each>
       </View>
     </WorkspacePane>

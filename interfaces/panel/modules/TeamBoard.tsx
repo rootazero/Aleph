@@ -1,12 +1,13 @@
+import type { Translator } from "../i18n";
 import { cleanup, computed, Scroll, signal, Text, View, type GestureResponderEvent, type ScrollRef, type ViewRef } from "nsh";
 import { PanelAction, panelCard, PanelEmpty, PanelInput, PanelMeta } from "../ui";
 import { BOARD_COLUMNS, TASK_ACTIONS, dispatcherManaged, primaryTaskActions, taskActions, taskColumn, taskStatusLabel, type BoardColumn, type TaskAction, type TeamTask } from "./teamTasks";
 
-const priorities = new Map<string, { label: [string, string]; accent: string; pill: string }>([
-  ["critical", { label: ["Critical", "紧急"], accent: "bg-destructive", pill: "bg-destructive/10 text-destructive" }],
-  ["high", { label: ["High", "高"], accent: "bg-amber-500", pill: "bg-amber-500/10 text-amber-700" }],
-  ["medium", { label: ["Medium", "中"], accent: "bg-primary", pill: "bg-primary/10 text-primary" }],
-  ["low", { label: ["Low", "低"], accent: "bg-muted-foreground", pill: "bg-muted text-muted-foreground" }],
+const priorities = new Map<string, { label: (t: Translator) => string; accent: string; pill: string }>([
+  ["critical", { label: t => t("teams.panel.priority_critical"), accent: "bg-destructive", pill: "bg-destructive/10 text-destructive" }],
+  ["high", { label: t => t("teams.panel.priority_high"), accent: "bg-amber-500", pill: "bg-amber-500/10 text-amber-700" }],
+  ["medium", { label: t => t("teams.panel.priority_medium"), accent: "bg-primary", pill: "bg-primary/10 text-primary" }],
+  ["low", { label: t => t("teams.panel.priority_low"), accent: "bg-muted-foreground", pill: "bg-muted text-muted-foreground" }],
 ]);
 
 // A status filter: raised and ringed when chosen, like `PanelSegmented`,
@@ -22,13 +23,12 @@ function ownerInitials(owner: string) {
 
 export function TeamBoard(props: {
   tasks: TeamTask[];
-  chinese: () => boolean;
+  t: Translator;
   wide: boolean;
   busy: boolean;
   onOpen: (taskId: string) => void;
   onAction: (taskId: string, action: TaskAction) => void;
 }) {
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const query = signal("");
   const filter = signal<BoardColumn | null>(null);
   const viewportHeight = signal<number | null>(null);
@@ -113,7 +113,7 @@ export function TeamBoard(props: {
           class={`absolute bottom-2 left-0 top-2 w-1 rounded-r ${level().accent}`} />}</If>
         <View class="flex-row items-center gap-1">
           <If when={task().status === "in_progress"}><View accessibilityElementsHidden={true} class="h-1.5 w-1.5 rounded-full bg-primary" /></If>
-          <PanelAction class="min-w-0 flex-1 justify-start px-1" accessibilityLabel={t(`Open task ${task().subject}`, `打开任务 ${task().subject}`)}
+          <PanelAction class="min-w-0 flex-1 justify-start px-1" accessibilityLabel={props.t("teams.panel.board_open_task_subject", { subject: String(task().subject) })}
             onPress={() => props.onOpen(task().id)}><Text class="text-sm font-medium text-foreground">{task().subject}</Text></PanelAction>
           <If when={props.wide && !props.busy && taskActions(task()).length > 0}>
             <View testID={`drag-team-task-${task().id}`} accessibilityElementsHidden={true} class="items-center justify-center rounded p-1"
@@ -126,9 +126,9 @@ export function TeamBoard(props: {
           </If>
         </View>
         <If when={task().status === "pending" && dispatcherManaged(task())}>
-          <Text class="text-xs text-muted-foreground">{t("Starts when scheduled", "由调度器启动")}</Text>
+          <Text class="text-xs text-muted-foreground">{props.t("teams.panel.board_starts_when_scheduled")}</Text>
         </If>
-        <If when={task().status === "unsatisfiable"}><Text class="text-xs text-amber-600">{taskStatusLabel(task().status, props.chinese())}</Text></If>
+        <If when={task().status === "unsatisfiable"}><Text class="text-xs text-amber-600">{taskStatusLabel(task().status, props.t)}</Text></If>
         <If when={task().run_id}><Text class="truncate text-xs text-muted-foreground">{task().run_id} · {task().step_id}</Text></If>
         <If when={task().description}><Text class="truncate text-xs text-muted-foreground">{task().description}</Text></If>
         <View class="flex-row flex-wrap items-center gap-1">
@@ -137,37 +137,37 @@ export function TeamBoard(props: {
             <Text class="truncate text-xs text-muted-foreground">{owner()}</Text>
           </View>}</If>
           <If when={priority()} else={<Text class="text-xs text-muted-foreground">{task().priority}</Text>}>
-            {(level) => <Text class={`rounded px-1.5 py-0.5 text-xs ${level().pill}`}>{t(...level().label)}</Text>}
+            {(level) => <Text class={`rounded px-1.5 py-0.5 text-xs ${level().pill}`}>{level().label(props.t)}</Text>}
           </If>
           <If when={task().status === "waiting_review"}>
-            <Text class="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">{t("Review", "审核")}</Text>
+            <Text class="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">{props.t("teams.panel.board_review")}</Text>
           </If>
           <If when={dependencyCount() > 0}>
             <Text class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-              {t(`${dependencyCount()} dependencies`, `${dependencyCount()} 项依赖`)}
+              {props.t("teams.panel.board_dependency_count_dependencies", { dependency_count: String(dependencyCount()) })}
             </Text>
           </If>
         </View>
         <View class="flex-row flex-wrap gap-1">
           <Each of={primaryTaskActions(task())} key={(action) => action}>{(action) => <PanelAction disabled={props.busy}
-            accessibilityDescription={task().subject} onPress={() => props.onAction(task().id, action())} label={TASK_ACTIONS[action()][props.chinese() ? "zh" : "en"]} />}</Each>
+            accessibilityDescription={task().subject} onPress={() => props.onAction(task().id, action())} label={TASK_ACTIONS[action()].label(props.t)} />}</Each>
         </View>
       </View>;
     }}</Each>
   </View>;
 
   return <View class="min-h-0 min-w-0 flex-1 gap-2">
-    <PanelInput value={query()} accessibilityLabel={t("Search tasks", "搜索任务")}
-      placeholder={t("Search tasks", "搜索任务")} onChange={({ value }) => query.set(value)} />
+    <PanelInput value={query()} accessibilityLabel={props.t("teams.panel.board_search_tasks")}
+      placeholder={props.t("teams.panel.board_search_tasks")} onChange={({ value }) => query.set(value)} />
     <View class="shrink-0 flex-row flex-wrap gap-1">
       <PanelAction tone="quiet" class={FILTER_CHOICE} selected={filter() === null} onPress={() => filter.set(null)}
-        label={t("All statuses", "全部状态")} />
+        label={props.t("teams.panel.board_all_statuses")} />
       <Each of={BOARD_COLUMNS} key={([key]) => key}>{(column) => <PanelAction tone="quiet" class={FILTER_CHOICE} selected={filter() === column()[0]}
         onPress={() => filter.set(filter() === column()[0] ? null : column()[0])}>
-        <Text class="text-sm tabular-nums text-foreground">{column()[props.chinese() ? 2 : 1]} · {grouped().get(column()[0])?.length ?? 0}</Text>
+        <Text class="text-sm tabular-nums text-foreground">{column()[1](props.t)} · {grouped().get(column()[0])?.length ?? 0}</Text>
       </PanelAction>}</Each>
     </View>
-    <If when={!grouped().size}><PanelEmpty text={query().trim() ? t("No matching tasks", "没有匹配的任务") : t("No tasks", "暂无任务")} /></If>
+    <If when={!grouped().size}><PanelEmpty text={query().trim() ? props.t("teams.panel.board_no_matching_tasks") : props.t("teams.panel.board_no_tasks")} /></If>
     <Scroll ref={(ref) => { viewport = ref; }} horizontal={props.wide} scrollbar class="min-h-0 flex-1" testID="team-board"
       onLayout={({ bounds }) => viewportHeight.set(bounds.size.height)} onScroll={({ offset }) => { scrollX = offset.x; }}>
       <View class={props.wide ? "flex-row items-stretch gap-2 pr-2" : "gap-2"} style={props.wide && viewportHeight() !== null ? { height: viewportHeight()! } : undefined}>
@@ -175,8 +175,8 @@ export function TeamBoard(props: {
           ref={(ref) => { columns.set(column()[0], ref); }} testID={`team-column-${column()[0]}`}
           class={`${panelCard()} ${props.wide ? "w-52 shrink-0" : "w-full"} gap-2 bg-muted/40 p-2 ${dropTargets().includes(column()[0]) ? "border-primary" : ""}`}>
           <View class="flex-row items-center gap-2 p-1">
-            <View class={`h-2 w-2 rounded-full ${column()[3]}`} />
-            <Text class="flex-1 text-sm font-semibold text-foreground">{column()[props.chinese() ? 2 : 1]}</Text>
+            <View class={`h-2 w-2 rounded-full ${column()[2]}`} />
+            <Text class="flex-1 text-sm font-semibold text-foreground">{column()[1](props.t)}</Text>
             <PanelMeta numeric>{String(grouped().get(column()[0])?.length ?? 0)}</PanelMeta>
           </View>
           <If when={props.wide} else={cardRows(column()[0])}>

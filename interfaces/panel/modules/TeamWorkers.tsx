@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../i18n";
 import { cleanup, List, signal, Text, View } from "nsh";
 import { PanelAction, PanelDialog, PanelEmpty, PanelSection, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "../shell/sdk";
@@ -14,13 +15,12 @@ type Worker = {
 };
 const workerKey = (worker: Worker) => JSON.stringify([worker.harness_id, worker.cwd, worker.session_name]);
 
-export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function TeamWorkers(props: { sdk: PanelSdk; t: Translator }) {
   const { sdk } = props;
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
-  const states = { dormant: "休眠", idle: "空闲", busy: "运行中", error: "错误" };
+  const states = { dormant: () => props.t("teams.panel.worker_dormant"), idle: () => props.t("teams.panel.worker_idle"), busy: () => props.t("teams.panel.worker_busy"), error: () => props.t("teams.panel.worker_error") };
   const workers = signal<Worker[]>([]);
   const pending = signal(false);
-  const error = signal<string | null>(null);
+  const error = messageSignal(props.t);
   const confirmation = signal<string | null>(null);
   let disposed = false;
   let queued = false;
@@ -33,7 +33,7 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
       return;
     }
     pending.set(true);
-    error.set(null);
+    error.set("");
     try {
       const rows = await sdk.invoke("acp.sessions.list");
       if (!active()) return;
@@ -44,8 +44,8 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
       workers.set([]);
       confirmation.set(null);
       error.set(cause instanceof RpcError && cause.code === -32000
-        ? t("ACP Workers require administrator permission.", "ACP Worker 需要管理员权限。")
-        : t("ACP worker status is unavailable.", "无法读取 ACP Worker 状态。"));
+        ? { key: "teams.panel.workers_acp_workers_require_administrator_permission", args: undefined }
+        : { key: "teams.panel.workers_acp_worker_status_is_unavailable", args: undefined });
     } finally {
       if (active()) {
         pending.set(false);
@@ -61,7 +61,7 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
     const worker = workers().find((row) => workerKey(row) === key);
     if (!active() || pending() || !worker || (action === "cancel" && !worker.alive)) return;
     confirmation.set(null);
-    error.set(null);
+    error.set("");
     pending.set(true);
     try {
       const reply = await sdk.invokeOnConnection(action === "cancel" ? "acp.sessions.cancel" : "acp.sessions.shutdown", {
@@ -73,7 +73,7 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
     } catch {
       if (active()) {
         workers.set([]);
-        error.set(t("The Gateway did not confirm the action. Refresh ACP workers before trying again.", "Gateway 未确认操作。请刷新 ACP Worker 后重试。"));
+        error.set({ key: "teams.panel.workers_the_gateway_did_not_confirm_the_action", args: undefined });
       }
       return;
     } finally {
@@ -90,38 +90,38 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
   void refresh();
 
   return <View class="flex-1 gap-3">
-    <Text class="shrink-0 text-sm text-muted-foreground">{t("Inspect and manage ACP sessions launched by agents.", "查看和管理 Agent 启动的 ACP 会话。")}</Text>
+    <Text class="shrink-0 text-sm text-muted-foreground">{props.t("teams.panel.workers_inspect_and_manage_acp_sessions_launched_by")}</Text>
     <View class="flex-row flex-wrap gap-2 items-center">
-      <PanelAction disabled={pending()} onPress={() => void refresh()} label={t("Refresh ACP workers", "刷新 ACP Worker")} />
+      <PanelAction disabled={pending()} onPress={() => void refresh()} label={props.t("teams.panel.workers_refresh_acp_workers")} />
     </View>
     <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
     <List each={workers()} keyExtractor={workerKey} class="min-h-0 flex-1"
       empty={<If when={!error()}>
         <If when={pending()} else={<View class="gap-1">
-          <PanelEmpty text={t("No ACP workers.", "暂无 ACP Worker。")} />
+          <PanelEmpty text={props.t("teams.panel.workers_no_acp_workers")} />
           <Text class="text-sm text-muted-foreground">
-            {t("Sessions appear here after an agent delegates work with acp_delegate.", "Agent 通过 acp_delegate 委派工作后，会话会显示在这里。")}
+            {props.t("teams.panel.workers_sessions_appear_here_after_an_agent_delegates")}
           </Text>
         </View>}>
-          <PanelStatus message={t("Loading ACP workers…", "正在读取 ACP Worker…")} />
+          <PanelStatus message={props.t("teams.panel.workers_loading_acp_workers")} />
         </If>
       </If>}>
       {(row) => <View class="mb-2"><PanelSection>
         <Text class="text-sm text-foreground">{row().harness_id}{row().session_name ? ` · ${row().session_name}` : ""}</Text>
         <Text class="text-sm text-muted-foreground">{row().cwd}</Text>
-        <Text class="text-sm text-foreground">{t(row().state, states[row().state])}</Text>
-        <If when={row().state !== "dormant"}><Text class="text-sm text-foreground">{row().alive ? t("Online", "在线") : t("Offline", "离线")}</Text></If>
+        <Text class="text-sm text-foreground">{states[row().state]()}</Text>
+        <If when={row().state !== "dormant"}><Text class="text-sm text-foreground">{row().alive ? props.t("teams.panel.workers_online") : props.t("teams.panel.workers_offline")}</Text></If>
         <If when={row().acp_session_id}><Text class="text-sm text-muted-foreground">{row().acp_session_id}</Text></If>
         <If when={row().load_error}>{(message) => <PanelStatus error message={message()} />}</If>
         <View class="flex-row flex-wrap gap-2">
-          <PanelAction disabled={pending() || !row().alive} onPress={() => void act(workerKey(row()), "cancel")} label={t("Cancel turn", "取消当前运行")} />
-          <PanelAction tone="danger" disabled={pending()} onPress={() => confirmation.set(workerKey(row()))} label={t("Shut down", "关闭")} />
+          <PanelAction disabled={pending() || !row().alive} onPress={() => void act(workerKey(row()), "cancel")} label={props.t("teams.panel.workers_cancel_turn")} />
+          <PanelAction tone="danger" disabled={pending()} onPress={() => confirmation.set(workerKey(row()))} label={props.t("teams.panel.workers_shut_down")} />
         </View>
       </PanelSection></View>}
     </List>
-    <If when={confirmation()}>{(key) => <PanelDialog title={t("Shut down ACP worker", "关闭 ACP Worker")}
-      cancel={{ label: t("Keep worker", "保留 Worker"), run: () => confirmation.set(null) }}
-      confirm={{ label: t("Confirm shut down", "确认关闭"), tone: "danger", disabled: pending(), run: () => act(key(), "shutdown") }}>
+    <If when={confirmation()}>{(key) => <PanelDialog title={props.t("teams.panel.workers_shut_down_acp_worker")}
+      cancel={{ label: props.t("teams.panel.workers_keep_worker"), run: () => confirmation.set(null) }}
+      confirm={{ label: props.t("teams.panel.workers_confirm_shut_down"), tone: "danger", disabled: pending(), run: () => act(key(), "shutdown") }}>
       <If when={workers().find((worker) => workerKey(worker) === key())}>{(worker) => <Text class="text-sm text-foreground">
         {worker().harness_id}{worker().session_name ? ` · ${worker().session_name}` : ""} · {worker().cwd}
       </Text>}</If>

@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelDialog, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelSelect, PanelStatus } from "../ui";
 import type { PanelSdk } from "../shell/sdk";
@@ -8,8 +9,7 @@ import { newIdempotencyKey } from "./chatIdempotency";
 
 type Template = { name: string; description: string; default_goal?: string; leader_id: string; member_count: number; task_count: number };
 
-function TeamTemplateForm(props: { sdk: PanelSdk; chinese: () => boolean; onClose: () => void; onCreated: (id: string) => void }) {
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+function TeamTemplateForm(props: { sdk: PanelSdk; t: Translator; onClose: () => void; onCreated: (id: string) => void }) {
   const templates = signal<Template[]>([]);
   const template = signal<string | null>(null);
   const name = signal("");
@@ -66,47 +66,45 @@ function TeamTemplateForm(props: { sdk: PanelSdk; chinese: () => boolean; onClos
   }
 
   void load();
-  return <PanelDialog role="dialog" title={t("Create team from template", "从模板创建团队")}
-    cancel={{ label: t("Close", "关闭"), run: close }}
+  return <PanelDialog role="dialog" title={props.t("teams.panel.directory_create_team_from_template")}
+    cancel={{ label: props.t("teams.panel.directory_close"), run: close }}
     confirm={{
-      label: sending() ? t("Creating team…", "正在创建团队…") : failed() ? t("Retry creation", "重试创建") : t("Create team", "创建团队"),
+      label: sending() ? props.t("teams.panel.directory_creating_team") : failed() ? props.t("teams.panel.directory_retry_creation") : props.t("teams.panel.directory_create_team"),
       disabled: sending() || !picked() || !name().trim(), run: create,
     }}>
-      <If when={loading()}><PanelStatus message={t("Loading templates…", "正在加载模板…")} /></If>
+      <If when={loading()}><PanelStatus message={props.t("teams.panel.directory_loading_templates")} /></If>
       <If when={loadFailed()}>
-        <PanelStatus error message={t("Unable to load team templates.", "无法读取团队模板。")} />
-        <PanelAction class="self-start" onPress={() => void load()} label={t("Retry templates", "重试读取模板")} />
+        <PanelStatus error message={props.t("teams.panel.directory_unable_to_load_team_templates")} />
+        <PanelAction class="self-start" onPress={() => void load()} label={props.t("teams.panel.directory_retry_templates")} />
       </If>
       <If when={!loading() && !loadFailed() && !templates().length}>
-        <PanelStatus message={t("No team templates", "暂无团队模板")} />
+        <PanelStatus message={props.t("teams.panel.directory_no_team_templates")} />
       </If>
-      <PanelSelect label={t("Team template", "团队模板")} placeholder={t("Select a template", "选择模板")}
+      <PanelSelect label={props.t("teams.panel.directory_team_template")} placeholder={props.t("teams.panel.directory_select_a_template")}
         items={templates().map((entry) => ({ value: entry.name, title: entry.name }))} value={template()}
         disabled={locked() || !templates().length} onChange={template.set} />
       <If when={picked()}>{(entry) => <View class="gap-1">
         <Text class="text-sm text-muted-foreground">{entry().description}</Text>
-        <Text class="text-sm text-muted-foreground">{t(`Template roster · Lead ${entry().leader_id} · ${entry().member_count} members · ${entry().task_count} tasks`,
-          `模板配置 · 组长 ${entry().leader_id} · ${entry().member_count} 名成员 · ${entry().task_count} 项任务`)}</Text>
+        <Text class="text-sm text-muted-foreground">{props.t("teams.panel.directory_template_roster_lead_leader_id_member_count", { leader_id: String(entry().leader_id), member_count: String(entry().member_count), task_count: String(entry().task_count) })}</Text>
         <If when={entry().default_goal}><Text class="text-sm text-muted-foreground">
-          {t(`Default goal · ${entry().default_goal}`, `默认目标 · ${entry().default_goal}`)}
+          {props.t("teams.panel.directory_default_goal_default_goal", { default_goal: String(entry().default_goal) })}
         </Text></If>
       </View>}</If>
-      <PanelInput accessibilityLabel={t("New team name", "新团队名称")} placeholder={t("Team name (required)", "团队名称（必填）")}
+      <PanelInput accessibilityLabel={props.t("teams.panel.directory_new_team_name")} placeholder={props.t("teams.panel.directory_team_name_required")}
         value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
-      <PanelInput accessibilityLabel={t("Team goal", "团队目标")} placeholder={picked()?.default_goal
-        ? t("Leave blank to use the default goal", "留空则使用默认目标") : t("Goal (optional)", "目标（可选）")}
+      <PanelInput accessibilityLabel={props.t("teams.panel.directory_team_goal")} placeholder={picked()?.default_goal
+        ? props.t("teams.panel.directory_leave_blank_to_use_the_default_goal") : props.t("teams.panel.directory_goal_optional")}
         value={goal()} onChange={({ value }) => goal.set(value)} disabled={locked()} multiline />
-      <If when={failed()}><PanelStatus error message={t("Team creation could not be confirmed.", "无法确认团队已创建。")} /></If>
+      <If when={failed()}><PanelStatus error message={props.t("teams.panel.directory_team_creation_could_not_be_confirmed")} /></If>
   </PanelDialog>;
 }
 
 const TASKS_PER_PAGE = 25;
 
-function TeamTaskSummary(props: { sdk: PanelSdk; teamId: string; chinese: () => boolean; readTasks: () => Promise<TeamTask[]> }) {
+function TeamTaskSummary(props: { sdk: PanelSdk; teamId: string; t: Translator; readTasks: () => Promise<TeamTask[]> }) {
   const tasks = signal<TeamTask[] | null>(null);
   const failed = signal(false);
   const page = signal(0);
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const counts = computed(() => {
     const result = new Map<string, number>();
     for (const task of tasks() ?? []) {
@@ -139,25 +137,25 @@ function TeamTaskSummary(props: { sdk: PanelSdk; teamId: string; chinese: () => 
   void refresh();
   return <View class="gap-2">
     <View class="flex-row flex-wrap gap-2">
-      <Text class="text-sm font-semibold text-foreground">{t("Task summary", "任务概况")}</Text>
+      <Text class="text-sm font-semibold text-foreground">{props.t("teams.panel.directory_task_summary")}</Text>
       <If when={tasks()}><Text class="text-sm text-muted-foreground">
-        {BOARD_COLUMNS.filter(([status]) => counts().has(status)).map(([status, en, zh]) =>
-          `${t(en, zh)} ${counts().get(status)}`).join(" · ") || t("No tasks", "暂无任务")}
+        {BOARD_COLUMNS.filter(([status]) => counts().has(status)).map(([status, label]) =>
+          `${label(props.t)} ${counts().get(status)}`).join(" · ") || props.t("teams.panel.board_no_tasks")}
       </Text></If>
-      <If when={failed()}><Text class="text-sm text-muted-foreground">{t("Task summary unavailable", "任务概况不可用")}</Text></If>
+      <If when={failed()}><Text class="text-sm text-muted-foreground">{props.t("teams.panel.directory_task_summary_unavailable")}</Text></If>
     </View>
     <Each of={(tasks() ?? []).slice(page() * TASKS_PER_PAGE, (page() + 1) * TASKS_PER_PAGE)} key={(task) => task.id}>{(task) =>
       <View class="flex-row flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1.5">
         <Text class="min-w-32 flex-1 text-sm text-foreground">{task().subject}</Text>
-        <Text class="text-sm text-muted-foreground">{task().owner || t("Unassigned", "未分配")}</Text>
-        <Text class="text-sm text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+        <Text class="text-sm text-muted-foreground">{task().owner || props.t("teams.panel.directory_unassigned")}</Text>
+        <Text class="text-sm text-muted-foreground">{taskStatusLabel(task().status, props.t)}</Text>
       </View>}
     </Each>
     <If when={pageCount() > 1}>
       <View class="flex-row flex-wrap items-center gap-2">
-        <PanelAction disabled={page() === 0} onPress={() => page.set(page() - 1)} label={t("Previous tasks", "上一页任务")} />
+        <PanelAction disabled={page() === 0} onPress={() => page.set(page() - 1)} label={props.t("teams.panel.directory_previous_tasks")} />
         <PanelMeta numeric>{`${page() + 1} / ${pageCount()}`}</PanelMeta>
-        <PanelAction disabled={page() >= pageCount() - 1} onPress={() => page.set(page() + 1)} label={t("Next tasks", "下一页任务")} />
+        <PanelAction disabled={page() >= pageCount() - 1} onPress={() => page.set(page() + 1)} label={props.t("teams.panel.directory_next_tasks")} />
       </View>
     </If>
   </View>;
@@ -165,7 +163,7 @@ function TeamTaskSummary(props: { sdk: PanelSdk; teamId: string; chinese: () => 
 
 export function TeamDirectory(props: {
   sdk: PanelSdk;
-  chinese: () => boolean;
+  t: Translator;
   teams: TeamSummary[] | null;
   expandedId: string | null;
   error: string | null;
@@ -178,47 +176,46 @@ export function TeamDirectory(props: {
   readTasks: (teamId: string) => Promise<TeamTask[]>;
 }) {
   const creating = signal(false);
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const activeCount = () => props.teams?.filter((team) => team.status !== "disbanded").length ?? 0;
   const disbandedCount = () => (props.teams?.length ?? 0) - activeCount();
   return <>
     <View class="shrink-0 flex-row flex-wrap items-center gap-2">
       <If when={props.teams}><Text class="grow shrink-0 text-sm text-muted-foreground">
-        {t(`${activeCount()} active · ${disbandedCount()} disbanded`, `${activeCount()} 个活跃 · ${disbandedCount()} 个已解散`)}
+        {props.t("teams.panel.directory_active_count_active_disbanded_count_disbanded", { active_count: String(activeCount()), disbanded_count: String(disbandedCount()) })}
       </Text></If>
       <PanelAction disabled={props.loading} onPress={() => props.onRefresh()} label={props.loading && props.teams
-        ? t("Refreshing teams…", "正在刷新团队…") : t("Refresh teams", "刷新团队")} />
-      <PanelAction tone="primary" onPress={() => creating.set(true)} label={t("Create from template", "从模板创建")} />
+        ? props.t("teams.panel.directory_refreshing_teams") : props.t("teams.panel.directory_refresh_teams")} />
+      <PanelAction tone="primary" onPress={() => creating.set(true)} label={props.t("teams.panel.directory_create_from_template")} />
     </View>
     <Scroll class="min-h-0 flex-1" scrollbar>
       <View class="gap-2">
         <If when={props.error}>{(message) => <PanelStatus error message={message()} />}</If>
-        <If when={!props.teams && props.loading}><PanelStatus message={t("Loading teams…", "正在加载团队…")} /></If>
-        <If when={!props.loading && !props.error && props.teams?.length === 0}><PanelEmpty text={t("No teams", "暂无团队")} /></If>
+        <If when={!props.teams && props.loading}><PanelStatus message={props.t("teams.panel.directory_loading_teams")} /></If>
+        <If when={!props.loading && !props.error && props.teams?.length === 0}><PanelEmpty text={props.t("teams.panel.directory_no_teams")} /></If>
         <Each of={props.teams ?? []} key={(team) => team.id}>{(row) => <PanelSection>
           <View class="flex-row flex-wrap items-center gap-2">
-            <PanelAction class="min-w-0 flex-1 justify-start" accessibilityLabel={t(`Details for ${row().name}`, `${row().name} 的详情`)}
+            <PanelAction class="min-w-0 flex-1 justify-start" accessibilityLabel={props.t("teams.panel.directory_details_for_name", { name: String(row().name) })}
               accessibilityState={{ expanded: props.expandedId === row().id }} onPress={() => props.onToggle(row())}>
               <Text class="truncate text-sm font-semibold text-foreground">{row().name}</Text>
             </PanelAction>
-            <Text class="text-sm text-muted-foreground">{row().status === "disbanded" ? t("Disbanded", "已解散") : t("Active", "活跃")}</Text>
+            <Text class="text-sm text-muted-foreground">{row().status === "disbanded" ? props.t("teams.panel.details_disbanded") : props.t("teams.panel.details_active")}</Text>
             <If when={row().member_count !== undefined}>
-              <Text class="text-sm text-muted-foreground">{t(`${row().member_count} ${row().member_count === 1 ? "member" : "members"}`, `${row().member_count} 名成员`)}</Text>
+              <Text class="text-sm text-muted-foreground">{props.t("teams.panel.member_count", { count: row().member_count! })}</Text>
             </If>
-            <PanelAction accessibilityLabel={t(`Open team ${row().name}`, `打开团队 ${row().name}`)} onPress={() => props.onOpen(row())}
-              label={t("Open board", "打开看板")} />
+            <PanelAction accessibilityLabel={props.t("teams.panel.directory_open_team_name", { name: String(row().name) })} onPress={() => props.onOpen(row())}
+              label={props.t("teams.panel.directory_open_board")} />
           </View>
           <If when={props.expandedId === row().id}>
-            <TeamDetails sdk={props.sdk} teamId={row().id} chinese={props.chinese} inline allowDelete
+            <TeamDetails sdk={props.sdk} teamId={row().id} t={props.t} inline allowDelete
               onUnavailable={() => props.onUnavailable(row().id)} onName={(name) => props.onName(row().id, name)}
               onChanged={() => props.onRefresh()} />
-            <TeamTaskSummary sdk={props.sdk} chinese={props.chinese} teamId={row().id} readTasks={() => props.readTasks(row().id)} />
+            <TeamTaskSummary sdk={props.sdk} t={props.t} teamId={row().id} readTasks={() => props.readTasks(row().id)} />
           </If>
         </PanelSection>}</Each>
       </View>
     </Scroll>
     <If when={creating()}>
-      <TeamTemplateForm sdk={props.sdk} chinese={props.chinese} onClose={() => creating.set(false)}
+      <TeamTemplateForm sdk={props.sdk} t={props.t} onClose={() => creating.set(false)}
         onCreated={(id) => { creating.set(false); props.onRefresh(id); }} />
     </If>
   </>;

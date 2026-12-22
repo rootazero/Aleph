@@ -1206,6 +1206,247 @@ export type Args = {
   "startup.ticket": undefined;
   "startup.token": undefined;
   "startup.unavailable": undefined;
+  "teams.panel.action_approve": undefined;
+  "teams.panel.action_cancel": undefined;
+  "teams.panel.action_complete": undefined;
+  "teams.panel.action_fail": undefined;
+  "teams.panel.action_pause": undefined;
+  "teams.panel.action_reject": undefined;
+  "teams.panel.action_resume": undefined;
+  "teams.panel.action_retry": undefined;
+  "teams.panel.action_skip": undefined;
+  "teams.panel.action_start": undefined;
+  "teams.panel.back_to_page": { "page": string };
+  "teams.panel.board_all_statuses": undefined;
+  "teams.panel.board_dependency_count_dependencies": { "dependency_count": string };
+  "teams.panel.board_en": undefined;
+  "teams.panel.board_no_matching_tasks": undefined;
+  "teams.panel.board_no_tasks": undefined;
+  "teams.panel.board_open_task_subject": { "subject": string };
+  "teams.panel.board_review": undefined;
+  "teams.panel.board_search_tasks": undefined;
+  "teams.panel.board_starts_when_scheduled": undefined;
+  "teams.panel.deliverables_could_not_load_team_deliverables": undefined;
+  "teams.panel.deliverables_no_team_deliverables": undefined;
+  "teams.panel.deliverables_refresh_deliverables": undefined;
+  "teams.panel.deliverables_view_task": undefined;
+  "teams.panel.details_active": undefined;
+  "teams.panel.details_cancel_rename": undefined;
+  "teams.panel.details_close_rename": undefined;
+  "teams.panel.details_delete_team": undefined;
+  "teams.panel.details_disband_name": { "name": string };
+  "teams.panel.details_disband_team": undefined;
+  "teams.panel.details_disbanded": undefined;
+  "teams.panel.details_lead": undefined;
+  "teams.panel.details_loading_team_details": undefined;
+  "teams.panel.details_members": undefined;
+  "teams.panel.details_no_team_members": undefined;
+  "teams.panel.details_permanently_delete_name_and_its_task_history": { "name": string };
+  "teams.panel.details_refresh_team_details": undefined;
+  "teams.panel.details_rename_team": undefined;
+  "teams.panel.details_retry_team_change": undefined;
+  "teams.panel.details_retry_team_rename": undefined;
+  "teams.panel.details_save_team_name": undefined;
+  "teams.panel.details_status": undefined;
+  "teams.panel.details_team_name": undefined;
+  "teams.panel.details_team_rename_could_not_be_confirmed": undefined;
+  "teams.panel.details_the_team_change_could_not_be_confirmed": undefined;
+  "teams.panel.details_unable_to_read_team_details": undefined;
+  "teams.panel.directory_active_count_active_disbanded_count_disbanded": { "active_count": string, "disbanded_count": string };
+  "teams.panel.directory_close": undefined;
+  "teams.panel.directory_create_from_template": undefined;
+  "teams.panel.directory_create_team": undefined;
+  "teams.panel.directory_create_team_from_template": undefined;
+  "teams.panel.directory_creating_team": undefined;
+  "teams.panel.directory_default_goal_default_goal": { "default_goal": string };
+  "teams.panel.directory_details_for_name": { "name": string };
+  "teams.panel.directory_goal_optional": undefined;
+  "teams.panel.directory_leave_blank_to_use_the_default_goal": undefined;
+  "teams.panel.directory_loading_teams": undefined;
+  "teams.panel.directory_loading_templates": undefined;
+  "teams.panel.directory_new_team_name": undefined;
+  "teams.panel.directory_next_tasks": undefined;
+  "teams.panel.directory_no_team_templates": undefined;
+  "teams.panel.directory_no_teams": undefined;
+  "teams.panel.directory_open_board": undefined;
+  "teams.panel.directory_open_team_name": { "name": string };
+  "teams.panel.directory_previous_tasks": undefined;
+  "teams.panel.directory_refresh_teams": undefined;
+  "teams.panel.directory_refreshing_teams": undefined;
+  "teams.panel.directory_retry_creation": undefined;
+  "teams.panel.directory_retry_templates": undefined;
+  "teams.panel.directory_select_a_template": undefined;
+  "teams.panel.directory_task_summary": undefined;
+  "teams.panel.directory_task_summary_unavailable": undefined;
+  "teams.panel.directory_team_creation_could_not_be_confirmed": undefined;
+  "teams.panel.directory_team_goal": undefined;
+  "teams.panel.directory_team_name_required": undefined;
+  "teams.panel.directory_team_template": undefined;
+  "teams.panel.directory_template_roster_lead_leader_id_member_count": { "leader_id": string, "member_count": string, "task_count": string };
+  "teams.panel.directory_unable_to_load_team_templates": undefined;
+  "teams.panel.directory_unassigned": undefined;
+  "teams.panel.history_artifact": undefined;
+  "teams.panel.history_audit_trail": undefined;
+  "teams.panel.history_back_to_plan": undefined;
+  "teams.panel.history_back_to_replay_tasks": undefined;
+  "teams.panel.history_comment": undefined;
+  "teams.panel.history_dependency_cycle_or_blocked_by_a_cycle": undefined;
+  "teams.panel.history_event": undefined;
+  "teams.panel.history_journal_recorded": undefined;
+  "teams.panel.history_layer_index": { "index": string };
+  "teams.panel.history_loading_plan": undefined;
+  "teams.panel.history_loading_replay": undefined;
+  "teams.panel.history_loading_task_replay": undefined;
+  "teams.panel.history_missing_task_id": { "id": string };
+  "teams.panel.history_no_recorded_activity": undefined;
+  "teams.panel.history_open_plan_task_subject": { "subject": string };
+  "teams.panel.history_prerequisites": undefined;
+  "teams.panel.history_refresh_plan": undefined;
+  "teams.panel.history_refresh_replay": undefined;
+  "teams.panel.history_refreshing_plan": undefined;
+  "teams.panel.history_refreshing_replay": undefined;
+  "teams.panel.history_replay_task_subject": { "subject": string };
+  "teams.panel.history_retry_task_replay": undefined;
+  "teams.panel.history_review_task_runs_comments_events_artifacts_and": undefined;
+  "teams.panel.history_run": undefined;
+  "teams.panel.history_select_a_task_to_view_its_replay": undefined;
+  "teams.panel.history_unable_to_read_task_replay": undefined;
+  "teams.panel.history_unable_to_read_team_plan": undefined;
+  "teams.panel.history_unable_to_read_team_replay": undefined;
+  "teams.panel.member_count": { "count": number };
+  "teams.panel.navigation_current_team": undefined;
+  "teams.panel.navigation_no_matching_teams": undefined;
+  "teams.panel.navigation_search_teams": undefined;
+  "teams.panel.navigation_select_team_name": { "name": string };
+  "teams.panel.navigation_team_pages": undefined;
+  "teams.panel.page_kanban": undefined;
+  "teams.panel.page_overview": undefined;
+  "teams.panel.page_plan": undefined;
+  "teams.panel.page_replay": undefined;
+  "teams.panel.page_workers": undefined;
+  "teams.panel.priority": undefined;
+  "teams.panel.priority_critical": undefined;
+  "teams.panel.priority_high": undefined;
+  "teams.panel.priority_low": undefined;
+  "teams.panel.priority_medium": undefined;
+  "teams.panel.priority_normal": undefined;
+  "teams.panel.roster_popover_create_group_chat": undefined;
+  "teams.panel.roster_popover_group_chat": undefined;
+  "teams.panel.roster_popover_group_name_optional": undefined;
+  "teams.panel.roster_popover_invalid_agent_roster": undefined;
+  "teams.panel.roster_popover_leader": undefined;
+  "teams.panel.roster_popover_loading_agents": undefined;
+  "teams.panel.roster_popover_no_other_agents_available": undefined;
+  "teams.panel.roster_popover_retry_agent_list": undefined;
+  "teams.panel.roster_popover_team_chats": undefined;
+  "teams.panel.roster_popover_the_current_agent_is_unavailable_for_this": undefined;
+  "teams.panel.roster_popover_unable_to_confirm_team_creation": undefined;
+  "teams.panel.status_blocked": undefined;
+  "teams.panel.status_cancelled": undefined;
+  "teams.panel.status_completed": undefined;
+  "teams.panel.status_failed": undefined;
+  "teams.panel.status_in_progress": undefined;
+  "teams.panel.status_paused": undefined;
+  "teams.panel.status_pending": undefined;
+  "teams.panel.status_skipped": undefined;
+  "teams.panel.status_waiting_review": undefined;
+  "teams.panel.task_activity_artifact_references": undefined;
+  "teams.panel.task_activity_comments": undefined;
+  "teams.panel.task_activity_completed": undefined;
+  "teams.panel.task_activity_confidence": undefined;
+  "teams.panel.task_activity_created": undefined;
+  "teams.panel.task_activity_decisions": undefined;
+  "teams.panel.task_activity_dependencies": undefined;
+  "teams.panel.task_activity_duration": undefined;
+  "teams.panel.task_activity_ended": undefined;
+  "teams.panel.task_activity_exit_journal": undefined;
+  "teams.panel.task_activity_h": undefined;
+  "teams.panel.task_activity_loading_task_activity": undefined;
+  "teams.panel.task_activity_min": undefined;
+  "teams.panel.task_activity_next_steps": undefined;
+  "teams.panel.task_activity_no_comments": undefined;
+  "teams.panel.task_activity_no_events": undefined;
+  "teams.panel.task_activity_no_runs": undefined;
+  "teams.panel.task_activity_owner": undefined;
+  "teams.panel.task_activity_post_comment": undefined;
+  "teams.panel.task_activity_posted": undefined;
+  "teams.panel.task_activity_posting": undefined;
+  "teams.panel.task_activity_priority": undefined;
+  "teams.panel.task_activity_recent_events": undefined;
+  "teams.panel.task_activity_recorded": undefined;
+  "teams.panel.task_activity_refresh_task_activity": undefined;
+  "teams.panel.task_activity_result": undefined;
+  "teams.panel.task_activity_runs": undefined;
+  "teams.panel.task_activity_s": undefined;
+  "teams.panel.task_activity_started": undefined;
+  "teams.panel.task_activity_task_comment": undefined;
+  "teams.panel.task_activity_this_task_is_no_longer_available": undefined;
+  "teams.panel.task_activity_unable_to_confirm_the_comment_refresh_task": undefined;
+  "teams.panel.task_activity_unable_to_read_task_activity": undefined;
+  "teams.panel.task_activity_write_a_comment": undefined;
+  "teams.panel.task_create_agent_id_optional": undefined;
+  "teams.panel.task_create_back_to_tasks": undefined;
+  "teams.panel.task_create_create_task": undefined;
+  "teams.panel.task_create_creating_task": undefined;
+  "teams.panel.task_create_describe_the_work_and_acceptance_criteria": undefined;
+  "teams.panel.task_create_new_task": undefined;
+  "teams.panel.task_create_retry_task_creation": undefined;
+  "teams.panel.task_create_task_creation_could_not_be_confirmed": undefined;
+  "teams.panel.task_create_task_description": undefined;
+  "teams.panel.task_create_task_owner": undefined;
+  "teams.panel.task_create_task_title": undefined;
+  "teams.panel.task_create_title_required": undefined;
+  "teams.panel.task_en_us": undefined;
+  "teams.panel.task_unsatisfiable": undefined;
+  "teams.panel.teams_approval_requires_a_measured_result": undefined;
+  "teams.panel.teams_choose_a_team_to_continue": undefined;
+  "teams.panel.teams_command_or_data_source": undefined;
+  "teams.panel.teams_comment_optional": undefined;
+  "teams.panel.teams_evidence_source": undefined;
+  "teams.panel.teams_evidence_type": undefined;
+  "teams.panel.teams_exit_code": undefined;
+  "teams.panel.teams_full_task_list": undefined;
+  "teams.panel.teams_keep_task_status": undefined;
+  "teams.panel.teams_line_count": undefined;
+  "teams.panel.teams_load_all_tasks": undefined;
+  "teams.panel.teams_loading_tasks": undefined;
+  "teams.panel.teams_measured_result": undefined;
+  "teams.panel.teams_numeric_measurement": undefined;
+  "teams.panel.teams_refresh_tasks": undefined;
+  "teams.panel.teams_requested_task_is_no_longer_available": undefined;
+  "teams.panel.teams_retry_task_change": undefined;
+  "teams.panel.teams_review_comment": undefined;
+  "teams.panel.teams_select_evidence_type": undefined;
+  "teams.panel.teams_show_recent_tasks": undefined;
+  "teams.panel.teams_showing_a_limited_task_list": undefined;
+  "teams.panel.teams_task_details": undefined;
+  "teams.panel.teams_task_status_change_could_not_be_confirmed": undefined;
+  "teams.panel.teams_team_details": undefined;
+  "teams.panel.teams_there_are_no_teams_to_open": undefined;
+  "teams.panel.teams_this_team_is_no_longer_available": undefined;
+  "teams.panel.teams_unable_to_read_task_status": undefined;
+  "teams.panel.teams_unable_to_read_teams": undefined;
+  "teams.panel.teams_unable_to_read_the_full_task_list": undefined;
+  "teams.panel.teams_updating_task_status_subject": { "subject": string };
+  "teams.panel.worker_busy": undefined;
+  "teams.panel.worker_dormant": undefined;
+  "teams.panel.worker_error": undefined;
+  "teams.panel.worker_idle": undefined;
+  "teams.panel.workers_acp_worker_status_is_unavailable": undefined;
+  "teams.panel.workers_acp_workers_require_administrator_permission": undefined;
+  "teams.panel.workers_cancel_turn": undefined;
+  "teams.panel.workers_confirm_shut_down": undefined;
+  "teams.panel.workers_inspect_and_manage_acp_sessions_launched_by": undefined;
+  "teams.panel.workers_keep_worker": undefined;
+  "teams.panel.workers_loading_acp_workers": undefined;
+  "teams.panel.workers_no_acp_workers": undefined;
+  "teams.panel.workers_offline": undefined;
+  "teams.panel.workers_online": undefined;
+  "teams.panel.workers_refresh_acp_workers": undefined;
+  "teams.panel.workers_sessions_appear_here_after_an_agent_delegates": undefined;
+  "teams.panel.workers_shut_down": undefined;
+  "teams.panel.workers_shut_down_acp_worker": undefined;
+  "teams.panel.workers_the_gateway_did_not_confirm_the_action": undefined;
   "web.pair_changed": undefined;
   "web.pair_failed": undefined;
   "web.pair_params": undefined;
@@ -9684,6 +9925,1693 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Aleph is not reachable from here";
           case "zh-Hans": return "无法连接 Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_approve":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve task";
+          case "zh-Hans": return "批准任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_cancel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel task";
+          case "zh-Hans": return "取消任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_complete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Complete task";
+          case "zh-Hans": return "完成任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_fail":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fail task";
+          case "zh-Hans": return "标记失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_pause":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pause task";
+          case "zh-Hans": return "暂停任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_reject":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reject task";
+          case "zh-Hans": return "拒绝任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_resume":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resume task";
+          case "zh-Hans": return "恢复任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry task";
+          case "zh-Hans": return "重试任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_skip":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skip task";
+          case "zh-Hans": return "跳过任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.action_start":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start task";
+          case "zh-Hans": return "开始任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.back_to_page":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "page") || typeof args["page"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to " + String(args["page"]);
+          case "zh-Hans": return "返回" + String(args["page"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_all_statuses":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All statuses";
+          case "zh-Hans": return "全部状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_dependency_count_dependencies":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "dependency_count") || typeof args["dependency_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["dependency_count"]) + " dependencies";
+          case "zh-Hans": return String(args["dependency_count"]) + " 项依赖";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_en":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "en";
+          case "zh-Hans": return "zh";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_no_matching_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching tasks";
+          case "zh-Hans": return "没有匹配的任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_no_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No tasks";
+          case "zh-Hans": return "暂无任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_open_task_subject":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "subject") || typeof args["subject"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open task " + String(args["subject"]);
+          case "zh-Hans": return "打开任务 " + String(args["subject"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_review":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review";
+          case "zh-Hans": return "审核";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_search_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search tasks";
+          case "zh-Hans": return "搜索任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.board_starts_when_scheduled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Starts when scheduled";
+          case "zh-Hans": return "由调度器启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.deliverables_could_not_load_team_deliverables":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load team deliverables.";
+          case "zh-Hans": return "无法读取团队交付物。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.deliverables_no_team_deliverables":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No team deliverables.";
+          case "zh-Hans": return "暂无团队交付物。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.deliverables_refresh_deliverables":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh deliverables";
+          case "zh-Hans": return "刷新交付物";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.deliverables_view_task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View task";
+          case "zh-Hans": return "查看任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_active":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Active";
+          case "zh-Hans": return "活跃";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_cancel_rename":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel rename";
+          case "zh-Hans": return "取消重命名";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_close_rename":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close rename";
+          case "zh-Hans": return "关闭重命名";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_delete_team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete team";
+          case "zh-Hans": return "删除团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_disband_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disband " + String(args["name"]) + "?";
+          case "zh-Hans": return "解散 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_disband_team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disband team";
+          case "zh-Hans": return "解散团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_disbanded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disbanded";
+          case "zh-Hans": return "已解散";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_lead":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Lead";
+          case "zh-Hans": return "组长";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_loading_team_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading team details…";
+          case "zh-Hans": return "正在加载团队详情…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_members":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Members";
+          case "zh-Hans": return "成员";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_no_team_members":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No team members.";
+          case "zh-Hans": return "暂无团队成员。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_permanently_delete_name_and_its_task_history":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Permanently delete " + String(args["name"]) + " and its task history?";
+          case "zh-Hans": return "永久删除 " + String(args["name"]) + " 及其任务历史？";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_refresh_team_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh team details";
+          case "zh-Hans": return "刷新团队详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_rename_team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rename team";
+          case "zh-Hans": return "重命名团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_retry_team_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry team change";
+          case "zh-Hans": return "重试团队变更";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_retry_team_rename":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry team rename";
+          case "zh-Hans": return "重试重命名";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_save_team_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save team name";
+          case "zh-Hans": return "保存团队名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Status";
+          case "zh-Hans": return "状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_team_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team name";
+          case "zh-Hans": return "团队名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_team_rename_could_not_be_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team rename could not be confirmed.";
+          case "zh-Hans": return "无法确认团队名称已变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_the_team_change_could_not_be_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The team change could not be confirmed.";
+          case "zh-Hans": return "无法确认团队状态已变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.details_unable_to_read_team_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read team details.";
+          case "zh-Hans": return "无法读取团队详情。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_active_count_active_disbanded_count_disbanded":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "active_count") || typeof args["active_count"] !== "string" || !Object.hasOwn(args, "disbanded_count") || typeof args["disbanded_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["active_count"]) + " active · " + String(args["disbanded_count"]) + " disbanded";
+          case "zh-Hans": return String(args["active_count"]) + " 个活跃 · " + String(args["disbanded_count"]) + " 个已解散";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_close":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_create_from_template":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create from template";
+          case "zh-Hans": return "从模板创建";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_create_team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create team";
+          case "zh-Hans": return "创建团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_create_team_from_template":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create team from template";
+          case "zh-Hans": return "从模板创建团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_creating_team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Creating team…";
+          case "zh-Hans": return "正在创建团队…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_default_goal_default_goal":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "default_goal") || typeof args["default_goal"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default goal · " + String(args["default_goal"]);
+          case "zh-Hans": return "默认目标 · " + String(args["default_goal"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_details_for_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Details for " + String(args["name"]);
+          case "zh-Hans": return String(args["name"]) + " 的详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_goal_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Goal (optional)";
+          case "zh-Hans": return "目标（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_leave_blank_to_use_the_default_goal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Leave blank to use the default goal";
+          case "zh-Hans": return "留空则使用默认目标";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_loading_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading teams…";
+          case "zh-Hans": return "正在加载团队…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_loading_templates":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading templates…";
+          case "zh-Hans": return "正在加载模板…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_new_team_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New team name";
+          case "zh-Hans": return "新团队名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_next_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next tasks";
+          case "zh-Hans": return "下一页任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_no_team_templates":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No team templates";
+          case "zh-Hans": return "暂无团队模板";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_no_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No teams";
+          case "zh-Hans": return "暂无团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_open_board":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open board";
+          case "zh-Hans": return "打开看板";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_open_team_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open team " + String(args["name"]);
+          case "zh-Hans": return "打开团队 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_previous_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Previous tasks";
+          case "zh-Hans": return "上一页任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_refresh_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh teams";
+          case "zh-Hans": return "刷新团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_refreshing_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refreshing teams…";
+          case "zh-Hans": return "正在刷新团队…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_retry_creation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry creation";
+          case "zh-Hans": return "重试创建";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_retry_templates":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry templates";
+          case "zh-Hans": return "重试读取模板";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_select_a_template":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a template";
+          case "zh-Hans": return "选择模板";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_task_summary":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task summary";
+          case "zh-Hans": return "任务概况";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_task_summary_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task summary unavailable";
+          case "zh-Hans": return "任务概况不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_team_creation_could_not_be_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team creation could not be confirmed.";
+          case "zh-Hans": return "无法确认团队已创建。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_team_goal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team goal";
+          case "zh-Hans": return "团队目标";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_team_name_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team name (required)";
+          case "zh-Hans": return "团队名称（必填）";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_team_template":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team template";
+          case "zh-Hans": return "团队模板";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_template_roster_lead_leader_id_member_count":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "leader_id") || typeof args["leader_id"] !== "string" || !Object.hasOwn(args, "member_count") || typeof args["member_count"] !== "string" || !Object.hasOwn(args, "task_count") || typeof args["task_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Template roster · Lead " + String(args["leader_id"]) + " · " + String(args["member_count"]) + " members · " + String(args["task_count"]) + " tasks";
+          case "zh-Hans": return "模板配置 · 组长 " + String(args["leader_id"]) + " · " + String(args["member_count"]) + " 名成员 · " + String(args["task_count"]) + " 项任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_unable_to_load_team_templates":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to load team templates.";
+          case "zh-Hans": return "无法读取团队模板。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.directory_unassigned":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unassigned";
+          case "zh-Hans": return "未分配";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_artifact":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Artifact";
+          case "zh-Hans": return "产物";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_audit_trail":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Audit Trail";
+          case "zh-Hans": return "审计轨迹";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_back_to_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to plan";
+          case "zh-Hans": return "返回计划";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_back_to_replay_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to replay tasks";
+          case "zh-Hans": return "返回回放任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_comment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Comment";
+          case "zh-Hans": return "评论";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_dependency_cycle_or_blocked_by_a_cycle":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dependency cycle or blocked by a cycle";
+          case "zh-Hans": return "存在循环依赖或受循环依赖阻塞";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_event":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Event";
+          case "zh-Hans": return "事件";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_journal_recorded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Journal recorded";
+          case "zh-Hans": return "已有退出日志";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_layer_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Layer " + String(args["index"]);
+          case "zh-Hans": return "第 " + String(args["index"]) + " 层";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_loading_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading plan…";
+          case "zh-Hans": return "正在加载计划…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_loading_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading replay…";
+          case "zh-Hans": return "正在加载回放…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_loading_task_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading task replay…";
+          case "zh-Hans": return "正在加载任务回放…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_missing_task_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Missing task " + String(args["id"]);
+          case "zh-Hans": return "缺失任务 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_no_recorded_activity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No recorded activity";
+          case "zh-Hans": return "暂无活动记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_open_plan_task_subject":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "subject") || typeof args["subject"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open plan task " + String(args["subject"]);
+          case "zh-Hans": return "打开计划任务 " + String(args["subject"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_prerequisites":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Prerequisites";
+          case "zh-Hans": return "前置任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_refresh_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh plan";
+          case "zh-Hans": return "刷新计划";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_refresh_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh replay";
+          case "zh-Hans": return "刷新回放";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_refreshing_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refreshing plan…";
+          case "zh-Hans": return "正在刷新计划…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_refreshing_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refreshing replay…";
+          case "zh-Hans": return "正在刷新回放…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_replay_task_subject":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "subject") || typeof args["subject"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Replay task " + String(args["subject"]);
+          case "zh-Hans": return "回放任务 " + String(args["subject"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_retry_task_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry task replay";
+          case "zh-Hans": return "重试任务回放";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_review_task_runs_comments_events_artifacts_and":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review task runs, comments, events, artifacts, and exit journals.";
+          case "zh-Hans": return "查看任务运行、评论、事件、产物和退出日志。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_run":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run";
+          case "zh-Hans": return "运行";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_select_a_task_to_view_its_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a task to view its replay.";
+          case "zh-Hans": return "选择任务以查看回放。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_unable_to_read_task_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read task replay.";
+          case "zh-Hans": return "无法读取任务回放。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_unable_to_read_team_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read team plan.";
+          case "zh-Hans": return "无法读取团队计划。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.history_unable_to_read_team_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read team replay.";
+          case "zh-Hans": return "无法读取团队回放。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.member_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " member" : String(args["count"]) + " members";
+          case "zh-Hans": return String(args["count"]) + " 位成员";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.navigation_current_team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Current team";
+          case "zh-Hans": return "当前团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.navigation_no_matching_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching teams";
+          case "zh-Hans": return "没有匹配的团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.navigation_search_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search teams";
+          case "zh-Hans": return "搜索团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.navigation_select_team_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select team " + String(args["name"]);
+          case "zh-Hans": return "选择团队 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.navigation_team_pages":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team pages";
+          case "zh-Hans": return "团队页面";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.page_kanban":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Kanban";
+          case "zh-Hans": return "看板";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.page_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Overview";
+          case "zh-Hans": return "概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.page_plan":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plan";
+          case "zh-Hans": return "计划";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.page_replay":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Replay";
+          case "zh-Hans": return "回放";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.page_workers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ACP Workers";
+          case "zh-Hans": return "ACP 执行器";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.priority":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task priority";
+          case "zh-Hans": return "任务优先级";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.priority_critical":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Critical";
+          case "zh-Hans": return "紧急";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.priority_high":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "High";
+          case "zh-Hans": return "高";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.priority_low":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Low";
+          case "zh-Hans": return "低";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.priority_medium":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Medium";
+          case "zh-Hans": return "中";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.priority_normal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Normal";
+          case "zh-Hans": return "普通";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_create_group_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create group chat";
+          case "zh-Hans": return "创建群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_group_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group chat";
+          case "zh-Hans": return "群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_group_name_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group name (optional)";
+          case "zh-Hans": return "群聊名称（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_invalid_agent_roster":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid agent roster.";
+          case "zh-Hans": return "智能体名册格式错误。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_leader":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Leader";
+          case "zh-Hans": return "组长";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_loading_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading agents…";
+          case "zh-Hans": return "正在加载智能体…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_no_other_agents_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No other agents available.";
+          case "zh-Hans": return "暂无其他可用智能体。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_retry_agent_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry agent list";
+          case "zh-Hans": return "重试加载智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_team_chats":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team chats";
+          case "zh-Hans": return "团队群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_the_current_agent_is_unavailable_for_this":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The current agent is unavailable for this team.";
+          case "zh-Hans": return "当前智能体无法加入此群聊。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.roster_popover_unable_to_confirm_team_creation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to confirm team creation.";
+          case "zh-Hans": return "无法确认群聊已创建。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_blocked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Blocked";
+          case "zh-Hans": return "受阻";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancelled";
+          case "zh-Hans": return "已取消";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Completed";
+          case "zh-Hans": return "已完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_in_progress":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "In progress";
+          case "zh-Hans": return "进行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_paused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paused";
+          case "zh-Hans": return "已暂停";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pending";
+          case "zh-Hans": return "待处理";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_skipped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skipped";
+          case "zh-Hans": return "已跳过";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.status_waiting_review":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting review";
+          case "zh-Hans": return "等待审核";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_artifact_references":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Artifact references";
+          case "zh-Hans": return "产物引用";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_comments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Comments";
+          case "zh-Hans": return "评论";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Completed";
+          case "zh-Hans": return "完成时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_confidence":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confidence";
+          case "zh-Hans": return "置信度";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_created":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Created";
+          case "zh-Hans": return "创建时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_decisions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Decisions";
+          case "zh-Hans": return "决策";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_dependencies":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dependencies";
+          case "zh-Hans": return "依赖";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_duration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Duration";
+          case "zh-Hans": return "耗时";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_ended":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ended";
+          case "zh-Hans": return "结束时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_exit_journal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Exit journal";
+          case "zh-Hans": return "退出日志";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_h":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "h";
+          case "zh-Hans": return "小时";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_loading_task_activity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading task activity…";
+          case "zh-Hans": return "正在加载任务活动…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_min":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "min";
+          case "zh-Hans": return "分钟";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_next_steps":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next steps";
+          case "zh-Hans": return "后续步骤";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_no_comments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No comments.";
+          case "zh-Hans": return "暂无评论。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_no_events":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No events.";
+          case "zh-Hans": return "暂无事件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_no_runs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No runs.";
+          case "zh-Hans": return "暂无运行记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_owner":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Owner";
+          case "zh-Hans": return "负责人";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_post_comment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Post comment";
+          case "zh-Hans": return "发布评论";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_posted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Posted";
+          case "zh-Hans": return "发布时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_posting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Posting…";
+          case "zh-Hans": return "正在发布…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_priority":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Priority";
+          case "zh-Hans": return "优先级";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_recent_events":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recent events";
+          case "zh-Hans": return "最近事件";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_recorded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recorded";
+          case "zh-Hans": return "记录时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_refresh_task_activity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh task activity";
+          case "zh-Hans": return "刷新任务活动";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Result";
+          case "zh-Hans": return "结果";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_runs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Runs";
+          case "zh-Hans": return "运行记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_s":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "s";
+          case "zh-Hans": return "秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_started":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Started";
+          case "zh-Hans": return "开始时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_task_comment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task comment";
+          case "zh-Hans": return "任务评论";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_this_task_is_no_longer_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This task is no longer available.";
+          case "zh-Hans": return "此任务已不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_unable_to_confirm_the_comment_refresh_task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to confirm the comment. Refresh task activity before posting again.";
+          case "zh-Hans": return "无法确认评论已发布。请刷新任务活动后再试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_unable_to_read_task_activity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read task activity.";
+          case "zh-Hans": return "无法读取任务活动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_activity_write_a_comment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Write a comment";
+          case "zh-Hans": return "撰写评论";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_agent_id_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent ID (optional)";
+          case "zh-Hans": return "Agent ID（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_back_to_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to tasks";
+          case "zh-Hans": return "返回任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_create_task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create task";
+          case "zh-Hans": return "创建任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_creating_task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Creating task…";
+          case "zh-Hans": return "正在创建任务…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_describe_the_work_and_acceptance_criteria":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Describe the work and acceptance criteria";
+          case "zh-Hans": return "描述任务内容和验收标准";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_new_task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New task";
+          case "zh-Hans": return "新建任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_retry_task_creation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry task creation";
+          case "zh-Hans": return "重试创建任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_task_creation_could_not_be_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task creation could not be confirmed.";
+          case "zh-Hans": return "任务创建结果未确认。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_task_description":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task description";
+          case "zh-Hans": return "任务描述";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_task_owner":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task owner";
+          case "zh-Hans": return "任务负责人";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_task_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task title";
+          case "zh-Hans": return "任务标题";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_create_title_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Title (required)";
+          case "zh-Hans": return "标题（必填）";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_en_us":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "en-US";
+          case "zh-Hans": return "zh-CN";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.task_unsatisfiable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unsatisfiable";
+          case "zh-Hans": return "依赖无法满足";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_approval_requires_a_measured_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approval requires a measured result.";
+          case "zh-Hans": return "批准前需填写实测结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_choose_a_team_to_continue":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a team to continue.";
+          case "zh-Hans": return "请选择团队。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_command_or_data_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Command or data source";
+          case "zh-Hans": return "命令或数据来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_comment_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Comment (optional)";
+          case "zh-Hans": return "意见（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_evidence_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Evidence source";
+          case "zh-Hans": return "证据来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_evidence_type":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Evidence type";
+          case "zh-Hans": return "证据类型";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_exit_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Exit code";
+          case "zh-Hans": return "退出码";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_full_task_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Full task list";
+          case "zh-Hans": return "完整任务列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_keep_task_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Keep task status";
+          case "zh-Hans": return "保留任务状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_line_count":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Line count";
+          case "zh-Hans": return "行数";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_load_all_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load all tasks";
+          case "zh-Hans": return "加载全部任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_loading_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading tasks…";
+          case "zh-Hans": return "正在加载任务…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_measured_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Measured result";
+          case "zh-Hans": return "实测结果";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_numeric_measurement":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Numeric measurement";
+          case "zh-Hans": return "数值测量";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_refresh_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh tasks";
+          case "zh-Hans": return "刷新任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_requested_task_is_no_longer_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Requested task is no longer available.";
+          case "zh-Hans": return "所选任务已不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_retry_task_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry task change";
+          case "zh-Hans": return "重试任务变更";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_review_comment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review comment";
+          case "zh-Hans": return "审核意见";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_select_evidence_type":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select evidence type";
+          case "zh-Hans": return "选择证据类型";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_show_recent_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show recent tasks";
+          case "zh-Hans": return "显示最近任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_showing_a_limited_task_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Showing a limited task list.";
+          case "zh-Hans": return "当前显示部分任务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_task_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task details";
+          case "zh-Hans": return "任务详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_task_status_change_could_not_be_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task status change could not be confirmed.";
+          case "zh-Hans": return "无法确认任务状态已变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_team_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team details";
+          case "zh-Hans": return "团队详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_there_are_no_teams_to_open":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "There are no teams to open.";
+          case "zh-Hans": return "暂无可打开的团队。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_this_team_is_no_longer_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This team is no longer available.";
+          case "zh-Hans": return "此团队已不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_unable_to_read_task_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read task status.";
+          case "zh-Hans": return "无法读取任务状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_unable_to_read_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read teams.";
+          case "zh-Hans": return "无法读取团队。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_unable_to_read_the_full_task_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to read the full task list.";
+          case "zh-Hans": return "无法读取完整任务列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.teams_updating_task_status_subject":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "subject") || typeof args["subject"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Updating task status · " + String(args["subject"]);
+          case "zh-Hans": return "正在更新任务状态 · " + String(args["subject"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.worker_busy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "busy";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.worker_dormant":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "dormant";
+          case "zh-Hans": return "休眠";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.worker_error":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "error";
+          case "zh-Hans": return "错误";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.worker_idle":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "idle";
+          case "zh-Hans": return "空闲";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_acp_worker_status_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ACP worker status is unavailable.";
+          case "zh-Hans": return "无法读取 ACP Worker 状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_acp_workers_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ACP Workers require administrator permission.";
+          case "zh-Hans": return "ACP Worker 需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_cancel_turn":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel turn";
+          case "zh-Hans": return "取消当前运行";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_confirm_shut_down":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm shut down";
+          case "zh-Hans": return "确认关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_inspect_and_manage_acp_sessions_launched_by":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inspect and manage ACP sessions launched by agents.";
+          case "zh-Hans": return "查看和管理 Agent 启动的 ACP 会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_keep_worker":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Keep worker";
+          case "zh-Hans": return "保留 Worker";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_loading_acp_workers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading ACP workers…";
+          case "zh-Hans": return "正在读取 ACP Worker…";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_no_acp_workers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No ACP workers.";
+          case "zh-Hans": return "暂无 ACP Worker。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_offline":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Offline";
+          case "zh-Hans": return "离线";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_online":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Online";
+          case "zh-Hans": return "在线";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_refresh_acp_workers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh ACP workers";
+          case "zh-Hans": return "刷新 ACP Worker";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_sessions_appear_here_after_an_agent_delegates":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sessions appear here after an agent delegates work with acp_delegate.";
+          case "zh-Hans": return "Agent 通过 acp_delegate 委派工作后，会话会显示在这里。";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_shut_down":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shut down";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_shut_down_acp_worker":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shut down ACP worker";
+          case "zh-Hans": return "关闭 ACP Worker";
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.workers_the_gateway_did_not_confirm_the_action":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm the action. Refresh ACP workers before trying again.";
+          case "zh-Hans": return "Gateway 未确认操作。请刷新 ACP Worker 后重试。";
         }
         throw new RangeError("Unknown locale");
       case "web.pair_changed":

@@ -66,6 +66,7 @@ type TeamPreview = {
 const teamAvatarColors = ["#247dbd", "#1c8c80", "#6654a8", "#ae544d"];
 
 export function Sessions(props: {
+  t: import("../i18n").Translator;
   sdk: PanelSdk;
   desktop?: boolean;
   directory?: boolean;
@@ -553,7 +554,7 @@ export function Sessions(props: {
       </If>
       <If when={managing()}>{group => <PanelSheet title={label("Manage team chat", "管理群聊")} height="tall" close={closeManagement}
         footer={<PanelAction class="self-end" onPress={closeManagement} label={label("Close", "关闭")} />}>
-        <TeamDetails sdk={props.sdk} chinese={() => props.chinese?.() ?? false} teamId={group().id} inline
+        <TeamDetails sdk={props.sdk} t={props.t} teamId={group().id} inline
           onUnavailable={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }}
           onName={name => {
             const id = group().id;

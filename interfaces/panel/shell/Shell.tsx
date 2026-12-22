@@ -1453,7 +1453,7 @@ function ModuleSlot(props: {
           return route && "module" in route && route.module === "aleph:agents" ? route : null;
         } : undefined} />);
     case "aleph:teams":
-      return workspace(<Teams sdk={sdk} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
+      return workspace(<Teams sdk={sdk} t={props.t} setSidebarContent={props.setSidebarContent} />);
     case "aleph:projects":
       return workspace(<Projects sdk={sdk} chinese={props.chinese} chatAvailable={props.chatAvailable}
         setSidebarContent={props.setSidebarContent}

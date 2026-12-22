@@ -10,7 +10,7 @@ import { readActivity, type Activity, type Question, type Target } from "./readA
 type AnswerPayload = { message: string; request_id: string; reply_choice_index?: number };
 
 export function RunActivity(props: {
-  sdk: PanelSdk; session: string; team?: Target; receipt?: string; t: Translator; chinese: () => boolean; revision: number;
+  sdk: PanelSdk; session: string; team?: Target; receipt?: string; t: Translator; revision: number;
   projectId?: string | null; onAnswered(): void;
   onOpenTask(runId: string, taskId: string, team?: Target, trigger?: ViewRef): void;
 }) {
@@ -237,7 +237,7 @@ export function RunActivity(props: {
       budget: t("chat.panel.run_waiting_for_budget"), ready: t("chat.panel.run_ready"),
       deciding: t("chat.panel.run_planning"), waiting: t("chat.panel.run_waiting"), partial: t("chat.panel.run_partial_result"),
     };
-    return ` · ${labels[status] ?? taskStatusLabel(status, props.chinese())}`;
+    return ` · ${labels[status] ?? taskStatusLabel(status, props.t)}`;
   };
   return <If when={rows().length > 0 || unavailable() || !!failure()}>
     <Scroll class={`${touchLayout() ? (props.team ? "max-h-64" : "max-h-52") : "max-h-56"} shrink-0 border-t border-border`}>
@@ -284,7 +284,7 @@ export function RunActivity(props: {
                 ...(approve && step().require_grounding ? { grounding: evidence() } : {}),
               });
               return <View class="gap-1">
-                <Text class="text-sm text-foreground">{step().step_id} · {step().subject} · {step().owner || t("chat.panel.run_unassigned")} · {taskStatusLabel(step().status, props.chinese())}</Text>
+                <Text class="text-sm text-foreground">{step().step_id} · {step().subject} · {step().owner || t("chat.panel.run_unassigned")} · {taskStatusLabel(step().status, props.t)}</Text>
                 <If when={row().kind === "workflow" && row().run_id && !row().parent_run && step().status === "paused" &&
                   step().owner === "__clarify__" && step().clarification?.room === !!props.team ? step().clarification : null}>{question => answerForm(question, row(), step().task_id)}</If>
                 <If when={step().result}>{(result) => <Text class="text-sm text-foreground">{result()}</Text>}</If>

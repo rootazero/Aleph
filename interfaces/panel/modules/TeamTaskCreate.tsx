@@ -1,23 +1,23 @@
+import type { Translator } from "../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelInput, PanelSegmented, PanelStatus } from "../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
-const priorities = [
-  { value: "low", label: "Low", chinese: "低" },
-  { value: "normal", label: "Normal", chinese: "普通" },
-  { value: "high", label: "High", chinese: "高" },
-  { value: "critical", label: "Critical", chinese: "紧急" },
+const priorities = (t: Translator) => [
+  { value: "low", label: t("teams.panel.priority_low") },
+  { value: "normal", label: t("teams.panel.priority_normal") },
+  { value: "high", label: t("teams.panel.priority_high") },
+  { value: "critical", label: t("teams.panel.priority_critical") },
 ];
 
 export function TeamTaskCreate(props: {
   sdk: PanelSdk;
   teamId: string;
-  chinese: () => boolean;
+  t: Translator;
   onClose(): void;
   onUnavailable(): void;
 }) {
-  const tr = (en: string, zh: string) => props.chinese() ? zh : en;
   const subject = signal("");
   const description = signal("");
   const owner = signal("");
@@ -60,21 +60,21 @@ export function TeamTaskCreate(props: {
 
   return <Scroll class="flex-1" style={{ minHeight: 0 }}>
     <View class="gap-3">
-      <Text class="text-sm font-semibold text-foreground">{tr("New task", "新建任务")}</Text>
-      <PanelInput accessibilityLabel={tr("Task title", "任务标题")} placeholder={tr("Title (required)", "标题（必填）")} value={subject()}
+      <Text class="text-sm font-semibold text-foreground">{props.t("teams.panel.task_create_new_task")}</Text>
+      <PanelInput accessibilityLabel={props.t("teams.panel.task_create_task_title")} placeholder={props.t("teams.panel.task_create_title_required")} value={subject()}
         onChange={({ value }) => subject.set(value)} disabled={locked()} />
-      <PanelInput accessibilityLabel={tr("Task description", "任务描述")} placeholder={tr("Describe the work and acceptance criteria", "描述任务内容和验收标准")} value={description()}
+      <PanelInput accessibilityLabel={props.t("teams.panel.task_create_task_description")} placeholder={props.t("teams.panel.task_create_describe_the_work_and_acceptance_criteria")} value={description()}
         onChange={({ value }) => description.set(value)} disabled={locked()} multiline />
-      <PanelInput accessibilityLabel={tr("Task owner", "任务负责人")} placeholder={tr("Agent ID (optional)", "Agent ID（可选）")}
+      <PanelInput accessibilityLabel={props.t("teams.panel.task_create_task_owner")} placeholder={props.t("teams.panel.task_create_agent_id_optional")}
         value={owner()} onChange={({ value }) => owner.set(value)} disabled={locked()} />
       {/* `PanelSegmented` has no disabled state: a locked form ignores the press instead. */}
-      <PanelSegmented label="Task priority" chineseLabel="任务优先级" chinese={props.chinese()} choices={priorities}
+      <PanelSegmented label={props.t("teams.panel.priority")} choices={priorities(props.t)}
         selected={priority()} change={(value) => { if (!locked()) priority.set(value); }} />
-      <If when={unconfirmed()}><PanelStatus error message={tr("Task creation could not be confirmed.", "任务创建结果未确认。")} /></If>
+      <If when={unconfirmed()}><PanelStatus error message={props.t("teams.panel.task_create_task_creation_could_not_be_confirmed")} /></If>
       <View class="flex-row flex-wrap gap-2">
-        <PanelAction tone="quiet" onPress={props.onClose} disabled={sending()} label={tr("Back to tasks", "返回任务")} />
+        <PanelAction tone="quiet" onPress={props.onClose} disabled={sending()} label={props.t("teams.panel.task_create_back_to_tasks")} />
         <PanelAction tone="primary" onPress={() => void create()} disabled={sending() || !subject().trim()} busy={sending()}
-          label={sending() ? tr("Creating task…", "正在创建任务…") : unconfirmed() ? tr("Retry task creation", "重试创建任务") : tr("Create task", "创建任务")} />
+          label={sending() ? props.t("teams.panel.task_create_creating_task") : unconfirmed() ? props.t("teams.panel.task_create_retry_task_creation") : props.t("teams.panel.task_create_create_task")} />
       </View>
     </View>
   </Scroll>;

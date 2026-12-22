@@ -1,3 +1,4 @@
+import { messageSignal, type MessageRef, type Translator } from "../i18n";
 import { batch, cleanup, effect, horizontalSizeClass, signal, Text, View } from "nsh";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { PaneFrame, PanelAction, PanelDialog, PanelInput, PanelSelect, PanelStatus, PANEL_PAGE_BODY } from "../ui";
@@ -25,7 +26,7 @@ type TaskWrite = { task: TeamTask; action: TaskAction; key: string; comment: str
 
 export function Teams(props: {
   sdk: PanelSdk;
-  chinese: () => boolean;
+  t: Translator;
   scopedTeam?: TeamSummary;
   setSidebarContent?: SetWorkbenchSidebarContent;
   visible?: boolean;
@@ -35,7 +36,6 @@ export function Teams(props: {
   taskRequest?: { id: string } | null;
 }) {
   const sdk = props.sdk;
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const teams = signal<TeamSummary[] | null>(null);
   const selected = signal<TeamSummary | null>(null);
   const scopedName = signal(props.scopedTeam?.name ?? "");
@@ -59,9 +59,9 @@ export function Teams(props: {
   const taskWrite = signal<TaskWrite | null>(null);
   const busy = () => taskWrite()?.phase === "pending";
   const truncated = signal(false);
-  const directoryError = signal<string | null>(null);
+  const directoryError = messageSignal(props.t);
   const directoryLoading = signal(false);
-  const boardError = signal<string | null>(null);
+  const boardError = messageSignal(props.t);
   let directoryGeneration = 0;
   let boardGeneration = 0;
   let fullGeneration = 0;
@@ -95,7 +95,7 @@ export function Teams(props: {
       fullMode.set(false);
       fullError.set(false);
       truncated.set(false);
-      boardError.set(null);
+      boardError.set("");
     });
     if (!team || observationPosition()?.target !== team.id) rememberObservation(null);
     if (page() === "kanban") void loadBoard();
@@ -132,7 +132,7 @@ export function Teams(props: {
   }
 
   function unavailable(id = selected()?.id) {
-    const message = t("This team is no longer available.", "此团队已不可用。");
+    const message: MessageRef = { key: "teams.panel.teams_this_team_is_no_longer_available", args: undefined };
     if (id) taskReader.invalidate(id);
     if (id === selected()?.id) {
       open(null);
@@ -153,7 +153,7 @@ export function Teams(props: {
     const generation = ++directoryGeneration;
     const current = () => active() && generation === directoryGeneration;
     directoryLoading.set(true);
-    directoryError.set(null);
+    directoryError.set("");
     try {
       const reply = await sdk.invoke("teams.list") as { teams?: TeamSummary[] };
       if (!current()) return;
@@ -180,7 +180,7 @@ export function Teams(props: {
         }
       });
     } catch {
-      if (current()) directoryError.set(t("Unable to read teams.", "无法读取团队。"));
+      if (current()) directoryError.set({ key: "teams.panel.teams_unable_to_read_teams", args: undefined });
     } finally {
       if (current()) directoryLoading.set(false);
     }
@@ -232,7 +232,7 @@ export function Teams(props: {
           truncated.set(board.truncated);
           if (!fullMode()) reconcileTasks();
         }
-        boardError.set(null);
+        boardError.set("");
       });
     } catch (failure) {
       if (!current()) return;
@@ -244,7 +244,7 @@ export function Teams(props: {
       batch(() => {
         compactTasks.set(null);
         truncated.set(false);
-        boardError.set(t("Unable to read task status.", "无法读取任务状态。"));
+        boardError.set({ key: "teams.panel.teams_unable_to_read_task_status", args: undefined });
       });
     } finally {
       reading = false;
@@ -387,12 +387,12 @@ export function Teams(props: {
 
   const taskConfirmation = () => taskWrite()?.phase === "confirm" ? taskWrite() : null;
   const taskFailure = () => taskWrite()?.phase === "failed" ? taskWrite() : null;
-  const actionLabel = (action: TaskAction) => TASK_ACTIONS[action][props.chinese() ? "zh" : "en"];
+  const actionLabel = (action: TaskAction) => TASK_ACTIONS[action].label(props.t);
   const showDetails = (teamId: string) => { expandedId.set(teamId); showPage("overview"); };
 
   const sidebar = () => !props.scopedTeam && horizontalSizeClass() !== "compact" && props.setSidebarContent;
   const navigation = (embedded = false) => <TeamNavigation teams={teams()} teamId={selected()?.id} teamName={selectedName()} page={page()}
-    chinese={props.chinese} wide={wide()} embedded={embedded} scoped={!!props.scopedTeam} onPage={showPage}
+    t={props.t} wide={wide()} embedded={embedded} scoped={!!props.scopedTeam} onPage={showPage}
     onTeam={(team) => {
       open(team);
       if (page() === "overview" || page() === "workers") showPage("kanban");
@@ -410,36 +410,36 @@ export function Teams(props: {
     <If when={!sidebar() && (wide() || navigationOpen())}>{navigation()}</If>
     <If when={!sidebar() && !wide() && navigationOpen()}>
       <PanelAction class="m-2 self-start" onPress={() => navigationOpen.set(false)}>
-        <Text>{t(`Back to ${teamPageTitle(page(), false)}`, `返回${teamPageTitle(page(), true)}`)}</Text>
+        <Text>{props.t("teams.panel.back_to_page", { page: String(teamPageTitle(page(), props.t)) })}</Text>
       </PanelAction>
     </If>
     <If when={sidebar() || wide() || !navigationOpen()}>
       <PaneFrame role="page" class={PANEL_PAGE_BODY} testID="team-workspace-content">
         <View class="shrink-0 flex-row flex-wrap items-center gap-2">
-          <If when={!sidebar() && !wide()}><PanelAction testID="team-pages-button" onPress={() => navigationOpen.set(true)}><Text>{t("Team pages", "团队页面")}</Text></PanelAction></If>
+          <If when={!sidebar() && !wide()}><PanelAction testID="team-pages-button" onPress={() => navigationOpen.set(true)}><Text>{props.t("teams.panel.navigation_team_pages")}</Text></PanelAction></If>
           <Text class="min-w-0 flex-1 truncate text-lg font-semibold text-foreground">
-            {teamPageTitle(page(), props.chinese())}
+            {teamPageTitle(page(), props.t)}
             {selectedName() && (props.scopedTeam || page() !== "overview" && page() !== "workers") ? ` · ${selectedName()}` : ""}
           </Text>
         </View>
         <If when={page() === "overview" && !props.scopedTeam}>
-          <TeamDirectory sdk={sdk} teams={teams()} chinese={props.chinese} expandedId={expandedId()} error={directoryError()} loading={directoryLoading()}
+          <TeamDirectory sdk={sdk} teams={teams()} t={props.t} expandedId={expandedId()} error={directoryError()} loading={directoryLoading()}
             onToggle={(team) => expandedId.set(expandedId() === team.id ? null : team.id)} onOpen={openBoard} onName={renameTeam}
             onUnavailable={unavailable} onRefresh={(id) => { void loadTeams(id); }} readTasks={taskReader.read} />
         </If>
-        <If when={page() === "workers"}><TeamWorkers sdk={sdk} chinese={props.chinese} /></If>
+        <If when={page() === "workers"}><TeamWorkers sdk={sdk} t={props.t} /></If>
         <If when={page() !== "workers" && (page() !== "overview" || !!props.scopedTeam)}>
-          <If when={selected()} else={<PanelStatus error={!!(boardError() ?? directoryError())}
-            message={boardError() ?? directoryError() ?? (directoryLoading() ? t("Loading teams…", "正在加载团队…")
-              : teams()?.length === 0 ? t("There are no teams to open.", "暂无可打开的团队。") : t("Choose a team to continue.", "请选择团队。"))} />}>
+          <If when={selected()} else={<PanelStatus error={!!(boardError() || directoryError())}
+            message={boardError() || directoryError() || (directoryLoading() ? props.t("teams.panel.directory_loading_teams")
+              : teams()?.length === 0 ? props.t("teams.panel.teams_there_are_no_teams_to_open") : props.t("teams.panel.teams_choose_a_team_to_continue"))} />}>
             {(team) => <Each of={[team()]} key={(row) => row.id}>{(row) => <View class="min-h-0 flex-1 gap-3">
               <If when={page() === "overview"}>
-                <TeamDetails sdk={sdk} teamId={row().id} chinese={props.chinese} onUnavailable={() => unavailable(row().id)}
+                <TeamDetails sdk={sdk} teamId={row().id} t={props.t} onUnavailable={() => unavailable(row().id)}
                   onName={(name) => renameTeam(row().id, name)} onChanged={refreshTasks} />
               </If>
               <If when={page() === "plan" || page() === "replay"}>
                 <Each of={[page() as "plan" | "replay"]} key={(mode) => mode}>{(mode) =>
-                  <TeamHistory sdk={sdk} teamId={row().id} mode={mode()} chinese={props.chinese} wide={wide}
+                  <TeamHistory sdk={sdk} teamId={row().id} mode={mode()} t={props.t} wide={wide}
                     readTasks={() => taskReader.read(row().id)} invalidate={() => taskReader.invalidate(row().id)}
                     onUnavailable={() => unavailable(row().id)} />
                 }</Each>
@@ -447,40 +447,40 @@ export function Teams(props: {
               <If when={page() === "kanban"}>
                 <If when={creatingTask()} else={<>
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <PanelAction onPress={() => showDetails(row().id)}><Text>{t("Team details", "团队详情")}</Text></PanelAction>
-                    <PanelAction onPress={refreshTasks}><Text>{t("Refresh tasks", "刷新任务")}</Text></PanelAction>
+                    <PanelAction onPress={() => showDetails(row().id)}><Text>{props.t("teams.panel.teams_team_details")}</Text></PanelAction>
+                    <PanelAction onPress={refreshTasks}><Text>{props.t("teams.panel.teams_refresh_tasks")}</Text></PanelAction>
                     <If when={tasks() !== null && row().status !== "disbanded"}>
-                      <PanelAction onPress={() => { creatingTask.set(true); activeTaskId.set(null); }}><Text>{t("New task", "新建任务")}</Text></PanelAction>
+                      <PanelAction onPress={() => { creatingTask.set(true); activeTaskId.set(null); }}><Text>{props.t("teams.panel.task_create_new_task")}</Text></PanelAction>
                     </If>
                   </View>
                   <If when={busy() ? taskWrite() : null}>{(pending) => <PanelStatus
-                    message={t(`Updating task status · ${pending().task.subject}`, `正在更新任务状态 · ${pending().task.subject}`)} />
+                    message={props.t("teams.panel.teams_updating_task_status_subject", { subject: String(pending().task.subject) })} />
                   }</If>
                   <If when={taskFailure()}>{(failed) => <View class="flex-row flex-wrap items-center gap-2">
-                    <Text class="text-destructive">{t("Task status change could not be confirmed.", "无法确认任务状态已变更。")}</Text>
-                    <PanelAction onPress={() => void writeTask(failed())}><Text>{t("Retry task change", "重试任务变更")}</Text></PanelAction>
+                    <Text class="text-destructive">{props.t("teams.panel.teams_task_status_change_could_not_be_confirmed")}</Text>
+                    <PanelAction onPress={() => void writeTask(failed())}><Text>{props.t("teams.panel.teams_retry_task_change")}</Text></PanelAction>
                   </View>}</If>
                   <If when={truncated() || fullMode()}><View class="flex-row flex-wrap items-center gap-2">
-                    <Text class="text-muted-foreground">{fullMode() ? t("Full task list", "完整任务列表") : t("Showing a limited task list.", "当前显示部分任务。")}</Text>
+                    <Text class="text-muted-foreground">{fullMode() ? props.t("teams.panel.teams_full_task_list") : props.t("teams.panel.teams_showing_a_limited_task_list")}</Text>
                     <PanelAction onPress={() => { fullMode.set(!fullMode()); if (fullMode()) void loadFullBoard(); else reconcileTasks(); }}>
-                      <Text>{fullMode() ? t("Show recent tasks", "显示最近任务") : t("Load all tasks", "加载全部任务")}</Text>
+                      <Text>{fullMode() ? props.t("teams.panel.teams_show_recent_tasks") : props.t("teams.panel.teams_load_all_tasks")}</Text>
                     </PanelAction>
                   </View></If>
-                  <If when={missingTask()}><PanelStatus error message={t("Requested task is no longer available.", "所选任务已不可用。")} /></If>
-                  <If when={fullError()}><Text class="text-destructive">{t("Unable to read the full task list.", "无法读取完整任务列表。")}</Text></If>
+                  <If when={missingTask()}><PanelStatus error message={props.t("teams.panel.teams_requested_task_is_no_longer_available")} /></If>
+                  <If when={fullError()}><Text class="text-destructive">{props.t("teams.panel.teams_unable_to_read_the_full_task_list")}</Text></If>
                   <If when={tasks() === null && !fullError()}><Text class="text-muted-foreground">
-                    {boardError() ?? t("Loading tasks…", "正在加载任务…")}
+                    {boardError() || props.t("teams.panel.teams_loading_tasks")}
                   </Text></If>
                   <View class={boardWide() ? "min-h-0 flex-1 flex-row gap-2" : "min-h-0 flex-1 gap-2"}>
                     <If when={tasks() !== null && (boardWide() || !activeTask())}>
-                      <TeamBoard tasks={tasks() ?? []} chinese={props.chinese} wide={boardWide()} busy={busy()}
+                      <TeamBoard tasks={tasks() ?? []} t={props.t} wide={boardWide()} busy={busy()}
                         onOpen={activeTaskId.set} onAction={requestAction} />
                     </If>
                     <If when={activeTask()}>{(task) => <PaneFrame role="detail" detailEdge={boardWide() ? "left" : "none"}
-                      label={t("Task details", "任务详情")} class={boardWide() ? "w-72 gap-2 pl-2" : "flex-1 gap-2"}>
+                      label={props.t("teams.panel.teams_task_details")} class={boardWide() ? "w-72 gap-2 pl-2" : "flex-1 gap-2"}>
                       <View class="flex-row flex-wrap items-center gap-2">
-                        <PanelAction onPress={() => activeTaskId.set(null)}><Text>{t("Back to tasks", "返回任务")}</Text></PanelAction>
-                        <Text class="text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+                        <PanelAction onPress={() => activeTaskId.set(null)}><Text>{props.t("teams.panel.task_create_back_to_tasks")}</Text></PanelAction>
+                        <Text class="text-muted-foreground">{taskStatusLabel(task().status, props.t)}</Text>
                       </View>
                       <Text class="text-base font-semibold text-foreground">{task().subject}</Text>
                       <If when={task().run_id}><Text class="text-xs text-muted-foreground">{task().run_id} · {task().step_id}</Text></If>
@@ -489,11 +489,11 @@ export function Teams(props: {
                         <Each of={taskActions(task())} key={(action) => action}>{(action) => <PanelAction disabled={busy()}
                           onPress={() => requestAction(task().id, action())}><Text>{actionLabel(action())}</Text></PanelAction>}</Each>
                       </View>
-                      <Each of={[task().id]} key={(id) => id}>{(id) => <TeamTaskActivity sdk={sdk} chinese={props.chinese} teamId={row().id} taskId={id()} />}</Each>
+                      <Each of={[task().id]} key={(id) => id}>{(id) => <TeamTaskActivity sdk={sdk} t={props.t} teamId={row().id} taskId={id()} />}</Each>
                     </PaneFrame>}</If>
                   </View>
                 </>}>
-                  <TeamTaskCreate sdk={sdk} teamId={row().id} chinese={props.chinese} onUnavailable={() => unavailable(row().id)}
+                  <TeamTaskCreate sdk={sdk} teamId={row().id} t={props.t} onUnavailable={() => unavailable(row().id)}
                     onClose={() => { creatingTask.set(false); refreshTasks(); }} />
                 </If>
               </If>
@@ -503,7 +503,7 @@ export function Teams(props: {
       </PaneFrame>
     </If>
     <If when={taskConfirmation()}>{(request) => <PanelDialog title={actionLabel(request().action)}
-      cancel={{ label: t("Keep task status", "保留任务状态"), run: () => { if (taskWrite()?.phase === "confirm") taskWrite.set(null); } }}
+      cancel={{ label: props.t("teams.panel.teams_keep_task_status"), run: () => { if (taskWrite()?.phase === "confirm") taskWrite.set(null); } }}
       confirm={{
         label: actionLabel(request().action), testID: "confirm-task-action",
         tone: request().action === "reject" ? "danger" : "primary",
@@ -513,20 +513,20 @@ export function Teams(props: {
       }}>
       <Text class="text-foreground">{request().task.subject}</Text>
       <If when={request().action === "reject" || request().action === "approve"}>
-        <PanelInput accessibilityLabel={t("Review comment", "审核意见")} value={request().comment}
-          placeholder={t("Comment (optional)", "意见（可选）")} onChange={({ value }) => taskWrite.set({ ...request(), comment: value })} multiline />
+        <PanelInput accessibilityLabel={props.t("teams.panel.teams_review_comment")} value={request().comment}
+          placeholder={props.t("teams.panel.teams_comment_optional")} onChange={({ value }) => taskWrite.set({ ...request(), comment: value })} multiline />
       </If>
       <If when={request().grounding}>{(evidence) => <View class="gap-2">
-        <Text>{t("Approval requires a measured result.", "批准前需填写实测结果。")}</Text>
-        <PanelSelect label={t("Evidence type", "证据类型")} placeholder={t("Select evidence type", "选择证据类型")}
+        <Text>{props.t("teams.panel.teams_approval_requires_a_measured_result")}</Text>
+        <PanelSelect label={props.t("teams.panel.teams_evidence_type")} placeholder={props.t("teams.panel.teams_select_evidence_type")}
           value={evidence().kind || null} disabled={false} items={[
-            { value: "exit_code", title: t("Exit code", "退出码") },
-            { value: "numeric", title: t("Numeric measurement", "数值测量") },
-            { value: "line_count", title: t("Line count", "行数") },
+            { value: "exit_code", title: props.t("teams.panel.teams_exit_code") },
+            { value: "numeric", title: props.t("teams.panel.teams_numeric_measurement") },
+            { value: "line_count", title: props.t("teams.panel.teams_line_count") },
           ]} onChange={(kind) => taskWrite.set({ ...request(), grounding: { ...evidence(), kind: kind ?? "" } })} />
-        <PanelInput accessibilityLabel={t("Evidence source", "证据来源")} placeholder={t("Command or data source", "命令或数据来源")}
+        <PanelInput accessibilityLabel={props.t("teams.panel.teams_evidence_source")} placeholder={props.t("teams.panel.teams_command_or_data_source")}
           value={evidence().source} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), source: value } })} />
-        <PanelInput accessibilityLabel={t("Measured result", "实测结果")} placeholder={t("Measured result", "实测结果")}
+        <PanelInput accessibilityLabel={props.t("teams.panel.teams_measured_result")} placeholder={props.t("teams.panel.teams_measured_result")}
           value={evidence().value} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), value } })} />
       </View>}</If>
     </PanelDialog>}</If>
