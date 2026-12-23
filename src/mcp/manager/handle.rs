@@ -101,6 +101,67 @@ impl McpManagerHandle {
         Ok((Self { provider }, worker))
     }
 
+    pub(crate) async fn guard_definition(
+        &self,
+        expected: &McpManagerConfig,
+        instance: uuid::Uuid,
+        retire: super::provider_manager::RetireDefinition,
+    ) -> bool {
+        let _mutation = self.provider.mutation.write().await;
+        let config = self.provider.config.lock().await;
+        let id = &expected.id;
+        let Ok(expected) = serde_json::to_value(expected) else {
+            return false;
+        };
+        if config.definition_instances.get(id) != Some(&instance)
+            || !config
+                .servers
+                .get(id)
+                .is_some_and(|stored| serde_json::to_value(stored).ok().as_ref() == Some(&expected))
+            || !self.provider.definitions().get(id).is_some_and(|row| {
+                row.owner == DefinitionOwner::Persisted
+                    && serde_json::to_value(&row.config).ok().as_ref() == Some(&expected)
+            })
+        {
+            return false;
+        }
+        let Ok(mut guard) = self.provider.definition_guards.lock() else {
+            return false;
+        };
+        guard.insert(id.clone(), retire);
+        true
+    }
+
+    /// Hold the current provider, activation, connection and catalog through synchronous enqueue.
+    pub(crate) fn with_current_catalog<T>(
+        &self,
+        id: &str,
+        revision: &str,
+        enqueue: impl FnOnce(
+            &McpBinding,
+            &Arc<aleph_mcp_provider_ipc::CatalogSnapshot>,
+            tokio::sync::watch::Ref<'_, crate::gateway::mcp_provider::ProviderSnapshot>,
+        ) -> T,
+    ) -> Option<T> {
+        let definitions = self.provider.definitions();
+        let provider = self.provider.provider_status.borrow();
+        let row = definitions.get(id)?;
+        if row.owner != DefinitionOwner::Persisted
+            || !provider.enabled
+            || !provider.accepting
+            || provider.active_revision.as_deref() != Some(revision)
+        {
+            return None;
+        }
+        let binding = row.live_binding(&PluginAccess::global())?;
+        if provider.generation != binding.key().provider_generation {
+            return None;
+        }
+        binding
+            .catalog
+            .with_ready(|snapshot| enqueue(binding, snapshot, provider))
+    }
+
     /// Apply committed per-server admission before admitting new work.
     pub fn apply_server_activation(&self, enabled: &std::collections::BTreeMap<String, bool>) {
         self.provider.definitions().apply_server_activation(enabled);

@@ -22,11 +22,20 @@ pub(crate) struct ManagerFixture {
     pub(crate) handle: McpManagerHandle,
     ownership: Arc<OwnershipTree>,
     worker: tokio::task::JoinHandle<()>,
+    status: tokio::sync::watch::Sender<crate::gateway::mcp_provider::ProviderSnapshot>,
     _dir: tempfile::TempDir,
 }
 
 impl ManagerFixture {
     pub(crate) fn new(configs: impl IntoIterator<Item = McpManagerConfig>) -> Self {
+        let mut persisted = McpPersistentConfig::default();
+        for config in configs {
+            persisted.upsert_server(config);
+        }
+        Self::from_config(persisted)
+    }
+
+    pub(crate) fn from_config(persisted: McpPersistentConfig) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = McpProviderRuntime::new(
             dir.path().join("unused-provider"),
@@ -34,23 +43,26 @@ impl ManagerFixture {
             McpProviderPolicy::default(),
         );
         let ownership = Arc::new(OwnershipTree::new());
-        let mut persisted = McpPersistentConfig::default();
-        persisted.servers = configs
-            .into_iter()
-            .map(|config| (config.id.clone(), config))
-            .collect();
-        let (provider, inbox) = ProviderManager::new(
+        let (mut provider, inbox) = ProviderManager::new(
             runtime,
             persisted,
             dir.path().join("mcp.json"),
             ownership.clone(),
         )
         .unwrap();
+        let mut status = provider.runtime.snapshot();
+        status.state = crate::capability::provider::ProviderState::Ready;
+        status.generation = 1;
+        status.accepting = true;
+        status.active_revision = Some("fixture".into());
+        let (status, subscriber) = tokio::sync::watch::channel(status);
+        Arc::get_mut(&mut provider).unwrap().provider_status = subscriber;
         let worker = tokio::spawn(provider.clone().run(inbox));
         Self {
             handle: McpManagerHandle { provider },
             ownership,
             worker,
+            status,
             _dir: dir,
         }
     }
@@ -83,7 +95,7 @@ impl ManagerFixture {
             (attempt, new, scope)
         };
         assert!(new, "fixture definition already connected");
-        let (session, outgoing) = ProviderSession::for_test();
+        let (session, outgoing) = ProviderSession::for_test_with_status(self.status.clone());
         let binding = McpBinding {
             catalog: Arc::new(BindingCatalog::new(
                 attempt.key(session.generation(), id),

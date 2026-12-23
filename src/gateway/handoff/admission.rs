@@ -225,14 +225,14 @@ pub struct HandoffService {
     runs: Weak<AgentRunManager>,
     // Serializes RPC submissions through registration, including busy lanes.
     // The engine's idle guard additionally excludes non-RPC claims at switch.
-    submissions: crate::sync_primitives::KeyedAsyncLocks,
+    submissions: crate::sync_primitives::KeyedAsyncLocks<u64>,
 }
 
 pub struct ChatAdmission {
     pub(crate) turn: AdmittedTurn,
     pub(crate) agent: Arc<AgentInstance>,
     draft: Option<DesktopChat>,
-    _submission: OwnedMutexGuard<()>,
+    _submission: OwnedMutexGuard<u64>,
 }
 
 impl ChatAdmission {
@@ -319,7 +319,72 @@ fn caller() -> Result<String, HandoffError> {
     Ok(user)
 }
 
+/// A proof can live across a queue wait without holding up a chat submission.
+pub(crate) struct DelegationTurn {
+    pub(crate) turn: AdmittedTurn,
+    slot: Arc<tokio::sync::Mutex<u64>>,
+    generation: u64,
+    access: tokio::sync::watch::Receiver<()>,
+}
+
+impl DelegationTurn {
+    pub(crate) fn valid(&self) -> bool {
+        self.slot
+            .try_lock()
+            .is_ok_and(|current| *current == self.generation)
+            && matches!(self.access.has_changed(), Ok(false))
+    }
+
+    pub(crate) async fn deliver<T>(&self, enqueue: impl FnOnce() -> T) -> Result<T, HandoffError> {
+        let current = self.slot.lock().await;
+        if *current != self.generation {
+            return Err(HandoffError::Conflict);
+        }
+        let agent = self.turn.current_agent().await?;
+        let _agents = self.turn.revalidate(Some(&agent)).await?;
+        // AgentRegistry publishes revocations before replacing its live entry.
+        let access = self.access.borrow();
+        if access.has_changed() {
+            return Err(HandoffError::Conflict);
+        }
+        Ok(enqueue())
+    }
+}
+
 impl HandoffService {
+    pub(crate) async fn delegation_turn(
+        &self,
+        key: &SessionKey,
+        proof: Option<&crate::session::events::RunHandoff>,
+    ) -> Result<DelegationTurn, HandoffError> {
+        if !desktop_key(key) {
+            return Err(HandoffError::Forbidden);
+        }
+        let slot = self.submissions.slot(&key.to_key_string());
+        let generation = slot.lock().await;
+        let access = self.agents.watch_access();
+        let (turn, agent) = match proof {
+            Some(saved) => {
+                let (turn, agent) =
+                    super::restore_turn(&self.sessions, &self.agents, key, Some(saved)).await?;
+                (turn.ok_or(HandoffError::Forbidden)?, agent)
+            }
+            None => {
+                let current = self.snapshot(key).await.ok_or(HandoffError::Forbidden)?;
+                let turn = self.admit_turn(key, Some(current.revision)).await?;
+                let agent = turn.current_agent().await?;
+                (turn, agent)
+            }
+        };
+        turn.revalidate(Some(&agent)).await?;
+        Ok(DelegationTurn {
+            turn,
+            slot: slot.clone(),
+            generation: *generation,
+            access,
+        })
+    }
+
     pub(crate) fn new(
         sessions: Arc<dyn SessionStore>,
         agents: Arc<AgentRegistry>,
@@ -561,7 +626,7 @@ impl HandoffService {
         if change.request_id.trim().is_empty() || change.request_id.len() > 256 {
             return Err(HandoffError::Forbidden);
         }
-        let _submission = self
+        let mut submission = self
             .submissions
             .slot(&change.session_key)
             .lock_owned()
@@ -590,6 +655,8 @@ impl HandoffService {
         let _idle = idle.map_err(|_| HandoffError::Blocked(SwitchBlock::Running))?;
         #[cfg(feature = "handoff-bench")]
         let storage = super::bench::storage();
+        // Invalidate even on cancellation after the store has committed the switch.
+        *submission = submission.checked_add(1).ok_or(HandoffError::Conflict)?;
         let binding = self.sessions.switch_chat_agent(&change).await?;
         #[cfg(feature = "handoff-bench")]
         {

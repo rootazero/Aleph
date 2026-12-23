@@ -60,8 +60,9 @@ impl From<serde_json::Error> for DelegationError {
     }
 }
 
+#[derive(Clone)]
 pub struct Store {
-    connection: Mutex<Connection>,
+    connection: std::sync::Arc<Mutex<Connection>>,
     retention_days: u32,
 }
 
@@ -91,12 +92,12 @@ impl Store {
         tx.execute_batch(SCHEMA)?;
         tx.commit()?;
         Ok(Self {
-            connection: Mutex::new(connection),
+            connection: std::sync::Arc::new(Mutex::new(connection)),
             retention_days: CronConfig::default().history_retention_days,
         })
     }
 
-    fn connect(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+    pub(super) fn connect(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.connection
             .lock()
             .map_err(|_| DelegationError::Storage("connection poisoned".into()))
@@ -154,6 +155,16 @@ impl Store {
 
     pub fn apply(&self, change: Change, now: i64) -> Result<Outcome> {
         let mut conn = self.connect()?;
+        self.apply_locked(&mut conn, change, now)
+    }
+
+    // Dispatch keeps the same control lock through enqueue, never the SQLite transaction.
+    pub(super) fn apply_locked(
+        &self,
+        conn: &mut Connection,
+        change: Change,
+        now: i64,
+    ) -> Result<Outcome> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let outcome = match change {
             Change::Cleanup => {
@@ -242,7 +253,7 @@ fn decode(r: &rusqlite::Row<'_>) -> Result<Row> {
     })
 }
 
-fn load(conn: &Connection, id: &DelegationId) -> Result<Option<Row>> {
+pub(super) fn load(conn: &Connection, id: &DelegationId) -> Result<Option<Row>> {
     let mut stmt = conn.prepare_cached(&format!("{SELECT_ROW} WHERE id=?"))?;
     let mut rows = stmt.query([&id.0])?;
     rows.next()?.map(decode).transpose()

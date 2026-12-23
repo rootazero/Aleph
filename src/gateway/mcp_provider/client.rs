@@ -585,6 +585,12 @@ impl ExpectedResponse {
 
 #[cfg(test)]
 impl ProviderSession {
+    pub(crate) fn for_test_with_status(
+        status: watch::Sender<ProviderSnapshot>,
+    ) -> (Self, mpsc::Receiver<CoreFrame>) {
+        Self::new(1, status)
+    }
+
     pub(crate) fn for_test() -> (Self, mpsc::Receiver<CoreFrame>) {
         let (status, _) = watch::channel(ProviderSnapshot {
             state: crate::capability::provider::ProviderState::Ready,

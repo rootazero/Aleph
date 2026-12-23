@@ -135,6 +135,20 @@ impl BindingCatalog {
         .then(|| Arc::clone(snapshot))
     }
 
+    pub(super) fn with_ready<T>(
+        &self,
+        enqueue: impl FnOnce(&Arc<CatalogSnapshot>) -> T,
+    ) -> Option<T> {
+        let allowed = self.dispatch_allowed.try_read().ok()?;
+        let state = self.state.borrow();
+        let snapshot = state.snapshot.as_ref()?;
+        (*allowed
+            && !state.retired
+            && snapshot.status == ConnectionStatus::Ready
+            && state.announced_revision == Some(snapshot.revision))
+        .then(|| enqueue(snapshot))
+    }
+
     pub(super) fn resources(
         &self,
         visible: impl Fn(&CapabilityDescriptor) -> bool,
