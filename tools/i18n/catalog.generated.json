@@ -1652,7 +1652,6 @@
     "chat.panel.office_editor_cannot_read_sheet": {},
     "chat.panel.office_editor_correct_or_remove_the_rejected_edit": {},
     "chat.panel.office_editor_from_sheet": {},
-    "chat.panel.office_editor_insert_independent_copy": {},
     "chat.panel.office_editor_list": {},
     "chat.panel.office_editor_list_one_item_per_line": {},
     "chat.panel.office_editor_new_table": {},
@@ -1689,7 +1688,6 @@
     "chat.panel.queued_in_directory": {
       "directory": "string"
     },
-    "chat.panel.reasoning_available_levels": {},
     "chat.panel.reasoning_built_in": {},
     "chat.panel.reasoning_choices": {
       "levels": "string"
@@ -3128,7 +3126,6 @@
       "item": "string"
     },
     "memory.panel.diagnostics_archived": {},
-    "memory.panel.diagnostics_cooldown": {},
     "memory.panel.diagnostics_corpora": {},
     "memory.panel.diagnostics_corpus": {},
     "memory.panel.diagnostics_corrections": {},
@@ -3272,7 +3269,6 @@
     "memory.panel.gateway_the_gateway_returned_unreadable_memory_settings": {},
     "memory.panel.gateway_this_is_the_default_for_conversations_that": {},
     "memory.panel.graph": {},
-    "memory.panel.graph_notes_unit": {},
     "memory.panel.graph_summary": {
       "count": "string",
       "total": "string"
@@ -4947,7 +4943,6 @@
     "settings.panel.settings_sidebar_no_matching_settings": {},
     "settings.panel.settings_sidebar_overview": {},
     "settings.panel.settings_sidebar_search_settings": {},
-    "settings.panel.settings_sidebar_settings_page": {},
     "settings.panel.settings_sidebar_settings_page_overview": {},
     "settings.panel.settings_this_device_could_not_save_your_settings_they_will_be_lost": {},
     "settings.panel.settings_typing_speed": {},
@@ -5435,7 +5430,6 @@
     "teams.panel.board_dependency_count_dependencies": {
       "dependency_count": "string"
     },
-    "teams.panel.board_en": {},
     "teams.panel.board_no_matching_tasks": {},
     "teams.panel.board_no_tasks": {},
     "teams.panel.board_open_task_subject": {

@@ -29,14 +29,16 @@ function domainOf(path) {
 }
 
 // Record literal positions inside language choices, never their JSX siblings.
-function localeLiterals(path, source) {
+function localeLiterals(path, source, references) {
   const positions = new Set();
   if (!/\.[cm]?[jt]sx?$/.test(path)) return positions;
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
   function visit(node, inChoice) {
-    if (ts.isJsxAttribute(node) && /^(class|style|key|id|name|color)$/.test(node.name.getText(file))) return;
+    if (references && ts.isStringLiteralLike(node)) references.add(node.text);
+    if (ts.isJsxAttribute(node) && /^(class|style|key|id|name|color)$/.test(node.name.getText(file))) inChoice = false;
     if (ts.isConditionalExpression(node)) {
       const locale = /chinese|isZh|\bzh\b|\bzhHans\b/i.test(node.condition.getText(file));
+      visit(node.condition, false);
       visit(node.whenTrue, inChoice || locale);
       visit(node.whenFalse, inChoice || locale);
       return;
@@ -50,7 +52,11 @@ function localeLiterals(path, source) {
   return positions;
 }
 
-export function scan(path, source) {
+function fingerprint(path, position, copy) {
+  return createHash('sha256').update(JSON.stringify([path, position, copy])).digest('hex').slice(0, 24);
+}
+
+export function scan(path, source, references) {
   if (excluded.test(path)) return [];
   if (/^#!\[cfg\(test\)\]/m.test(source) || /\/resource_matrix\.rs$/.test(path)) return [];
   const rust = path.endsWith('.rs');
@@ -58,7 +64,8 @@ export function scan(path, source) {
   const results = [];
   const normalized = source.replaceAll('\r\n', '\n');
   const lines = normalized.split('\n');
-  const choices = localeLiterals(path, normalized);
+  const choices = localeLiterals(path, normalized, references);
+  const rustLines = [];
   let nextLine = 0;
   let tests = null;
   let catalog = false;
@@ -81,13 +88,13 @@ export function scan(path, source) {
     if (!line || line.startsWith('//')) continue;
     if (rust && tests === null && /^#\[(?:cfg\((?:all\()?test\b.*\)|cfg\(feature = "panel-tab-spike"\)|(?:\w+::)?test)\]/.test(line)) tests = raw.search(/\S/);
     if (tests !== null) {
-      if (raw.search(/\S/) === tests && (line === '}' || line.endsWith(';') || line.endsWith('}'))) tests = null;
+      if (raw.search(/\S/) === tests && /[;}]$|^(?:\w+|.+=>.*),$/.test(line)) tests = null;
       continue;
     }
+    if (rust && references) rustLines.push(line);
     const found = (position, copy, offset) => {
       if (!visible(copy)) return;
-      const fingerprint = createHash('sha256').update(JSON.stringify([path, position, copy])).digest('hex').slice(0, 24);
-      results.push({path, line:index + 1, column:raw.search(/\S/) + offset + 1, position, domain, copy, fingerprint});
+      results.push({path, line:index + 1, column:raw.search(/\S/) + offset + 1, position, domain, copy, fingerprint: fingerprint(path, position, copy)});
     };
     const prefix = previous + ' ';
     if (!rust && /^<(?:Text|Button|Heading|Label)\b[^>]*>$/.test(previous) && /^[\p{L}][^{}<>]*$/u.test(line)) found('element', line, 0);
@@ -146,6 +153,14 @@ export function scan(path, source) {
           if (!/^(?:void |[;)}]|\w+\()/.test(text)) found('element', text, child.index + child[0].search(/\S/));
         }
       }
+    }
+  }
+  if (rustLines.length) {
+    const code = rustLines.join('\n').replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '');
+    for (const [name] of code.matchAll(/\b\w+(?:::\w+)+/g)) references.add(name.replace(/^aleph_i18n::/, '').replaceAll('::', '.'));
+    // Stream status functions are imported as a group and passed by value.
+    for (const [, domain, names] of code.matchAll(/use aleph_i18n::(\w+)::\{([^}]+)\}/g)) {
+      for (const name of names.match(/\w+/g)) references.add(`${domain}.${name}`);
     }
   }
   return results;
@@ -222,29 +237,50 @@ export function checkCalls(source, keys) {
   }
 }
 
+// These two labels are rendered only by the English TUI context breakdown.
+const exceptions = [
+  { path:'shared/ui_logic/src/transcript/context.rs', position:'display', copy:'Tools ({} schema{})', reason:'TUI tool schema summary' },
+  { path:'shared/ui_logic/src/transcript/context.rs', position:'display', copy:'Other', reason:'TUI residual token category' },
+];
+
+export function auditSources(keys, sources) {
+  const findings = [];
+  const used = new Set();
+  for (const [path, source] of sources) {
+    if (excluded.test(path)) continue;
+    if (path === 'src/orchestrator/dispatch.rs') {
+      const tokens = source.match(/pub const fn as_static_str\(&self\)[^{]*\{\s*match self\s*\{([\s\S]*?)\}\s*\}/)?.[1] ?? '';
+      for (const [, token] of tokens.matchAll(/=>\s*"(\w+)"/g)) used.add(`errors.terminate.${token}`);
+      continue;
+    }
+    if (/\.m?js$/.test(path)) checkCalls(source, keys);
+    findings.push(...scan(path, source, used));
+  }
+  // The plural fixture is part of the shared Rust, TS and JS contract only.
+  const orphan = Object.keys(keys).filter(key => !used.has(key) && key !== 'chat.message_count');
+  const registered = exceptions.map(item => ({ ...item, fingerprint: fingerprint(item.path, item.position, item.copy) }));
+  return {findings: additions(findings, registered), stale: additions(registered, findings), orphan};
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const keys = readCatalog('.').keys;
-  const paths = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', 'interfaces/panel', 'desktop', 'shared/ui_logic/src', 'src/gateway', 'src/tasks', 'src/approval', 'src/clarification/render.rs'], {encoding:'utf8'}).split('\0');
-  const findings = [];
+  const sources = new Map();
+  const paths = execFileSync('git', [
+    'ls-files', '-co', '--exclude-standard', '-z', '--', 'interfaces/panel', 'desktop', 'shared/ui_logic/src',
+    'src/gateway', 'src/tasks', 'src/approval', 'src/clarification/render.rs', 'src/exec/approval/channel_bridge.rs',
+    'src/exec/bridge.rs', 'src/orchestrator/dispatch.rs', 'shared/protocol/src/receipt.rs',
+  ], {encoding:'utf8'}).split('\0');
   for (const path of paths.sort()) {
     if (!/\.(?:tsx?|m?js|rs|html)$/.test(path) || excluded.test(path)) continue;
     let source;
     try { source = readFileSync(path, 'utf8'); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
-    if (/\.m?js$/.test(path)) checkCalls(source, keys);
-    findings.push(...scan(path, source));
+    sources.set(path, source);
   }
-  if (process.argv.includes('--inventory')) console.log(JSON.stringify(findings, null, 2));
-  else {
-    const baseline = JSON.parse(readFileSync(new URL('./baseline.json', import.meta.url)));
-    const registered = Object.entries(baseline).flatMap(([domain, fingerprints]) =>
-      fingerprints.map(fingerprint => ({fingerprint: domain + '/' + fingerprint})));
-    const current = findings.map(item => ({...item, fingerprint: item.domain + '/' + item.fingerprint}));
-    const extra = additions(current, registered);
-    const stale = additions(registered, current);
-    for (const item of extra) console.error(JSON.stringify({...item, fingerprint: item.fingerprint.split('/')[1]}));
-    console.log(`${findings.length} findings, ${extra.length} unregistered`);
-    for (const item of stale) console.error(`Migrated: ${item.fingerprint}`);
-    if (stale.length) console.error(`Remove ${stale.length} migrated fingerprints from baseline.json`);
-    if (extra.length || stale.length) process.exitCode = 1;
-  }
+  const {findings: extra, stale, orphan} = auditSources(keys, sources);
+  if (process.argv.includes('--inventory')) console.log(JSON.stringify(extra, null, 2));
+  else console.log(`${extra.length} findings, ${stale.length} stale exceptions, ${orphan.length} orphan keys`);
+  for (const item of extra) console.error(JSON.stringify(item));
+  for (const item of stale) console.error(`Stale exception: ${item.path} ${item.copy} (${item.reason})`);
+  for (const key of orphan) console.error(`Orphan key: ${key}`);
+  if (extra.length || stale.length || orphan.length) process.exitCode = 1;
 }

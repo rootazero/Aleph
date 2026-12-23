@@ -4,7 +4,6 @@
     "board_starts_when_scheduled": "由调度器启动",
     "board_review": "审核",
     "board_dependency_count_dependencies": "{dependency_count} 项依赖",
-    "board_en": "zh",
     "board_search_tasks": "搜索任务",
     "board_all_statuses": "全部状态",
     "board_no_matching_tasks": "没有匹配的任务",

@@ -4,7 +4,6 @@
     "board_starts_when_scheduled": "Starts when scheduled",
     "board_review": "Review",
     "board_dependency_count_dependencies": "{dependency_count} dependencies",
-    "board_en": "en",
     "board_search_tasks": "Search tasks",
     "board_all_statuses": "All statuses",
     "board_no_matching_tasks": "No matching tasks",

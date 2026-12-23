@@ -32,6 +32,12 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'interfaces/panel/**'
+      - 'locales/**'
+      - 'tools/i18n/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'justfile'
+      - 'scripts/nsh_web_package.sh'
       - 'desktop/nsh-shell/nsh.json'
       - 'crates/aleph-slot-api/**'
       - 'crates/aleph-generation-api/**'
@@ -87,6 +93,12 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'interfaces/panel/**'
+      - 'locales/**'
+      - 'tools/i18n/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'justfile'
+      - 'scripts/nsh_web_package.sh'
       - 'desktop/nsh-shell/nsh.json'
       - 'crates/aleph-slot-api/**'
       - 'crates/aleph-generation-api/**'
@@ -865,6 +877,13 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: extractions/setup-just@v3
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check generated translations and language contracts
+        run: just i18n-check
 
       - name: Install pinned NSH
         run: |

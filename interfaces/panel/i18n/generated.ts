@@ -1329,7 +1329,6 @@ export type Args = {
   "chat.panel.office_editor_cannot_read_sheet": undefined;
   "chat.panel.office_editor_correct_or_remove_the_rejected_edit": undefined;
   "chat.panel.office_editor_from_sheet": undefined;
-  "chat.panel.office_editor_insert_independent_copy": undefined;
   "chat.panel.office_editor_list": undefined;
   "chat.panel.office_editor_list_one_item_per_line": undefined;
   "chat.panel.office_editor_new_table": undefined;
@@ -1362,7 +1361,6 @@ export type Args = {
   "chat.panel.queue_size": { "count": string };
   "chat.panel.queued_failed": undefined;
   "chat.panel.queued_in_directory": { "directory": string };
-  "chat.panel.reasoning_available_levels": undefined;
   "chat.panel.reasoning_built_in": undefined;
   "chat.panel.reasoning_choices": { "levels": string };
   "chat.panel.reasoning_choose_reasoning_depth": undefined;
@@ -2472,7 +2470,6 @@ export type Args = {
   "memory.panel.delete_selected": undefined;
   "memory.panel.deleted_row": { "item": string };
   "memory.panel.diagnostics_archived": undefined;
-  "memory.panel.diagnostics_cooldown": undefined;
   "memory.panel.diagnostics_corpora": undefined;
   "memory.panel.diagnostics_corpus": undefined;
   "memory.panel.diagnostics_corrections": undefined;
@@ -2595,7 +2592,6 @@ export type Args = {
   "memory.panel.gateway_the_gateway_returned_unreadable_memory_settings": undefined;
   "memory.panel.gateway_this_is_the_default_for_conversations_that": undefined;
   "memory.panel.graph": undefined;
-  "memory.panel.graph_notes_unit": undefined;
   "memory.panel.graph_summary": { "count": string, "total": string };
   "memory.panel.hide_diagnostics": undefined;
   "memory.panel.hide_writes": undefined;
@@ -3845,7 +3841,6 @@ export type Args = {
   "settings.panel.settings_sidebar_no_matching_settings": undefined;
   "settings.panel.settings_sidebar_overview": undefined;
   "settings.panel.settings_sidebar_search_settings": undefined;
-  "settings.panel.settings_sidebar_settings_page": undefined;
   "settings.panel.settings_sidebar_settings_page_overview": undefined;
   "settings.panel.settings_this_device_could_not_save_your_settings_they_will_be_lost": undefined;
   "settings.panel.settings_typing_speed": undefined;
@@ -4213,7 +4208,6 @@ export type Args = {
   "teams.panel.back_to_page": { "page": string };
   "teams.panel.board_all_statuses": undefined;
   "teams.panel.board_dependency_count_dependencies": { "dependency_count": string };
-  "teams.panel.board_en": undefined;
   "teams.panel.board_no_matching_tasks": undefined;
   "teams.panel.board_no_tasks": undefined;
   "teams.panel.board_open_task_subject": { "subject": string };
@@ -14147,13 +14141,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "从已有表格插入";
         }
         throw new RangeError("Unknown locale");
-      case "chat.panel.office_editor_insert_independent_copy":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Insert independent copy";
-          case "zh-Hans": return "插入独立副本";
-        }
-        throw new RangeError("Unknown locale");
       case "chat.panel.office_editor_list":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -14376,13 +14363,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Queued in " + String(args["directory"]);
           case "zh-Hans": return "提交目录 · " + String(args["directory"]);
-        }
-        throw new RangeError("Unknown locale");
-      case "chat.panel.reasoning_available_levels":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Available levels: ";
-          case "zh-Hans": return "可选档位：";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.reasoning_built_in":
@@ -22148,13 +22128,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "归档";
         }
         throw new RangeError("Unknown locale");
-      case "memory.panel.diagnostics_cooldown":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Cooldown";
-          case "zh-Hans": return "冷却";
-        }
-        throw new RangeError("Unknown locale");
       case "memory.panel.diagnostics_corpora":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -23007,13 +22980,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Memory graph";
           case "zh-Hans": return "记忆图谱";
-        }
-        throw new RangeError("Unknown locale");
-      case "memory.panel.graph_notes_unit":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "graph notes";
-          case "zh-Hans": return "条笔记";
         }
         throw new RangeError("Unknown locale");
       case "memory.panel.graph_summary":
@@ -31759,13 +31725,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "搜索设置";
         }
         throw new RangeError("Unknown locale");
-      case "settings.panel.settings_sidebar_settings_page":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Settings page: ";
-          case "zh-Hans": return "设置页：";
-        }
-        throw new RangeError("Unknown locale");
       case "settings.panel.settings_sidebar_settings_page_overview":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -34333,13 +34292,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return String(args["dependency_count"]) + " dependencies";
           case "zh-Hans": return String(args["dependency_count"]) + " 项依赖";
-        }
-        throw new RangeError("Unknown locale");
-      case "teams.panel.board_en":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "en";
-          case "zh-Hans": return "zh";
         }
         throw new RangeError("Unknown locale");
       case "teams.panel.board_no_matching_tasks":

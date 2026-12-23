@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { scan, additions, checkCalls } from './audit.mjs';
+import { scan, additions, checkCalls, auditSources } from './audit.mjs';
 
 const panel = 'interfaces/panel/modules/chat/Chat.tsx';
 test('audit_detects_copy', () => {
@@ -120,4 +120,36 @@ test('render closures see translator assignments after their declaration', () =>
   assert.throws(() => checkCalls(source, keys), /Invalid translation/);
   assert.doesNotThrow(() => checkCalls(source.replace('chat.unknown', 'chat.send'), keys));
   assert.doesNotThrow(() => checkCalls(source.replace('render(){', 'render(tr){'), keys));
+});
+
+test('orphan keys need a production reference, including dynamic wire tokens', () => {
+  const keys = {'chat.send':{}, 'chat.orphan':{}, 'notifications.stream_answer':{}, 'errors.terminate.failed':{}};
+  const sources = new Map([
+    [panel, `<RiskRules name={t("chat.send")} />; // t("chat.orphan")`],
+    ['src/gateway/status.rs', `
+      #[cfg(test)]
+      Mode::Fixture => true,
+      use aleph_i18n::notifications::{stream_answer};
+      let statuses = [stream_answer];
+      #[cfg(test)]
+      mod tests {
+          chat::orphan();
+      }`],
+    ['interfaces/panel/i18n/generated.ts', 't("chat.orphan")'],
+    ['src/orchestrator/dispatch.rs', 'pub const fn as_static_str(&self) -> &str { match self { Self::Failed => "failed", } }'],
+  ]);
+  assert.deepEqual(auditSources(keys, sources).orphan, ['chat.orphan']);
+  sources.delete('src/orchestrator/dispatch.rs');
+  assert.deepEqual(auditSources(keys, sources).orphan, ['chat.orphan', 'errors.terminate.failed']);
+});
+
+test('only one copy of each English TUI context label is exempt', () => {
+  const path = 'shared/ui_logic/src/transcript/context.rs';
+  const source = 'label: format!("Tools ({} schema{})", count, suffix),\nlabel: "Other".into(),';
+  const run = text => auditSources({}, new Map([[path, text]]));
+  assert.deepEqual(run(source), {findings:[], stale:[], orphan:[]});
+  assert.deepEqual(run(`${source}\nlabel: "Other".into(),`).findings.map(item => item.copy), ['Other']);
+  const changed = run(source.replace('Other', 'Unclassified'));
+  assert.deepEqual(changed.findings.map(item => item.copy), ['Unclassified']);
+  assert.deepEqual(changed.stale.map(item => item.copy), ['Other']);
 });
