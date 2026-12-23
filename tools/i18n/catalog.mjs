@@ -46,7 +46,10 @@ function validateLocales({ base, locales }) {
       if (names.has(label)) throw new Error(`duplicate tag or alias ${label}`);
       names.add(label);
     }
-    if (!labels.includes(canonical(configValue))) throw new Error(`${tag}: unknown config alias ${configValue}`);
+    canonical(configValue);
+    if (![tag, ...aliases].some(label => label.toLowerCase() === configValue.toLowerCase())) {
+      throw new Error(`${tag}: unknown config alias ${configValue}`);
+    }
   }
   return locales;
 }

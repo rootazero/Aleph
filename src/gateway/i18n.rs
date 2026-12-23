@@ -51,48 +51,33 @@ impl Locale {
     }
 }
 
-/// For channel callbacks without a run or a live config handle.
+tokio::task_local! {
+    static DELIVERY_LOCALE: Option<Locale>;
+}
+
+pub(crate) async fn with_delivery_locale<T>(
+    locale: Option<Locale>,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    DELIVERY_LOCALE.scope(locale, future).await
+}
+
+pub(crate) fn current_delivery_locale() -> Option<Locale> {
+    DELIVERY_LOCALE.try_with(|locale| *locale).ok().flatten()
+}
+
+/// Prefer the run or card snapshot over the boot fallback.
 pub(crate) fn delivery_locale() -> aleph_i18n::Locale {
-    INSTALLED_LOCALE
-        .get()
-        .copied()
+    current_delivery_locale()
+        .or_else(|| INSTALLED_LOCALE.get().copied())
         .unwrap_or_else(|| Locale::from_config(None))
         .0
 }
 
 /// The process-wide UI locale, installed once at server boot.
 ///
-/// # Why a process global rather than a parameter
-///
-/// The strings this serves are built deep inside code with no run in hand: the
-/// clarification renderer is called from the tool that asks (`ask`), from the
-/// registry that advances the cursor after a reply (`session::resolve_many`),
-/// and from the inbound router. Threading a `Locale` to all three would put the
-/// setting on every constructor between here and there, and the day one of them
-/// is added without it, that path silently reverts to English — the same shape
-/// as `SecretMasker`'s seven construction sites, where the fix was to install
-/// the configuration on the *type* so a call site that has never heard of it
-/// still inherits it.
-///
-/// It is also not lossy **today**: both existing consumers resolve the locale
-/// from the one `[general] language` key at boot, and the per-run
-/// `metadata["locale"]` stamp is written from that same key. If a per-session
-/// language ever lands, this becomes a parameter and the compiler will find
-/// every reader.
-///
-/// # Changing the language takes a restart, and that is the declared contract
-///
-/// Install-once (the slot below is a `CapabilitySlot`, which is an `OnceLock`
-/// that can also say whether boot reached it) means an edit to
-/// `[general] language` does not reach these strings until the process
-/// restarts. That matches what the config system
-/// already promises: `general` is **not** in `reload_impact::LIVE_SECTIONS`
-/// (`behavior` / `execution` / `search`), so `ReloadImpact::classify` reports
-/// `Restart` for it and `self_config` tells the user so. Note the gateway's
-/// *other* locale readers happen to be more live than that promise — they
-/// re-read config per run — so a hot language change moves them and not this.
-/// If `general` is ever promoted to a live section, this global has to become
-/// a per-run parameter in the same change.
+/// Legacy t_ui callers use this fallback. Approval delivery instead scopes a
+/// run snapshot or a fresh config read, including when rendering callbacks.
 ///
 /// `IndistinguishableDefault`, and the sentence below is the whole point: an
 /// uninstalled read is `Locale::En`, NOT [`Locale::from_config`]'s `Zh`. A

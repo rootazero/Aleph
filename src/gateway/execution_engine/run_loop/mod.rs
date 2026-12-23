@@ -264,6 +264,11 @@ where
     F: std::future::Future<Output = T>,
 {
     let author = request.metadata.get(super::AUTHOR_USER_KEY).cloned();
+    let locale = request
+        .metadata
+        .get("locale")
+        .map(|tag| crate::gateway::i18n::Locale::from_config(Some(tag)));
+    let fut = crate::gateway::i18n::with_delivery_locale(locale, fut);
     crate::scope::with_scope(
         request_scope(request),
         crate::scope::with_room_author(

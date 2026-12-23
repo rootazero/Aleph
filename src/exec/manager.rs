@@ -2,6 +2,7 @@
 //!
 //! Provides async approval flow with timeout and event broadcasting.
 
+use crate::gateway::i18n::Locale;
 use crate::sync_primitives::{Arc, RwLock};
 use std::collections::HashMap;
 use std::future::Future;
@@ -59,6 +60,9 @@ pub const NO_APPROVAL_TIMEOUT: u64 = 0;
 /// Record of an approval request
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecApprovalRecord {
+    /// Local delivery context only. Old records and the wire format stay unchanged.
+    #[serde(skip)]
+    pub(crate) delivery_locale: Option<Locale>,
     /// Unique request ID
     pub id: String,
     /// Full command string
@@ -164,6 +168,7 @@ impl ExecApprovalRecord {
             .map(|p| p.to_string_lossy().to_string());
 
         Self {
+            delivery_locale: crate::gateway::i18n::current_delivery_locale(),
             id: request.id.clone(),
             command: request.command.clone(),
             cwd: request.cwd.clone(),
@@ -787,7 +792,8 @@ impl ExecApprovalManager {
                 resolved_by,
                 deny_reason,
                 ResolutionAuthority::Operator,
-            ),
+            )
+            .0,
             ApprovalResolveOutcome::Resolved { .. }
         )
     }
@@ -808,7 +814,8 @@ impl ExecApprovalManager {
                 resolved_by,
                 deny_reason,
                 ResolutionAuthority::Member,
-            ),
+            )
+            .0,
             ApprovalResolveOutcome::Resolved { .. }
         )
     }
@@ -829,7 +836,7 @@ impl ExecApprovalManager {
         id: &str,
         decision: ApprovalDecisionType,
         channel_user: &str,
-    ) -> ApprovalResolveOutcome {
+    ) -> (ApprovalResolveOutcome, Option<Locale>) {
         self.resolve_by_id(
             id,
             decision,
@@ -846,15 +853,18 @@ impl ExecApprovalManager {
         resolved_by: Option<String>,
         deny_reason: Option<String>,
         authority: ResolutionAuthority<'_>,
-    ) -> ApprovalResolveOutcome {
+    ) -> (ApprovalResolveOutcome, Option<Locale>) {
         let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         let Some(entry) = pending.get_mut(id) else {
             warn!(id = %id, "Approval not found or already resolved");
-            return ApprovalResolveOutcome::NotFound;
+            return (ApprovalResolveOutcome::NotFound, None);
         };
+        // Capture the locale under the same lock as authorization and resolution.
+        // The id can be reused immediately after this decision.
+        let locale = entry.record.delivery_locale;
         if authority.excludes_operator_only() && entry.is_operator_only() {
-            return ApprovalResolveOutcome::OperatorOnly;
+            return (ApprovalResolveOutcome::OperatorOnly, locale);
         }
         // Liveness is the honest signal, exactly as the clarification twin
         // enforces it ([`crate::clarification::session::ClarificationManager::resolve`]):
@@ -867,7 +877,7 @@ impl ExecApprovalManager {
         // by-id path must too, or the two disagree on the same registry.
         if !entry.is_live() {
             warn!(id = %id, "Approval already resolved, expired, or abandoned");
-            return ApprovalResolveOutcome::NotLive;
+            return (ApprovalResolveOutcome::NotLive, locale);
         }
 
         // The ORIGINATOR gate, under this same lock: a channel button may
@@ -880,17 +890,17 @@ impl ExecApprovalManager {
         // one (see `ApprovalResolveOutcome::NoOriginator`).
         if let ResolutionAuthority::ChannelUser(user) = authority {
             let Some(originator) = entry.record.originator_user_id.as_deref() else {
-                return ApprovalResolveOutcome::NoOriginator;
+                return (ApprovalResolveOutcome::NoOriginator, locale);
             };
             if originator != user {
-                return ApprovalResolveOutcome::WrongOriginator;
+                return (ApprovalResolveOutcome::WrongOriginator, locale);
             }
         }
 
         // An independent operator decision must be the actual offered value,
         // not a wider wire decision that ordinary cards narrow to AllowOnce.
         if !entry.accepts_decision(decision) {
-            return ApprovalResolveOutcome::NotOffered;
+            return (ApprovalResolveOutcome::NotOffered, locale);
         }
 
         // Enforced against the set THIS card was raised with, not a global
@@ -991,7 +1001,7 @@ impl ExecApprovalManager {
                 });
             }
         }
-        ApprovalResolveOutcome::Resolved { decision }
+        (ApprovalResolveOutcome::Resolved { decision }, locale)
     }
 
     /// Record a denial reason on a LIVE entry and wake its waiter. The one
@@ -1129,12 +1139,18 @@ impl ExecApprovalManager {
     /// Recognize both operator kinds before channel action parsing. This also
     /// recognizes dead entries; liveness is checked at resolution under lock.
     #[must_use]
-    pub(crate) fn is_operator_approval(&self, id: &str) -> bool {
+    pub(crate) fn operator_approval_locale(&self, id: &str) -> Option<aleph_i18n::Locale> {
         self.pending
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
-            .is_some_and(PendingEntry::is_operator_only)
+            .filter(|entry| entry.is_operator_only())
+            .map(|entry| {
+                entry
+                    .record
+                    .delivery_locale
+                    .map_or_else(crate::gateway::i18n::delivery_locale, |locale| locale.0)
+            })
     }
 
     /// Resolve an unresolved approval for `session_key` by position.
@@ -1168,6 +1184,18 @@ impl ExecApprovalManager {
         resolved_by: Option<String>,
         deny_reason: Option<String>,
     ) -> SessionResolveOutcome {
+        self.resolve_for_session_with_locale(session_key, index, decision, resolved_by, deny_reason)
+            .0
+    }
+
+    pub(crate) fn resolve_for_session_with_locale(
+        &self,
+        session_key: &str,
+        index: Option<usize>,
+        decision: ApprovalDecisionType,
+        resolved_by: Option<String>,
+        deny_reason: Option<String>,
+    ) -> (SessionResolveOutcome, Option<Locale>) {
         let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         // Intentional filter correction: exclude BOTH operator kinds BEFORE
@@ -1209,13 +1237,18 @@ impl ExecApprovalManager {
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(session_key);
-                return SessionResolveOutcome::NothingPending;
+                return (SessionResolveOutcome::NothingPending, None);
             }
             (None, 1) => live[0].1.clone(),
             // Several cards, bare reply: refusing to guess IS the safety
             // property — FIFO here would approve a command the user may
             // never have read.
-            (None, _) => return SessionResolveOutcome::Ambiguous(list_and_snapshot(&pending)),
+            (None, _) => {
+                return (
+                    SessionResolveOutcome::Ambiguous(list_and_snapshot(&pending)),
+                    None,
+                )
+            }
             (Some(n), _) => {
                 // Address the SNAPSHOT the user was shown, not live positions.
                 let addressed = self
@@ -1237,7 +1270,12 @@ impl ExecApprovalManager {
                     // No listing was ever shown, the index is past its end, or
                     // the addressed card already resolved/expired — show a
                     // fresh listing rather than resolve something unread.
-                    _ => return SessionResolveOutcome::Ambiguous(list_and_snapshot(&pending)),
+                    _ => {
+                        return (
+                            SessionResolveOutcome::Ambiguous(list_and_snapshot(&pending)),
+                            None,
+                        )
+                    }
                 }
             }
         };
@@ -1263,7 +1301,7 @@ impl ExecApprovalManager {
                             "Rejecting /approve or /deny from non-originator \
                              (group-chat approval bypass guard)"
                         );
-                        return SessionResolveOutcome::NothingPending;
+                        return (SessionResolveOutcome::NothingPending, None);
                     }
                 }
             }
@@ -1271,9 +1309,10 @@ impl ExecApprovalManager {
 
         if let Some(entry) = pending.get_mut(&id) {
             if !entry.accepts_decision(decision) {
-                return SessionResolveOutcome::NothingPending;
+                return (SessionResolveOutcome::NothingPending, None);
             }
             let decision = Self::clamp_decision(decision, &entry.record.allowed_decisions);
+            let locale = entry.record.delivery_locale;
             let summary = Self::display_line(&entry.record);
             Self::resolve_entry(entry, decision, deny_reason.clone());
             debug!(id = %id, ?decision, "Resolved approval by session");
@@ -1306,9 +1345,12 @@ impl ExecApprovalManager {
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(session_key);
-            SessionResolveOutcome::Resolved { decision, summary }
+            (
+                SessionResolveOutcome::Resolved { decision, summary },
+                locale,
+            )
         } else {
-            SessionResolveOutcome::NothingPending
+            (SessionResolveOutcome::NothingPending, None)
         }
     }
 
@@ -1557,9 +1599,11 @@ mod tests {
                 let (id, rx, timeout) = manager.register_pending(record);
                 (id, rx, timeout, None)
             };
-            assert!(manager.is_operator_approval("private"));
+            assert!(manager.operator_approval_locale("private").is_some());
             assert_eq!(
-                manager.resolve_for_channel("private", ApprovalDecisionType::AllowOnce, "alice",),
+                manager
+                    .resolve_for_channel("private", ApprovalDecisionType::AllowOnce, "alice",)
+                    .0,
                 ApprovalResolveOutcome::OperatorOnly,
             );
             for actor in [Some("alice".to_string()), None] {
@@ -2590,7 +2634,9 @@ mod tests {
 
         // Alice answers HER card in the group chat.
         assert_eq!(
-            manager.resolve_for_channel(&mine_id, ApprovalDecisionType::AllowSession, "alice"),
+            manager
+                .resolve_for_channel(&mine_id, ApprovalDecisionType::AllowSession, "alice")
+                .0,
             ApprovalResolveOutcome::Resolved {
                 decision: ApprovalDecisionType::AllowSession,
             }
@@ -2633,7 +2679,9 @@ mod tests {
         let (id, rx, timeout) = manager.register_pending(rec);
 
         assert_eq!(
-            manager.resolve_for_channel(&id, ApprovalDecisionType::AllowSession, "bob"),
+            manager
+                .resolve_for_channel(&id, ApprovalDecisionType::AllowSession, "bob")
+                .0,
             ApprovalResolveOutcome::WrongOriginator,
             "a channel button may only answer the card its own author raised"
         );
@@ -2643,7 +2691,9 @@ mod tests {
         );
 
         assert_eq!(
-            manager.resolve_for_channel(&id, ApprovalDecisionType::AllowSession, "alice"),
+            manager
+                .resolve_for_channel(&id, ApprovalDecisionType::AllowSession, "alice")
+                .0,
             ApprovalResolveOutcome::Resolved {
                 decision: ApprovalDecisionType::AllowSession,
             }
@@ -2670,7 +2720,9 @@ mod tests {
 
         // Alice's card is answered and leaves the live set.
         assert_eq!(
-            manager.resolve_for_channel(&id, ApprovalDecisionType::AllowOnce, "alice"),
+            manager
+                .resolve_for_channel(&id, ApprovalDecisionType::AllowOnce, "alice")
+                .0,
             ApprovalResolveOutcome::Resolved {
                 decision: ApprovalDecisionType::AllowOnce,
             }
@@ -2693,7 +2745,9 @@ mod tests {
 
         // Alice's delayed callback must not answer BOB's card.
         assert_eq!(
-            manager.resolve_for_channel(&id, ApprovalDecisionType::AllowSession, "alice"),
+            manager
+                .resolve_for_channel(&id, ApprovalDecisionType::AllowSession, "alice")
+                .0,
             ApprovalResolveOutcome::WrongOriginator
         );
         assert!(
@@ -2702,7 +2756,9 @@ mod tests {
         );
 
         assert_eq!(
-            manager.resolve_for_channel(&id, ApprovalDecisionType::AllowSession, "bob"),
+            manager
+                .resolve_for_channel(&id, ApprovalDecisionType::AllowSession, "bob")
+                .0,
             ApprovalResolveOutcome::Resolved {
                 decision: ApprovalDecisionType::AllowSession,
             }

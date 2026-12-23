@@ -165,27 +165,28 @@ impl ApprovalBridge {
     /// actually applies (see `ExecApprovalManager::clamp_decision`).
     #[must_use]
     pub fn decision_response_text(decision: &ApprovalDecisionType) -> String {
+        Self::decision_response_text_in(decision, crate::gateway::i18n::delivery_locale())
+    }
+
+    pub(crate) fn decision_response_text_in(
+        decision: &ApprovalDecisionType,
+        locale: aleph_i18n::Locale,
+    ) -> String {
         match decision {
-            ApprovalDecisionType::AllowOnce => aleph_i18n::notifications::decision_allowed_once(
-                crate::gateway::i18n::delivery_locale(),
-            ),
+            ApprovalDecisionType::AllowOnce => {
+                aleph_i18n::notifications::decision_allowed_once(locale)
+            }
             ApprovalDecisionType::AllowSession => {
-                aleph_i18n::notifications::decision_allowed_session(
-                    crate::gateway::i18n::delivery_locale(),
-                )
+                aleph_i18n::notifications::decision_allowed_session(locale)
             }
             // The decision reaching here is post-clamp, so `AllowAlways` means
             // the card really did offer the persistent tier and the grant
             // really is durable. Echoing "(session)" would understate what the
             // user just did — and this echo IS the read-what-you-approved loop.
             ApprovalDecisionType::AllowAlways => {
-                aleph_i18n::notifications::decision_allowed_always(
-                    crate::gateway::i18n::delivery_locale(),
-                )
+                aleph_i18n::notifications::decision_allowed_always(locale)
             }
-            ApprovalDecisionType::Deny => {
-                aleph_i18n::notifications::decision_denied(crate::gateway::i18n::delivery_locale())
-            }
+            ApprovalDecisionType::Deny => aleph_i18n::notifications::decision_denied(locale),
         }
     }
 }
@@ -305,6 +306,29 @@ mod tests {
         assert_eq!(keyboard.rows.len(), 1);
         assert_eq!(keyboard.rows[0].len(), 1);
         assert!(keyboard.rows[0][0].callback_data.contains("deny"));
+    }
+
+    #[tokio::test]
+    async fn approval_keyboard_and_receipt_follow_the_run_snapshot() {
+        use crate::gateway::i18n::{with_delivery_locale, Locale};
+        for tag in ["en", "zh-Hans"] {
+            let locale = Locale::from_run_metadata(&[("locale".into(), tag.into())].into());
+            with_delivery_locale(Some(locale), async {
+                let decision = ApprovalDecisionType::AllowOnce;
+                let keyboard = ApprovalBridge::build_approval_keyboard("id", &[decision]);
+                let json = serde_json::to_string(&keyboard).unwrap();
+                assert!(
+                    json.contains(&aleph_i18n::notifications::decision_allow_once(locale.0)),
+                    "{json}"
+                );
+                assert!(json.contains("approve:id:once"));
+                assert_eq!(
+                    ApprovalBridge::decision_response_text(&decision),
+                    aleph_i18n::notifications::decision_allowed_once(locale.0)
+                );
+            })
+            .await;
+        }
     }
 
     #[test]

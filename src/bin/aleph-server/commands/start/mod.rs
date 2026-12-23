@@ -3764,10 +3764,10 @@ async fn start_server_body(
             channel_registry.clone(),
             event_bus.clone(),
         ));
-        let channel_adapter = Arc::new(ChannelApprovalBridgeAdapter::new(
-            bridge,
-            exec_approval_manager.clone(),
-        ));
+        let channel_adapter = Arc::new(
+            ChannelApprovalBridgeAdapter::new(bridge, exec_approval_manager.clone())
+                .with_config(app_config_for_channels.clone()),
+        );
         // Operator/event-bus transport: the approval card an operator-tier
         // connection (the Panel) receives and resolves via `exec.approval.resolve`.
         let operator_requester = Arc::new(OperatorApprovalRequester::new(

@@ -50,6 +50,7 @@ use crate::sandbox::exec_approval::ApprovalAction;
 /// the channel, then wait on the approval manager's oneshot for the real
 /// user decision. Delivery success alone never counts as an approval.
 pub struct ChannelApprovalBridgeAdapter {
+    app_config: Option<Arc<tokio::sync::RwLock<crate::config::Config>>>,
     bridge: Arc<ChannelApprovalBridge>,
     approval_manager: Arc<ExecApprovalManager>,
 }
@@ -68,9 +69,16 @@ impl ChannelApprovalBridgeAdapter {
         approval_manager: Arc<ExecApprovalManager>,
     ) -> Self {
         Self {
+            app_config: None,
             bridge,
             approval_manager,
         }
+    }
+
+    #[must_use]
+    pub fn with_config(mut self, config: Arc<tokio::sync::RwLock<crate::config::Config>>) -> Self {
+        self.app_config = Some(config);
+        self
     }
 
     /// Resolve `(ChannelId, ConversationId, session_key)` for the current task.
@@ -194,6 +202,18 @@ impl ApprovalRequester for FallbackApprovalRequester {
     }
 }
 
+async fn approval_locale(
+    config: Option<&tokio::sync::RwLock<crate::config::Config>>,
+) -> Option<crate::gateway::i18n::Locale> {
+    if let Some(snapshot) = crate::gateway::i18n::current_delivery_locale() {
+        return Some(snapshot);
+    }
+    let config = config?.read().await;
+    Some(crate::gateway::i18n::Locale::from_config(
+        config.general.language.as_deref(),
+    ))
+}
+
 #[async_trait]
 impl ApprovalRequester for ChannelApprovalBridgeAdapter {
     async fn request_approval(&self, action: &ApprovalAction) -> ApprovalResponse {
@@ -213,17 +233,17 @@ impl ApprovalRequester for ChannelApprovalBridgeAdapter {
         // `run_agent_loop`. Threaded onto the pending record so only this user
         // can resolve it via a channel button (group-chat approval-bypass fix).
         let originator = crate::tools::turn_context::current_originator();
-        self.bridge
-            .request_for_tool(
-                &self.approval_manager,
-                action,
-                &channel_id,
-                &conversation_id,
-                &session_key,
-                originator.as_deref(),
-                crate::approval::approval_timeout_for_current_turn(),
-            )
-            .await
+        let locale = approval_locale(self.app_config.as_deref()).await;
+        let request = self.bridge.request_for_tool(
+            &self.approval_manager,
+            action,
+            &channel_id,
+            &conversation_id,
+            &session_key,
+            originator.as_deref(),
+            crate::approval::approval_timeout_for_current_turn(),
+        );
+        crate::gateway::i18n::with_delivery_locale(locale, request).await
     }
 }
 
@@ -268,6 +288,21 @@ mod tests {
             side_question: false,
             telecom_authority: None,
         }
+    }
+
+    #[tokio::test]
+    async fn approval_locale_reads_live_config_only_without_a_snapshot() {
+        use crate::gateway::i18n::{with_delivery_locale, Locale};
+        let config = tokio::sync::RwLock::new(crate::config::Config::default());
+        config.write().await.general.language = Some("zh".into());
+        assert_eq!(approval_locale(Some(&config)).await, Some(Locale::Zh));
+        config.write().await.general.language = Some("en".into());
+        assert_eq!(approval_locale(Some(&config)).await, Some(Locale::En));
+        with_delivery_locale(Some(Locale::Zh), async {
+            assert_eq!(approval_locale(Some(&config)).await, Some(Locale::Zh));
+        })
+        .await;
+        assert_eq!(approval_locale(None).await, None);
     }
 
     /// Gateway path: TURN_CONTEXT routes the approval, bridge approves.

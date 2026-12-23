@@ -955,9 +955,12 @@ impl InboundMessageRouter {
         // "cb_", so producers and the router stay in lockstep.
         if msg.id.as_str().starts_with(CB_MESSAGE_ID_PREFIX) {
             if let Some(ref sink) = self.approval_callback_sink {
-                if let Some(result) = sink
-                    .handle_callback(&msg.text, msg.sender_id.as_str())
-                    .await
+                let callback = sink.handle_callback(&msg.text, msg.sender_id.as_str());
+                if let Some(result) = crate::gateway::i18n::with_delivery_locale(
+                    Some(self.resolve_locale().await),
+                    callback,
+                )
+                .await
                 {
                     let reply =
                         OutboundMessage::text(msg.conversation_id.as_str(), result.response_text);
@@ -1587,14 +1590,16 @@ impl InboundMessageRouter {
                 // persistent tier, so the echo is the only place the user
                 // learns which one they actually got — and echo WHAT was
                 // resolved, closing the read-what-you-approve loop.
-                let locale = self.resolve_locale().await.0;
-                let reply = match mgr.resolve_for_session(
+                let fallback = self.resolve_locale().await;
+                let (outcome, snapshot) = mgr.resolve_for_session_with_locale(
                     &session_key,
                     index,
                     decision,
                     Some(ctx.message.sender_id.as_str().to_string()),
                     deny_reason,
-                ) {
+                );
+                let locale = snapshot.unwrap_or(fallback).0;
+                let reply = match outcome {
                     SessionResolveOutcome::Resolved {
                         decision: ApprovalDecisionType::AllowOnce,
                         summary,

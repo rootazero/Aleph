@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { readCatalog } from './catalog.mjs';
 
-const excluded = /(?:^|\/)(?:archives?|vendor|third_party|out-[^/]+|generated|tests?|fixtures?|examples?|mocks?|benches|nsh-spike|tui|cli)(?:\/|\.)|(?:\.test|\.spec|\.generated|_tests?|_fixtures?|Fixture)\.|\/generated\./i;
+const excluded = /(?:^|\/)(?:archives?|vendor|third_party|out-[^/]+|generated|tests?|fixtures?|examples?|mocks?|benches|nsh-spike|cli)(?:\/|\.)|(?:\.test|\.spec|\.generated|_tests?|_fixtures?|Fixture)\.|\/generated\./i;
 const literal = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g;
 const visible = text => /\p{L}/u.test(text.replace(/\$?\{[^{}]*\}|\\[nrt]/g, '')) && !/^(?:https?:.*|[\w-]+[.:/][\w./-]+$|[a-z]+_[\w_]+$|Aleph(?: Panel)?)$/.test(text);
 
@@ -43,8 +43,12 @@ function isTranslationKey(path, node) {
       (path === 'interfaces/panel/shell/FirstAIWizard.tsx' && callee === 'error.set');
   }
   if (ts.isPropertyAssignment(parent) && parent.initializer === value && parent.name.text === 'key') {
-    return parent.parent.properties.some(field => field.name?.text === 'args') ||
-      path === 'interfaces/panel/shell/GatewayGeneral.tsx';
+    if (path === 'interfaces/panel/shell/GatewayGeneral.tsx') {
+      const object = parent.parent;
+      const call = object.parent;
+      return ts.isCallExpression(call) && call.expression.getText() === 'error.set' && call.arguments[0] === object;
+    }
+    return parent.parent.properties.some(field => field.name?.text === 'args');
   }
   if (path === 'interfaces/panel/shell/FirstAIWizard.tsx' && ts.isReturnStatement(parent)) {
     return ts.findAncestor(parent, ts.isFunctionDeclaration)?.name?.text === 'explain';
@@ -122,6 +126,13 @@ export function scan(path, source, references) {
       if (!visible(copy)) return;
       results.push({path, line:index + 1, column:raw.search(/\S/) + offset + 1, position, domain, copy, fingerprint: fingerprint(path, position, copy)});
     };
+    if (path.startsWith('interfaces/tui/src/')) {
+      for (const match of line.matchAll(/"((?:\\.|[^"\\])*)"|\/\//g)) {
+        if (match[0] === '//') break;
+        if (/\p{Script=Han}/u.test(match[1])) found('tui', match[1], match.index);
+      }
+      continue;
+    }
     const prefix = previous + ' ';
     if (!rust && /^<(?:Text|Button|Heading|Label)\b[^>]*>$/.test(previous) && /^[\p{L}][^{}<>]*$/u.test(line)) found('element', line, 0);
     previous = line;
@@ -295,7 +306,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const keys = readCatalog('.').keys;
   const sources = new Map();
   const paths = execFileSync('git', [
-    'ls-files', '-co', '--exclude-standard', '-z', '--', 'interfaces/panel', 'desktop', 'shared/ui_logic/src',
+    'ls-files', '-co', '--exclude-standard', '-z', '--', 'interfaces/panel', 'interfaces/tui/src', 'desktop', 'shared/ui_logic/src',
     'src/gateway', 'src/tasks', 'src/approval', 'src/clarification/render.rs', 'src/exec/approval/channel_bridge.rs',
     'src/exec/bridge.rs', 'src/orchestrator/dispatch.rs', 'shared/protocol/src/receipt.rs',
   ], {encoding:'utf8'}).split('\0');

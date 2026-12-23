@@ -33,6 +33,19 @@ fn plain_text_menu(allowed: &[ApprovalDecisionType]) -> String {
     parts.join("\n")
 }
 
+#[tokio::test]
+async fn plain_text_menu_keeps_the_approval_locale_and_offered_tiers() {
+    use crate::gateway::i18n::{with_delivery_locale, Locale};
+    with_delivery_locale(Some(Locale::En), async {
+        let menu = plain_text_menu(&crate::exec::allowed_decisions::session_max());
+        assert!(menu.contains(&aleph_i18n::notifications::menu_once(Locale::En.0)));
+        assert!(menu.contains(&aleph_i18n::notifications::menu_session(Locale::En.0)));
+        assert!(!menu.contains("/approve always"));
+        assert!(menu.contains(&aleph_i18n::notifications::menu_deny(Locale::En.0)));
+    })
+    .await;
+}
+
 const DELIVERY_TIMEOUT_SECS: u64 = 30;
 
 /// How many characters of the reason an approval card may show.

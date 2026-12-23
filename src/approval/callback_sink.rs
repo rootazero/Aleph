@@ -35,12 +35,10 @@ impl ApprovalCallbackSink for ManagerCallbackSink {
         // operator. None/missing originator below must not grant this access.
         if let Some(rest) = callback_data.strip_prefix("approve:") {
             if let Some((id, _action)) = rest.split_once(':') {
-                if self.manager.is_operator_approval(id) {
+                if let Some(locale) = self.manager.operator_approval_locale(id) {
                     return Some(ApprovalCallbackResult {
                         resolved: false,
-                        response_text: aleph_i18n::notifications::approval_operator(
-                            crate::gateway::i18n::delivery_locale(),
-                        ),
+                        response_text: aleph_i18n::notifications::approval_operator(locale),
                     });
                 }
             }
@@ -66,39 +64,31 @@ impl ApprovalCallbackSink for ManagerCallbackSink {
         // RPC (`exec.approval.resolve`), which is a different path and stays
         // open. A card that is already resolved or expired has no live record
         // and is reported as expired.
-        let outcome = self.manager.resolve_for_channel(&id, decision, user_id);
+        let (outcome, snapshot) = self.manager.resolve_for_channel(&id, decision, user_id);
+        let locale = snapshot.map_or_else(crate::gateway::i18n::delivery_locale, |locale| locale.0);
         let (resolved, response_text) = match outcome {
             ApprovalResolveOutcome::Resolved { decision } => (
                 true,
                 // The decision reported here is the EFFECTIVE one (post
                 // clamp), so the reply states what was actually approved
                 // instead of echoing the request. APPROVAL-R4-02.
-                ApprovalBridge::decision_response_text(&decision),
+                ApprovalBridge::decision_response_text_in(&decision, locale),
             ),
-            ApprovalResolveOutcome::WrongOriginator => (
-                false,
-                aleph_i18n::notifications::approval_initiator(
-                    crate::gateway::i18n::delivery_locale(),
-                ),
-            ),
+            ApprovalResolveOutcome::WrongOriginator => {
+                (false, aleph_i18n::notifications::approval_initiator(locale))
+            }
             ApprovalResolveOutcome::NoOriginator => (
                 false,
-                aleph_i18n::notifications::approval_missing_initiator(
-                    crate::gateway::i18n::delivery_locale(),
-                ),
+                aleph_i18n::notifications::approval_missing_initiator(locale),
             ),
-            ApprovalResolveOutcome::OperatorOnly => (
-                false,
-                aleph_i18n::notifications::approval_operator(
-                    crate::gateway::i18n::delivery_locale(),
-                ),
-            ),
+            ApprovalResolveOutcome::OperatorOnly => {
+                (false, aleph_i18n::notifications::approval_operator(locale))
+            }
             ApprovalResolveOutcome::NotFound
             | ApprovalResolveOutcome::NotLive
-            | ApprovalResolveOutcome::NotOffered => (
-                false,
-                aleph_i18n::notifications::approval_expired(crate::gateway::i18n::delivery_locale()),
-            ),
+            | ApprovalResolveOutcome::NotOffered => {
+                (false, aleph_i18n::notifications::approval_expired(locale))
+            }
         };
         Some(ApprovalCallbackResult {
             resolved,
@@ -137,6 +127,73 @@ mod tests {
 
     // Known operator ids are not channel capabilities, even for the matching
     // originator (or an actor called operator) and even before action parsing.
+    #[tokio::test]
+    async fn callbacks_keep_the_card_language_across_a_switch() {
+        use crate::gateway::i18n::{with_delivery_locale, Locale};
+        let manager = Arc::new(ExecApprovalManager::new());
+        let sink = ManagerCallbackSink::new(manager.clone());
+        let mut request = mock_request("snapshot");
+        request.originator_user_id = Some("alice".into());
+        let record =
+            with_delivery_locale(Some(Locale::En), async { manager.create(&request, 5_000) }).await;
+        let (_id, _rx, _) = manager.register_pending(record);
+        with_delivery_locale(Some(Locale::Zh), async {
+            let data = "approve:snapshot:once";
+            let blocked = sink.handle_callback(data, "bob").await.unwrap();
+            assert!(!blocked.resolved);
+            assert_eq!(
+                blocked.response_text,
+                aleph_i18n::notifications::approval_initiator(Locale::En.0)
+            );
+            let allowed = sink.handle_callback(data, "alice").await.unwrap();
+            assert!(allowed.resolved);
+            assert_eq!(
+                allowed.response_text,
+                aleph_i18n::notifications::decision_allowed_once(Locale::En.0)
+            );
+        })
+        .await;
+        with_delivery_locale(Some(Locale::En), async {
+            let missing = sink
+                .handle_callback("approve:missing:once", "alice")
+                .await
+                .unwrap();
+            assert!(!missing.resolved);
+            assert_eq!(
+                missing.response_text,
+                aleph_i18n::notifications::approval_expired(Locale::En.0)
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn text_approval_uses_the_selected_card_snapshot_without_changing_wire_records() {
+        use crate::gateway::i18n::{with_delivery_locale, Locale};
+        let manager = ExecApprovalManager::new();
+        let mut request = mock_request("text");
+        request.originator_user_id = Some("alice".into());
+        let record =
+            with_delivery_locale(Some(Locale::En), async { manager.create(&request, 5_000) }).await;
+        let wire = serde_json::to_value(&record).unwrap();
+        assert!(wire.get("delivery_locale").is_none());
+        let old: crate::exec::manager::ExecApprovalRecord = serde_json::from_value(wire).unwrap();
+        assert_eq!(old.delivery_locale, None);
+        let (_id, _rx, _) = manager.register_pending(record);
+        let (outcome, snapshot) = manager.resolve_for_session_with_locale(
+            &request.session_key,
+            None,
+            ApprovalDecisionType::Deny,
+            Some("alice".into()),
+            None,
+        );
+        assert!(matches!(
+            outcome,
+            crate::exec::manager::SessionResolveOutcome::Resolved { .. }
+        ));
+        assert_eq!(snapshot, Some(Locale::En));
+    }
+
     #[tokio::test]
     async fn both_operator_kinds_refuse_channel_callbacks_without_consuming_approval() {
         for independent in [false, true] {

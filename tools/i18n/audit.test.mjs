@@ -178,3 +178,25 @@ test('unrelated string literals cannot keep translations alive', () => {
   `]]);
   assert.deepEqual(auditSources(keys, sources).orphan, ['chat.orphan']);
 });
+
+test('TUI audit checks English-only production strings including resume and cwd', () => {
+  for (const file of ['commands', 'directory']) {
+    const path = `interfaces/tui/src/tui/${file}.rs`;
+    const findings = scan(path, `// 中文注释
+      state.add_system_message("上次运行中断");
+      return "Cancelled / 已取消".into();
+      let ok = "Retry /cwd";
+      #[test]
+      fn example() { let user = "用户原文"; }`);
+    assert.deepEqual(findings.map(f => f.copy), ['上次运行中断', 'Cancelled / 已取消']);
+  }
+});
+
+test('GatewayGeneral registers only keys passed to error.set as its first argument', () => {
+  const keys = {'chat.orphan': {}, 'chat.send': {}, 'chat.retry': {}};
+  const sources = new Map([['interfaces/panel/shell/GatewayGeneral.tsx', `
+    const data = {key: "chat.orphan"};
+    error.set({key: "chat.send"}, {key: "chat.retry"});
+  `]]);
+  assert.deepEqual(auditSources(keys, sources).orphan, ['chat.orphan', 'chat.retry']);
+});

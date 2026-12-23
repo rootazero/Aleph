@@ -1863,7 +1863,9 @@ impl AppState {
                 let revision = data["revision"].as_u64();
                 self.directory.invalidate(revision);
                 if data["recents_failed"] == true && self.directory.registration_failed(revision) {
-                    self.add_system_message("Folder switched. Could not save it to recent projects. / 已切换目录，但未能保存到最近项目。".into());
+                    self.add_system_message(
+                        "Folder switched. Could not save it to recent projects.".into(),
+                    );
                 }
             }
             return false;

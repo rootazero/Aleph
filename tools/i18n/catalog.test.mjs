@@ -98,3 +98,11 @@ test('channel compatibility metadata is generated from static English entries', 
   assert.ok(rust.includes('pub const FIELD_TELEGRAM_BOT_TOKEN: &str = "Token \\"A\\"";'));
   assert.ok(!rust.includes('pub const EDITOR_'));
 });
+
+test('config aliases must round-trip through runtime normalization', t => {
+  const root = mirror(t);
+  change(root, 'manifest.json', m => m.locales.push({
+    tag: 'he', aliases: [], configValue: 'iw', nativeName: 'עברית', pluralRule: 'he', published: false,
+  }));
+  assert.throws(() => readCatalog(root), /unknown config alias iw/);
+});
