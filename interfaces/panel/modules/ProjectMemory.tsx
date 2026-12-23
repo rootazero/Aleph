@@ -49,7 +49,7 @@ export function ProjectMemory(props: { sdk: PanelSdk; projectId: string; t: Tran
         empty={<Text class="text-muted-foreground">{props.t("projects.panel.no_notes_in_this_project")}</Text>}>
         {(row) => <View class="gap-1 border-b border-border px-2 py-3">
           <Text class="text-foreground">{row().content}</Text>
-          <Text class="text-muted-foreground">{row().category} · {props.t("projects.panel.link_count_links", { link_count: String(row().link_count) })}</Text>
+          <Text class="text-muted-foreground">{row().category} · {props.t("projects.panel.link_count_links", { link_count: row().link_count })}</Text>
           <If when={row().tags.length > 0}><Text class="text-muted-foreground">{row().tags.join(", ")}</Text></If>
         </View>}
       </List>

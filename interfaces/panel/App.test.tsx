@@ -886,6 +886,53 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
   expect(rpcCalls(app, "heartbeat.runs")).toBe(1);
 });
 
+test("i18n_presets_switch keeps model instructions independent of the display language", async () => {
+  const jobs: Record<string, unknown>[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs }),
+    "cron.create": params => {
+      const job = { ...(params as Record<string, unknown>), id: `preset-${jobs.length}`, parked: false };
+      jobs.push(job);
+      return { job };
+    },
+    "cron.runs": () => ({ runs: [] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open scheduled jobs");
+  await app.waitFor("No scheduled jobs.");
+  for (const [name, instruction] of [
+    ["每天上午 9 点摘要", "Summarize my emails, calendar, and tasks for today."],
+    ["每小时健康检查", "Check system health and notify on anything unusual."],
+    ["每周一复盘", "Review last week's progress and plan this week's priorities."],
+    ["每五分钟监控", "Run a lightweight check and alert me only on changes."],
+  ]) {
+    await app.setLocaleSettings({ languages: ["zh-CN"] });
+    await app.waitFor("快捷创建");
+    if (!app.shows(name)) await app.press("快捷创建");
+    await app.press(name);
+    await app.waitFor("label:计划任务提示词");
+    expect(app.value("label:计划任务提示词")).toBe(instruction);
+    await app.setLocaleSettings({ languages: ["en-US"] });
+    await app.waitFor("label:Scheduled job prompt");
+    expect(app.value("label:Scheduled job prompt")).toBe(instruction);
+    const index = jobs.length;
+    await app.press("Create scheduled job");
+    await app.waitUntil(() => jobs.length === index + 1);
+    expect(rpcParams(app, "cron.create")[index].prompt).toBe(instruction);
+    await app.waitFor("Scheduled job created.");
+  }
+  await app.press("Quick create");
+  await app.press("Hourly health check");
+  await app.clear("label:Scheduled job prompt");
+  await app.type("label:Scheduled job prompt", "My own prompt");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:计划任务提示词");
+  expect(app.value("label:计划任务提示词")).toBe("My own prompt");
+  await app.press("创建计划任务");
+  await app.waitUntil(() => jobs.length === 5);
+  expect(rpcParams(app, "cron.create")[4].prompt).toBe("My own prompt");
+});
+
 test("i18n_tasks_switch Overview plots only actual scheduled runs from oldest to newest", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "cron.list": () => ({ jobs: [{ id: "review", name: "Review" }, { id: "empty", name: "Empty" }] }),
@@ -7802,6 +7849,9 @@ test("i18n_projects_switch Projects follows Core management access and confirms 
     "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: [project] }),
     "projects.get": () => ({ project }),
+    "projects.memory.list": () => ({ total: 2, facts: [1, 2].map(link_count => ({
+      id: String(link_count), category: "QA", content: "Note", tags: [], link_count,
+    })) }),
     "projects.rename": (params) => {
       expect(params).toEqual({ id: project.id, name: "Release project updated" });
       project = { ...project, name: "Release project updated" };
@@ -7831,6 +7881,13 @@ test("i18n_projects_switch Projects follows Core management access and confirms 
   await app.waitFor("label:Open workspace");
   await app.waitFor("Release project updated");
   expect(rpcCalls(app, "projects.rename")).toBe(1);
+  await app.press("Open project memory");
+  await app.waitFor("QA · 1 link");
+  await app.waitFor("QA · 2 links");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("QA · 1 条链接");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("QA · 1 link");
 });
 
 test("Project membership uses the Core roster and clears it after revocation", async () => {

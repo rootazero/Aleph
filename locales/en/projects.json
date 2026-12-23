@@ -113,7 +113,11 @@
     "could_not_load_project_notes": "Could not load project notes.",
     "length_of_total_notes": "{length} of {total} notes",
     "no_notes_in_this_project": "No notes in this project.",
-    "link_count_links": "{link_count} links",
+    "link_count_links": {
+      "$plural": "link_count",
+      "one": "{link_count} link",
+      "other": "{link_count} links"
+    },
     "this_workspace_item_is_unavailable": "This workspace item is unavailable.",
     "the_file_preview_could_not_be_loaded": "The file preview could not be loaded.",
     "the_workspace_could_not_be_loaded": "The workspace could not be loaded.",

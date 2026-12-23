@@ -1,13 +1,9 @@
 {
   "panel": {
     "daily_9_am_digest": "每天上午 9 点摘要",
-    "summarize_my_emails_calendar_and_tasks_for_today": "汇总我今天的邮件、日程和任务。",
     "hourly_health_check": "每小时健康检查",
-    "check_system_health_and_notify_on_anything_unusual": "检查系统健康状况，有异常时通知我。",
     "weekly_monday_review": "每周一复盘",
-    "review_last_weeks_progress_and_plan_this_weeks_priorities": "回顾上周进展，并列出本周的优先事项。",
     "every_5_minutes_monitor": "每五分钟监控",
-    "run_a_lightweight_check_and_alert_me_only_on_changes": "执行轻量检查，只在出现变化时提醒我。",
     "succeeded": "成功",
     "failed": "失败",
     "timed_out": "超时",

@@ -47,15 +47,15 @@ export type FailureAlert = {
 
 type JobChange = { kind: "toggle"; enabled: boolean } | { kind: "run" } | { kind: "delete" };
 
-const JOB_PRESETS: { label: (t: Translator) => string; prompt: (t: Translator) => string; schedule: Schedule }[] = [
+const JOB_PRESETS: { label: (t: Translator) => string; prompt: string; schedule: Schedule }[] = [
   { label: (t: Translator) => t("tasks.panel.daily_9_am_digest"), schedule: { kind: "cron", expr: "0 0 9 * * *" },
-    prompt: (t: Translator) => t("tasks.panel.summarize_my_emails_calendar_and_tasks_for_today") },
+    prompt: "Summarize my emails, calendar, and tasks for today." },
   { label: (t: Translator) => t("tasks.panel.hourly_health_check"), schedule: { kind: "every", every_ms: 3_600_000 },
-    prompt: (t: Translator) => t("tasks.panel.check_system_health_and_notify_on_anything_unusual") },
+    prompt: "Check system health and notify on anything unusual." },
   { label: (t: Translator) => t("tasks.panel.weekly_monday_review"), schedule: { kind: "cron", expr: "0 0 10 * * MON" },
-    prompt: (t: Translator) => t("tasks.panel.review_last_weeks_progress_and_plan_this_weeks_priorities") },
+    prompt: "Review last week's progress and plan this week's priorities." },
   { label: (t: Translator) => t("tasks.panel.every_5_minutes_monitor"), schedule: { kind: "every", every_ms: 300_000 },
-    prompt: (t: Translator) => t("tasks.panel.run_a_lightweight_check_and_alert_me_only_on_changes") },
+    prompt: "Run a lightweight check and alert me only on changes." },
 ];
 
 export type ScheduledRun = {
@@ -299,7 +299,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
           <PanelSection gap="gap-1">
             <Each of={JOB_PRESETS} key={(preset) => preset.label}>{(preset) =>
               <PanelAction tone="quiet" class="justify-start" disabled={loading() || saving() || !!editor()}
-                onPress={() => openNewEditor({ name: preset().label(t), prompt: preset().prompt(t), schedule: preset().schedule })}
+                onPress={() => openNewEditor({ name: preset().label(t), prompt: preset().prompt, schedule: preset().schedule })}
                 label={preset().label(t)} />}
             </Each>
           </PanelSection>

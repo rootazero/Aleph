@@ -113,7 +113,10 @@
     "could_not_load_project_notes": "无法加载项目笔记。",
     "length_of_total_notes": "{length} / {total} 条笔记",
     "no_notes_in_this_project": "此项目没有笔记。",
-    "link_count_links": "{link_count} 条链接",
+    "link_count_links": {
+      "$plural": "link_count",
+      "other": "{link_count} 条链接"
+    },
     "this_workspace_item_is_unavailable": "此工作区项目不可用。",
     "the_file_preview_could_not_be_loaded": "无法加载文件预览。",
     "the_workspace_could_not_be_loaded": "无法加载工作区。",

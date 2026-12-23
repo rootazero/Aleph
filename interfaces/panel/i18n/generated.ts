@@ -2782,7 +2782,7 @@ export type Args = {
   "projects.panel.goals": undefined;
   "projects.panel.group": undefined;
   "projects.panel.length_of_total_notes": { "length": string, "total": string };
-  "projects.panel.link_count_links": { "link_count": string };
+  "projects.panel.link_count_links": { "link_count": number };
   "projects.panel.loading_channels": undefined;
   "projects.panel.loading_members": undefined;
   "projects.panel.loading_project_board": undefined;
@@ -3624,7 +3624,6 @@ export type Args = {
   "tasks.panel.cancel_deletion": undefined;
   "tasks.panel.change_a_field_before_saving": undefined;
   "tasks.panel.channel": undefined;
-  "tasks.panel.check_system_health_and_notify_on_anything_unusual": undefined;
   "tasks.panel.checking_scheduled_jobs": undefined;
   "tasks.panel.choose_an_agent_from_the_core_roster": undefined;
   "tasks.panel.choose_date_and_time": undefined;
@@ -3755,8 +3754,6 @@ export type Args = {
   "tasks.panel.result_greater_than_a_number": undefined;
   "tasks.panel.resume_parked_job": undefined;
   "tasks.panel.return_to_scheduled_jobs": undefined;
-  "tasks.panel.review_last_weeks_progress_and_plan_this_weeks_priorities": undefined;
-  "tasks.panel.run_a_lightweight_check_and_alert_me_only_on_changes": undefined;
   "tasks.panel.run_history": undefined;
   "tasks.panel.run_now": undefined;
   "tasks.panel.run_queued_check_recent_runs_for_its_result": undefined;
@@ -3794,7 +3791,6 @@ export type Args = {
   "tasks.panel.stagger_in_milliseconds": undefined;
   "tasks.panel.started": undefined;
   "tasks.panel.succeeded": undefined;
-  "tasks.panel.summarize_my_emails_calendar_and_tasks_for_today": undefined;
   "tasks.panel.tags_separated_by_commas": undefined;
   "tasks.panel.task_name": undefined;
   "tasks.panel.text": undefined;
@@ -23662,9 +23658,9 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "projects.panel.link_count_links":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "link_count") || typeof args["link_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "link_count") || typeof args["link_count"] !== "number" || !Number.isSafeInteger(args["link_count"]) || args["link_count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return String(args["link_count"]) + " links";
+          case "en": return (args["link_count"] === 1) ? String(args["link_count"]) + " link" : String(args["link_count"]) + " links";
           case "zh-Hans": return String(args["link_count"]) + " 条链接";
         }
         throw new RangeError("Unknown locale");
@@ -29555,13 +29551,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "频道";
         }
         throw new RangeError("Unknown locale");
-      case "tasks.panel.check_system_health_and_notify_on_anything_unusual":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Check system health and notify on anything unusual.";
-          case "zh-Hans": return "检查系统健康状况，有异常时通知我。";
-        }
-        throw new RangeError("Unknown locale");
       case "tasks.panel.checking_scheduled_jobs":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -30472,20 +30461,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "返回计划任务";
         }
         throw new RangeError("Unknown locale");
-      case "tasks.panel.review_last_weeks_progress_and_plan_this_weeks_priorities":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Review last week's progress and plan this week's priorities.";
-          case "zh-Hans": return "回顾上周进展，并列出本周的优先事项。";
-        }
-        throw new RangeError("Unknown locale");
-      case "tasks.panel.run_a_lightweight_check_and_alert_me_only_on_changes":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Run a lightweight check and alert me only on changes.";
-          case "zh-Hans": return "执行轻量检查，只在出现变化时提醒我。";
-        }
-        throw new RangeError("Unknown locale");
       case "tasks.panel.run_history":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -30743,13 +30718,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Succeeded";
           case "zh-Hans": return "成功";
-        }
-        throw new RangeError("Unknown locale");
-      case "tasks.panel.summarize_my_emails_calendar_and_tasks_for_today":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Summarize my emails, calendar, and tasks for today.";
-          case "zh-Hans": return "汇总我今天的邮件、日程和任务。";
         }
         throw new RangeError("Unknown locale");
       case "tasks.panel.tags_separated_by_commas":

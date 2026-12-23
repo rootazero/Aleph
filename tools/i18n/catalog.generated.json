@@ -3605,7 +3605,7 @@
       "total": "string"
     },
     "projects.panel.link_count_links": {
-      "link_count": "string"
+      "link_count": "integer"
     },
     "projects.panel.loading_channels": {},
     "projects.panel.loading_members": {},
@@ -4577,7 +4577,6 @@
     "tasks.panel.cancel_deletion": {},
     "tasks.panel.change_a_field_before_saving": {},
     "tasks.panel.channel": {},
-    "tasks.panel.check_system_health_and_notify_on_anything_unusual": {},
     "tasks.panel.checking_scheduled_jobs": {},
     "tasks.panel.choose_an_agent_from_the_core_roster": {},
     "tasks.panel.choose_date_and_time": {},
@@ -4727,8 +4726,6 @@
     "tasks.panel.result_greater_than_a_number": {},
     "tasks.panel.resume_parked_job": {},
     "tasks.panel.return_to_scheduled_jobs": {},
-    "tasks.panel.review_last_weeks_progress_and_plan_this_weeks_priorities": {},
-    "tasks.panel.run_a_lightweight_check_and_alert_me_only_on_changes": {},
     "tasks.panel.run_history": {},
     "tasks.panel.run_now": {},
     "tasks.panel.run_queued_check_recent_runs_for_its_result": {},
@@ -4766,7 +4763,6 @@
     "tasks.panel.stagger_in_milliseconds": {},
     "tasks.panel.started": {},
     "tasks.panel.succeeded": {},
-    "tasks.panel.summarize_my_emails_calendar_and_tasks_for_today": {},
     "tasks.panel.tags_separated_by_commas": {},
     "tasks.panel.task_name": {},
     "tasks.panel.text": {},

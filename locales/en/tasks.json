@@ -1,13 +1,9 @@
 {
   "panel": {
     "daily_9_am_digest": "Daily 9 AM digest",
-    "summarize_my_emails_calendar_and_tasks_for_today": "Summarize my emails, calendar, and tasks for today.",
     "hourly_health_check": "Hourly health check",
-    "check_system_health_and_notify_on_anything_unusual": "Check system health and notify on anything unusual.",
     "weekly_monday_review": "Weekly Monday review",
-    "review_last_weeks_progress_and_plan_this_weeks_priorities": "Review last week's progress and plan this week's priorities.",
     "every_5_minutes_monitor": "Every 5 minutes monitor",
-    "run_a_lightweight_check_and_alert_me_only_on_changes": "Run a lightweight check and alert me only on changes.",
     "succeeded": "Succeeded",
     "failed": "Failed",
     "timed_out": "Timed out",
