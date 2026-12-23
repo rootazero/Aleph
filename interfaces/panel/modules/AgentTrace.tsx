@@ -284,7 +284,7 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; t: T
           list={() => <Scroll class="min-h-0 flex-1" scrollbar><View class="gap-2">
             <Each of={live()} key={(entry) => JSON.stringify([entry.run, entry.step])}>{(entry) => {
               const key = `live:${entry().run}:${entry().step}`;
-              const label = t("agents.panel.trace_trace_event_step_kind_status", { step: String(entry().step), kind: String(entry().row.kind), status: String(entry().row.status) });
+              const label = () => t("agents.panel.trace_trace_event_step_kind_status", { step: String(entry().step), kind: String(entry().row.kind), status: String(entry().row.status) });
               let button: ViewRef | undefined;
               return <TraceEntry t={t} entry={entry} label={label()} selected={selected() === key} onPress={() => selectRow(key, button)}
                 buttonRef={(ref) => { button = ref; }} />;
@@ -308,7 +308,7 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; t: T
                 const key = `directory:${record().task_id}`;
                 const label = () => t("agents.panel.trace_trace_task_task_id_status_event", { task_id: String(record().task_id), status: String(record().status), event_count: record().event_count });
                 let button: ViewRef | undefined;
-                return <NavigationRow label={label} selected={selected() === key} onPress={() => selectRow(key, button)}
+                return <NavigationRow label={label()} selected={selected() === key} onPress={() => selectRow(key, button)}
                   buttonRef={(ref) => { button = ref; }} class="items-start p-3">
                   <View class="min-w-0 flex-1 gap-1">
                     <Text class="font-mono text-sm text-foreground">{record().task_id}</Text>
@@ -369,9 +369,9 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; t: T
               list={() => <Scroll class="min-h-0 flex-1" scrollbar><View class="gap-2">
                 <Each of={replay().slice(0, cursor() + 1)} key={(entry) => entry.step}>{(entry) => {
                   const key = `replay:${entry().step}`;
-                  const label = t("agents.panel.trace_replay_step_step_kind_status", { step: String(entry().step), kind: String(entry().row.kind), status: String(entry().row.status) });
+                  const label = () => t("agents.panel.trace_replay_step_step_kind_status", { step: String(entry().step), kind: String(entry().row.kind), status: String(entry().row.status) });
                   let button: ViewRef | undefined;
-                  return <TraceEntry t={t} entry={entry} label={label} selected={selected() === key} onPress={() => selectRow(key, button)}
+                  return <TraceEntry t={t} entry={entry} label={label()} selected={selected() === key} onPress={() => selectRow(key, button)}
                     buttonRef={(ref) => { button = ref; }} />;
                 }}</Each>
               </View></Scroll>}
