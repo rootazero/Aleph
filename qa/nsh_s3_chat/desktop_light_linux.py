@@ -298,7 +298,7 @@ def native_session(server, shell, out, scene, theme, *, fixture_socket=None, che
             else:
                 gateway = qa.s2.Gateway(server, root, env, port, log)
             if server and live_fixture is None:
-                from desktop_light_macos import seed_scene
+                from desktop_light_fixture import seed_scene
                 seed_scene(aleph, scene)
                 cleanup.callback(stop_gateway)
                 gateway.start('gw.sock', graceful_shutdown=True)
