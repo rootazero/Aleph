@@ -36,11 +36,15 @@ pub(crate) enum View {
 }
 
 /// Builds the initial view from the saved target, including a legacy HTTP target.
-pub(crate) fn initial_view(target: &ConnectionTarget, rejected: Option<String>) -> View {
+pub(crate) fn initial_view(
+    target: &ConnectionTarget,
+    rejected: Option<String>,
+    locale: aleph_i18n::Locale,
+) -> View {
     if let Some(address) = rejected {
         return View::Connect {
             address,
-            error: Some(HTTPS_REQUIRED.into()),
+            error: Some(aleph_i18n::native::https_required(locale)),
             back: None,
         };
     }
@@ -50,16 +54,17 @@ pub(crate) fn initial_view(target: &ConnectionTarget, rejected: Option<String>) 
     }
 }
 
-const HTTPS_REQUIRED: &str =
-    "远程服务器必须使用 HTTPS。请填写带有系统信任证书的 HTTPS 地址，或选择使用本机服务。";
-
 /// The view once `target` has been probed. An unreachable remote opens the
 /// form with the reason, rather than a web view with a browser error page.
-pub(crate) fn startup_view(target: &ConnectionTarget, probe: Probe) -> View {
+pub(crate) fn startup_view(
+    target: &ConnectionTarget,
+    probe: Probe,
+    locale: aleph_i18n::Locale,
+) -> View {
     if *target == ConnectionTarget::Local {
         return View::Starting;
     }
-    match probe_message(target, probe) {
+    match probe_message(target, probe, locale) {
         None => View::Panel {
             target: target.clone(),
         },
@@ -118,9 +123,9 @@ impl Switch {
     #[cfg(feature = "embedded-core")]
     pub(crate) async fn stop_local(&self) -> Result<(), String> {
         let service = self.service.clone();
-        blocking(move || service.stop())
-            .await
-            .map_err(|error| format!("等待本机服务停止失败：{error}"))??;
+        blocking(move || service.stop()).await.map_err(|error| {
+            aleph_i18n::native::wait_failed(crate::host_locale(), &error.to_string())
+        })??;
         Ok(())
     }
 
@@ -161,7 +166,8 @@ impl Switch {
 
     fn complete_startup_probe(&self, request: u64, target: &ConnectionTarget, probe: Probe) {
         if self.request.get_untracked() == request {
-            self.view.try_set(startup_view(target, probe));
+            self.view
+                .try_set(startup_view(target, probe, crate::host_locale()));
         }
     }
 
@@ -203,9 +209,9 @@ impl Switch {
         let target = match ConnectionTarget::parse(raw.trim()) {
             Ok(target) => target,
             Err(_) => {
-                problem.set(Some(
-                    "地址无效。请输入服务器地址，例如 https://aleph.example.com。".into(),
-                ));
+                problem.set(Some(aleph_i18n::native::invalid_address(
+                    crate::host_locale(),
+                )));
                 return;
             }
         };
@@ -214,7 +220,9 @@ impl Switch {
             return;
         }
         if HostSettings::for_target(target.clone(), None).is_err() {
-            problem.set(Some(HTTPS_REQUIRED.into()));
+            problem.set(Some(aleph_i18n::native::https_required(
+                crate::host_locale(),
+            )));
             return;
         }
         let request = self.next_request();
@@ -229,7 +237,7 @@ impl Switch {
             if switch.request.get_untracked() != request {
                 return;
             }
-            if let Some(error) = probe_message(&target, probe) {
+            if let Some(error) = probe_message(&target, probe, crate::host_locale()) {
                 problem.try_set(Some(error));
                 busy.try_set(false);
                 return;
@@ -289,14 +297,24 @@ pub(crate) fn form(
     let mut actions = view()
         .flex_row()
         .gap_2()
-        .child(action("连接", true, submit.clone()))
-        .child(action("使用本机服务", false, move || {
-            local.use_local()
-        }));
+        .child(action(
+            aleph_i18n::native::connect(crate::host_locale()),
+            true,
+            submit.clone(),
+        ))
+        .child(action(
+            aleph_i18n::native::local(crate::host_locale()),
+            false,
+            move || local.use_local(),
+        ));
     if let Some(back) = back {
-        actions = actions.child(action("取消", false, move || {
-            cancel.cancel(back.clone());
-        }));
+        actions = actions.child(action(
+            aleph_i18n::common::cancel(crate::host_locale()),
+            false,
+            move || {
+                cancel.cancel(back.clone());
+            },
+        ));
     }
 
     view()
@@ -309,7 +327,10 @@ pub(crate) fn form(
             view()
                 .w(px(460.0))
                 .gap_3()
-                .child(text("连接到 Aleph 服务器").text_color(move || theme().foreground))
+                .child(
+                    text(aleph_i18n::native::connect_title(crate::host_locale()))
+                        .text_color(move || theme().foreground),
+                )
                 .child(
                     input()
                         .value(move || draft.get())
@@ -329,7 +350,7 @@ pub(crate) fn form(
                 .child(actions)
                 .child(dynamic(move || {
                     if busy.get() {
-                        return text("正在连接…")
+                        return text(aleph_i18n::native::busy(crate::host_locale()))
                             .text_color(move || theme().muted_foreground)
                             .into_element();
                     }
@@ -344,7 +365,7 @@ pub(crate) fn form(
         .into_element()
 }
 
-fn action(label: &'static str, primary: bool, press: impl Fn() + 'static) -> AnyElement {
+fn action(label: String, primary: bool, press: impl Fn() + 'static) -> AnyElement {
     button()
         .on_press(press)
         .px(px(16.0))
@@ -376,10 +397,42 @@ mod tests {
     }
 
     #[test]
+    fn i18n_host_switch() {
+        let address = "http://example.com/<b>{host}</b>";
+        for (tag, expected) in [
+            ("zh", "远程服务器必须使用 HTTPS"),
+            ("en", "Remote servers require HTTPS"),
+            ("zh-CN", "远程服务器必须使用 HTTPS"),
+        ] {
+            let View::Connect {
+                address: shown,
+                error: Some(error),
+                ..
+            } = initial_view(
+                &ConnectionTarget::Local,
+                Some(address.into()),
+                aleph_i18n::Locale::resolve(tag),
+            )
+            else {
+                panic!("missing connection form")
+            };
+            assert_eq!(shown, address);
+            assert!(error.starts_with(expected), "{error}");
+        }
+    }
+
+    #[test]
     fn a_local_target_starts_the_bundled_server() {
-        assert_eq!(initial_view(&ConnectionTarget::Local, None), View::Starting);
         assert_eq!(
-            startup_view(&ConnectionTarget::Local, Probe::Down),
+            initial_view(&ConnectionTarget::Local, None, aleph_i18n::Locale::En),
+            View::Starting
+        );
+        assert_eq!(
+            startup_view(
+                &ConnectionTarget::Local,
+                Probe::Down,
+                aleph_i18n::Locale::En
+            ),
             View::Starting
         );
     }
@@ -387,9 +440,12 @@ mod tests {
     #[test]
     fn a_remote_target_is_probed_before_the_panel() {
         let target = remote("https://gw.example.com");
-        assert_eq!(initial_view(&target, None), View::Checking);
         assert_eq!(
-            startup_view(&target, Probe::Ready),
+            initial_view(&target, None, aleph_i18n::Locale::En),
+            View::Checking
+        );
+        assert_eq!(
+            startup_view(&target, Probe::Ready, aleph_i18n::Locale::En),
             View::Panel {
                 target: target.clone()
             }
@@ -427,14 +483,14 @@ mod tests {
             error: Some(error),
             back: None,
             ..
-        } = startup_view(&target, Probe::Down)
+        } = startup_view(&target, Probe::Down, aleph_i18n::Locale::En)
         else {
             panic!("expected the connect form");
         };
         assert!(error.contains("https://gw.example.com:443"), "{error}");
         let View::Connect {
             error: Some(error), ..
-        } = startup_view(&target, Probe::Untrusted)
+        } = startup_view(&target, Probe::Untrusted, aleph_i18n::Locale::En)
         else {
             panic!("expected the connect form");
         };

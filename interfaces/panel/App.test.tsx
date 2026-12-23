@@ -1,3 +1,4 @@
+import { createTranslator } from "./i18n";
 import { designSelectionFixture } from "./modules/chat/designSelectionFixture";
 // The shell's flows against a stand-in embedding host: `aleph.rpc` answers
 // like the Gateway's v1 method set, `aleph.connection` like a host that is
@@ -245,7 +246,7 @@ test("Scheduled Tasks keeps the list and selection across compact Back and resiz
   expect(app.shows("Schedule · Every 60 seconds")).toBe(true);
 });
 
-test("Dashboard shows a real zero and only records admitted activity topics", async () => {
+test("i18n_dashboard_switch Dashboard shows a real zero and only records admitted activity topics", async () => {
   const app = await openPanel({ host: { handlers: gateway({ "activity.stats": () => ({ active_total: 0 }) }) } });
   await app.waitFor("Active tasks");
   await app.waitFor("0");
@@ -253,6 +254,12 @@ test("Dashboard shows a real zero and only records admitted activity topics", as
   await app.host.send("aleph.event", { topic: "presence.joined", data: { timestamp: 1755000000000 } });
   await app.waitFor("A client connected");
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "fixture-run" } });
+  await app.waitFor("Agent run completed");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:清除活动");
+  await app.waitFor("客户端已连接");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Clear activity");
   await app.waitFor("Agent run completed");
   expect(app.shows("Private stream chunk")).toBe(false);
   await app.press("Clear activity");
@@ -820,7 +827,7 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
   await app.waitFor("Scheduled Tasks");
 });
 
-test("Runtimes consumes install progress and reloads the resolved inventory", async () => {
+test("i18n_operations_switch Runtimes consumes install progress and reloads the resolved inventory", async () => {
   const runtime = { name: "git", status: "missing", deps: [], supported_on_current_os: true };
   const app = await openPanel({ host: { handlers: gateway({
     "runtimes.list": () => ({ runtimes: [runtime] }),
@@ -840,6 +847,12 @@ test("Runtimes consumes install progress and reloads the resolved inventory", as
   await progress("started");
   await progress("failed", "Fixture install failed");
   await app.waitFor("Fixture install failed");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:安装 git");
+  expect(app.shows("Fixture install failed")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Install git");
+  expect(app.shows("Fixture install failed")).toBe(true);
   await app.press("Install git");
   runtime.status = "ready";
   await progress("done");
@@ -881,7 +894,54 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
   expect(rpcCalls(app, "heartbeat.runs")).toBe(1);
 });
 
-test("Overview plots only actual scheduled runs from oldest to newest", async () => {
+test("i18n_presets_switch keeps model instructions independent of the display language", async () => {
+  const jobs: Record<string, unknown>[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs }),
+    "cron.create": params => {
+      const job = { ...(params as Record<string, unknown>), id: `preset-${jobs.length}`, parked: false };
+      jobs.push(job);
+      return { job };
+    },
+    "cron.runs": () => ({ runs: [] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open scheduled jobs");
+  await app.waitFor("No scheduled jobs.");
+  for (const [name, instruction] of [
+    ["每天上午 9 点摘要", "Summarize my emails, calendar, and tasks for today."],
+    ["每小时健康检查", "Check system health and notify on anything unusual."],
+    ["每周一复盘", "Review last week's progress and plan this week's priorities."],
+    ["每五分钟监控", "Run a lightweight check and alert me only on changes."],
+  ]) {
+    await app.setLocaleSettings({ languages: ["zh-CN"] });
+    await app.waitFor("快捷创建");
+    if (!app.shows(name)) await app.press("快捷创建");
+    await app.press(name);
+    await app.waitFor("label:计划任务提示词");
+    expect(app.value("label:计划任务提示词")).toBe(instruction);
+    await app.setLocaleSettings({ languages: ["en-US"] });
+    await app.waitFor("label:Scheduled job prompt");
+    expect(app.value("label:Scheduled job prompt")).toBe(instruction);
+    const index = jobs.length;
+    await app.press("Create scheduled job");
+    await app.waitUntil(() => jobs.length === index + 1);
+    expect(rpcParams(app, "cron.create")[index].prompt).toBe(instruction);
+    await app.waitFor("Scheduled job created.");
+  }
+  await app.press("Quick create");
+  await app.press("Hourly health check");
+  await app.clear("label:Scheduled job prompt");
+  await app.type("label:Scheduled job prompt", "My own prompt");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:计划任务提示词");
+  expect(app.value("label:计划任务提示词")).toBe("My own prompt");
+  await app.press("创建计划任务");
+  await app.waitUntil(() => jobs.length === 5);
+  expect(rpcParams(app, "cron.create")[4].prompt).toBe("My own prompt");
+});
+
+test("i18n_tasks_switch Overview plots only actual scheduled runs from oldest to newest", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "cron.list": () => ({ jobs: [{ id: "review", name: "Review" }, { id: "empty", name: "Empty" }] }),
     "cron.runs": (params) => ({ runs: (params as { job_id: string }).job_id === "review" ? [
@@ -889,14 +949,14 @@ test("Overview plots only actual scheduled runs from oldest to newest", async ()
       { id: "older", status: "failed", started_at: 1 },
     ] : [] }),
   }) } });
-  await app.waitFor("label:Review, oldest to newest: failed, ok");
+  await app.waitFor("label:Review, oldest to newest: Failed, Succeeded");
   await app.waitFor("No recent runs");
   expect(rpcParams(app, "cron.runs")).toEqual([
     { job_id: "review", limit: 12 }, { job_id: "empty", limit: 12 },
   ]);
 });
 
-test("Dashboard Cron pulse keeps partial results and job state", async () => {
+test("i18n_tasks_switch Dashboard Cron pulse keeps partial results and job state", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "cron.list": () => ({ jobs: [
       { id: "nightly", name: "Nightly", enabled: true, consecutive_errors: 2 },
@@ -916,10 +976,10 @@ test("Dashboard Cron pulse keeps partial results and job state", async () => {
   await app.waitFor("Scheduled jobs require administrator permission.");
   await app.waitFor("Legacy");
   await app.waitFor("No recent runs");
-  await app.press("label:Nightly, oldest to newest: error");
+  await app.press("label:Nightly, oldest to newest: Failed");
   await app.waitFor("12 ms");
   await app.waitFor("Fixture Job Failure");
-  await app.press("label:Nightly, oldest to newest: error");
+  await app.press("label:Nightly, oldest to newest: Failed");
   expect(app.shows("Fixture Job Failure")).toBe(false);
 });
 
@@ -933,7 +993,7 @@ test("Overview localizes system metrics and scheduled activity", async () => {
   await app.waitFor("定时任务活动");
   await app.waitFor("label:Review，从旧到新：成功");
   await app.press("label:计划任务");
-  await app.waitFor("label:Session wakeups tab");
+  await app.waitFor("label:会话唤醒页签");
 });
 
 test("Overview shows recent Gateway activity only for the current visit", async () => {
@@ -1113,7 +1173,7 @@ test("Scheduled job keeps a queue acknowledgement when readback fails", async ()
   expect(rpcCalls(app, "cron.run")).toBe(1);
 });
 
-test("Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
+test("i18n_tasks_switch Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
   const created = { id: "new-qa-job", parked: false } as Record<string, unknown>;
   const app = await openPanel({ host: { handlers: gateway({
     "cron.list": () => ({ jobs: "name" in created ? [created] : [] }),
@@ -1144,6 +1204,12 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.waitFor("No scheduled jobs.");
   await app.press("New scheduled job");
   await app.type("label:Job name", "One time QA");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:计划任务标签");
+  expect(app.value("label:任务名称")).toBe("One time QA");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Scheduled job tags");
+  expect(app.value("label:Job name")).toBe("One time QA");
   await app.press("label:One time");
   await app.type("label:Schedule value", "2030-01-12T10:30:00+01:00");
   await app.waitFor("2030-01-12 09:30:00 UTC");
@@ -1171,7 +1237,7 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.waitFor("Failure alert · After 2 consecutive failures");
 });
 
-test("session wakeups create edit pause resume stop and open", async () => {
+test("i18n_wakeups_switch session wakeups create edit pause resume stop and open", async () => {
   const requests: Record<string, unknown>[] = [];
   const rows: Record<string, unknown>[] = [];
   const sessionQueries: unknown[] = [];
@@ -1218,6 +1284,12 @@ test("session wakeups create edit pause resume stop and open", async () => {
   await app.press("label:Wakeup session Release notes · s-1");
   expect(sessionQueries).toEqual([{ owned_only: true }, { owned_only: true }]);
   await app.type("label:Session wakeup prompt", "Check the release");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:创建会话唤醒");
+  expect(app.value("label:会话唤醒提示词")).toBe("Check the release");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Create session wakeup");
+  expect(app.value("label:Session wakeup prompt")).toBe("Check the release");
   await app.press("Create session wakeup");
   await app.waitFor("Session wakeup created.");
   await app.waitFor("Release notes · s-1 · active");
@@ -1514,7 +1586,7 @@ test("Dashboard subagents follow a rename made in another window while open", as
   expect(app.shows("Ship notes")).toBe(false);
 });
 
-test("Dashboard Sessions shows and filters ordinary and team conversations together", async () => {
+test("i18n_conversations_switch Dashboard Sessions shows and filters ordinary and team conversations together", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "teams.list": () => ({ teams: [{ id: "review", name: "Review team", status: "active" }] }),
     "teams.chat.history": () => ({ items: [] }),
@@ -1528,6 +1600,13 @@ test("Dashboard Sessions shows and filters ordinary and team conversations toget
   const search = "label:Search conversations";
   await app.type(search, "review");
   await app.waitFor("No matching conversations");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:搜索对话");
+  expect(app.value("label:搜索对话")).toBe("review");
+  await app.waitFor("没有匹配的会话");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor(search);
+  expect(app.value(search)).toBe("review");
   expect(app.shows("label:Review team")).toBe(true);
   await app.clear(search);
   await app.type(search, "release");
@@ -1579,7 +1658,7 @@ test("Sessions follows a rename and a delete made in another window", async () =
   expect(app.shows("label:Open chat Release notes")).toBe(true);
 });
 
-test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
+test("i18n_usage_switch Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
   let laneReads = 0;
   let runReads = 0;
   const app = await openPanel({ host: { handlers: gateway({
@@ -1598,6 +1677,13 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   await app.waitFor("Shared · 3 / 8");
   await app.waitFor("Desktop reserve · 1 / 2");
   await app.waitFor("text:agent:main:main:s1 · 3 waiting");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:刷新用量");
+  await app.waitFor("已占用 1 / 4 个槽位");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Refresh usage");
+  await app.waitFor("1 / 4 slots in use");
+  expect(laneReads).toBe(1);
   await app.press("Refresh usage");
   await app.waitFor("2 / 4 slots in use");
   await app.waitFor("Lane metrics are unavailable.");
@@ -1752,11 +1838,11 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
 });
 
-test("Dashboard team runs uses Core totals and ignores an out-of-order time filter", async () => {
+test("i18n_review_metrics Dashboard team runs uses Core totals and ignores an out-of-order time filter", async () => {
   const counts = { call_count: 2, input_tokens: 50, output_tokens: 30, cache_read_tokens: 20,
     cache_creation_tokens: 0, reasoning_tokens: 15, cache_hit_ratio: 0 };
   const report = (team_id: string, tag: string) => ({ team_id, mode: "team_runs", member_count: 1,
-    total: { ...counts, context_tokens: 100, cache_reported_calls: 1,
+    total: { ...counts, context_tokens: 100, cache_reported_calls: tag === "all-runs" ? 1 : 2,
       cost: { usd: 0, complete_calls: 1, partial_calls: 0, unpriced_calls: 1,
         rate_basis: { configured: 1, direct: 0, vendor_inferred: 0 } } },
     per_agent: [{ ...counts, agent_id: tag }],
@@ -1785,6 +1871,7 @@ test("Dashboard team runs uses Core totals and ignores an out-of-order time filt
   await app.press("label:Usage scope");
   await app.press("Team runs");
   await app.waitFor("all-runs");
+  expect(app.shows("Cache reads reported for 1 call")).toBe(true);
   expect(rpcParams(app, "teams.usage").at(-1)).toEqual({ team_id: "ops", mode: "team_runs" });
   expect(app.shows("≥ $0.00")).toBe(true);
   expect(app.shows("Estimated cost · —")).toBe(true);
@@ -1804,6 +1891,7 @@ test("Dashboard team runs uses Core totals and ignores an out-of-order time filt
     await app.waitFor("Last 30 days");
     await app.press("Last 30 days");
     await app.waitFor("thirty-day-runs");
+    expect(app.shows("Cache reads reported for 2 calls")).toBe(true);
     sevenDays.resolve();
     await previous;
     expect(app.shows("seven-day-runs")).toBe(false);
@@ -2953,8 +3041,8 @@ test("desktop light floating composer blocks both icons during a menu export and
   const app = await openPanel({ platform: "web", clock: {}, host: { handlers } });
   await app.waitFor("text:会话");
   await app.press("text:会话");
-  await app.waitFor("label:Open chat Release notes");
-  await app.press("label:Open chat Release notes");
+  await app.waitFor("label:打开聊天 Release notes");
+  await app.press("label:打开聊天 Release notes");
   await app.waitFor("Earlier answer");
   await app.press("label:会话操作");
   const pending = app.press("label:导出 Markdown");
@@ -4072,10 +4160,10 @@ test("band buttons keep their accessible names", async () => {
   const label = "label:Alerts";
   await app.host.send("aleph.event", { topic: "alerts.system.health", data: { severity: "warning", message: "Fixture warning" } });
   expect(app.shows(`id:desktop-chat-sidebar >> ${label}`)).toBe(false);
-  expect(app.accessibility(label)?.description).toBe("0 pending approvals, 1 alerts");
+  expect(app.accessibility(label)?.description).toBe("0 pending approvals, 1 alert");
   await app.press(label);
   await app.waitFor("Fixture action");
-  expect(app.accessibility(label)?.description).toBe("1 pending approvals, 1 alerts");
+  expect(app.accessibility(label)?.description).toBe("1 pending approval, 1 alert");
   await app.press("label:Close alerts");
   expect(app.shows("Fixture action")).toBe(false);
   await app.keyboard.press("enter");
@@ -4296,20 +4384,38 @@ test("General applies the Gateway language before opening Settings and confirms 
   denied = true;
   await app.press("Refresh general settings");
   await app.waitFor("Permission denied");
-  expect(app.shows("System language ✓")).toBe(false);
+  expect(app.shows("System language ✓")).toBe(true);
   expect(app.enabled("Refresh general settings")).toBe(true);
 });
 
-test("General ignores a delayed startup language from a replaced connection", async () => {
+test("i18n_settings_isolation", async () => {
   const held = deferredReply<void>();
   let reads = 0;
   const newSubject = "new-subject";
-  const handlers = {
-    ...gateway({ "general_config.get": async () => {
+  const base = gateway({
+    "search_config.get": () => ({ supports_patch_v1: true, enabled: true, default_provider: "", max_results: 5, timeout_seconds: 10, backends: [] }),
+    "fetch_config.get": () => ({ supports_patch_v1: true, backends: [] }),
+    "general_config.get": async () => {
       if (++reads !== 1) return { language: "zh" };
       await held.wait();
       return { language: "en" };
-    } }),
+    },
+  });
+  const returned = new Set<string>();
+  let ready!: () => void;
+  const loaded = new Promise<void>(resolve => { ready = resolve; });
+  const handlers = {
+    ...base,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      const reply = await base["aleph.rpc"](call);
+      if (call.method === "search_config.get" || call.method === "fetch_config.get") {
+        if (!reply.result) throw new Error(call.method);
+        returned.add(call.method);
+        if (returned.size === 2) ready();
+      }
+      return reply;
+    },
+    "aleph.updateStatus": () => desktopOffer,
     "aleph.connection": () => ({ ...CONNECTED, state: "disconnected", subject: null }),
   };
   const app = await openPanel({ locale: "en-US", storage: {
@@ -4317,19 +4423,144 @@ test("General ignores a delayed startup language from a replaced connection", as
     [`aleph.panel.layout.v1:${ENDPOINT}:${newSubject}`]: OVERVIEW_LAYOUT,
   }, host: { handlers } });
   const first = app.host.send("aleph.connection", CONNECTED);
+  const steps: Promise<unknown>[] = [first];
+  const press = async (label: string, next: string) => {
+    steps.push(app.press(label));
+    await waitForView(next, () => app.shows(next));
+  };
   try {
     await held.started;
     expect(reads).toBe(1);
     await app.host.send("aleph.connection", { ...CONNECTED, subject: newSubject });
-    await app.waitFor("label:外观与设置");
+    await waitForView("Chinese settings", () => app.shows("label:外观与设置"));
     expect(reads).toBe(2);
+    await press("label:外观与设置", "label:设置页：常规");
+    await press("label:设置页：常规", "简体中文 ✓");
+    expect(app.shows("界面语言")).toBe(true);
+    expect(app.shows("模型回复语言")).toBe(true);
+    // The first connection's RPC is still pending. Observe both replacement replies
+    // before starting the normal view deadline, without driving a second UI step.
+    steps.push(app.press("label:设置页：搜索"));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([loaded, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Settings replies: ${[...returned].join(", ")}`)), 20000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+    expect(rpcCalls(app, "search_config.get")).toBe(1);
+    expect(rpcCalls(app, "fetch_config.get")).toBe(1);
+    await waitForView("label:添加自定义搜索服务", () => app.shows("label:添加自定义搜索服务"));
+    await press("label:添加自定义搜索服务", "id:Provider type searxng");
+    await press("id:Provider type searxng", "label:服务名称");
+    steps.push(app.type("label:服务名称", "office"));
+    await waitForView("draft", () => app.value("label:服务名称") === "office");
+    await press("label:更新", "更新到 Aleph 2.0.0？");
   } finally {
     held.resolve();
-    await first;
+    await Promise.all(steps);
   }
+  expect(app.shows("更新到 Aleph 2.0.0？")).toBe(true);
+  await app.press("取消");
+  expect(app.shows("label:保存")).toBe(true);
+  expect(app.value("label:服务名称")).toBe("office");
+});
+
+test("i18n_settings keeps confirmed language on failure and updates one preference at a time", async () => {
+  let language: string | null = "zh_CN";
+  let response_language = "fr-CA";
+  const patches: unknown[] = [];
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "general_config.get": () => ({ language, response_language }),
+    "general_config.update": params => {
+      const { idempotency_key, ...patch } = params as { idempotency_key: string; language?: string | null; response_language?: string };
+      patches.push(patch);
+      if (!idempotency_key) return new FixtureRefusal("Missing key");
+      if (patches.length === 1) return new FixtureRefusal("Permission denied");
+      if (patch.language !== undefined) language = patch.language;
+      if (patch.response_language) response_language = patch.response_language;
+      return { success: true };
+    },
+  }) } });
   await app.press("label:外观与设置");
   await app.press("label:设置页：常规");
-  await app.waitFor("简体中文 ✓");
+  expect(app.shows("fr-CA ✓")).toBe(true);
+  await app.press("label:系统语言");
+  await app.waitFor("Permission denied");
+  expect(app.shows("简体中文 ✓")).toBe(true);
+  await app.press("label:系统语言");
+  await app.waitFor("System language ✓");
+  expect(app.shows("fr-CA ✓")).toBe(true);
+  await app.press("label:Automatic (unspecified)");
+  await app.waitFor("Automatic (unspecified) ✓");
+  expect(app.shows("Reply language saved")).toBe(true);
+  expect(app.shows("Restart the service for the reply language to take effect.")).toBe(true);
+  expect(patches).toEqual([{ language: null }, { language: null }, { response_language: "auto" }]);
+});
+
+test("i18n_settings rejects an ignored reply language update on a legacy Gateway", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "general_config.get": () => ({ language: "en" }),
+    "general_config.update": () => ({ success: true }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  await app.press("label:Automatic (unspecified)");
+  expect(rpcCalls(app, "general_config.get")).toBe(2);
+  expect(app.shows("Reply language saved")).toBe(false);
+  expect(app.shows("The Gateway did not apply the reply language change.")).toBe(true);
+  expect(app.enabled("label:Reply language English")).toBe(false);
+  expect(app.enabled("label:Automatic (unspecified)")).toBe(true);
+});
+
+test("i18n_settings displays the actual reply language when readback differs", async () => {
+  let reads = 0;
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "general_config.get": () => ({ language: "en", response_language: ++reads === 1 ? "auto" : "fr-CA" }),
+    "general_config.update": () => ({ success: true }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  await app.press("label:Reply language Chinese");
+  await app.waitFor("fr-CA ✓");
+  expect(app.shows("Reply language saved")).toBe(false);
+  expect(app.shows("The Gateway did not apply the reply language change.")).toBe(true);
+});
+
+test("i18n_settings waits for confirmed readback and preserves an unknown explicit locale", async () => {
+  let reads = 0;
+  const app = await openPanel({ locale: "zh-CN", host: { handlers: gateway({
+    "general_config.get": () => {
+      if (++reads === 2) return new FixtureRefusal("Read failed");
+      return { language: reads === 1 ? "fr-CA" : null, response_language: "en" };
+    },
+    "general_config.update": () => ({ success: true }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  expect(app.shows("fr-CA ✓")).toBe(true);
+  await app.press("label:System language");
+  await app.waitFor("Read failed");
+  expect(app.shows("fr-CA ✓")).toBe(true);
+  expect(app.enabled("label:System language")).toBe(false);
+  await app.press("Refresh general settings");
+  await app.waitFor("系统语言 ✓");
+  expect(rpcCalls(app, "general_config.update")).toBe(1);
+});
+
+test("i18n_settings offline and first AI wizard use the host locale", async () => {
+  const app = await openPanel({ locale: "zh_TW", host: { handlers: {
+    ...gateway({
+      "wizard.firstAIStatus": () => ({ status: "Eligible", local: true, version: "1" }),
+      "wizard.discoverLocal": () => ({ services: [] }),
+    }),
+    "aleph.connection": () => ({ state: "unavailable" }),
+  } } });
+  await app.waitFor("重新连接");
+  await app.host.send("aleph.connection", { ...CONNECTED, first_ai_required: true });
+  await app.waitFor("欢迎使用 Aleph");
+  expect(rpcCalls(app, "general_config.get")).toBe(0);
 });
 
 const startingPolicies = {
@@ -4499,7 +4730,7 @@ test("Policies Full tier requires confirmation and members cannot change presets
   expect(rpcCalls(member, policyUpdate)).toBe(0);
 });
 
-test("Terminal settings patch only the changed terminal fields and preserve a refused draft", async () => {
+test("i18n_policies_switch Terminal settings patch only the changed terminal fields and preserve a refused draft", async () => {
   let terminal = {
     enabled: true, font_family: "monospace", font_size_px: 14, max_sessions: 64,
     scrollback_lines: 1000, idle_timeout_seconds: 60,
@@ -4530,6 +4761,11 @@ test("Terminal settings patch only the changed terminal fields and preserve a re
   await app.clear(size);
   await app.type(size, "5");
   await app.press(save);
+  await app.waitFor("Terminal font size (px) must be a whole number from 6 to 96.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("终端字号（像素）须为 6 至 96 的整数。");
+  expect(app.value("label:终端字号（像素）")).toBe("5");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("Terminal font size (px) must be a whole number from 6 to 96.");
   expect(rpcCalls(app, "config.patch")).toBe(0);
   await app.clear(size);
@@ -4908,8 +5144,8 @@ test("Gateway Search creates and removes a custom service in Chinese", async () 
   await app.press("label:添加自定义搜索服务");
   await app.press("id:Provider type searxng");
   await app.type("label:服务名称", "office");
-  await app.clear("label:Base URL");
-  await app.type("label:Base URL", "https://office.example.org");
+  await app.clear("label:基础 URL");
+  await app.type("label:基础 URL", "https://office.example.org");
   await app.type("label:SearXNG 引擎", "bing");
   await app.press("label:保存");
   await app.waitFor("label:office · 已配置");
@@ -5030,7 +5266,7 @@ test("Security form edits rule rows, limits, and built-in PII in one save", asyn
   });
 });
 
-test("Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
+test("i18n_security_switch i18n_review_metrics Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
   let outcome = "regex";
   const app = await openSecurity({
     [securityGet]: () => outcome === "committed" ? new FixtureRefusal("Offline during readback")
@@ -5047,6 +5283,12 @@ test("Security invalid, conflicting, and readback failures preserve appropriate 
   await app.clear("label:Maximum redirects");
   await app.type("label:Maximum redirects", "256");
   await app.press("label:Save security settings");
+  await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("最大重定向次数必须是 0 至 255 之间的整数。");
+  expect(app.shows("Gateway 仅绑定到回环地址。")).toBe(true);
+  expect(app.value("label:最大重定向次数")).toBe("256");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
   expect(rpcCalls(app, securityUpdate)).toBe(0);
   await app.clear("label:Maximum redirects");
@@ -5099,6 +5341,56 @@ async function createPairingTicket(app: Awaited<ReturnType<typeof openSecurity>>
   await app.press("label:Create pairing ticket");
   await app.waitFor("label:Copy pairing code");
 }
+
+test("i18n_receipt_review i18n_devices_switch keeps pairing data, dialog and receipt across locales", async () => {
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    "gateway.token.rotate": () => ({ rotated: true }),
+    [ticketCreate]: () => ({ ticket: "fixture-{code}", urls: [pairingUrl], expires_at: ticketTime + 60_000 }),
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:配对二维码");
+  expect(app.value("label:配对用户 ID")).toBe("fixture-user");
+  expect(app.shows("fixture-{code}")).toBe(true);
+  await app.press("label:复制配对链接");
+  expect(app.clipboard()).toBe(pairingUrl);
+  await app.press("label:轮换网关令牌");
+  await app.waitFor("label:取消凭据更改");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Confirm credential change");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:确认凭据更改");
+  expect(rpcCalls(app, "gateway.token.rotate")).toBe(0);
+  await app.press("label:确认凭据更改");
+  await app.waitFor("已轮换网关令牌。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Gateway token rotated.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("已轮换网关令牌。");
+  expect(rpcCalls(app, "gateway.token.rotate")).toBe(1);
+  expect(rpcCalls(app, ticketCreate)).toBe(1);
+  expect(rpcParams(app, ticketCreate)[0].user_id).toBe("fixture-user");
+});
+
+test("i18n_receipt_review appearance_config re-renders saved settings without replaying a command", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "/config font desktop size 19");
+  await app.submit("label:Message");
+  const receipt = (prefix: string, theme: string) => app.texts().some(text =>
+    text.includes(prefix) && text.includes("19 pt") && text.includes(theme));
+  await app.waitUntil(() => receipt("desktop · font", "theme"));
+  const saved = (await app.storage())[PREFS_KEY];
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitUntil(() => receipt("桌面 · 字体", "主题"));
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitUntil(() => receipt("desktop · font", "theme"));
+  expect((await app.storage())[PREFS_KEY]).toBe(saved);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
 
 test("Security pairing QR uses the selected copyable URL", async () => {
   const longUrl = `https://second.example/v1/panel/?ticket=${"x".repeat(4000)}`;
@@ -5465,11 +5757,12 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.waitFor("label:Secondary provider · Default · Verified");
 });
 
-test("settings providers confirms CRUD and preserves a masked secret", async () => {
+test("i18n_provider_errors_switch settings providers confirms CRUD and preserves a masked secret", async () => {
   const current = new Map<string, { name: string; provider_type: string; base_url?: string; enabled: boolean; verified: boolean;
     models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number;
     top_p: number; top_k?: number; model_defs: { id: string; max_output_tokens?: number; compat: { vendor_behavior_profile: string } }[] }>();
   const calls: { method: string; params: unknown }[] = [];
+  let refuseProbe = true;
   const app = await openPanel({ host: { handlers: gateway({
     "providers.list": () => ({ providers: [...current.values()] }),
     "providers.get": (params) => ({ provider: current.get((params as { name: string }).name) }),
@@ -5502,6 +5795,7 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
       return { ok: true };
     },
     "providers.test": (params) => {
+      if (refuseProbe) return { success: false, error: "Remote <detail> {count}" };
       const row = current.get((params as { name: string }).name)!;
       row.verified = true;
       return { success: true, latency_ms: 12 };
@@ -5541,6 +5835,14 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   await app.clear("label:Provider models");
   expect(app.value("label:Top P")).toBe("0.75");
   await app.clear("label:Top P");
+  await app.type("label:Top P", "1.5");
+  await app.press("Save model provider");
+  await app.waitFor("Invalid Top P.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("Top P（核采样）的值无效。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Invalid Top P.");
+  await app.clear("label:Top P");
   await app.type("label:Top P", "0.8");
   await app.clear("label:Top K");
   await app.type("label:Max Output Tokens", "0");
@@ -5565,6 +5867,13 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
     id: "model-v1", max_output_tokens: 16000, compat: { vendor_behavior_profile: "vendor-fixture" },
   });
   expect(current.get("custom")?.has_api_key).toBe(true);
+  await app.press("Test Connection");
+  await app.waitFor("Connection failed · Remote <detail> {count}");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("连接失败 · Remote <detail> {count}");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Connection failed · Remote <detail> {count}");
+  refuseProbe = false;
   await app.press("Test Connection");
   await app.waitFor("Connection successful");
   await app.press("Refresh provider model catalog");
@@ -5692,7 +6001,7 @@ test("generation on a new installation opens the compact modality directory firs
   await app.waitFor("label:Transcription");
 });
 
-test("generation settings keep modality defaults and stored fields", async () => {
+test("i18n_provider_errors_switch generation settings keep modality defaults and stored fields", async () => {
   const speech = { name: "Studio voice", generation_type: "speech", has_api_key: true, is_default_for: [],
     config: { provider_type: "openai_tts", base_url: "https://speech.test/v1", models: ["voice-1"], enabled: true,
       capabilities: ["speech", "audio"], verified: true, timeout_seconds: 700,
@@ -5759,6 +6068,16 @@ test("generation settings keep modality defaults and stored fields", async () =>
   await app.press("New voice");
   await app.waitFor("text:https://speech.test/v1/audio/speech");
   expect(app.value("label:Generation timeout")).toBe("700");
+  await app.clear("label:Generation timeout");
+  await app.type("label:Generation timeout", "0");
+  await app.press("Save generation provider");
+  await app.waitFor("Enter a positive whole number.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("请输入正整数。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Enter a positive whole number.");
+  await app.clear("label:Generation timeout");
+  await app.type("label:Generation timeout", "700");
   await app.press("Save generation provider");
   await app.waitFor("Generation provider saved.");
   expect((savedSpeech as { capabilities: string[] }).capabilities).toEqual(["speech", "audio"]);
@@ -5934,7 +6253,7 @@ test("generation recovers changed non-secret fields in the chosen legacy modalit
   expect(app.value("label:Generation API base URL")).toBe("");
 });
 
-test("rerank settings distinguishes a draft probe from verification and reads the target key", async () => {
+test("i18n_providers_switch rerank settings distinguishes a draft probe from verification and reads the target key", async () => {
   let saved = { provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
     timeout_ms: 5000, rerank_weight: 0.6, enabled: true, verified: true };
   const app = await openPanel({ host: { handlers: gateway({
@@ -5959,6 +6278,14 @@ test("rerank settings distinguishes a draft probe from verification and reads th
   await app.press("Test reranking connection");
   await app.waitFor("Reranking connection test succeeded. Save and retest to verify the stored configuration.");
   await app.waitFor("Results: 3 · Top score: 0.875");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:重排序超时");
+  await app.waitFor("结果数：3 · 最高分：0.875");
+  expect(app.value("label:重排序超时")).toBe("7000");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Results: 3 · Top score: 0.875");
+  expect(app.value("label:Reranking timeout")).toBe("7000");
+  expect(rpcCalls(app, "rerank_config.test")).toBe(1);
   expect(saved.timeout_ms).toBe(5000);
   expect(rpcCalls(app, "rerank_config.update")).toBe(0);
   await app.press("Save reranking settings");
@@ -6390,7 +6717,7 @@ test("Settings execution validates both ranges and can retry failed readback", a
   expect(rpcCalls(app, "execution_config.update")).toBe(2);
 });
 
-test("Session history uses scoped summaries, pages, and submitted filters", async () => {
+test("i18n_archive_switch Session history uses scoped summaries, pages, and submitted filters", async () => {
   const app = await openPanel({ width: 1280, host: { handlers: gateway({
     "memory.sessions.preview": (params) => {
       const { session_id, section } = params as { session_id: string; section?: string };
@@ -6415,6 +6742,13 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   expect(rpcParams(app, "memory.sessions.summary")).toEqual([{ limit: 20, offset: 0 }]);
   await app.press("label:Preview archived session agent:main:archive:first");
   await app.waitFor("Scoped archived transcript contents");
+  await app.waitFor("Showing the first 64 KiB of this transcript.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:预览归档会话 agent:main:archive:first");
+  await app.waitFor("仅显示对话记录的前 64 KiB。");
+  expect(app.shows("Scoped archived transcript contents")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Preview archived session agent:main:archive:first");
   await app.waitFor("Showing the first 64 KiB of this transcript.");
   expect(rpcParams(app, "memory.sessions.preview")).toEqual([{ session_id: "agent:main:archive:first" }]);
   await app.press("Archived attachments");
@@ -6806,7 +7140,7 @@ test("Channels routes and catalog show the right platform", async () => {
   await unknown.waitFor("label:Discord");
 });
 
-test("Channels editor keeps secret and selection scope", async () => {
+test("i18n_channels_switch Channels editor keeps secret and selection scope", async () => {
   const fixture = { "team.alpha": { has_bot_token: true, groups_allowed: true }, team: { bot_username: "sibling_bot" } };
   const app = await openPanel({ host: { handlers: gateway({
     "channels.list": () => ({ channels: [
@@ -6830,6 +7164,13 @@ test("Channels editor keeps secret and selection scope", async () => {
   await app.waitFor("Credential stored. Leave blank to keep it.");
   await app.waitFor("text:Error: Pairing unavailable");
   await app.type("label:Bot Username", "legacy_bot");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:机器人用户名");
+  expect(app.value("label:机器人用户名")).toBe("legacy_bot");
+  await app.waitFor("凭据已保存。留空可保留现有凭据。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Bot Username");
+  expect(app.value("label:Bot Username")).toBe("legacy_bot");
   await app.press("role:switch[Allow Groups]");
   await app.press("label:team · Stopped");
   await app.waitFor("Sibling");
@@ -7311,9 +7652,9 @@ test("Gateway skills confirm each administrator change from the current status",
   expect(rpcParams(app, "skills.status")).toHaveLength(1);
 });
 
-test("Gateway plugins keep inventory after install and uninstall refusals", async () => {
+test("i18n_numeric_review Gateway plugins keep inventory after install and uninstall refusals", async () => {
   const plugin = { name: "fixture-plugin", selector: "fixture/fixture-plugin", version: "1.0.0", enabled: true,
-    origin: "marketplace", status: "ready" };
+    origin: "marketplace", status: "ready", usage: { calls: 1 } };
   const installed = { ...plugin, name: "direct-plugin", selector: "global/direct-plugin" };
   let inventory = [plugin];
   const app = await openPanel({ host: { handlers: gateway({
@@ -7333,6 +7674,7 @@ test("Gateway plugins keep inventory after install and uninstall refusals", asyn
   await app.press("label:Settings");
   await app.press("label:Settings page: Plugins");
   await app.waitFor("fixture-plugin 1.0.0");
+  await app.waitFor("1 call");
   await app.press("Install Plugin");
   await app.press("Search marketplaces");
   await app.press("label:Install plugin fixture-plugin from fixture");
@@ -7510,14 +7852,14 @@ test("Plugin Settings unknown writes require the affected inventory", async () =
   expect(installs).toBe(2);
 });
 
-test("Plugin Settings capability uses exact selectors and Core revisions", async () => {
+test("i18n_plugin_scope_switch Plugin Settings capability uses exact selectors and Core revisions", async () => {
   const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project", status_detail: "Fixture runtime diagnostic" };
   const globalItem = {
     id: `plugin:${settingsPlugin.selector}`, kind: "plugin", category: "plugins", label: "Fixture global plugin",
     origin: "test", aliases: [], configured_enabled: true, effective_enabled: true,
     runtime_state: "available", editable: false, blocked_reason: "Fixture protected capability", revision: "global-1",
   };
-  const item = { ...globalItem, id: `plugin:${project.selector}`, label: "Fixture project plugin", editable: true, blocked_reason: undefined, revision: "project-1" };
+  const item = { ...globalItem, id: `plugin:${project.selector}`, label: "Fixture project plugin", description: "Custom activation details", editable: true, blocked_reason: undefined, revision: "project-1" };
   const current = { ...item, configured_enabled: false, effective_enabled: false, revision: "project-2" };
   let writes = 0;
   const host = gateway({
@@ -7532,10 +7874,18 @@ test("Plugin Settings capability uses exact selectors and Core revisions", async
       : { result: { item: { ...item, revision: "project-3" }, outcome: "applied" } };
   });
   await app.waitFor("Fixture protected capability");
+  await app.waitFor("label:Enable plugin manifest-id (Global)");
+  await app.waitFor("Custom activation details");
+  await app.waitFor("Fixture project plugin");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:启用插件 manifest-id（项目）");
+  await app.waitFor("label:启用插件 manifest-id（全局）");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Enable plugin manifest-id (Project)");
   expect(app.shows("Runtime · Fixture runtime diagnostic")).toBe(true);
-  await app.press("label:Fixture project plugin");
+  await app.press("label:Enable plugin manifest-id (Project)");
   await app.waitFor("This setting changed. Review its current value and try again.");
-  await app.press("label:Fixture project plugin");
+  await app.press("label:Enable plugin manifest-id (Project)");
   await app.waitFor("Saved.");
   expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
     { id: item.id, enabled: false, revision: "project-1" },
@@ -7544,7 +7894,7 @@ test("Plugin Settings capability uses exact selectors and Core revisions", async
   expect(rpcCalls(app, "plugins.list")).toBe(3);
 });
 
-test("a capability switch shows its new value at once and rolls back when the write is refused", async () => {
+test("i18n_plugin_scope_switch a capability switch shows its new value at once and rolls back when the write is refused", async () => {
   const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project" };
   const item = {
     id: `plugin:${project.selector}`, kind: "plugin", category: "plugins", label: "Fixture optimistic plugin",
@@ -7561,7 +7911,7 @@ test("a capability switch shows its new value at once and rolls back when the wr
     await refusal.wait();
     return { error: { code: -32000, message: "Fixture write refused" } };
   });
-  const control = "label:Fixture optimistic plugin";
+  const control = "label:Enable plugin manifest-id (Project)";
   await app.waitFor(control);
   expect(app.accessibility(control)?.checked).toBe("true");
   // The press settles only once the write answers, so it is not awaited here.
@@ -7708,7 +8058,7 @@ test("Gateway memory fields parse and read back all supported settings", () => {
     expect(formatMemoryValue(field, value)).toBe(typeof value === "boolean" ? value :
       Array.isArray(value) ? value.join(", ") : String(value));
   }
-  const { changed, params } = memoryPatch(values!, draft, false);
+  const { changed, params } = memoryPatch(values!, draft);
   expect(Object.keys(changed)).toHaveLength(fields.length);
   const updated: Record<string, unknown> = { ...memory };
   for (const [key, patch] of Object.entries(params)) {
@@ -7718,7 +8068,7 @@ test("Gateway memory fields parse and read back all supported settings", () => {
   const readback = readMemoryValues(updated);
   expect(readback).not.toBeNull();
   expect(matchesMemoryValues(readback!, changed)).toBe(true);
-  expect(memoryPatch(readback!, draft, false).params).toEqual({});
+  expect(memoryPatch(readback!, draft).params).toEqual({});
   expect(updated.embedding).toEqual(memory.embedding);
 });
 
@@ -8269,7 +8619,7 @@ test("Network settings show saved intent and keep enrollment gated by the actual
   ]);
 });
 
-test("Workspace settings safely reconcile live changes to an open draft", async () => {
+test("i18n_gateway_switch Workspace settings safely reconcile live changes to an open draft", async () => {
   const timestamp = "2026-12-06T00:00:00Z";
   let workspace = { id: "design", name: "Design", description: "Original", icon: null as string | null,
     profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
@@ -8298,6 +8648,11 @@ test("Workspace settings safely reconcile live changes to an open draft", async 
   workspace = { ...workspace, name: "Remote name" };
   await changed();
   await app.waitFor("Current value: Remote name");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:确认覆盖：工作区名称");
+  expect(app.value("label:工作区名称")).toBe("Design draft");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Keep draft for Workspace name");
   expect(app.enabled("label:Save workspace")).toBe(false);
   await app.press("label:Keep draft for Workspace name");
   await app.press("label:Save workspace");
@@ -8662,7 +9017,7 @@ test("model settings narrow detail preserves its route and dirty input", async (
   expect(app.shows("label:fixture · Default · Verified")).toBe(false);
 });
 
-test("Web built-in commands show metadata and save a revision-bound switch", async () => {
+test("i18n_capabilities_switch Web built-in commands show metadata and save a revision-bound switch", async () => {
   const cron = {
     id: "builtin:cron_manage", kind: "builtin", category: "built-in commands", label: "Scheduled jobs",
     origin: "Aleph", aliases: ["/cron"], configured_enabled: true, effective_enabled: true,
@@ -8703,6 +9058,13 @@ test("Web built-in commands show metadata and save a revision-bound switch", asy
   await app.waitFor("Saved. Restart the Gateway to apply this change.");
   expect(app.shows("Restart required")).toBe(true);
   expect(app.shows("2 commands · 1 disabled")).toBe(true);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:搜索内置命令");
+  await app.waitFor("已保存。重启网关后生效。");
+  expect(app.value("label:搜索内置命令")).toBe("/cron");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Saved. Restart the Gateway to apply this change.");
+  expect(app.value("label:Search built-in commands")).toBe("/cron");
   const [write] = rpcParams(app, "capabilities.settings.set");
   expect(write.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
   const { id, enabled, revision } = write;
@@ -8782,7 +9144,7 @@ test("MCP settings retain each successful source when the other read fails", asy
   await app.waitFor("编辑 Fixture MCP");
 });
 
-test("MCP settings keep rejected edits and reconcile an uncertain save", async () => {
+test("i18n_mcp_error_switch MCP settings keep rejected edits and reconcile an uncertain save", async () => {
   let server = { id: "fixture", name: "Fixture MCP", command: "fixture", args: ["a b", ""], enabled: false };
   let completeStaleRead: (value: { servers: Array<typeof server> }) => void = () => {};
   const staleRead = new Promise<{ servers: Array<typeof server> }>(resolve => { completeStaleRead = resolve; });
@@ -8816,6 +9178,11 @@ test("MCP settings keep rejected edits and reconcile an uncertain save", async (
   expect(app.shows("Edit Fixture MCP")).toBe(true);
   await app.press("Save MCP server");
   await app.waitFor("The MCP change may have reached the Gateway. Refresh to check the saved state.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("Gateway 可能已收到 MCP 变更。请刷新以确认保存状态。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("The MCP change may have reached the Gateway. Refresh to check the saved state.");
+  expect(rpcCalls(app, "mcp_config.update")).toBe(2);
   const nextCapabilityRefresh = () => new Promise<void>(resolve => { observeCapabilityRefresh = resolve; });
   const staleReadStarted = new Promise<void>(resolve => { holdNextRead = resolve; });
   const staleEventDelivered = Promise.all([staleReadStarted, nextCapabilityRefresh()]);
@@ -8982,7 +9349,7 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   await app.waitUntil(() => !app.shows("2 pending"));
 });
 
-test("Phone Telecom approvals resolve only the fully reviewed request", async () => {
+test("i18n_approval_switch Phone Telecom approvals resolve only the fully reviewed request", async () => {
   const request = {
     id: "telecom-fixture", stage: "disclosure", channel: "sms", preview: "Preview only",
     binding_ref: "fixture-binding", connection_generation: 1, caller_digest: "fixture-caller",
@@ -9007,6 +9374,13 @@ test("Phone Telecom approvals resolve only the fully reviewed request", async ()
   await app.press("Review full request");
   await app.waitFor(body);
   expect(app.shows("Binding fixture-binding")).toBe(true);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("绑定 fixture-binding");
+  await app.waitFor("label:拒绝");
+  expect(app.shows(body)).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Binding fixture-binding");
+  expect(app.shows(body)).toBe(true);
   await app.press("Deny");
   expect(rpcParams(app, "telecom.approval.resolve")).toEqual([{ id: request.id, stage: request.stage, body, approve: false }]);
   await app.waitUntil(() => !app.shows("Telecom approval"));
@@ -9176,7 +9550,7 @@ test("Project board reads scoped goals, loops and team tasks and clears them on 
   expect(app.shows("Publish release")).toBe(false);
 });
 
-test("Projects follows Core management access and confirms a rename", async () => {
+test("i18n_projects_switch Projects follows Core management access and confirms a rename", async () => {
   let project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], manageable: false };
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
@@ -9185,6 +9559,9 @@ test("Projects follows Core management access and confirms a rename", async () =
     "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: [project] }),
     "projects.get": () => ({ project }),
+    "projects.memory.list": () => ({ total: 2, facts: [1, 2].map(link_count => ({
+      id: String(link_count), category: "QA", content: "Note", tags: [], link_count,
+    })) }),
     "projects.rename": (params) => {
       expect(params).toEqual({ id: project.id, name: "Release project updated" });
       project = { ...project, name: "Release project updated" };
@@ -9206,8 +9583,21 @@ test("Projects follows Core management access and confirms a rename", async () =
   await app.type("label:Project name", " updated  ");
   await app.press("Save project name");
   await app.waitFor("Project name saved.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("项目名称已保存。");
+  await app.waitFor("label:打开工作区");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Project name saved.");
+  await app.waitFor("label:Open workspace");
   await app.waitFor("Release project updated");
   expect(rpcCalls(app, "projects.rename")).toBe(1);
+  await app.press("Open project memory");
+  await app.waitFor("QA · 1 link");
+  await app.waitFor("QA · 2 links");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("QA · 1 条链接");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("QA · 1 link");
 });
 
 test("Project membership uses the Core roster and clears it after revocation", async () => {
@@ -10847,7 +11237,7 @@ test("Agent settings ordinary delayed detail rebases baseline without replacing 
     sdk: { active: () => true, invoke: async () => null },
     active: () => true,
     definition: { id: "quality", name: "Release reviewer", identity: { emoji: "A", description: "Old description" }, model: { provider: "old", model: "old" }, allowed_users: ["old"] },
-    options: { catalog: async () => [], principals: async () => [] }, chinese: () => false,
+    options: { catalog: async () => [], principals: async () => [] }, t: createTranslator(() => "en"),
     beginWrite: () => true, endWrite: () => {}, onConfirmed: () => {},
   });
   let release!: (value: ReturnType<typeof state.baseline>) => void;
@@ -11383,7 +11773,7 @@ test("Teams template creation uses the default goal for blank input", async () =
   expect(input).toEqual({ template: "Release review", team_name: "Release" });
 });
 
-test("Teams creates an assigned task with a stable submission key", async () => {
+test("i18n_review_switch Teams creates an assigned task with a stable submission key", async () => {
   let submitted = 0;
   let tasks: { id: string; subject: string; status: string }[] = [];
   const handlers = gateway({
@@ -11409,6 +11799,12 @@ test("Teams creates an assigned task with a stable submission key", async () => 
   await app.press("label:Open team Release");
   await app.waitFor("No tasks");
   await app.press("New task");
+  await app.waitFor("id:Task priority high");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:高");
+  expect(app.shows("id:Task priority high")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("id:Task priority high");
   await app.type("label:Task title", "   ");
   await app.press("Create task").catch((error: Error) => expect(error.message).toContain("disabled"));
   expect(rpcParams(app, "teams.create_task")).toEqual([]);
@@ -13169,6 +13565,38 @@ const toolStart = { tool_call_id: "call-1", change: { kind: "started", display_n
 const toolFinish = { tool_call_id: "call-1", change: { kind: "finished", success: true, duration_ms: 7, presentation_omitted: false } };
 const toolEvent = (delta: { tool_call_id: string; change: object }, seq: number) => ({
   topic: "stream.chat_tool", data: { type: "chat_tool", run_id: "r-1", ...delta, seq },
+});
+
+test("i18n_same_stop_event", async () => {
+  const token = "hit_max_iterations";
+  const reason = "已达迭代上限";
+  const { handlers, complete } = chatGateway({ "general_config.get": () => ({ language: "zh" }) });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:消息");
+  await app.type("label:消息", "hello");
+  await app.submit("label:消息");
+  await app.waitFor("label:停止");
+  complete("中文模型原文");
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: {
+    run_id: "r-1", seq: 1, summary: { terminate_reason: "budget_exhausted_partial_result", terminate_detail: token },
+  } });
+  await app.waitFor("中文模型原文");
+  expect(app.shows("运行已停止：" + reason)).toBe(true);
+});
+
+test("i18n_same_stop_event preserves unknown tokens as plain text", async () => {
+  const { handlers, complete } = chatGateway({ "general_config.get": () => ({ language: "en" }) });
+  const app = await openPanel({ storage: {}, locale: "zh-CN", host: { handlers } });
+  await app.waitFor("label:Message");
+  await app.type("label:Message", "hello");
+  await app.submit("label:Message");
+  await app.waitFor("label:Stop");
+  complete("中文模型原文");
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: {
+    run_id: "r-1", seq: 1, summary: { terminate_reason: "quota_{reason}_v9" },
+  } });
+  await app.waitFor("中文模型原文");
+  expect(app.shows("Run stopped: quota_{reason}_v9")).toBe(true);
 });
 
 const workDefault = () => ({ agents: [{ id: "work", name: "Work Agent" }, { id: "main", name: "Main Agent" }], default_id: "work" });
@@ -16377,11 +16805,17 @@ function researchGateway(mode: string, answers: Answers = {}, active: string | n
   });
 }
 
-test("Research auto selection rejects a higher revision from a different live run", async () => {
+test("i18n_chat_error_switch Research auto selection rejects a higher revision from a different live run", async () => {
   const app = await openChat(researchGateway("research", {
     "research.get": () => ({ ...researchSnapshot("2"), run_id: "r-2" }),
   }));
   await app.waitFor("Research changed. Refresh to review it.");
+  const reads = rpcCalls(app, "research.get");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("研究已变化，请刷新复核。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Research changed. Refresh to review it.");
+  expect(rpcCalls(app, "research.get")).toBe(reads);
   expect(app.shows("Approve query")).toBe(false);
 });
 
@@ -17687,7 +18121,7 @@ test("rereads current guards after advance and ignores a late ask after reconnec
   expect(rpcParams(app, "clarification.resolve").length).toBe(1);
 });
 
-test("keeps later drafts when another panel advances the same questionnaire", async () => {
+test("i18n_transcript_switch keeps later drafts when another panel advances the same questionnaire", async () => {
   let pending = [pendingQuestionnaire()];
   const { handlers } = chatGateway({
     "clarification.pending": () => ({ pending }),
@@ -17701,6 +18135,12 @@ test("keeps later drafts when another panel advances the same questionnaire", as
   await app.press("label:Existing reply");
   await app.press("Continue");
   await app.type("label:Your answer", "secret draft");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:检查回答");
+  await app.waitFor("label:你的回答");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Review answers");
+  await app.waitFor("label:Your answer");
   await app.press("Review answers");
   await app.waitFor("Beta, Alpha");
   pending = [pendingQuestionnaire("request-1", 1)];
@@ -19270,7 +19710,7 @@ test("conversation file actions stay distinct in a narrow Chinese workspace", as
     "session.export_html": () => ({ filename: "notes.html" }),
   });
   const app = await openPanel({ storage: {}, platform: "linux", width: 1200, height: 815, reducedMotion: true, host: { handlers } });
-  await app.press("label:Open chat Release notes");
+  await app.press("label:打开聊天 Release notes");
   await app.waitFor("Earlier answer");
   await app.press("label:展开工作区");
   await app.drag("label:调整工作区宽度", { x: 140 });
@@ -19316,7 +19756,7 @@ test("conversation file actions name the native save button by filename", async 
       storage: {}, platform: "linux", width: 1200, host: { handlers },
       modules: { "aleph/panel": { "PanelModel.nativeArtifactSaveAvailable": true } },
     });
-    await app.press("label:Open chat Release notes");
+    await app.press(language === "zh-CN" ? "label:打开聊天 Release notes" : "label:Open chat Release notes");
     await app.waitFor("Earlier answer");
     await app.press(`label:${workspace}`);
     await app.waitFor(`text:${text}`);
@@ -19342,7 +19782,7 @@ test("conversation file actions keep English touch targets and Markdown export o
   expect(rpcParams(app, "session.export_html")[0]).toMatchObject({ session_key: "s-1", format: "markdown" });
 });
 
-test("conversation file previews render Markdown and preserve literal text", async () => {
+test("i18n_workbench_switch conversation file previews render Markdown and preserve literal text", async () => {
   const content = "# Release notes\n\n**Ready for review.**";
   const files = [
     { id: "notes", filename: "release.md", mime_type: "text/markdown; charset=utf-8" },
@@ -19358,6 +19798,10 @@ test("conversation file previews render Markdown and preserve literal text", asy
   const app = await openChat(handlers);
   await app.setViewport(1320, 844);
   await app.press("label:Open workspace");
+  await app.waitFor("label:Preview release.md");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:预览 release.md");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("label:Preview release.md");
   expect(app.shows("Earlier answer")).toBe(true);
   expect(app.shows("label:Message")).toBe(true);
@@ -19842,15 +20286,15 @@ test("Chat plan localizes controls without disturbing the subagent disclosure", 
   });
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.press("label:Open chat Release notes");
-  await app.waitFor("5 more");
+  await app.press("label:打开聊天 Release notes");
+  await app.waitFor("另外 5 条");
   await app.waitFor(`label:进行中 #6 ${plan.items[5].text}`);
-  await app.press("label:Show subagents");
+  await app.press("label:显示子智能体");
   await app.waitFor("独立校对");
   await app.press("label:再显示 5 条任务");
   await app.waitFor("收起");
   await app.press("label:收起任务");
-  await app.waitFor("5 more");
+  await app.waitFor("另外 5 条");
   expect(app.shows("独立校对")).toBe(true);
 });
 
@@ -20532,7 +20976,7 @@ test("desktop light messages localize copy feedback and retry in Chinese", async
     ], scrollback: { requested_before: null, next_before: null, status: "ready" } }),
   });
   const app = await openPanel({ storage: {}, platform: "linux", width: 1200, height: 815, reducedMotion: true, host: { handlers } });
-  await app.press("label:Open chat Release notes");
+  await app.press("label:打开聊天 Release notes");
   await app.waitFor("Earlier answer");
   await app.press("label:复制消息");
   await app.waitFor("请查看系统剪贴板提示。");
@@ -20645,7 +21089,7 @@ test("manual reading counts live arrivals, preserves the anchor and supports Ctr
   await app.scroll("id:chat-transcript", -1500);
   await app.press("Jump to bottom");
   await app.waitFor("Jump to bottom", { state: "gone" });
-});
+}, 60_000); // Allow multiple full layouts of the 80-message history in debug builds.
 
 test("reopening an active run marks the prefix missing and retains its suffix", async () => {
   const { handlers } = chatGateway();
@@ -21761,6 +22205,7 @@ async function openThinkingDraft(answers: Answers) {
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
   await app.type("label:Message", "@reviewer");
+  await app.waitFor("label:Switch to Review Agent (@reviewer)");
   await app.press("label:Switch to Review Agent (@reviewer)");
   await app.waitFor("Reasoning · High");
   await app.press("Mode · Auto");
@@ -22324,14 +22769,14 @@ test("appearance_config forwards raw queries and local errors only for complete 
   } };
   for (const ordinary of ["/configuration", "/config/theme", "explain /config", "`/config`", "\r/config", "/config\n",
     "/config\u0085font", "/config\u2028font", "/config\u2029font", "/themes", "/theme\ndark", "/theme\n"]) {
-    expect(dispatchAppearanceCommand(sdk, ordinary, false)).toBe(null);
+    expect(dispatchAppearanceCommand(sdk, ordinary)).toBe(null);
   }
   const query = "  /config font desktop  ";
   const invalid = "/config font desktop size 73";
-  expect(await dispatchAppearanceCommand(sdk, query, false)).toBe("Desktop font");
-  expect(await dispatchAppearanceCommand(sdk, invalid, false)).toBe("Invalid size");
+  expect(await dispatchAppearanceCommand(sdk, query)).toBe("Desktop font");
+  expect(await dispatchAppearanceCommand(sdk, invalid)).toBe("Invalid size");
   expect(calls).toEqual([query, invalid]);
-  expect(await dispatchAppearanceCommand({}, "/config", false)).toBe("Appearance commands are unavailable.");
+  expect(await dispatchAppearanceCommand({}, "/config")).toEqual({ key: "chat.panel.appearance_appearance_commands_are_unavailable", args: undefined });
 });
 
 test("appearance_config queries stay out of team messages", async () => {
@@ -24131,17 +24576,22 @@ test("palette replacement focuses the visible pane on wide Web", async () => {
   expect(app.shows("label:Search conversations")).toBe(false);
 });
 
-test("a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
+test("i18n_shell_switch a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
   const app = await openPanel({ platform: "web", host: { handlers: {
-    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    ...gateway(),
     "aleph.initialRoute": () => ({ settings: "shortcuts" }),
   } } });
-  await app.waitFor("label:Settings 的快捷键");
-  await app.type("label:Settings 的快捷键", "mod+j");
-  await app.submit("label:Settings 的快捷键");
+  await app.waitFor("label:Shortcut for Settings");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:设置 的快捷键");
+  await app.type("label:设置 的快捷键", "mod+j");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Shortcut for Settings");
+  expect(app.value("label:Shortcut for Settings")).toBe("mod+j");
+  await app.submit("label:Shortcut for Settings");
   await app.waitFor("Ctrl+J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
-  await app.press("label:清除 Settings 的快捷键");
+  await app.press("label:Clear shortcut for Settings");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBe("cleared");
 });
 
@@ -24276,7 +24726,7 @@ const browserSettingsFixture = {
   allowed_domains: ["previous.test"], blocked_domains: [], headless_shadowed_by: [],
 };
 
-test("Browser settings load automatically and retry a refused field without replacing other fields", async () => {
+test("i18n_browser_switch Browser settings load automatically and retry a refused field without replacing other fields", async () => {
   let refuse = true;
   const app = await openPanel({ host: { handlers: gateway({
     "browser_config.get": () => browserSettingsFixture,
@@ -24292,6 +24742,12 @@ test("Browser settings load automatically and retry a refused field without repl
   await app.type("label:Navigation timeout", "4");
   await app.submit("label:Navigation timeout");
   await app.waitFor("Enter a whole number of seconds between 5 and 300.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("请输入 5 到 300 之间的整数秒数。");
+  expect(app.value("label:导航超时")).toBe("4");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Enter a whole number of seconds between 5 and 300.");
+  expect(app.value("label:Navigation timeout")).toBe("4");
   expect(rpcParams(app, "browser_config.update")).toEqual([]);
   await app.clear("label:Navigation timeout");
   await app.type("label:Navigation timeout", "43");
@@ -25397,3 +25853,191 @@ test("workspace denies downgrade", () => {
   ]) newWrites.push(...view.workspace.map(row => row.id));
   expect(newWrites).toEqual([]);
 });
+
+test("i18n_startup_switch keeps the offline reconnect control accessible", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: {
+    ...gateway(), "aleph.connect": () => null,
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Disconnected from Aleph");
+  expect(app.enabled("label:Reconnect")).toBe(true);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("已断开 Aleph 连接");
+  expect(app.enabled("label:重新连接")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Disconnected from Aleph");
+  await app.press("label:Reconnect");
+  expect(app.host.calls().filter(call => call.name === "aleph.connect").length).toBe(1);
+});
+
+test("i18n_chat_switch keeps the narrow composer draft and send action", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { locale: "en-US" });
+  await app.setViewport(390, 640);
+  const draft = "Draft <b>{count}</b>";
+  await app.type("label:Message", draft);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("发送");
+  await app.waitFor("label:复制消息");
+  expect(app.shows("Send")).toBe(false);
+  expect(app.layout("label:发送")!.clipped).toBe(false);
+  expect(app.shows(draft)).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Send");
+  await app.waitFor("label:Copy message");
+  expect(app.layout("label:Send")!.clipped).toBe(false);
+  await app.press("label:Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ message: draft });
+});
+
+test("i18n_host_pair_switch re-renders a refusal and preserves legacy diagnostics", async () => {
+  let legacy = false;
+  const app = await openPanel({ locale: "en-US", host: { handlers: {
+    ...gateway(),
+    "aleph.connection": () => ({ state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true }),
+    "aleph.pair": () => ({ error: { code: -32000, message: legacy ? "External <detail>" : "pairing refused (HTTP 401)",
+      data: legacy ? { key: "future.refusal" } : { key: "web.pair_refused", args: { status: "401" } } } }),
+  } } });
+  await app.waitFor("Pair this browser with Aleph");
+  await app.type("text:Pairing ticket or device token", "ticket-123");
+  await app.press("Pair with ticket");
+  await app.waitFor("pairing refused (HTTP 401)");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("配对被拒绝（HTTP 401）");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("pairing refused (HTTP 401)");
+  legacy = true;
+  await app.press("Pair with ticket");
+  await app.waitFor("External <detail>");
+});
+
+test("i18n_agents_switch preserves the agent draft and translates the current failure", async () => {
+  const app = await agentReconciliationFixture({ "agents.create": () => ({ success: false }) }).open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("label:New Agent");
+  await app.type("label:New Agent ID", "created");
+  await app.press("Create Agent");
+  await app.waitFor("Could not confirm the Agent change. Refresh the directory before retrying.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:新智能体 ID");
+  await app.waitFor("未能确认智能体变更。请刷新目录后重试。");
+  expect(app.value("label:新智能体 ID")).toBe("created");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Could not confirm the Agent change. Refresh the directory before retrying.");
+  expect(app.value("label:New Agent ID")).toBe("created");
+  expect(rpcCalls(app, "agents.create")).toBe(1);
+});
+
+test("i18n_numeric_review i18n_teams_switch keeps the directory error and updates the open template dialog", async () => {
+  const app = await openPanel({ width: 390, locale: "en-US", host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => new FixtureRefusal("denied"),
+    "teams.list_templates": () => ({ templates: [{ name: "Release review", description: "Check the release",
+      default_goal: "Publish approved notes", leader_id: "reviewer", member_count: 1, task_count: 1 }] }),
+  }) } });
+  await openModuleTab(app, "Teams");
+  await app.waitFor("Unable to read teams.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("无法读取团队。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.press("Create from template");
+  await app.press("label:Team template");
+  await app.press("role:option[Release review]");
+  await app.waitFor("Template roster · Lead reviewer · 1 member · 1 task");
+  await app.type("label:New team name", "Draft {name}");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:新团队名称");
+  expect(app.value("label:新团队名称")).toBe("Draft {name}");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  expect(app.value("label:New team name")).toBe("Draft {name}");
+  expect(rpcCalls(app, "teams.list")).toBe(1);
+});
+
+test("i18n_memory_switch keeps an open curated entry and its draft", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.curated.list": () => ({ entries: [{ text: "Original entry", chars: 14 }], usage_chars: 17, usage_pct: 8, limit: 200, legacy: false }),
+  }) } });
+  await openModuleTab(app, "Memory Nebula");
+  await app.press("Curated memory");
+  await app.waitFor("Original entry");
+  await app.press("Edit entry");
+  await app.type("label:Curated entry text", " {count}");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:精选记忆内容");
+  expect(app.value("label:精选记忆内容")).toBe("Original entry {count}");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Curated entry text");
+  expect(app.value("label:Curated entry text")).toBe("Original entry {count}");
+  expect(rpcCalls(app, "memory.curated.list")).toBe(1);
+});
+
+test("i18n_settings_switch keeps search and section names reactive", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  await app.press("label:Settings");
+  await app.waitFor("label:Settings overview");
+  await app.type("label:Search settings", "secur");
+  await app.waitFor("label:Settings page: Security");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:设置页：安全");
+  expect(app.value("label:搜索设置")).toBe("secur");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Settings page: Security");
+  expect(app.value("label:Search settings")).toBe("secur");
+});
+
+test("i18n_review_switch keeps agent category identifiers stable", async () => {
+  const app = await agentReconciliationFixture({}, 390).open();
+  await app.waitFor("id:Agent category All");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:全部");
+  expect(app.shows("id:Agent category All")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:All");
+  expect(app.shows("id:Agent category All")).toBe(true);
+});
+
+test("i18n_extensions_switch keeps MCP validation and the edited command", async () => {
+  const server = { id: "fixture", name: "Fixture MCP", command: "fixture", enabled: false };
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({ "mcp_config.list": () => ({ servers: [server] }), "mcp_config.get": () => ({ server }) }),
+    "aleph.initialRoute": () => ({ settings: "mcp" }),
+  } } });
+  await app.press("label:Open MCP server fixture");
+  await app.type("label:Command", "-edited");
+  await app.press("Add environment variable");
+  await app.press("Save MCP server");
+  await app.waitFor("Enter a distinct name for each environment variable.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("请为每个环境变量填写不同的名称。");
+  expect(app.value("label:命令")).toBe("fixture-edited");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Enter a distinct name for each environment variable.");
+  expect(app.value("label:Command")).toBe("fixture-edited");
+  expect(rpcCalls(app, "mcp_config.update")).toBe(0);
+});
+
+for (const invalidList of [true, false]) {
+  test(`i18n_mcp_error_switch preserves an invalid ${invalidList ? "list" : "detail"} notice`, async () => {
+    const server = { id: "fixture", name: "Fixture MCP", command: "fixture", enabled: false };
+    const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+      ...gateway({
+        "mcp_config.list": () => invalidList ? {} : { servers: [server] },
+        "mcp_config.get": () => ({ server: { ...server, id: "different" } }),
+      }),
+      "aleph.initialRoute": () => ({ settings: "mcp" }),
+    } } });
+    if (!invalidList) await app.press("label:Open MCP server fixture");
+    const english = invalidList ? "Gateway returned an unreadable MCP server list." : "Gateway returned an unreadable MCP server.";
+    await app.waitFor(english);
+    await app.setLocaleSettings({ languages: ["zh-CN"] });
+    await app.waitFor(invalidList ? "Gateway 返回了无法读取的 MCP 服务列表。" : "Gateway 返回了无法读取的 MCP 服务。");
+    await app.setLocaleSettings({ languages: ["en-US"] });
+    await app.waitFor(english);
+    expect(rpcCalls(app, "mcp_config.list")).toBe(1);
+    expect(rpcCalls(app, "mcp_config.get")).toBe(invalidList ? 0 : 1);
+  });
+}

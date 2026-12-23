@@ -1,3 +1,4 @@
+import { type Translator } from "../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
@@ -10,8 +11,7 @@ type Task = { id: string; subject: string; status: string };
 type Board = { goals: Goal[]; loops: Loop[]; teams: Team[] };
 type TeamBoard = { status: "snapshot"; tasks: Task[]; truncated: boolean };
 
-export function ProjectBoard(props: { sdk: PanelSdk; projectId: string; chinese: () => boolean; onUnavailable: () => void }) {
-  const copy = (zh: string, en: string) => props.chinese() ? zh : en;
+export function ProjectBoard(props: { sdk: PanelSdk; projectId: string; t: Translator; onUnavailable: () => void }) {
   const board = signal<Board | null>(null);
   const team = signal<Team | null>(null);
   const tasks = signal<TeamBoard | null>(null);
@@ -82,46 +82,46 @@ export function ProjectBoard(props: { sdk: PanelSdk; projectId: string; chinese:
   return <Scroll class="flex-1" style={{ minHeight: 0 }}>
     <View class="gap-3 p-2">
       <PanelRow>
-        <Text class="text-sm font-semibold text-foreground">{copy("项目看板", "Project board")}</Text>
-        <PanelAction tone="quiet" disabled={loading()} onPress={() => void load()} label={copy("刷新项目看板", "Refresh project board")} />
+        <Text class="text-sm font-semibold text-foreground">{props.t("projects.panel.project_board")}</Text>
+        <PanelAction tone="quiet" disabled={loading()} onPress={() => void load()} label={props.t("projects.panel.refresh_project_board")} />
       </PanelRow>
-      <If when={loading()}><PanelStatus message={copy("正在加载项目看板…", "Loading project board…")} /></If>
-      <If when={error()}><PanelStatus error message={copy("无法加载项目看板。", "Could not load the project board.")} /></If>
+      <If when={loading()}><PanelStatus message={props.t("projects.panel.loading_project_board")} /></If>
+      <If when={error()}><PanelStatus error message={props.t("projects.panel.could_not_load_the_project_board")} /></If>
       <If when={board()}>{(data) => <View class="gap-3">
         <View class="gap-2">
-          <Text class="text-sm font-semibold text-foreground">{copy("目标", "Goals")}</Text>
-          <If when={data().goals.length === 0}><PanelEmpty text={copy("没有项目目标。", "No project goals.")} /></If>
+          <Text class="text-sm font-semibold text-foreground">{props.t("projects.panel.goals")}</Text>
+          <If when={data().goals.length === 0}><PanelEmpty text={props.t("projects.panel.no_project_goals")} /></If>
           <Each of={data().goals} key={(goal) => goal.session_id}>{(row) => <View class="gap-1 border-b border-border py-2">
             <Text class="text-sm text-foreground">{row().objective}</Text>
             <Text class="text-xs text-muted-foreground">{row().status}</Text>
           </View>}</Each>
         </View>
         <View class="gap-2">
-          <Text class="text-sm font-semibold text-foreground">{copy("循环任务", "Loops")}</Text>
-          <If when={data().loops.length === 0}><PanelEmpty text={copy("没有项目循环任务。", "No project loops.")} /></If>
+          <Text class="text-sm font-semibold text-foreground">{props.t("projects.panel.loops")}</Text>
+          <If when={data().loops.length === 0}><PanelEmpty text={props.t("projects.panel.no_project_loops")} /></If>
           <Each of={data().loops} key={(loop) => loop.session_id}>{(row) => <View class="gap-1 border-b border-border py-2">
             <Text class="text-sm text-foreground">{row().prompt}</Text>
             <Text class="text-xs text-muted-foreground">{row().status}</Text>
           </View>}</Each>
         </View>
         <View class="gap-2">
-          <Text class="text-sm font-semibold text-foreground">{copy("团队", "Teams")}</Text>
-          <If when={data().teams.length === 0}><PanelEmpty text={copy("没有项目团队。", "No project teams.")} /></If>
+          <Text class="text-sm font-semibold text-foreground">{props.t("projects.panel.teams")}</Text>
+          <If when={data().teams.length === 0}><PanelEmpty text={props.t("projects.panel.no_project_teams")} /></If>
           <Each of={data().teams} key={(row) => row.id}>{(row) => <NavigationRow
-            label={copy(`打开项目团队 ${row().name}`, `Open project team ${row().name}`)}
+            label={props.t("projects.panel.open_project_team_name", { name: String(row().name) })}
             selected={team()?.id === row().id} onPress={() => void openTeam(row())}>
             <Text class="truncate text-sm text-foreground">{row().name}</Text>
           </NavigationRow>}</Each>
           <If when={team()}>{(selected) => <PanelSection>
             <PanelRow>
-              <Text class="text-sm font-semibold text-foreground">{copy(`${selected().name} 的任务`, `${selected().name} tasks`)}</Text>
-              <PanelAction tone="quiet" onPress={closeTeam} label={copy("关闭团队任务", "Close team tasks")} />
+              <Text class="text-sm font-semibold text-foreground">{props.t("projects.panel.name_tasks", { name: String(selected().name) })}</Text>
+              <PanelAction tone="quiet" onPress={closeTeam} label={props.t("projects.panel.close_team_tasks")} />
             </PanelRow>
-            <If when={loadingTeam()}><PanelStatus message={copy("正在加载团队任务…", "Loading team tasks…")} /></If>
-            <If when={taskError()}><PanelStatus error message={copy("无法加载此团队的任务。", "Could not load this team’s tasks.")} /></If>
+            <If when={loadingTeam()}><PanelStatus message={props.t("projects.panel.loading_team_tasks")} /></If>
+            <If when={taskError()}><PanelStatus error message={props.t("projects.panel.could_not_load_this_teams_tasks")} /></If>
             <If when={tasks()}>{(result) => <View class="gap-2">
-              <If when={result().tasks.length === 0}><PanelEmpty text={copy("没有团队任务。", "No team tasks.")} /></If>
-              <If when={result().truncated}><PanelStatus message={copy(`显示前 ${result().tasks.length} 项任务。`, `Showing the first ${result().tasks.length} tasks.`)} /></If>
+              <If when={result().tasks.length === 0}><PanelEmpty text={props.t("projects.panel.no_team_tasks")} /></If>
+              <If when={result().truncated}><PanelStatus message={props.t("projects.panel.showing_the_first_length_tasks", { length: result().tasks.length })} /></If>
               <Each of={result().tasks} key={(task) => task.id}>{(row) => <View class="gap-1 border-b border-border py-2">
                 <Text class="text-sm text-foreground">{row().subject}</Text>
                 <Text class="text-xs text-muted-foreground">{row().status.replaceAll("_", " ")}</Text>

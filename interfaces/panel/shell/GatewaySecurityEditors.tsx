@@ -1,7 +1,11 @@
+import type { Translator } from "../i18n";
 import { Text, View, type JSX } from "nsh";
 import { PanelAction, PanelInput, PanelRow, PanelSection, PanelSelect } from "../ui";
 
 export type NetworkAccess = "localhost" | "allnetworks";
+// The initial replacement token is persisted with the rule.
+const DEFAULT_PII_REPLACEMENT = "[CUSTOM_PII]";
+
 type PiiAction = "off" | "warn" | "block";
 type PiiSeverity = "low" | "medium" | "high" | "critical";
 type RiskRule = { pattern: string; reason?: string };
@@ -10,18 +14,18 @@ type LeakPattern = { name: string; pattern: string };
 type PiiRule = LeakPattern & { placeholder: string; severity: PiiSeverity; action: PiiAction };
 
 const detectors = [
-  ["email", "email"], ["phone", "phone"], ["id_card", "identity number"], ["bank_card", "bank card"],
+  ["email"], ["phone"], ["id_card"], ["bank_card"],
 ] as const;
 type Detector = typeof detectors[number][0];
 type DetectorSwitches = Record<Detector | "enabled", boolean>;
 
-const rateBuckets = [["read", "Read"], ["write", "Write"], ["dangerous", "Dangerous"], ["admin", "Admin"]] as const;
+const rateBuckets = [["read"], ["write"], ["dangerous"], ["admin"]] as const;
 type RateBucket = typeof rateBuckets[number][0];
 const uint32Max = 0xffff_ffff;
 const rateFields = [
-  ["max_requests", "max requests", uint32Max],
-  ["window_secs", "window seconds", Number.MAX_SAFE_INTEGER],
-  ["burst_allow", "burst allowance", uint32Max],
+  ["max_requests", uint32Max],
+  ["window_secs", Number.MAX_SAFE_INTEGER],
+  ["burst_allow", uint32Max],
 ] as const;
 type RateField = typeof rateFields[number][0];
 type RateLimits<T> = { enabled: boolean } & Record<RateBucket, Record<RateField, T>>;
@@ -58,17 +62,17 @@ export type SecurityDraft = {
   builtinPii?: DetectorSwitches;
 };
 
-function mapRateLimits<T, U>(limits: RateLimits<T>, map: (value: T, bucket: string, field: string, max: number) => U): RateLimits<U> {
-  const bucketOf = (bucket: RateBucket, title: string) => {
+function mapRateLimits<T, U>(limits: RateLimits<T>, map: (value: T, bucket: RateBucket, field: RateField, max: number) => U): RateLimits<U> {
+  const bucketOf = (bucket: RateBucket) => {
     const [requests, window, burst] = rateFields;
     return {
-      max_requests: map(limits[bucket][requests[0]], title, requests[1], requests[2]),
-      window_secs: map(limits[bucket][window[0]], title, window[1], window[2]),
-      burst_allow: map(limits[bucket][burst[0]], title, burst[1], burst[2]),
+      max_requests: map(limits[bucket][requests[0]], bucket, requests[0], requests[1]),
+      window_secs: map(limits[bucket][window[0]], bucket, window[0], window[1]),
+      burst_allow: map(limits[bucket][burst[0]], bucket, burst[0], burst[1]),
     };
   };
-  return { enabled: limits.enabled, read: bucketOf("read", "Read"), write: bucketOf("write", "Write"),
-    dangerous: bucketOf("dangerous", "Dangerous"), admin: bucketOf("admin", "Admin") };
+  return { enabled: limits.enabled, read: bucketOf("read"), write: bucketOf("write"),
+    dangerous: bucketOf("dangerous"), admin: bucketOf("admin") };
 }
 
 export function draftOf(config: SecuritySnapshot, nextKey: () => number): SecurityDraft {
@@ -92,33 +96,33 @@ export function draftOf(config: SecuritySnapshot, nextKey: () => number): Securi
   };
 }
 
-function wholeNumber(value: string, label: string, max: number, errors: Record<string, string>) {
+function wholeNumber(value: string, id: string, label: (t: Translator) => string, max: number, errors: Record<string, (t: Translator) => string>) {
   const number = Number(value);
   if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(number) || number > max) {
-    errors[label] = `${label} must be a whole number from 0 to ${max}.`;
+    errors[id] = t => t("security.panel.label_must_be_a_whole_number_from_0_to_max", { label: label(t), max: String(max) });
   }
   return number;
 }
 
 export function configOf(draft: SecurityDraft, saved: SecurityDraft, original: SecuritySnapshot) {
-  const errors: Record<string, string> = {};
+  const errors: Record<string, (t: Translator) => string> = {};
   const lists = (value: string, previous: string, originalList: string[]) => value === previous
     ? originalList : value.split(/[\n,]/).map(entry => entry.trim()).filter(Boolean);
   const values = <T,>(rows: RuleRow<T>[]): T[] => rows.map(({ key: _, ...value }) => value as T);
   const riskRules = (rows: RuleRow<RiskRule>[]) => values(rows).map(({ pattern, reason }) =>
     reason === undefined ? { pattern } : { pattern, reason });
-  const rate = mapRateLimits(draft.rate, (value, bucket, field, max) => wholeNumber(value, `${bucket} ${field}`, max, errors));
-  for (const [bucket, title] of rateBuckets) {
+  const rate = mapRateLimits(draft.rate, (value, bucket, field, max) => wholeNumber(value, `${bucket}.${field}`, t => rateLabel(t, bucket, field), max, errors));
+  for (const [bucket] of rateBuckets) {
     if (rate[bucket].max_requests + rate[bucket].burst_allow > uint32Max
-      && !errors[`${title} max requests`] && !errors[`${title} burst allowance`]) {
-      errors[`${title} burst allowance`] = `${title} max requests and burst allowance together must be at most ${uint32Max}.`;
+      && !errors[`${bucket}.max_requests`] && !errors[`${bucket}.burst_allow`]) {
+      errors[`${bucket}.burst_allow`] = t => t("security.panel.bucket_max_requests_and_burst_allowance_together_must_be_at", { bucket: rateBucketNames[bucket](t), max: String(uint32Max) });
     }
   }
   const config: SecurityConfig = {
     network_access: draft.network,
     ssrf_enabled: draft.protectOutbound,
     ssrf_allow_private_network: draft.allowPrivate,
-    ssrf_max_redirects: wholeNumber(draft.redirects, "Maximum redirects", 255, errors),
+    ssrf_max_redirects: wholeNumber(draft.redirects, "redirects", t => t("security.panel.maximum_redirects"), 255, errors),
     ssrf_allowed_hosts: lists(draft.allowed, saved.allowed, original.ssrf_allowed_hosts),
     ssrf_blocked_hosts: lists(draft.blocked, saved.blocked, original.ssrf_blocked_hosts),
     shell_security: { enable_custom_patterns: draft.shellEnabled, custom_blocked: riskRules(draft.blockedRules),
@@ -137,13 +141,12 @@ export function configOf(draft: SecurityDraft, saved: SecurityDraft, original: S
   return { config, builtinPii, errors };
 }
 
-type Translate = (english: string, chinese: string) => string;
 
 type EditorProps = {
-  t: Translate;
+  t: Translator;
   draft: SecurityDraft;
   disabled: boolean;
-  errors: Record<string, string>;
+  errors: Record<string, (t: Translator) => string>;
   nextKey: () => number;
   change: (patch: Partial<SecurityDraft>) => void;
 };
@@ -161,7 +164,7 @@ export function SecurityField(props: {
 }
 
 function RuleList<T extends object>(props: {
-  t: Translate; title: string; addLabel: string; rows: RuleRow<T>[]; empty: T; disabled: boolean; nextKey: () => number;
+  t: Translator; title: string; addLabel: string; rows: RuleRow<T>[]; empty: T; disabled: boolean; nextKey: () => number;
   change: (rows: RuleRow<T>[]) => void;
   fields: (row: () => RuleRow<T>, label: () => string, change: (patch: Partial<T>) => void) => JSX.Element;
 }) {
@@ -174,36 +177,43 @@ function RuleList<T extends object>(props: {
       return <View class="gap-2 border-b border-border pb-2">
         {props.fields(row, label, update)}
         <PanelRow>
-          <PanelAction label={props.t(`Remove ${actionName()} ${index() + 1}`, `移除${props.addLabel} ${index() + 1}`)} tone="danger" disabled={props.disabled}
+          <PanelAction label={props.t("security.panel.remove_action_name_index", { action_name: String(actionName()), index: String(index() + 1) })} tone="danger" disabled={props.disabled}
             onPress={() => props.change(props.rows.filter(item => item.key !== row().key))} />
         </PanelRow>
       </View>;
     }}</Each>
     <PanelRow>
-      <PanelAction label={props.t(`Add ${actionName()}`, `添加${props.addLabel}`)} disabled={props.disabled}
+      <PanelAction label={props.t("security.panel.add_action_name", { action_name: String(actionName()) })} disabled={props.disabled}
         onPress={() => props.change([...props.rows, { ...props.empty, key: props.nextKey() }])} />
     </PanelRow>
   </PanelSection>;
 }
 
 function RiskRules(props: {
-  t: Translate; rows: RuleRow<RiskRule>[]; title: string; name: string; disabled: boolean; nextKey: () => number;
+  t: Translator; rows: RuleRow<RiskRule>[]; title: string; name: string; disabled: boolean; nextKey: () => number;
   change: (rows: RuleRow<RiskRule>[]) => void;
 }) {
   return <RuleList<RiskRule> t={props.t} title={props.title} addLabel={props.name} rows={props.rows} empty={{ pattern: "" }}
     nextKey={props.nextKey} disabled={props.disabled} change={props.change} fields={(row, label, update) => <PanelRow>
-      <SecurityField label={props.t(`${label()} pattern`, `${label()} 模式`)} title={props.t("Pattern", "模式")} value={row().pattern} disabled={props.disabled}
+      <SecurityField label={props.t("security.panel.label_pattern", { label: String(label()) })} title={props.t("security.panel.pattern")} value={row().pattern} disabled={props.disabled}
         change={pattern => update({ pattern })} />
-      <SecurityField label={props.t(`${label()} reason`, `${label()} 原因（可选）`)} title={props.t("Reason (optional)", "原因（可选）")} value={row().reason ?? ""} disabled={props.disabled}
+      <SecurityField label={props.t("security.panel.label_reason", { label: String(label()) })} title={props.t("security.panel.reason_optional")} value={row().reason ?? ""} disabled={props.disabled}
         change={reason => update({ reason: reason || undefined })} />
     </PanelRow>} />;
 }
 
-const severities = (["Low", "Medium", "High", "Critical"] as const).map(title => ({ value: title.toLowerCase(), title }));
-const actions = (["Block", "Warn", "Off"] as const).map(title => ({ value: title.toLowerCase(), title }));
+const severities = (t: Translator) => [
+  { value: "low", title: t("security.panel.low") },
+  { value: "medium", title: t("security.panel.medium") },
+  { value: "high", title: t("security.panel.high") },
+  { value: "critical", title: t("security.panel.critical") },
+];
+const actions = (t: Translator) => [
+  { value: "block", title: t("security.panel.block") },
+  { value: "warn", title: t("security.panel.warn") },
+  { value: "off", title: t("security.panel.off") },
+];
 
-const rateBucketNames: Record<RateBucket, string> = { read: "读取", write: "写入", dangerous: "危险", admin: "管理" };
-const rateFieldNames: Record<RateField, string> = { max_requests: "请求上限", window_secs: "窗口秒数", burst_allow: "突发额度" };
 
 export function GatewaySecurityEditors(props: EditorProps) {
   const { t } = props;
@@ -213,81 +223,105 @@ export function GatewaySecurityEditors(props: EditorProps) {
     if (current) props.change({ builtinPii: { ...current, [field]: !current[field] } });
   };
   return <>
-    <PanelSection title={t("Shell rules", "Shell 规则")}>
-      <PanelRow><PanelAction label={props.draft.shellEnabled ? t("Disable custom shell rules", "停用自定义 Shell 规则") : t("Enable custom shell rules", "启用自定义 Shell 规则")}
+    <PanelSection title={t("security.panel.shell_rules")}>
+      <PanelRow><PanelAction label={props.draft.shellEnabled ? t("security.panel.disable_custom_shell_rules") : t("security.panel.enable_custom_shell_rules")}
         disabled={props.disabled} onPress={() => props.change({ shellEnabled: !props.draft.shellEnabled })} /></PanelRow>
-      <RiskRules t={t} title={t("Blocked patterns", "阻止规则")} name={t("Blocked rule", "阻止规则")} rows={props.draft.blockedRules} disabled={props.disabled}
+      <RiskRules t={t} title={t("security.panel.blocked_patterns")} name={t("security.panel.blocked_rule")} rows={props.draft.blockedRules} disabled={props.disabled}
         nextKey={props.nextKey} change={blockedRules => props.change({ blockedRules })} />
-      <RiskRules t={t} title={t("Dangerous patterns (require confirmation)", "危险规则（需要确认）")} name={t("Dangerous rule", "危险规则")} rows={props.draft.dangerousRules}
+      <RiskRules t={t} title={t("security.panel.dangerous_patterns_require_confirmation")} name={t("security.panel.dangerous_rule")} rows={props.draft.dangerousRules}
         disabled={props.disabled} nextKey={props.nextKey} change={dangerousRules => props.change({ dangerousRules })} />
     </PanelSection>
-    <PanelSection title={t("Secrets protection", "密钥保护")}>
-      <RuleList<VirtualKey> t={t} title={t("Virtual keys", "虚拟密钥")} addLabel={t("Virtual key", "虚拟密钥")} rows={props.draft.virtualKeys}
+    <PanelSection title={t("security.panel.secrets_protection")}>
+      <RuleList<VirtualKey> t={t} title={t("security.panel.virtual_keys")} addLabel={t("security.panel.virtual_key")} rows={props.draft.virtualKeys}
         empty={{ alias: "", secret_name: "" }} nextKey={props.nextKey} disabled={props.disabled}
         change={virtualKeys => props.change({ virtualKeys })} fields={(row, label, update) => <PanelRow>
-          <SecurityField label={t(`${label()} alias`, `${label()} 别名`)} title={t("Alias", "别名")} value={row().alias} disabled={props.disabled}
+          <SecurityField label={t("security.panel.label_alias", { label: String(label()) })} title={t("security.panel.alias")} value={row().alias} disabled={props.disabled}
             change={alias => update({ alias })} />
-          <SecurityField label={t(`${label()} secret name`, `${label()} 密钥名称`)} title={t("Secret name", "密钥名称")} value={row().secret_name} disabled={props.disabled}
+          <SecurityField label={t("security.panel.label_secret_name", { label: String(label()) })} title={t("security.panel.secret_name")} value={row().secret_name} disabled={props.disabled}
             change={secret_name => update({ secret_name })} />
         </PanelRow>} />
-      <RuleList<LeakPattern> t={t} title={t("Leak patterns", "泄露规则")} addLabel={t("Leak pattern", "泄露规则")} rows={props.draft.leakPatterns}
+      <RuleList<LeakPattern> t={t} title={t("security.panel.leak_patterns")} addLabel={t("security.panel.leak_pattern")} rows={props.draft.leakPatterns}
         empty={{ name: "", pattern: "" }} nextKey={props.nextKey} disabled={props.disabled}
         change={leakPatterns => props.change({ leakPatterns })} fields={(row, label, update) => <PanelRow>
-          <SecurityField label={t(`${label()} name`, `${label()} 名称`)} title={t("Name", "名称")} value={row().name} disabled={props.disabled}
+          <SecurityField label={t("security.panel.label_name", { label: String(label()) })} title={t("security.panel.name")} value={row().name} disabled={props.disabled}
             change={name => update({ name })} />
-          <SecurityField label={t(`${label()} pattern`, `${label()} 模式`)} title={t("Pattern", "模式")} value={row().pattern} disabled={props.disabled}
+          <SecurityField label={t("security.panel.label_pattern", { label: String(label()) })} title={t("security.panel.pattern")} value={row().pattern} disabled={props.disabled}
             change={pattern => update({ pattern })} />
         </PanelRow>} />
     </PanelSection>
-    <PanelSection title={t("Sandbox rate limits", "沙箱速率限制")}>
-      <PanelRow><PanelAction label={props.draft.rate.enabled ? t("Disable sandbox rate limits", "停用沙箱速率限制") : t("Enable sandbox rate limits", "启用沙箱速率限制")}
+    <PanelSection title={t("security.panel.sandbox_rate_limits")}>
+      <PanelRow><PanelAction label={props.draft.rate.enabled ? t("security.panel.disable_sandbox_rate_limits") : t("security.panel.enable_sandbox_rate_limits")}
         disabled={props.disabled} onPress={() => props.change({ rate: { ...props.draft.rate, enabled: !props.draft.rate.enabled } })} /></PanelRow>
       <Each of={[...rateBuckets]}>{entry => {
-        const [bucket, title] = entry();
-        return <PanelSection title={t(title, rateBucketNames[bucket])}>
+        const [bucket] = entry();
+        return <PanelSection title={rateBucketNames[bucket](t)}>
           <PanelRow><Each of={[...rateFields]}>{field => {
-            const [key, name] = field();
-            const label = `${title} ${name}`;
-            return <SecurityField label={t(label, `${rateBucketNames[bucket]} ${rateFieldNames[key]}`)}
-              title={t(name, rateFieldNames[key])} value={props.draft.rate[bucket][key]}
-              disabled={props.disabled} error={props.errors[label]} change={value => props.change({
+            const [key] = field();
+            const id = `${bucket}.${key}`;
+            return <SecurityField label={rateLabel(t, bucket, key)}
+              title={rateFieldNames[key](t)} value={props.draft.rate[bucket][key]}
+              disabled={props.disabled} error={props.errors[id]?.(t)} change={value => props.change({
                 rate: { ...props.draft.rate, [bucket]: { ...props.draft.rate[bucket], [key]: value } },
               })} />;
           }}</Each></PanelRow>
         </PanelSection>;
       }}</Each>
     </PanelSection>
-    <RuleList<PiiRule> t={t} title={t("Custom PII rules", "自定义个人信息规则")} addLabel={t("Custom PII rule", "自定义个人信息规则")} rows={props.draft.piiRules}
-      empty={{ name: "", pattern: "", placeholder: "[CUSTOM_PII]", severity: "low", action: "block" }}
+    <RuleList<PiiRule> t={t} title={t("security.panel.custom_pii_rules")} addLabel={t("security.panel.custom_pii_rule")} rows={props.draft.piiRules}
+      empty={{ name: "", pattern: "", placeholder: DEFAULT_PII_REPLACEMENT, severity: "low", action: "block" }}
       nextKey={props.nextKey} disabled={props.disabled} change={piiRules => props.change({ piiRules })}
       fields={(row, label, update) => <>
         <PanelRow>
-          <SecurityField label={t(`${label()} name`, `${label()} 名称`)} title={t("Name", "名称")} value={row().name} disabled={props.disabled}
+          <SecurityField label={t("security.panel.label_name", { label: String(label()) })} title={t("security.panel.name")} value={row().name} disabled={props.disabled}
             change={name => update({ name })} />
-          <SecurityField label={t(`${label()} pattern`, `${label()} 模式`)} title={t("Pattern", "模式")} value={row().pattern} disabled={props.disabled}
+          <SecurityField label={t("security.panel.label_pattern", { label: String(label()) })} title={t("security.panel.pattern")} value={row().pattern} disabled={props.disabled}
             change={pattern => update({ pattern })} />
         </PanelRow>
         <PanelRow>
-          <SecurityField label={t(`${label()} placeholder`, `${label()} 替换文本`)} title={t("Placeholder", "替换文本")} value={row().placeholder} disabled={props.disabled}
+          <SecurityField label={t("security.panel.label_placeholder", { label: String(label()) })} title={t("security.panel.placeholder")} value={row().placeholder} disabled={props.disabled}
             change={placeholder => update({ placeholder })} />
-          <View class="min-w-0 flex-1 gap-1"><Text class="text-sm font-medium text-foreground">{t("Severity", "严重程度")}</Text>
-            <PanelSelect label={t(`${label()} severity`, `${label()} 严重程度`)} value={row().severity} items={severities} disabled={props.disabled}
+          <View class="min-w-0 flex-1 gap-1"><Text class="text-sm font-medium text-foreground">{t("security.panel.severity")}</Text>
+            <PanelSelect label={t("security.panel.label_severity", { label: String(label()) })} value={row().severity} items={severities(t)} disabled={props.disabled}
               onChange={value => { if (value) update({ severity: value as PiiSeverity }); }} />
           </View>
-          <View class="min-w-0 flex-1 gap-1"><Text class="text-sm font-medium text-foreground">{t("Action", "处理方式")}</Text>
-            <PanelSelect label={t(`${label()} action`, `${label()} 处理方式`)} value={row().action} items={actions} disabled={props.disabled}
+          <View class="min-w-0 flex-1 gap-1"><Text class="text-sm font-medium text-foreground">{t("security.panel.action")}</Text>
+            <PanelSelect label={t("security.panel.label_action", { label: String(label()) })} value={row().action} items={actions(t)} disabled={props.disabled}
               onChange={value => { if (value) update({ action: value as PiiAction }); }} />
           </View>
         </PanelRow>
       </>} />
-    <If when={!!builtin()}>{() => <PanelSection title={t("Built-in PII detection", "内置个人信息检测")}>
-      <PanelRow><PanelAction label={builtin()?.enabled ? t("Disable built-in PII detection", "停用内置个人信息检测") : t("Enable built-in PII detection", "启用内置个人信息检测")}
+    <If when={!!builtin()}>{() => <PanelSection title={t("security.panel.built_in_pii_detection")}>
+      <PanelRow><PanelAction label={builtin()?.enabled ? t("security.panel.disable_built_in_pii_detection") : t("security.panel.enable_built_in_pii_detection")}
         disabled={props.disabled} onPress={() => toggleDetector("enabled")} /></PanelRow>
       <Each of={[...detectors]}>{detector => {
-        const [field, label] = detector();
-        return <PanelRow><PanelAction label={`${builtin()?.[field] ? "Disable" : "Enable"} ${label} detection`}
+        const [field] = detector();
+        return <PanelRow><PanelAction label={builtin()?.[field] ? t("security.panel.disable_name_detection", { name: detectorNames[field](t) }) : t("security.panel.enable_name_detection", { name: detectorNames[field](t) })}
           disabled={props.disabled} onPress={() => toggleDetector(field)} /></PanelRow>;
       }}</Each>
     </PanelSection>}</If>
   </>;
+}
+
+const rateBucketNames = {
+  read: (t: Translator) => t("security.panel.read"),
+  write: (t: Translator) => t("security.panel.write"),
+  dangerous: (t: Translator) => t("security.panel.dangerous"),
+  admin: (t: Translator) => t("security.panel.admin"),
+};
+
+const rateFieldNames = {
+  max_requests: (t: Translator) => t("security.panel.max_requests"),
+  window_secs: (t: Translator) => t("security.panel.window_seconds"),
+  burst_allow: (t: Translator) => t("security.panel.burst_allowance"),
+};
+
+const detectorNames = {
+  email: (t: Translator) => t("security.panel.email"),
+  phone: (t: Translator) => t("security.panel.phone"),
+  id_card: (t: Translator) => t("security.panel.identity_number"),
+  bank_card: (t: Translator) => t("security.panel.bank_card"),
+};
+
+function rateLabel(t: Translator, bucket: RateBucket, field: RateField) {
+  return t("security.panel.rate_label", { bucket: rateBucketNames[bucket](t), field: rateFieldNames[field](t) });
 }

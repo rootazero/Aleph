@@ -240,6 +240,26 @@ fn merge_sections(
 
         if navigated {
             if let toml::Value::Table(ref mut t) = target {
+                if section == "general" {
+                    // Unknown extension keys have no typed representation. Omitted
+                    // optional fields, however, must stay absent after a clear.
+                    if let (Some(saved), Some(previous)) = (
+                        value.as_table_mut(),
+                        t.get(leaf_key).and_then(toml::Value::as_table),
+                    ) {
+                        for (key, item) in previous {
+                            if !matches!(
+                                key.as_str(),
+                                "default_provider"
+                                    | "language"
+                                    | "response_language"
+                                    | "fallback_providers"
+                            ) {
+                                saved.entry(key.clone()).or_insert_with(|| item.clone());
+                            }
+                        }
+                    }
+                }
                 if section == "gateway" {
                     preserve_gateway_startup_keys(&mut value, t.get(leaf_key));
                 }

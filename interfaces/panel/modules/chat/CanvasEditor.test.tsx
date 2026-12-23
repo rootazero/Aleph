@@ -166,7 +166,7 @@ test("compact Chat opens Canvas from the workspace tabs", async () => {
   await app.waitFor("label:Open workspace");
 });
 
-async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false) {
+async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false, invalidFrame = false) {
   const feedback = mode === "feedback";
   let instance = "one";
   let settle!: (saved: boolean) => void;
@@ -219,7 +219,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
             const operation = params.operation as { action: string };
             if (operation.action === "list") return ok({ resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] });
             if (operation.action === "open") return ok({ viewer_id: "preview" });
-            if (operation.action === "frame") return ok({ frame: encoded });
+            if (operation.action === "frame") return ok({ frame: invalidFrame ? "invalid" : encoded });
             if (operation.action === "capture") return ok(capture);
             if (operation.action === "close") return ok({ closed: true });
             writes.push(params);
@@ -448,6 +448,19 @@ test("design keyboard, drag, size and export use the selected object", async () 
   expect(svg.includes("#30a46c")).toBe(true);
 });
 
+test("i18n_chat_error_switch retains an invalid preview notice without requesting another frame", async () => {
+  const { app, previews } = await designFixture("feedback", "Add text", false, true);
+  await app.waitFor("Website feedback");
+  await app.press("Open preview 1");
+  await app.waitFor("Invalid preview frame.");
+  const reads = previews.length;
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("预览画面无效。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Invalid preview frame.");
+  expect(previews.length).toBe(reads);
+});
+
 test("feedback cannot write", async () => {
   const { app, writes: pageWrites, links, previews } = await designFixture("feedback");
   await app.waitFor("Website feedback");
@@ -566,4 +579,24 @@ for (const change of ["deleted", "replaced", "changed type"]) test(`design keeps
   expect(app.shows("Copy draft")).toBe(false);
   expect(app.enabled("Add text")).toBe(true);
   expect(writes).toHaveLength(1);
+});
+
+test("i18n_canvas_switch translates add actions without changing deck and shape defaults", async () => {
+  const host = fixture();
+  const app = await openCanvas(host);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.press("新建演示文稿");
+  expect(host.batches[0]).toMatchObject({ ops: [{ op: "upsert_deck", deck: { title: "New deck" } }] });
+  await app.waitFor("text:添加 First slide");
+  await app.waitFor("label:添加幻灯片 First slide");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("text:Add First slide");
+  await app.waitFor("label:Add slide First slide");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.press("添加便签");
+  await app.press("添加文本");
+  await app.press("添加幻灯片画框");
+  expect(host.batches[1]).toMatchObject({ ops: [{ op: "upsert_shape", shape: { text: "Note" } }] });
+  expect(host.batches[2]).toMatchObject({ ops: [{ op: "upsert_shape", shape: { text: "Text" } }] });
+  expect(host.batches[3]).toMatchObject({ ops: [{ op: "upsert_shape", shape: { title: "Slide frame" } }] });
 });

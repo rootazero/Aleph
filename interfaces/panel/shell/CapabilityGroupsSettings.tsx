@@ -1,37 +1,37 @@
+import type { Translator } from "../i18n";
 import { computed, Text, View } from "nsh";
 import { PanelBadge, PanelDetailRow, PanelEmpty, PanelSection, PanelStatus } from "../ui";
 import type { CapabilitySettingsModel } from "./CapabilityActivation";
 import { CapabilitySettingRow, CapabilitySettingsStatus } from "./CapabilityPresentation";
 import { memberLabel, memberOutcomeLabel, memberRows, memberState } from "./capabilityRows";
 
-export function CapabilityGroupsSettings(props: { model: CapabilitySettingsModel; chinese: () => boolean }) {
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+export function CapabilityGroupsSettings(props: { model: CapabilitySettingsModel; t: Translator }) {
   const items = computed(() => props.model.items().filter((item) => item.kind === "group"));
   return <View class="gap-3">
-    <Text class="text-sm text-muted-foreground">{t("Switch a capability group on or off and inspect how its members are running.", "启用或停用能力组，并查看组内成员的运行状态。")}</Text>
-    <CapabilitySettingsStatus model={props.model} chinese={props.chinese} />
+    <Text class="text-sm text-muted-foreground">{props.t("capabilities.panel.switch_a_capability_group_on_or_off_and")}</Text>
+    <CapabilitySettingsStatus model={props.model} t={props.t} />
     <If when={!props.model.loading() && !props.model.loadError()}>
       <If when={items().length === 0}>
-        <PanelEmpty text={t("No capability groups have been configured.", "尚未配置能力组。")} />
+        <PanelEmpty text={props.t("capabilities.panel.no_capability_groups_have_been_configured")} />
       </If>
       <Each of={items()} key={(item) => item.id}>
         {(item) => <PanelSection gap="gap-0">
-          <CapabilitySettingRow item={item} model={props.model} chinese={props.chinese}>
+          <CapabilitySettingRow item={item} model={props.model} t={props.t}>
             <If when={memberRows(item()).length === 0}>
-              <Text class="text-sm text-muted-foreground">{t("No member details were reported.", "Gateway 未返回成员明细。")}</Text>
+              <Text class="text-sm text-muted-foreground">{props.t("capabilities.panel.no_member_details_were_reported")}</Text>
             </If>
           </CapabilitySettingRow>
           <Each of={memberRows(item())} key={(member) => member.id}>
-            {(member) => <PanelDetailRow title={memberLabel(member().id, props.chinese())} divided>
+            {(member) => <PanelDetailRow title={memberLabel(member().id, props.t)} divided>
               <View class="flex-row flex-wrap gap-1">
-                <PanelBadge label={member().native_enabled ? t("Member on", "成员已启用") : t("Member off", "成员已停用")} />
-                <PanelBadge label={member().effective_enabled ? t("Effective: on", "生效状态：开") : t("Effective: off", "生效状态：关")} />
-                <If when={memberOutcomeLabel(member(), props.chinese())}>
-                  <PanelBadge label={memberOutcomeLabel(member(), props.chinese()) ?? ""}
+                <PanelBadge label={member().native_enabled ? props.t("capabilities.panel.member_on") : props.t("capabilities.panel.member_off")} />
+                <PanelBadge label={member().effective_enabled ? props.t("capabilities.panel.effective_on") : props.t("capabilities.panel.effective_off")} />
+                <If when={memberOutcomeLabel(member(), props.t)}>
+                  <PanelBadge label={memberOutcomeLabel(member(), props.t) ?? ""}
                     tone={member().outcome === "failed" ? "error" : undefined} />
                 </If>
               </View>
-              <Text class="text-sm text-muted-foreground">{memberState(member(), props.chinese())}</Text>
+              <Text class="text-sm text-muted-foreground">{memberState(member(), props.t)}</Text>
               <If when={member().error}><PanelStatus error message={member().error ?? ""} /></If>
             </PanelDetailRow>}
           </Each>

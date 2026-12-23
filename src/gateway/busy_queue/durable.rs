@@ -208,6 +208,10 @@ impl QueuedRunPayload {
         } else {
             None
         };
+        let locale = crate::gateway::i18n::resolve_delivery_locale(
+            request.metadata.get("locale").map(String::as_str),
+            Some(locale.tag()),
+        );
         Some(Self {
             handoff,
             run_id: request.run_id.clone(),
@@ -221,13 +225,7 @@ impl QueuedRunPayload {
             max_iterations_override: request.max_iterations_override,
             model_override: request.model_override.clone(),
             attachments: request.attachments.clone(),
-            locale: Some(
-                match locale {
-                    crate::gateway::i18n::Locale::En => "en",
-                    crate::gateway::i18n::Locale::Zh => "zh",
-                }
-                .to_string(),
-            ),
+            locale: Some(locale.tag().to_owned()),
             enqueued_at_ms: crate::session::events::now_ms(),
             // The single write entry for the telecom marker (census test in
             // `persisted_marker`): both spawn seams reach it only through here.
@@ -558,7 +556,7 @@ where
         }
     };
     let mut granted = false;
-    let metadata = crate::gateway::fire_gate::admit_session_metadata(
+    let mut metadata = crate::gateway::fire_gate::admit_session_metadata(
         |subject| {
             let authority = resolve(subject);
             granted = matches!(
@@ -580,6 +578,15 @@ where
         false,
     )
     .map_err(|reason| crate::gateway::fire_gate::FireStop::Refused(reason.into()))?;
+    // Legacy records may have the snapshot only in metadata or only on the payload.
+    let locale = crate::gateway::i18n::resolve_delivery_locale(
+        payload
+            .locale
+            .as_deref()
+            .or_else(|| metadata.get("locale").map(String::as_str)),
+        Some(crate::gateway::i18n::delivery_locale().tag()),
+    );
+    metadata.insert("locale".into(), locale.tag().into());
     Ok(crate::gateway::execution_engine::RunRequest {
         run_id: payload.run_id.clone(),
         input: payload.input.clone(),
@@ -886,7 +893,7 @@ where
             tracing::warn!(run_id = %run_id, "busy-queue reinject: queue record no longer confirmed; skipping replay");
             continue;
         }
-        let locale = crate::gateway::i18n::Locale::from_config(payload.locale.as_deref());
+        let locale = crate::gateway::i18n::Locale::from_run_metadata(&request.metadata);
         let adapter = std::sync::Arc::clone(&adapter);
         let receipt_bus = bus.clone();
         let report = super::run_queued_reporter(
@@ -911,9 +918,7 @@ where
         tokio::spawn(async move {
             use super::TicketSettlement;
             use crate::gateway::{
-                execution_engine::ExecutionError,
-                fire_gate::FireStop,
-                i18n::{Locale, ReceiptKind},
+                execution_engine::ExecutionError, fire_gate::FireStop, i18n::ReceiptKind,
             };
 
             // Only the first non-busy attempt ends delivery. Keep preparation
@@ -953,15 +958,15 @@ where
             )
             .await;
             let receipt = if let Some(stop) = preparation_stop.into_inner() {
-                let message = match (&stop, locale) {
-                    (FireStop::Refused(_), Locale::Zh) => "没有权限恢复这条消息。",
-                    (FireStop::Refused(_), Locale::En) => {
-                        "You do not have permission to resume this message."
-                    }
-                    (FireStop::Unknown(_), Locale::Zh) => "暂时无法确认权限，消息仍在队列中。",
-                    (FireStop::Unknown(_), Locale::En) => {
-                        "Could not verify access. The message is still queued."
-                    }
+                let (id, message) = match &stop {
+                    FireStop::Refused(_) => (
+                        "errors.receipt_resume_refused",
+                        aleph_i18n::errors::receipt_resume_refused(locale.0),
+                    ),
+                    FireStop::Unknown(_) => (
+                        "errors.receipt_resume_pending",
+                        aleph_i18n::errors::receipt_resume_pending(locale.0),
+                    ),
                 };
                 let settle = match stop {
                     FireStop::Refused(_) => Some(|id: &str| stop_reinjection(id, stop)),
@@ -976,12 +981,17 @@ where
                     Some(ticket.id()),
                     settle,
                 ) {
-                    TicketSettlement::Settled(_) => {
-                        Some((ReceiptKind::Failed.code(), message.to_owned()))
-                    }
-                    TicketSettlement::Cancelled => {
-                        Some(ExecutionError::Cancelled.user_receipt(locale))
-                    }
+                    TicketSettlement::Settled(_) => Some((
+                        (ReceiptKind::Failed.code(), message),
+                        aleph_protocol::receipt::ReceiptDisplay {
+                            message_id: Some(id.to_owned()),
+                            message_args: None,
+                        },
+                    )),
+                    TicketSettlement::Cancelled => Some((
+                        ExecutionError::Cancelled.user_receipt(locale),
+                        Default::default(),
+                    )),
                     TicketSettlement::Missing | TicketSettlement::Settling => return,
                 }
             } else {
@@ -999,10 +1009,10 @@ where
                 }
                 outcome
                     .user_error(agent.id())
-                    .map(|e| e.user_receipt(locale))
+                    .map(|e| (e.user_receipt(locale), e.receipt_kind().display()))
             };
             drop(ticket);
-            let Some((code, message)) = receipt else {
+            let Some(((code, message), receipt)) = receipt else {
                 return;
             };
             let bus_emitter: std::sync::Arc<
@@ -1015,6 +1025,7 @@ where
                 run_id: run_id.clone(),
                 seq,
                 error: message,
+                receipt,
                 error_code: Some(code.to_string()),
                 // Never-ran frames must self-seed the run→session visibility
                 // index — same rule as `spawn_queued_run`'s receipt.
@@ -1590,6 +1601,24 @@ mod tests {
     }
 
     #[test]
+    fn i18n_delivery_queue_preserves_legacy_and_canonical_stamps() {
+        use crate::gateway::i18n::Locale;
+        let mut request = live_request(None);
+        request.metadata.insert("locale".into(), "zh".into());
+        let queued = QueuedRunPayload::from_request(&request, Locale::En).unwrap();
+        assert_eq!(queued.locale.as_deref(), Some("zh-Hans"));
+        let mut wire = serde_json::to_value(queued).unwrap();
+        for (stamp, expected) in [("zh", "zh-Hans"), ("zh-Hans", "zh-Hans"), ("unknown", "en")] {
+            wire["locale"] = stamp.into();
+            let back: QueuedRunPayload = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(admit(&back).unwrap().metadata["locale"], expected);
+        }
+        wire.as_object_mut().unwrap().remove("locale");
+        let back: QueuedRunPayload = serde_json::from_value(wire).unwrap();
+        assert_eq!(admit(&back).unwrap().metadata["locale"], "zh-Hans");
+    }
+
+    #[test]
     fn an_ordinary_request_stays_none_and_is_written_explicitly() {
         let queued =
             QueuedRunPayload::from_request(&live_request(None), crate::gateway::i18n::Locale::En)
@@ -2035,6 +2064,7 @@ mod tests {
                         run_id: request.run_id,
                         seq: emitter.next_seq(),
                         error: "cancelled".into(),
+                        receipt: Default::default(),
                         error_code: Some("CANCELLED".into()),
                         session_key: Some(request.session_key.to_key_string()),
                     })

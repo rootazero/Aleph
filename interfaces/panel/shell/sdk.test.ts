@@ -1,3 +1,4 @@
+import { createTranslator, resolveMessage } from "../i18n";
 // The SDK's generation and dispose rules, against a stand-in shell.
 import { projectPanelView } from "./view";
 import { expect, test } from "nsh/test";
@@ -295,7 +296,7 @@ test("capability settings preserve distinct source rows and use the observed rev
   fake.answer({ item: saved, outcome: "restart_required" });
   const receipt = await writing;
   expect(receipt.item).toEqual(saved);
-  expect(capabilityReceiptMessage(receipt)).toContain("Restart");
+  expect(resolveMessage(createTranslator(() => "en"), capabilityReceiptMessage(receipt))).toContain("Restart");
   expect(capabilityRevisionConflict(new Error("revision_conflict"))).toBe(false);
 });
 
@@ -978,4 +979,24 @@ for (const voice of [false, true]) test(`chat.send validates the local ${voice ?
     expect(sdk.chatSendPending("s")).toBe(false);
     expect(sdk.chatSendUnknown("s")).toBe(mismatch);
   }
+});
+
+test("i18n_capability_receipt_switch follows the runtime state even without member details", () => {
+  const item: CapabilitySetting = {
+    id: "group:local", kind: "group", category: "groups", label: "local", origin: "Aleph",
+    aliases: [], configured_enabled: true, effective_enabled: false,
+    runtime_state: "pending", editable: true, revision: "first",
+  };
+  const receipt = capabilityReceiptMessage({ item, outcome: "applied", message: "Saved; member transitions are in progress" });
+  let locale: "en" | "zh-Hans" = "en";
+  const t = createTranslator(() => locale);
+  expect(resolveMessage(t, receipt)).toBe("Saved; member transitions are in progress");
+  locale = "zh-Hans";
+  expect(resolveMessage(t, receipt)).toBe("已保存。成员正在切换。");
+  locale = "en";
+  expect(resolveMessage(t, receipt)).toBe("Saved; member transitions are in progress");
+  const member = { id: "terminal", native_enabled: true, effective_enabled: false, provider: "native", outcome: "pending" };
+  expect(capabilityReceiptMessage({ item: { ...item, runtime_state: "enabled", members: [member] },
+    outcome: "applied", message: "External <detail>" })).toBe("External <detail>");
+  expect(capabilityReceiptMessage({ item, outcome: "apply_failed", message: "Remote refusal" })).toBe("Remote refusal");
 });

@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { Scroll, signal, Text, View } from "nsh";
 import { TextView } from "nsh/base";
 import { PanelAction, PanelCheck, PanelFloat, PanelInput, PanelRadio, PanelRadioGroup, PanelSection, PanelStatus } from "../../ui";
@@ -5,7 +6,7 @@ import type { Clarification, Question, QuestionOption } from "./clarification";
 
 const optionClass = "flex-1 rounded-(--radius) px-2 py-2 hover:bg-muted focus-visible:bg-muted";
 
-function Choice(props: {
+function Choice(props: { t: Translator;
   option: QuestionOption; multiple: boolean; checked: boolean; blocked: boolean; wide: boolean;
   choose: (checked: boolean) => void;
 }) {
@@ -21,23 +22,23 @@ function Choice(props: {
           description={props.option.description} change={props.choose} class={optionClass} />
       </If>
       <If when={props.option.preview}>
-        <PanelAction tone="quiet" accessibilityLabel={`${open() ? "Hide preview for" : "Preview"} ${props.option.label}`}
+        <PanelAction tone="quiet" accessibilityLabel={open() ? props.t("transcript.panel.hide_preview_for_option", { option: String(props.option.label) }) : props.t("transcript.panel.preview_option", { option: String(props.option.label) })}
           onPress={() => open.update((value) => !value)} class="my-1 mr-1 shrink-0"
-          label={open() ? "Hide preview" : "Preview"} />
+          label={open() ? props.t("transcript.panel.hide_preview") : props.t("transcript.panel.preview")} />
       </If>
     </PanelFloat>
     <If when={open() && props.option.preview}>
       <View class={sideBySide() ? "min-w-0 flex-1" : ""}>
         <PanelSection>
           <TextView markdown={props.option.preview ?? ""} options={{ html: false, mdx: false }} links="report" selectable
-            renderImage={({ alt }) => <Text class="text-sm text-muted-foreground">{alt || "Image"}</Text>} />
+            renderImage={({ alt }) => <Text class="text-sm text-muted-foreground">{alt || props.t("transcript.panel.image")}</Text>} />
         </PanelSection>
       </View>
     </If>
   </View>;
 }
 
-function QuestionEditor(props: { state: Clarification; question: Question; wide: boolean }) {
+function QuestionEditor(props: { t: Translator; state: Clarification; question: Question; wide: boolean }) {
   const { state } = props;
   const current = state.answer;
   const textMode = () => !props.question.options.length || current()?.kind === "text";
@@ -56,7 +57,7 @@ function QuestionEditor(props: { state: Clarification; question: Question; wide:
     state.setAnswer({ kind: "choices", indices: next });
   };
   const options = () => <Each of={props.question.options} key="index">
-    {(option, index) => <Choice option={option()} multiple={!!props.question.multi_select} blocked={state.blocked()} wide={props.wide}
+    {(option, index) => <Choice t={props.t} option={option()} multiple={!!props.question.multi_select} blocked={state.blocked()} wide={props.wide}
       checked={indices().includes(index())} choose={(checked) => choose(index(), checked)} />}
   </Each>;
   return <View class="gap-2">
@@ -69,18 +70,18 @@ function QuestionEditor(props: { state: Clarification; question: Question; wide:
     </If>
     <If when={textMode()}>
       <PanelInput value={text()}
-        accessibilityLabel="Your answer" placeholder="Your answer" masked={!!props.question.secret}
+        accessibilityLabel={props.t("transcript.panel.your_answer")} placeholder={props.t("transcript.panel.your_answer")} masked={!!props.question.secret}
         onChange={({ value }) => state.setAnswer({ kind: "text", text: value })} />
     </If>
     <If when={props.question.options.length > 0}>
       <PanelAction class="self-start" disabled={state.blocked()}
         onPress={() => state.setAnswer(textMode() ? { kind: "choices", indices: [] } : { kind: "text", text: "" })}
-        label={textMode() ? "Use choices" : "Enter your own answer"} />
+        label={textMode() ? props.t("transcript.panel.use_choices") : props.t("transcript.panel.enter_your_own_answer")} />
     </If>
   </View>;
 }
 
-export function Questionnaire(props: { state: Clarification; fontFactor: () => number }) {
+export function Questionnaire(props: { t: Translator; state: Clarification; fontFactor: () => number }) {
   const { state } = props;
   const width = signal(0);
   const wide = () => width() >= 760 * props.fontFactor();
@@ -96,21 +97,21 @@ export function Questionnaire(props: { state: Clarification; fontFactor: () => n
       <If when={state.message()}>
         <PanelStatus error message={state.message() ?? ""} />
         <If when={!state.ready()}>
-          <PanelAction class="self-start" onPress={state.refresh} label="Refresh questions" />
+          <PanelAction class="self-start" onPress={state.refresh} label={props.t("transcript.panel.refresh_questions")} />
         </If>
       </If>
       <If when={state.pending()}>
         <Text class="text-sm text-muted-foreground">{state.question() ?
-          `Question ${state.cursor() + 1} of ${state.pending()?.questions.length}` : "Review your answers"}</Text>
+          props.t("transcript.panel.question_index_of_total", { index: String(state.cursor() + 1), total: String(state.pending()?.questions.length) }) : props.t("transcript.panel.review_your_answers")}</Text>
         <Scroll class="max-h-64" contentClass="gap-2">
           <Each of={displayed()} key={(entry) => entry.key}>
-            {(entry) => <QuestionEditor state={state} question={entry().question} wide={wide()} />}
+            {(entry) => <QuestionEditor t={props.t} state={state} question={entry().question} wide={wide()} />}
           </Each>
           <If when={!state.question()}>
             <Each of={state.review()} key={(entry) => entry.question.id}>
               {(entry) => {
                 const summary = () => {
-                  if (entry().question.secret) return "Hidden answer";
+                  if (entry().question.secret) return props.t("transcript.panel.hidden_answer");
                   const answer = entry().draft?.answer;
                   return answer?.kind === "choices" ? choiceSummary(entry().question, answer.indices) : answer?.text;
                 };
@@ -123,16 +124,16 @@ export function Questionnaire(props: { state: Clarification; fontFactor: () => n
           </If>
         </Scroll>
         <View class="flex-row flex-wrap items-center gap-2">
-          <PanelAction disabled={state.blocked()} onPress={state.cancel} label="Cancel questions" />
+          <PanelAction disabled={state.blocked()} onPress={state.cancel} label={props.t("transcript.panel.cancel_questions")} />
           <If when={state.cursor() > (state.pending()?.answered ?? 0)}>
-            <PanelAction disabled={state.blocked()} onPress={state.back} label="Back" />
+            <PanelAction disabled={state.blocked()} onPress={state.back} label={props.t("transcript.panel.back")} />
           </If>
           <If when={state.question()} else={
             <PanelAction tone="primary" disabled={state.blocked() || !state.canSubmit()} onPress={state.submit}
-              label="Submit answers" />
+              label={props.t("transcript.panel.submit_answers")} />
           }>
             <PanelAction tone="primary" disabled={state.blocked() || !state.canContinue()} onPress={state.advance}
-              label={state.cursor() + 1 === state.pending()?.questions.length ? "Review answers" : "Continue"} />
+              label={state.cursor() + 1 === state.pending()?.questions.length ? props.t("transcript.panel.review_answers") : props.t("transcript.panel.continue")} />
           </If>
         </View>
       </If>

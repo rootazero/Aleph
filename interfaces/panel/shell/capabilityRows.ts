@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import type { CapabilityGroupMember, CapabilitySetting } from "./capabilitySettings";
 
 // Pure projections shared by the built-in commands and capability groups pages.
@@ -30,7 +31,7 @@ export function matchesQuery(item: CapabilitySetting, query: string): boolean {
 export function builtinGroups(
   items: readonly CapabilitySetting[],
   query: string,
-  chinese: boolean,
+  t: Translator,
 ): CapabilityRowGroup[] {
   const grouped = new Map<string, CapabilitySetting[]>();
   const search = query.trim().toLowerCase();
@@ -44,7 +45,7 @@ export function builtinGroups(
   return [...grouped.entries()]
     .map(([key, rows]) => ({
       key,
-      title: key || (chinese ? "其他" : "Other"),
+      title: key || (t("capabilities.panel.other")),
       rows: rows.sort((left, right) => left.label.localeCompare(right.label)),
     }))
     .sort((left, right) => {
@@ -67,23 +68,21 @@ export function capabilityBadge(item: CapabilitySetting): CapabilityBadge {
   return item.effective_enabled ? "enabled" : "disabled";
 }
 
-export function capabilityBadgeLabel(badge: CapabilityBadge, chinese: boolean): string {
+export function capabilityBadgeLabel(badge: CapabilityBadge, t: Translator): string {
   switch (badge) {
-    case "enabled": return chinese ? "已启用" : "Enabled";
-    case "disabled": return chinese ? "已停用" : "Disabled";
-    case "pending": return chinese ? "切换中" : "Switching";
-    case "failed": return chinese ? "应用失败" : "Failed";
-    case "restart_required": return chinese ? "需重启" : "Restart required";
-    case "blocked": return chinese ? "被阻止" : "Blocked";
+    case "enabled": return t("capabilities.panel.enabled");
+    case "disabled": return t("capabilities.panel.disabled");
+    case "pending": return t("capabilities.panel.switching");
+    case "failed": return t("capabilities.panel.failed");
+    case "restart_required": return t("capabilities.panel.restart_required");
+    case "blocked": return t("capabilities.panel.blocked");
   }
 }
 
 /** Why a row cannot be switched, or undefined when it can. */
-export function lockReason(item: CapabilitySetting, chinese: boolean): string | undefined {
+export function lockReason(item: CapabilitySetting, t: Translator): string | undefined {
   if (item.editable) return undefined;
-  return chinese
-    ? "恢复命令始终可用，无法停用。"
-    : "A recovery command is always available and cannot be switched off.";
+  return t("capabilities.panel.a_recovery_command_is_always_available_and_cannot");
 }
 
 /** Member detail of a capability group row; absent members project to no rows. */
@@ -91,31 +90,30 @@ export function memberRows(item: CapabilitySetting): CapabilityGroupMember[] {
   return Array.isArray(item.members) ? item.members : [];
 }
 
-export function memberLabel(id: string, chinese: boolean): string {
-  if (id === "terminal") return chinese ? "终端" : "Terminal";
-  if (id === "memory") return chinese ? "记忆" : "Memory";
+export function memberLabel(id: string, t: Translator): string {
+  if (id === "terminal") return t("capabilities.panel.terminal");
+  if (id === "memory") return t("capabilities.panel.memory");
   return id;
 }
 
-const memberStatusZh: Readonly<Record<string, string>> = {
-  discovered: "已发现", cold: "未启动", disabled: "已停用", starting: "启动中",
-  ready: "就绪", stopping: "停止中", stopped: "已停止", failed: "失败",
-  off: "已关闭", running: "运行中", draining: "结束处理中",
+const memberStatusLabel: Record<string, (t: Translator) => string> = {
+  discovered: t => t("capabilities.panel.member_status_discovered"), cold: t => t("capabilities.panel.member_status_cold"), disabled: t => t("capabilities.panel.runtime_disabled"), starting: t => t("capabilities.panel.member_status_starting"),
+  ready: t => t("capabilities.panel.member_status_ready"), stopping: t => t("capabilities.panel.member_status_stopping"), stopped: t => t("capabilities.panel.member_status_stopped"), failed: t => t("capabilities.panel.runtime_failed"),
+  off: t => t("capabilities.panel.member_status_off"), running: t => t("capabilities.panel.member_status_running"), draining: t => t("capabilities.panel.member_status_draining"),
 };
 
-export function memberState(member: CapabilityGroupMember, chinese: boolean): string {
-  if (member.provider === "unavailable") return chinese ? "未观测到提供方" : "No provider observed";
+export function memberState(member: CapabilityGroupMember, t: Translator): string {
+  if (member.provider === "unavailable") return t("capabilities.panel.no_provider_observed");
   const status = member.status;
-  if (!chinese) return `${member.provider} · ${status ?? "unknown"}`;
-  const observed = status && Object.hasOwn(memberStatusZh, status) ? memberStatusZh[status] : status ?? "未知";
-  return `${memberLabel(member.provider, true)} · ${observed}`;
+  const observed = status && Object.hasOwn(memberStatusLabel, status) ? memberStatusLabel[status](t) : status ?? t("capabilities.panel.unknown");
+  return `${member.provider === "terminal" ? t("capabilities.panel.terminal_provider") : member.provider === "memory" ? t("capabilities.panel.memory_provider") : member.provider} · ${observed}`;
 }
 
-export function memberOutcomeLabel(member: CapabilityGroupMember, chinese: boolean): string | undefined {
+export function memberOutcomeLabel(member: CapabilityGroupMember, t: Translator): string | undefined {
   switch (member.outcome) {
-    case "pending": return chinese ? "切换中" : "Switching";
-    case "applied": return chinese ? "已生效" : "Applied";
-    case "failed": return chinese ? "应用失败" : "Failed";
+    case "pending": return t("capabilities.panel.switching");
+    case "applied": return t("capabilities.panel.applied");
+    case "failed": return t("capabilities.panel.failed");
     default: return undefined;
   }
 }

@@ -1,99 +1,100 @@
+import type { Translator } from "../i18n";
 import { signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import {
   groundGradient, PANEL_PANE_SURFACE, PanelAction, PanelCardChoice, PanelField, PanelInput, PanelSection, PanelSegmented, type CardChoice,
   type SegmentChoice,
 } from "../ui";
-import { ALTITUDE_CHINESE, type Altitude, DENSITY_CLASSES, type DiffViewMode, type Prefs, SCHEMES, TRANSLUCENCIES } from "./prefs";
+import { ALTITUDE_LABELS, type Altitude, DENSITY_CLASSES, type DiffViewMode, type Prefs, SCHEMES, TRANSLUCENCIES } from "./prefs";
 import { SettingsFonts, type FontStatusProps } from "./SettingsFonts";
 
 type AxisKey = "translucency" | "roundness" | "density" | "pixelCompanion";
 
 // The ten altitude gradients, light first; the table lives in Rust.
 const ALTITUDES = PanelModel.altitudes() as Altitude[];
-const altitudeCards = (scheme: Altitude["scheme"]): CardChoice[] => ALTITUDES
+const altitudeCards = (t: Translator, scheme: Altitude["scheme"]): CardChoice[] => ALTITUDES
   .filter((altitude) => altitude.scheme === scheme)
   .map((altitude) => ({
-    value: altitude.id, label: altitude.name, chinese: ALTITUDE_CHINESE[altitude.id],
+    value: altitude.id, label: ALTITUDE_LABELS[altitude.id](t),
     swatch: altitude.stops, meta: altitude.height,
   }));
-const LIGHT_CARDS = altitudeCards("light");
-const DARK_CARDS = altitudeCards("dark");
+const LIGHT_CARDS = (t: Translator) => altitudeCards(t, "light");
+const DARK_CARDS = (t: Translator) => altitudeCards(t, "dark");
 
 // The remaining axes, each a few named values shown side by side.
-const AXES: readonly { key: AxisKey; title: string; chinese: string; choices: readonly SegmentChoice[] }[] = [
-  { key: "translucency", title: "Translucency", chinese: "透明度", choices: TRANSLUCENCIES },
-  { key: "roundness", title: "Corners", chinese: "圆角", choices: [
-    { value: "sharp", label: "Sharp", chinese: "直角" },
-    { value: "slight", label: "Slight", chinese: "微圆" },
-    { value: "default", label: "Default", chinese: "默认" },
-    { value: "round", label: "Round", chinese: "圆润" },
-    { value: "extra", label: "Extra round", chinese: "更圆" },
+const AXES = (t: Translator): readonly { key: AxisKey; id: string; title: string; choices: readonly SegmentChoice[] }[] => [
+  { key: "translucency", id: "Translucency", title: t("settings.panel.appearance_translucency"), choices: TRANSLUCENCIES(t) },
+  { key: "roundness", id: "Corners", title: t("settings.panel.appearance_corners"), choices: [
+    { value: "sharp", label: t("settings.panel.appearance_sharp") },
+    { value: "slight", label: t("settings.panel.appearance_slight") },
+    { value: "default", label: t("settings.panel.appearance_default") },
+    { value: "round", label: t("settings.panel.appearance_round") },
+    { value: "extra", label: t("settings.panel.appearance_extra_round") },
   ] },
-  { key: "density", title: "Density", chinese: "界面密度", choices: [
-    { value: "compact", label: "Compact", chinese: "紧凑" },
-    { value: "cozy", label: "Cozy", chinese: "舒适" },
-    { value: "spacious", label: "Spacious", chinese: "宽松" },
+  { key: "density", id: "Density", title: t("settings.panel.appearance_density"), choices: [
+    { value: "compact", label: t("settings.panel.appearance_compact") },
+    { value: "cozy", label: t("settings.panel.appearance_cozy") },
+    { value: "spacious", label: t("settings.panel.appearance_spacious") },
   ] },
-  { key: "pixelCompanion", title: "Pixel companion", chinese: "像素伙伴", choices: [
-    { value: "on", label: "Show", chinese: "显示" },
-    { value: "off", label: "Hide", chinese: "隐藏" },
+  { key: "pixelCompanion", id: "Pixel companion", title: t("settings.panel.appearance_pixel_companion"), choices: [
+    { value: "on", label: t("settings.panel.appearance_show") },
+    { value: "off", label: t("settings.panel.appearance_hide") },
   ] },
 ];
 
-const DIFF_CHOICES = [
-  { value: "auto", label: "Auto", chinese: "自动" },
-  { value: "unified", label: "Unified", chinese: "统一" },
-  { value: "split", label: "Split", chinese: "并排" },
+const DIFF_CHOICES = (t: Translator) => [
+  { value: "auto", label: t("settings.panel.appearance_auto") },
+  { value: "unified", label: t("settings.panel.appearance_unified") },
+  { value: "split", label: t("settings.panel.appearance_split") },
 ] as const;
 
 export function SettingsAppearance(props: FontStatusProps & {
   prefs: () => Prefs;
-  chinese: () => boolean;
+  t: Translator;
   change: (axis: string, value: string) => void;
   reset: () => void;
   changeDiff: (mode: DiffViewMode) => void;
 }) {
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const { t } = props;
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const appearance = () => props.prefs().appearance;
   return (
     <View class={gap()}>
       <PanelSection gap={gap()}>
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-sm font-medium text-card-foreground">{t("Live preview", "实时预览")}</Text>
-          <PanelAction tone="quiet" accessibilityLabel={t("Reset appearance", "重置外观")} label={t("Reset appearance", "重置外观")}
+          <Text class="text-sm font-medium text-card-foreground">{t("settings.panel.appearance_live_preview")}</Text>
+          <PanelAction tone="quiet" accessibilityLabel={t("settings.panel.appearance_reset_appearance")} label={t("settings.panel.appearance_reset_appearance")}
             onPress={props.reset} />
         </View>
         <AppearancePreview t={t} />
       </PanelSection>
-      <PanelSection title={t("Theme", "主题")} gap={gap()}>
-        <PanelSegmented label="Scheme" chineseLabel="深浅" chinese={props.chinese()} choices={SCHEMES}
+      <PanelSection title={t("settings.panel.appearance_theme")} gap={gap()}>
+        <PanelSegmented testIDPrefix="Scheme" label={t("settings.panel.appearance_scheme")} choices={SCHEMES(t)}
           selected={appearance().scheme} change={(value) => props.change("scheme", value)} />
-        <Text class="mt-1 text-xs font-medium text-muted-foreground">{t("Light theme", "浅色主题")}</Text>
-        <PanelCardChoice label="Light theme" chineseLabel="浅色主题" chinese={props.chinese()} choices={LIGHT_CARDS}
+        <Text class="mt-1 text-xs font-medium text-muted-foreground">{t("settings.panel.appearance_light_theme")}</Text>
+        <PanelCardChoice testIDPrefix="Light theme" label={t("settings.panel.appearance_light_theme")} choices={LIGHT_CARDS(t)}
           selected={appearance().light} change={(value) => props.change("light", value)} />
-        <Text class="mt-1 text-xs font-medium text-muted-foreground">{t("Dark theme", "深色主题")}</Text>
-        <PanelCardChoice label="Dark theme" chineseLabel="深色主题" chinese={props.chinese()} choices={DARK_CARDS}
+        <Text class="mt-1 text-xs font-medium text-muted-foreground">{t("settings.panel.appearance_dark_theme")}</Text>
+        <PanelCardChoice testIDPrefix="Dark theme" label={t("settings.panel.appearance_dark_theme")} choices={DARK_CARDS(t)}
           selected={appearance().dark} change={(value) => props.change("dark", value)} />
       </PanelSection>
-      <PanelSection title={t("Typography", "字体与字号")} gap={gap()}>
-        <SettingsFonts appearance={appearance} chinese={props.chinese} change={props.change}
+      <PanelSection title={t("settings.panel.appearance_typography")} gap={gap()}>
+        <SettingsFonts appearance={appearance} t={t} change={props.change}
           fontScaleSupported={props.fontScaleSupported} fontFamilyStatus={props.fontFamilyStatus} fontSizeStatus={props.fontSizeStatus} />
       </PanelSection>
-      <PanelSection title={t("Interface", "界面")} gap={gap()}>
-        <Each of={AXES} key={(axis) => axis.key}>
+      <PanelSection title={t("settings.panel.appearance_interface")} gap={gap()}>
+        <Each of={AXES(t)} key={(axis) => axis.key}>
           {(axis) => (
-            <PanelField label={t(axis().title, axis().chinese)}>
-              <PanelSegmented label={axis().title} chineseLabel={axis().chinese} chinese={props.chinese()} choices={axis().choices}
+            <PanelField label={axis().title}>
+              <PanelSegmented testIDPrefix={axis().id} label={axis().title} choices={axis().choices}
                 selected={appearance()[axis().key] ?? "default"} change={(value) => props.change(axis().key, value)} />
             </PanelField>
           )}
         </Each>
-        <PanelField label={t("Chat diff layout", "聊天差异布局")}>
-          <PanelSegmented label="Chat diff layout" chineseLabel="聊天差异布局" chinese={props.chinese()} choices={DIFF_CHOICES}
+        <PanelField label={t("settings.panel.appearance_chat_diff_layout")}>
+          <PanelSegmented testIDPrefix="Chat diff layout" label={t("settings.panel.appearance_chat_diff_layout")} choices={DIFF_CHOICES(t)}
             selected={props.prefs().diffViewMode} change={(value) => {
-              const mode = DIFF_CHOICES.find((choice) => choice.value === value);
+              const mode = DIFF_CHOICES(t).find((choice) => choice.value === value);
               if (mode) props.changeDiff(mode.value);
             }} />
         </PanelField>
@@ -107,7 +108,7 @@ export function SettingsAppearance(props: FontStatusProps & {
  * column lying on it, and a pane floating over it with a field and both
  * kinds of action, so every choice above shows where it lands.
  */
-function AppearancePreview(props: { t: (en: string, zh: string) => string }) {
+function AppearancePreview(props: { t: Translator }) {
   const t = props.t;
   const sample = signal("");
   const saved = signal(false);
@@ -123,17 +124,17 @@ function AppearancePreview(props: { t: (en: string, zh: string) => string }) {
       </View>
       <View class={`${PANEL_PANE_SURFACE} min-w-0 flex-1 gap-2 p-3`}>
         <View class="flex-row items-center gap-2">
-          <Text class="text-sm font-semibold text-foreground">{t("Sample card", "样例卡片")}</Text>
-          <Text class="rounded-full bg-accent px-2 py-0.5 text-2xs text-accent-foreground">{t("Sample tag", "样例标签")}</Text>
+          <Text class="text-sm font-semibold text-foreground">{t("settings.panel.appearance_sample_card")}</Text>
+          <Text class="rounded-full bg-accent px-2 py-0.5 text-2xs text-accent-foreground">{t("settings.panel.appearance_sample_tag")}</Text>
         </View>
-        <PanelInput value={sample()} placeholder={t("Sample input", "样例输入")} accessibilityLabel={t("Sample input", "样例输入")}
+        <PanelInput value={sample()} placeholder={t("settings.panel.appearance_sample_input")} accessibilityLabel={t("settings.panel.appearance_sample_input")}
           onChange={({ value }) => { sample.set(value); saved.set(false); }} />
         <View class="flex-row items-center gap-2">
-          <PanelAction tone="primary" accessibilityLabel={t("Sample primary action", "样例主按钮")} label={t("Save", "保存")}
+          <PanelAction tone="primary" accessibilityLabel={t("settings.panel.appearance_sample_primary_action")} label={t("settings.panel.appearance_save")}
             onPress={() => saved.set(true)} />
-          <PanelAction tone="neutral" accessibilityLabel={t("Sample secondary action", "样例次按钮")} label={t("Clear", "清空")}
+          <PanelAction tone="neutral" accessibilityLabel={t("settings.panel.appearance_sample_secondary_action")} label={t("settings.panel.appearance_clear")}
             onPress={() => { sample.set(""); saved.set(false); }} />
-          <If when={saved()}><Text class="text-xs text-muted-foreground">{t("Sample saved", "样例已保存")}</Text></If>
+          <If when={saved()}><Text class="text-xs text-muted-foreground">{t("settings.panel.appearance_sample_saved")}</Text></If>
         </View>
       </View>
     </View>

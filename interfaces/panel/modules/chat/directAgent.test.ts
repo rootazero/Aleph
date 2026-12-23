@@ -1,6 +1,7 @@
+import { createTranslator } from "../../i18n";
 import { expect, test } from "nsh/test";
 import { matchMention } from "./mention";
-import { editDirectMention, removeDirectMention } from "./directAgent";
+import { editDirectMention, removeDirectMention, switchMessage } from "./directAgent";
 
 test("removeDirectMention keeps the text on both sides of a partially typed name and restores the caret", () => {
   const text = "🙂问，@小李。\n后文";
@@ -25,4 +26,12 @@ test("editDirectMention distinguishes the newly pasted copy from the original at
   expect(removeDirectMention(text, before, { start: 6, end: 6 }).text).toBe("@work ");
   expect(removeDirectMention(text, after, { start: 11, end: 11 }).text).toBe(" @work");
   expect(editDirectMention(original, "@works!", { start: 3, end: 3 })).toBeNull();
+});
+
+test("switchMessage follows the current locale for the same blocked switch", () => {
+  let locale: "en" | "zh-Hans" = "en";
+  const t = createTranslator(() => locale);
+  expect(switchMessage("shared", t)).toBe("Shared conversations cannot switch agents.");
+  locale = "zh-Hans";
+  expect(switchMessage("shared", t)).toBe("共享会话不能切换 Agent。");
 });

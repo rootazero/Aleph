@@ -1,0 +1,19 @@
+{
+  "connecting": "正在连接 Aleph…",
+  "connected": "已连接",
+  "disconnected": "已断开 Aleph 连接",
+  "unavailable": "无法连接 Aleph",
+  "module_unavailable": "{title} 不可用",
+  "missing_source": "模块来源不可用。",
+  "missing_renderer": "当前渲染器没有适用于此标签页的模块。",
+  "open_community": "在浏览器中打开社区模块",
+  "instruction": "请输入配对码或 Gateway 令牌以连接到此 Aleph 核心。可在核心的“设置 → 安全”中获取配对码，也可在运行核心的机器上执行 `aleph-server pair`。授权后，此设备将拥有与本机应用相同的访问权限。",
+  "rejected": "此设备的凭据已被撤销、轮换或已过期。请输入新的配对码或 Gateway 令牌以重新连接。",
+  "authorize_device": "授权此设备",
+  "credential": "aleph-bt-… 或 aleph-…",
+  "authorize": "授权",
+  "pair_browser": "将此浏览器与 Aleph 配对",
+  "ticket": "配对票据或设备令牌",
+  "pair": "使用票据配对",
+  "token": "使用设备令牌"
+}

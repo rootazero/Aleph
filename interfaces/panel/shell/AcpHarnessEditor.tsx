@@ -1,3 +1,4 @@
+import { type Translator, MessageError } from "../i18n";
 import { computed, signal, Text, View } from "nsh";
 import { PanelAction, PanelDialog, PanelDisclosure, PanelInput, PanelRow, PanelSection, PanelStatus, PanelSwitch } from "../ui";
 
@@ -22,7 +23,6 @@ export type Harness = {
   preset?: string | null;
   config: HarnessConfig;
 };
-export type AcpLabel = (english: string, chinese: string) => string;
 type EnvField = { id: number; name: string; value: string };
 export type HarnessDraft = {
   harness: Harness | null;
@@ -45,16 +45,16 @@ export function harnessDraft(harness: Harness | null): HarnessDraft {
   };
 }
 
-export function encodeHarness(draft: HarnessDraft, t: AcpLabel): HarnessConfig {
+export function encodeHarness(draft: HarnessDraft, t: Translator): HarnessConfig {
   const original = draft.harness?.config;
   const timeoutChanged = !original || draft.timeout !== String(original.timeout_seconds ?? 300);
   const timeout = Number(draft.timeout);
   if (!original && !/^[a-z0-9][a-z0-9-]*$/.test(draft.id.trim())) {
-    throw new Error(t("Use lowercase letters, numbers and hyphens in the harness ID.", "适配器标识只能使用小写字母、数字和连字符，且不能以连字符开头。"));
+    throw new MessageError(t, { key: "gateway.panel.use_lowercase_letters_numbers_and_hyphens_in_the_harness_id", args: undefined });
   }
-  if (!original && !draft.config.executable?.trim()) throw new Error(t("Enter an executable.", "请输入可执行文件。"));
+  if (!original && !draft.config.executable?.trim()) throw new MessageError(t, { key: "gateway.panel.enter_an_executable", args: undefined });
   if (timeoutChanged && (!Number.isSafeInteger(timeout) || timeout < 1)) {
-    throw new Error(t("Enter a positive timeout in seconds.", "请输入正整数秒数。"));
+    throw new MessageError(t, { key: "gateway.panel.enter_a_positive_timeout_in_seconds", args: undefined });
   }
   const originalEnv = Object.entries(original?.env ?? {});
   const envChanged = !original || draft.env.length !== originalEnv.length ||
@@ -63,14 +63,14 @@ export function encodeHarness(draft: HarnessDraft, t: AcpLabel): HarnessConfig {
   if (envChanged) for (const { name, value } of draft.env) {
     if (!name && !value) continue;
     if (!name || name.includes("=") || name.includes("\0") || value.includes("\0") || env.has(name)) {
-      throw new Error(t("Enter a valid, unique name for each environment variable.", "请为每个环境变量输入有效且唯一的名称。"));
+      throw new MessageError(t, { key: "gateway.panel.enter_a_valid_unique_name_for_each_environment_variable", args: undefined });
     }
     env.set(name, value);
   }
   const output = draft.config.output_format;
   if (draft.config.default_mode !== "native_acp" && output?.type === "json" && !output.field.trim() &&
       (output !== original?.output_format || draft.config.default_mode !== original.default_mode)) {
-    throw new Error(t("Enter the JSON result field.", "请输入 JSON 结果字段。"));
+    throw new MessageError(t, { key: "gateway.panel.enter_the_json_result_field", args: undefined });
   }
   return {
     ...draft.config,
@@ -109,7 +109,7 @@ function AcpField(props: {
 }
 
 export function AcpHarnessEditor(props: {
-  t: AcpLabel;
+  t: Translator;
   draft: () => HarnessDraft;
   disabled: () => boolean;
   probing: () => boolean;
@@ -138,99 +138,99 @@ export function AcpHarnessEditor(props: {
 
   return <View class="gap-4">
     <View class="gap-1">
-      <Text role="header" class="text-lg font-semibold text-foreground">{d().harness?.display_name || t("Add Custom CLI", "添加自定义 CLI")}</Text>
+      <Text role="header" class="text-lg font-semibold text-foreground">{d().harness?.display_name || t("gateway.panel.add_custom_cli")}</Text>
       <If when={d().harness}><Text class="font-mono text-xs text-muted-foreground">{d().id}</Text></If>
     </View>
     <If when={d().harness}>
-      <AcpSwitch label={t("Enable harness", "启用适配器")} checked={d().harness?.enabled ?? false}
+      <AcpSwitch label={t("gateway.panel.enable_harness")} checked={d().harness?.enabled ?? false}
         disabled={disabled()} onChange={props.onToggle} />
     </If>
     <If when={!d().harness}>
-      <AcpField label={t("Harness ID", "适配器标识")} value={d().id} disabled={disabled()}
-        placeholder="my-cli" onChange={id => props.onChange({ ...d(), id })} />
+      <AcpField label={t("gateway.panel.harness_id")} value={d().id} disabled={disabled()}
+        placeholder={t("gateway.panel.my_cli")} onChange={id => props.onChange({ ...d(), id })} />
     </If>
-    <AcpField label={t("Display name", "显示名称")} value={d().config.display_name ?? ""} disabled={disabled()}
+    <AcpField label={t("gateway.panel.display_name")} value={d().config.display_name ?? ""} disabled={disabled()}
       onChange={display_name => patchConfig({ display_name })} />
-    <AcpField label={t("Executable", "可执行文件")} value={d().config.executable ?? ""} disabled={disabled()}
+    <AcpField label={t("gateway.panel.executable")} value={d().config.executable ?? ""} disabled={disabled()}
       onChange={executable => patchConfig({ executable })} />
     <View class="gap-1">
-      <Text class="text-sm font-medium text-foreground">{t("Execution mode", "执行模式")}</Text>
+      <Text class="text-sm font-medium text-foreground">{t("gateway.panel.execution_mode")}</Text>
       <PanelRow>
         <PanelAction tone={native() ? "neutral" : "primary"} selected={!native()} accessibilityState={{ selected: !native() }}
-          disabled={disabled()} onPress={() => patchConfig({ default_mode: "oneshot" })} label={t("Oneshot", "单次执行")} />
+          disabled={disabled()} onPress={() => patchConfig({ default_mode: "oneshot" })} label={t("gateway.panel.oneshot")} />
         <PanelAction tone={native() ? "primary" : "neutral"} selected={native()} accessibilityState={{ selected: native() }}
-          disabled={disabled()} onPress={() => patchConfig({ default_mode: "native_acp" })} label={t("Native ACP", "原生 ACP")} />
+          disabled={disabled()} onPress={() => patchConfig({ default_mode: "native_acp" })} label={t("gateway.panel.native_acp")} />
       </PanelRow>
     </View>
-    <AcpField label={t("Timeout in seconds", "超时（秒）")} value={d().timeout} disabled={disabled()}
+    <AcpField label={t("gateway.panel.timeout_in_seconds")} value={d().timeout} disabled={disabled()}
       onChange={timeout => props.onChange({ ...d(), timeout })} />
-    <PanelDisclosure title={t("Advanced settings", "高级设置")} persistKey="acp-harness-advanced">
+    <PanelDisclosure title={t("gateway.panel.advanced_settings")} persistKey="acp-harness-advanced">
       <View class="gap-3">
         <View class="gap-2">
-          <Text class="text-sm font-medium text-foreground">{t("Arguments", "命令参数")}</Text>
+          <Text class="text-sm font-medium text-foreground">{t("gateway.panel.arguments")}</Text>
           <Each of={d().args.map((value, index) => ({ value, index }))} key={item => item.index}>
             {item => <View class="gap-2">
-              <AcpField label={t(`Argument ${item().index + 1}`, `参数 ${item().index + 1}`)} value={item().value}
+              <AcpField label={t("gateway.panel.argument_value1", { value1: String(item().index + 1) })} value={item().value}
                 disabled={disabled()} multiline onChange={value => props.onChange({ ...d(),
                   args: d().args.map((arg, index) => index === item().index ? value : arg) })} />
-              <PanelAction tone="quiet" class="self-start" disabled={disabled()} label={t("Remove argument", "删除参数")}
+              <PanelAction tone="quiet" class="self-start" disabled={disabled()} label={t("gateway.panel.remove_argument")}
                 onPress={() => props.onChange({ ...d(), args: d().args.filter((_arg, index) => index !== item().index) })} />
             </View>}
           </Each>
-          <PanelAction class="self-start" disabled={disabled()} label={t("Add argument", "添加参数")}
+          <PanelAction class="self-start" disabled={disabled()} label={t("gateway.panel.add_argument")}
             onPress={() => props.onChange({ ...d(), args: [...d().args, ""] })} />
         </View>
         <If when={!native()}>
-          <AcpSwitch label={t("Read result from JSON output", "从 JSON 输出读取结果")} checked={json()}
+          <AcpSwitch label={t("gateway.panel.read_result_from_json_output")} checked={json()}
             disabled={disabled()} onChange={checked => patchConfig({ output_format: checked ? { type: "json", field: "" } : { type: "plain_text" } })} />
           <If when={json()}>
-            <AcpField label={t("JSON result field", "JSON 结果字段")}
+            <AcpField label={t("gateway.panel.json_result_field")}
               value={(d().config.output_format as { field?: string }).field ?? ""} disabled={disabled()}
               onChange={field => patchConfig({ output_format: { type: "json", field } })} />
           </If>
         </If>
-        <AcpField label={t("Working directory", "工作目录")} value={d().config.cwd ?? ""} disabled={disabled()}
+        <AcpField label={t("gateway.panel.working_directory")} value={d().config.cwd ?? ""} disabled={disabled()}
           onChange={cwd => patchConfig({ cwd })} />
         <View class="gap-2">
-          <Text class="text-sm font-medium text-foreground">{t("Environment variables", "环境变量")}</Text>
+          <Text class="text-sm font-medium text-foreground">{t("gateway.panel.environment_variables")}</Text>
           <Each of={d().env} key={field => field.id}>
             {(field, index) => <PanelSection>
-              <AcpField label={t(`Variable name ${index() + 1}`, `变量名 ${index() + 1}`)} value={field().name}
+              <AcpField label={t("gateway.panel.variable_name_index", { index: String(index() + 1) })} value={field().name}
                 disabled={disabled()} onChange={name => changeEnv(field().id, { name })} />
-              <AcpField label={t(`Variable value ${index() + 1}`, `变量值 ${index() + 1}`)} value={field().value}
+              <AcpField label={t("gateway.panel.variable_value_index", { index: String(index() + 1) })} value={field().value}
                 disabled={disabled()} onChange={value => changeEnv(field().id, { value })} />
-              <PanelAction tone="quiet" class="self-start" disabled={disabled()} label={t("Remove variable", "删除变量")}
+              <PanelAction tone="quiet" class="self-start" disabled={disabled()} label={t("gateway.panel.remove_variable")}
                 onPress={() => props.onChange({ ...d(), env: d().env.filter(item => item.id !== field().id) })} />
             </PanelSection>}
           </Each>
           <PanelAction class="self-start" disabled={disabled()} onPress={addEnv}
-            label={t("Add environment variable", "添加环境变量")} />
+            label={t("gateway.panel.add_environment_variable")} />
         </View>
       </View>
     </PanelDisclosure>
     <PanelRow>
-      <PanelAction tone="primary" disabled={disabled()} onPress={props.onSave} label={t("Save ACP harness", "保存 ACP 适配器")} />
+      <PanelAction tone="primary" disabled={disabled()} onPress={props.onSave} label={t("gateway.panel.save_acp_harness")} />
       <If when={d().harness}>
         <PanelAction disabled={disabled() || !d().harness?.enabled} onPress={props.onTest} busy={props.probing()}
-          label={props.probing() ? t("Checking…", "正在检查…") : t("Check Availability", "检查可用性")} />
+          label={props.probing() ? t("gateway.panel.checking") : t("gateway.panel.check_availability")} />
         <If when={!props.preset()}>
-          <PanelAction tone="danger" disabled={disabled()} onPress={() => confirm.set(true)} label={t("Remove ACP harness", "删除 ACP 适配器")} />
+          <PanelAction tone="danger" disabled={disabled()} onPress={() => confirm.set(true)} label={t("gateway.panel.remove_acp_harness")} />
         </If>
       </If>
       <If when={!d().harness}>
-        <PanelAction tone="quiet" disabled={disabled()} onPress={props.onCancel} label={t("Cancel", "取消")} />
+        <PanelAction tone="quiet" disabled={disabled()} onPress={props.onCancel} label={t("common.cancel")} />
       </If>
     </PanelRow>
     <If when={props.probe()}>{result => <PanelStatus error={!result().success} message={[
-      result().success ? t("Harness available", "适配器可用") : t("Harness unavailable", "适配器不可用"),
+      result().success ? t("gateway.panel.harness_available") : t("gateway.panel.harness_unavailable"),
       result().duration_ms === undefined ? "" : ` · ${result().duration_ms} ms`,
       ` · ${result().message}`,
     ].join("")} />}</If>
     <If when={confirm()}>
-      <PanelDialog title={t(`Remove ${d().id}?`, `删除 ${d().id}？`)}
-        confirm={{ label: t("Confirm removal", "确认删除"), tone: "danger", disabled: disabled(),
+      <PanelDialog title={t("gateway.panel.confirm_remove_id", { id: String(d().id) })}
+        confirm={{ label: t("gateway.panel.confirm_removal"), tone: "danger", disabled: disabled(),
           run: () => { confirm.set(false); props.onDelete(); } }}
-        cancel={{ label: t("Cancel removal", "取消删除"), run: () => confirm.set(false) }} />
+        cancel={{ label: t("gateway.panel.cancel_removal"), run: () => confirm.set(false) }} />
     </If>
   </View>;
 }

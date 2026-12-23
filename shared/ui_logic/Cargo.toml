@@ -21,6 +21,7 @@ unicode-width = "0.2"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 
 # Internal
+aleph-i18n = { path = "../i18n" }
 aleph-protocol = { path = "../protocol" }
 
 # WASM (for browser)

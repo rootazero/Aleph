@@ -1,27 +1,28 @@
+import type { Translator } from "../../i18n";
 import type { PanelSdk } from "../../shell/sdk";
 import type { ModeRoute } from "./sessionModes";
 
-const modeLabels: Record<string, [string, string]> = {
-  auto: ["自动", "Auto"], chat: ["聊天", "Chat"], work: ["工作", "Work"], code: ["编程", "Code"], design: ["设计", "Design"],
-  research: ["研究", "Research"], trade: ["模拟交易", "Trade (simulation)"],
+const modeLabels: Record<string, (t: Translator) => string> = {
+  auto: (t: Translator) => t("chat.panel.modelabels_auto"), chat: (t: Translator) => t("chat.panel.modelabels_chat"), work: (t: Translator) => t("chat.panel.modelabels_work"), code: (t: Translator) => t("chat.panel.modelabels_code"), design: (t: Translator) => t("chat.panel.modelabels_design"),
+  research: (t: Translator) => t("chat.panel.modelabels_research"), trade: (t: Translator) => t("chat.panel.modelabels_trade"),
 };
 
-export function modeLabel(id: string, chinese: boolean): string {
-  return Object.hasOwn(modeLabels, id) ? modeLabels[id][chinese ? 0 : 1] : id;
+export function modeLabel(id: string, t: Translator): string {
+  return Object.hasOwn(modeLabels, id) ? modeLabels[id](t) : id;
 }
 
-const fallbackLabels: Record<string, [string, string]> = {
-  timeout: ["路由超时", "Routing timed out"],
-  unavailable: ["路由服务不可用", "Routing unavailable"],
-  invalid_output: ["路由结果无效", "Invalid routing result"],
+const fallbackLabels: Record<string, (t: Translator) => string> = {
+  timeout: (t: Translator) => t("chat.panel.fallbacklabels_timeout"),
+  unavailable: (t: Translator) => t("chat.panel.fallbacklabels_unavailable"),
+  invalid_output: (t: Translator) => t("chat.panel.fallbacklabels_invalid_output"),
 };
 
-export function modeRouteLabel(route: ModeRoute, active: boolean, chinese: boolean): string {
-  const turn = active ? (chinese ? "本轮" : "This turn") : (chinese ? "上轮" : "Last turn");
-  const label = `${turn} ${modeLabel(route.mode, chinese)}`;
+export function modeRouteLabel(route: ModeRoute, active: boolean, t: Translator): string {
+  const turn = active ? (t("chat.panel.mode_commands_this_turn")) : (t("chat.panel.mode_commands_last_turn"));
+  const label = t("chat.panel.mode_turn", { turn: String(turn), mode: String(modeLabel(route.mode, t)) });
   if (route.reason === "model") return label;
-  const reason = Object.hasOwn(fallbackLabels, route.reason) ? fallbackLabels[route.reason][chinese ? 0 : 1]
-    : (chinese ? "路由回退" : "Fallback");
+  const reason = Object.hasOwn(fallbackLabels, route.reason) ? fallbackLabels[route.reason](t)
+    : (t("chat.panel.mode_commands_fallback"));
   return `${label} · ${reason}`;
 }
 

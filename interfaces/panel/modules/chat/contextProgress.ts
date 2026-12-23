@@ -1,12 +1,13 @@
+import type { Translator } from "../../i18n";
 const phases = {
-  queued: ["Queued", "排队中"], running: ["Compacting", "压缩中"], committed: ["Compacted", "已压缩"],
-  skipped: ["Skipped", "已跳过"], failed: ["Failed", "压缩失败"], cancelled: ["Cancelled", "已取消"],
+  queued: (t: Translator) => t("chat.panel.context_phases_queued"), running: (t: Translator) => t("chat.panel.context_phases_running"), committed: (t: Translator) => t("chat.panel.context_phases_committed"),
+  skipped: (t: Translator) => t("chat.panel.context_phases_skipped"), failed: (t: Translator) => t("chat.panel.context_phases_failed"), cancelled: (t: Translator) => t("chat.panel.context_phases_cancelled"),
 };
 const reasons = {
-  disabled: ["Compaction disabled", "压缩已关闭"], busy: ["Session busy", "会话繁忙"],
-  changed: ["Context changed", "上下文已变化"], fits: ["Already fits", "无需压缩"],
-  no_savings: ["No token savings", "无法节省 token"], unavailable: ["Compaction unavailable", "压缩暂不可用"],
-  failed: ["Compaction failed", "压缩失败"], cancelled: ["Compaction cancelled", "压缩已取消"],
+  disabled: (t: Translator) => t("chat.panel.context_reasons_disabled"), busy: (t: Translator) => t("chat.panel.context_reasons_busy"),
+  changed: (t: Translator) => t("chat.panel.context_reasons_changed"), fits: (t: Translator) => t("chat.panel.context_reasons_fits"),
+  no_savings: (t: Translator) => t("chat.panel.context_reasons_no_savings"), unavailable: (t: Translator) => t("chat.panel.context_reasons_unavailable"),
+  failed: (t: Translator) => t("chat.panel.context_reasons_failed"), cancelled: (t: Translator) => t("chat.panel.context_reasons_cancelled"),
 };
 
 export type ContextProgress = {
@@ -142,25 +143,28 @@ export function restoreContextProgress(
   };
 }
 
-export function contextLabel(p: ContextProgress | null | undefined, chinese: boolean): string {
+export function contextLabel(p: ContextProgress | null | undefined, t: Translator): string {
   if (!p) return "";
-  if (p.continued) return chinese ? "已继续" : "Continued";
-  return phases[p.phase][chinese ? 1 : 0];
+  if (p.continued) return t("chat.panel.context_continued");
+  return phases[p.phase](t);
 }
 
-export function contextDetail(p: ContextProgress | null | undefined, chinese: boolean): string {
+export function contextDetail(p: ContextProgress | null | undefined, t: Translator): string {
   if (!p) return "";
-  const index = chinese ? 1 : 0;
-  const parts = [chinese ? `上下文压缩 · ${phases[p.phase][index]}` : `Context compaction · ${phases[p.phase][index]}`];
-  if (p.reason && p.reason !== p.phase) parts.push(reasons[p.reason][index]);
+  const parts = [t("chat.panel.context_compaction", { phase: String(phases[p.phase](t)) })];
+  if (p.reason && p.reason !== p.phase) parts.push(reasons[p.reason](t));
   if (p.phase === "committed") {
-    const format = (n: number) => n.toLocaleString(chinese ? "zh-CN" : "en-US");
-    const estimate = p.estimated ? (chinese ? "估算" : "Estimated ") : "";
     if (p.before_tokens !== null && p.after_tokens !== null) {
-      parts.push(`${estimate}${chinese ? "片段" : "fragment"} ${format(p.before_tokens)} → ${format(p.after_tokens)} ${chinese ? "token" : "tokens"}`);
+      const args = { count: p.after_tokens, before: p.before_tokens.toLocaleString(t.locale()), after: p.after_tokens.toLocaleString(t.locale()) };
+      parts.push(p.estimated ? t("chat.panel.context_estimated_fragment", args)
+        : t("chat.panel.context_fragment", args));
     }
-    if (p.saved_tokens !== null) parts.push(chinese ? `${estimate}节省 ${format(p.saved_tokens)} token` : `${estimate}savings ${format(p.saved_tokens)} tokens`);
-    parts.push(p.continued ? (chinese ? "同一运行已继续" : "Same run continued") : (chinese ? "尚未确认续跑" : "Continuation unconfirmed"));
+    if (p.saved_tokens !== null) {
+      const saved = p.saved_tokens.toLocaleString(t.locale());
+      parts.push(p.estimated ? t("chat.panel.context_estimated_savings", { saved, count: p.saved_tokens })
+        : t("chat.panel.context_savings", { saved, count: p.saved_tokens }));
+    }
+    parts.push(p.continued ? t("chat.panel.context_resumed") : t("chat.panel.context_unconfirmed"));
   }
   return parts.join(" · ");
 }
@@ -190,9 +194,8 @@ export function acceptRequestWindow(previous: RequestWindow | null, frame: Frame
   return { session: p.session_key, run, seq, omitted };
 }
 
-export function windowDetail(window: RequestWindow | null, chinese: boolean): string {
+export function windowDetail(window: RequestWindow | null, t: Translator): string {
   if (!window?.omitted.length) return "";
-  const spans = window.omitted.map(([start, end]) => start === end ? `${start}` : `${start}–${end}`).join(chinese ? "、" : ", ");
-  return chinese ? `本次请求省略了历史记录 ${spans}，可用 session_decompress 恢复` :
-    `This request omitted history rows ${spans}. Recover with session_decompress.`;
+  const spans = window.omitted.map(([start, end]) => start === end ? `${start}` : `${start}–${end}`).join(t("chat.panel.context_separator"));
+  return t("chat.panel.context_recover", { spans: String(spans) });
 }

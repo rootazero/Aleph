@@ -57,6 +57,7 @@ pub(crate) struct ScratchpadTarget {
     pub(super) registry: Arc<ChannelRegistry>,
     pub(super) channel_id: String,
     pub(super) chat_id: String,
+    pub(super) locale: crate::gateway::i18n::Locale,
 }
 
 /// The two sinks a run's spawned children write into, split by producer: the
@@ -122,6 +123,7 @@ impl RunTraceSinks {
                 target.registry,
                 target.channel_id,
                 target.chat_id,
+                target.locale,
             ))
         });
 
@@ -309,6 +311,7 @@ mod tests {
                 registry: Arc::new(registry),
                 channel_id: "rec".to_string(),
                 chat_id: "conv-1".to_string(),
+                locale: crate::gateway::i18n::Locale::En,
             }),
             &tx,
             Arc::new(AtomicU64::new(1)),
@@ -337,7 +340,8 @@ mod tests {
             "the child's progress line must reach the bound channel: {delivered:?}"
         );
         assert!(
-            delivered[0].contains("rotate the deploy key"),
+            delivered[0].contains("Task progress")
+                && delivered[0].contains("rotate the deploy key"),
             "the pushed line is the child's progress: {delivered:?}"
         );
         assert!(

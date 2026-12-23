@@ -110,6 +110,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       },
     } } });
   async function directory() {
+    await app.setLocaleSettings({ languages: ["en-US"] });
     await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("label:Open chat Catalog room") || app.shows("Catalog ready"));
     if (!app.shows("Catalog ready")) {
       if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
@@ -124,6 +125,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     await app.type("label:Message", "untouched draft");
     await app.press("label:Open workspace");
     await app.waitFor("survey");
+    await app.setLocaleSettings({ languages: ["zh-CN"] });
     await app.press("survey");
     await app.waitFor("复制原稿");
     expect(app.shows("核对 · Go")).toBe(false);
@@ -205,6 +207,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     expect(attempts[0].model_override).toEqual({ kind: "qualified", provider: "fixture", model: "First" });
     if (width === 540) {
       await app.waitFor("已核对记录，允许新提交");
+      await app.setLocaleSettings({ languages: ["en-US"] });
       await app.press("label:Close forms");
       await app.press("label:Back to sessions");
       await app.press("label:Open chat Other room");
@@ -216,6 +219,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       expect(app.accessibility("label:Choose chat model")?.disabled).toBe(true);
       expect(app.accessibility("label:Choose chat model")?.description).toBe("Use Agent model");
       await app.press("label:Open workspace");
+      await app.setLocaleSettings({ languages: ["zh-CN"] });
       if (app.shows("survey")) await app.press("survey");
       await app.waitFor("查询原请求结果");
       await app.press("查询原请求结果");
@@ -225,11 +229,13 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       await app.waitFor("未查到原请求结果，请核对会话记录后再决定是否新提交");
       await app.press("已核对记录，允许新提交");
       expect(app.shows("未查到原请求结果，请核对会话记录后再决定是否新提交")).toBe(false);
+      await app.setLocaleSettings({ languages: ["en-US"] });
       await app.press("label:Close forms");
       await app.press("label:Choose chat model");
       await app.press("label:Choose Fixture Second");
       await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · Second");
       await app.press("label:Open workspace");
+      await app.setLocaleSettings({ languages: ["zh-CN"] });
       if (app.shows("survey")) await app.press("survey");
       await app.waitFor("核对 · Go");
       await app.press("核对 · Go");
@@ -239,6 +245,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       expect(attempts[2].model_override).toEqual({ kind: "qualified", provider: "fixture", model: "Second" });
       expect(attempts[2].idempotency_key === attempts[0].idempotency_key).toBe(false);
     }
+    await app.setLocaleSettings({ languages: ["en-US"] });
     if (app.shows("label:Message")) expect(app.value("label:Message")).toBe("untouched draft");
     expect(sent).toEqual(Array(width === 540 ? 3 : 1).fill('表单数据\n{"name":"/approve"}'));
     expect(!!attempts[0].catalog_submission).toBe(true);

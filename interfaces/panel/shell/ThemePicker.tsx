@@ -1,10 +1,11 @@
+import type { Translator } from "../i18n";
 import { signal, Text, type ViewRef } from "nsh";
 import { PanelAction, PanelPopover, PanelSegmented } from "../ui";
 import { SCHEMES, type Scheme } from "./prefs";
 
 export type ThemePickerProps = {
   scheme: () => Scheme;
-  chinese: () => boolean;
+  t: Translator;
   select: (scheme: Scheme) => void;
 };
 
@@ -12,7 +13,8 @@ export type ThemePickerProps = {
 export function ThemePicker(props: ThemePickerProps & { placement?: "top" | "bottom" }) {
   const open = signal(false);
   let trigger: ViewRef | undefined;
-  const title = () => props.chinese() ? "Panel 主题" : "Panel theme";
+  const { t } = props;
+  const title = () => t("settings.panel.appearance_panel_theme");
   return (
     <PanelPopover open={open()} setOpen={(next) => open.set(next)} placement={props.placement} returnFocus={() => trigger}
       trigger={
@@ -20,7 +22,7 @@ export function ThemePicker(props: ThemePickerProps & { placement?: "top" | "bot
           <Text class="text-sm text-sidebar-foreground" accessibilityElementsHidden>◐</Text>
         </PanelAction>
       }>
-      <PanelSegmented label="Panel theme" chineseLabel="Panel 主题" chinese={props.chinese()} choices={SCHEMES}
+      <PanelSegmented testIDPrefix="Panel theme" label={t("settings.panel.appearance_panel_theme")} choices={SCHEMES(t)}
         selected={props.scheme()} change={(scheme) => { props.select(scheme); open.set(false); }} />
     </PanelPopover>
   );

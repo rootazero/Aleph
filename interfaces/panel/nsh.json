@@ -37,6 +37,6 @@
     }
   },
   "web": {
-    "host": "./web/host.js"
+    "host": "./web/host.generated.js"
   }
 }

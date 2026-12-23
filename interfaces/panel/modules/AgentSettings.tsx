@@ -1,3 +1,4 @@
+import type { Translator, MessageRef } from "../i18n";
 import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelCheck, PanelInput, PanelSection, PanelSelect, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
@@ -51,7 +52,7 @@ export function createAgentSettingsState(props: {
   sdk: Pick<PanelSdk, "active" | "invoke">;
   definition: AgentDefinition;
   options: ReturnType<typeof createAgentOptions>;
-  chinese: () => boolean;
+  t: Translator;
   beginWrite: () => boolean;
   endWrite: () => void;
   onConfirmed: (definition: AgentDefinition) => void;
@@ -68,10 +69,9 @@ export function createAgentSettingsState(props: {
   let optionsPromise: Promise<void> | null = null;
   const loading = signal(true);
   const saving = signal(false);
-  const status = signal<{ message: string; error?: boolean } | null>(null);
+  const status = signal<{ messages: MessageRef[]; error?: boolean } | null>(null);
   const acknowledged = signal<{ patch: Patch; allowedUsersAppliedLive?: boolean } | null>(null);
   const active = () => props.active() && sdk.active();
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
 
   async function loadOptions() {
     if (modelOptions() !== null && principals() !== null) { loading.set(false); return; }
@@ -138,16 +138,16 @@ export function createAgentSettingsState(props: {
       props.onConfirmed(confirmed);
       acceptDefinition(confirmed);
       acknowledged.set(null);
-      const messages = [label("智能体设置已保存。", "Agent settings saved.")];
+      const messages: MessageRef[] = [{ key: "agents.panel.settings_agent_settings_saved", args: undefined }];
       if (changes.name !== undefined || changes.identity || changes.model !== undefined) {
-        messages.push(label("重启 Gateway 以应用身份和模型变更。", "Restart the Gateway to apply identity and model changes."));
+        messages.push({ key: "agents.panel.settings_restart_the_gateway_to_apply_identity", args: undefined });
       }
       if (changes.allowed_users) messages.push(receipt.allowedUsersAppliedLive
-        ? label("智能体访问权限已应用于新的运行。", "Agent access updated for new runs.")
-        : label("重启 Gateway 以应用智能体访问权限变更。", "Restart the Gateway to apply Agent access changes."));
-      status.set({ message: messages.join(props.chinese() ? "" : " ") });
+        ? { key: "agents.panel.settings_agent_access_updated_for_new_runs", args: undefined }
+        : { key: "agents.panel.settings_restart_the_gateway_to_apply_agent", args: undefined });
+      status.set({ messages });
     } catch {
-      if (active()) status.set({ error: true, message: label("智能体设置已保存，但无法确认当前值。", "Agent settings saved. Could not confirm the current values.") });
+      if (active()) status.set({ error: true, messages: [{ key: "agents.panel.settings_agent_settings_saved_could_not_confirm", args: undefined }] });
     } finally {
       if (active()) saving.set(false);
       if (!admitted) props.endWrite();
@@ -171,9 +171,9 @@ export function createAgentSettingsState(props: {
       if (result.success !== true) throw new Error("Update unconfirmed");
       acknowledged.set({ patch: changes, allowedUsersAppliedLive: result.allowed_users_applied_live });
     } catch (error) {
-      if (active()) status.set({ error: true, message: error instanceof RpcError && error.code === -32000
-        ? label("需要管理员权限才能修改智能体设置。", "Agent settings require administrator permission.")
-        : label("无法保存智能体设置。", "Could not save Agent settings.") });
+      if (active()) status.set({ error: true, messages: [error instanceof RpcError && error.code === -32000
+        ? { key: "agents.panel.settings_agent_settings_require_administrator_permission", args: undefined }
+        : { key: "agents.panel.settings_could_not_save_agent_settings", args: undefined }] });
     } finally { if (active()) saving.set(false); }
     if (active() && acknowledged()) await confirmReadBack(true);
   }
@@ -186,12 +186,11 @@ export function createAgentSettingsState(props: {
 export function AgentSettings(props: {
   state: ReturnType<typeof createAgentSettingsState>;
   pending: () => boolean;
-  chinese: () => boolean;
+  t: Translator;
 }) {
   const { name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, status, acknowledged, patch, save, confirmReadBack, locked } = props.state;
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const modelKey = (reference: ModelRef) => JSON.stringify([reference.provider, reference.model]);
-  const defaultModel = label("继承系统默认模型", "Inherit system default");
+  const defaultModel = () => props.t("agents.panel.settings_inherit_system_default");
   const currentModel = () => selectedModel() === undefined ? baseline().model : selectedModel();
   const modelValue = () => {
     const model = currentModel();
@@ -218,32 +217,32 @@ export function AgentSettings(props: {
   return <View class="flex-1 min-h-0 gap-2">
     <Scroll class="flex-1 min-h-0" scrollbar>
       <View class="gap-3">
-      <PanelSection title={label("身份信息", "Identity")}>
-        <Text class="text-sm text-muted-foreground">{label("智能体 ID", "Agent ID")}</Text>
-        <PanelInput accessibilityLabel={label("智能体 ID", "Agent ID")} value={baseline().id} readonly selectTextOnFocus class="font-mono" />
+      <PanelSection title={props.t("agents.panel.settings_identity")}>
+        <Text class="text-sm text-muted-foreground">{props.t("agents.panel.settings_agent_id")}</Text>
+        <PanelInput accessibilityLabel={props.t("agents.panel.settings_agent_id")} value={baseline().id} readonly selectTextOnFocus class="font-mono" />
         <View class={horizontalSizeClass() === "compact" ? "gap-2" : "flex-row gap-3"}>
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-sm text-foreground">{label("名称", "Agent name")}</Text>
-            <PanelInput accessibilityLabel={label("智能体名称", "Agent name")} placeholder={label("智能体名称", "Agent name")}
+            <Text class="text-sm text-foreground">{props.t("agents.panel.short_agent_name")}</Text>
+            <PanelInput accessibilityLabel={props.t("agents.panel.settings_agent_name")} placeholder={props.t("agents.panel.settings_agent_name")}
               value={name()} onChange={({ value }) => name.set(value)} readonly={locked()} />
           </View>
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-sm text-foreground">{label("表情", "Emoji")}</Text>
-            <PanelInput accessibilityLabel={label("智能体表情", "Agent emoji")} placeholder="🤖"
+            <Text class="text-sm text-foreground">{props.t("agents.panel.settings_emoji")}</Text>
+            <PanelInput accessibilityLabel={props.t("agents.panel.settings_agent_emoji")} placeholder="🤖"
               value={emoji()} onChange={({ value }) => emoji.set(value)} readonly={locked()} />
           </View>
         </View>
-        <Text class="text-sm text-foreground">{label("描述", "Description")}</Text>
-        <PanelInput accessibilityLabel={label("智能体描述", "Agent description")}
-          placeholder={label("用一句话说明此智能体的职责", "Describe this Agent in a few words")}
+        <Text class="text-sm text-foreground">{props.t("agents.panel.settings_description")}</Text>
+        <PanelInput accessibilityLabel={props.t("agents.panel.settings_agent_description")}
+          placeholder={props.t("agents.panel.settings_describe_this_agent_in_a_few")}
           value={description()} onChange={({ value }) => description.set(value)} readonly={locked()}
           class="min-h-16" multiline submitBehavior="newline" autoCorrect={false} autoCapitalize="none" />
       </PanelSection>
-        <PanelSection title={label("模型配置", "Model Configuration")}>
-          <Text class="text-sm text-foreground">{label("主模型", "Primary model")}</Text>
-          <PanelSelect label={label("主模型", "Primary model")} value={modelValue()}
-            placeholder={unavailableModel() && modelValue() !== "legacy" ? unavailableModel()! : defaultModel}
-            items={[{ value: "default", title: defaultModel },
+        <PanelSection title={props.t("agents.panel.settings_model_configuration")}>
+          <Text class="text-sm text-foreground">{props.t("agents.panel.settings_primary_model")}</Text>
+          <PanelSelect label={props.t("agents.panel.settings_primary_model")} value={modelValue()}
+            placeholder={unavailableModel() && modelValue() !== "legacy" ? unavailableModel()! : defaultModel()}
+            items={[{ value: "default", title: defaultModel() },
               ...(modelOptions() ?? []).map((option) => ({ value: modelKey(option.reference), title: option.label }))]}
             disabled={locked()} onChange={(value) => {
               if (value === "default") selectedModel.set(null);
@@ -253,23 +252,23 @@ export function AgentSettings(props: {
               }
             }} />
           <If when={unavailableModel()}>{(model) => <Text class="text-sm text-muted-foreground">
-            {label(`不可用的模型：${model()}`, `Unavailable model: ${model()}`)}
+            {props.t("agents.panel.settings_unavailable_model_model", { model: String(model()) })}
           </Text>}</If>
           <If when={modelOptions() === null}>
-            <Text class="text-sm text-muted-foreground">{loading() ? label("正在加载已配置模型…", "Loading configured models…")
-              : label("无法获取已配置模型。", "Configured models are unavailable.")}</Text>
+            <Text class="text-sm text-muted-foreground">{loading() ? props.t("agents.panel.settings_loading_configured_models")
+              : props.t("agents.panel.settings_configured_models_are_unavailable")}</Text>
           </If>
         </PanelSection>
-        <PanelSection title={label("谁可以用此智能体发起运行", "Who can start runs as this Agent")}>
+        <PanelSection title={props.t("agents.panel.settings_who_can_start_runs_as_this")}>
           <Text class="text-sm text-muted-foreground">{users().length === 0
-            ? label("所有已认证用户", "All authenticated users")
-            : label("仅名单内的已认证用户可以发起运行。", "Only authenticated users on this list can start runs.")}</Text>
+            ? props.t("agents.panel.settings_all_authenticated_users")
+            : props.t("agents.panel.settings_only_authenticated_users_on_this_list")}</Text>
           <If when={principals() === null}>
-            <Text class="text-sm text-muted-foreground">{loading() ? label("正在加载用户…", "Loading users…")
-              : label("无法获取用户目录。", "User roster is unavailable.")}</Text>
+            <Text class="text-sm text-muted-foreground">{loading() ? props.t("agents.panel.settings_loading_users")
+              : props.t("agents.panel.settings_user_roster_is_unavailable")}</Text>
           </If>
           <If when={principals()?.length === 0}><Text class="text-sm text-muted-foreground">
-            {label("用户目录为空。使用 al users create <name> 创建用户。", "The user roster is empty. Use al users create <name> to create a user.")}
+            {props.t("agents.panel.settings_the_user_roster_is_empty_use")}
           </Text></If>
           <Each of={roster()} key={(user) => user.user_id}>
             {(user) => <View class="flex-row items-center gap-2">
@@ -280,21 +279,21 @@ export function AgentSettings(props: {
                   users.update((current) => checked ? [...current.filter((value) => value !== id), id] : current.filter((value) => value !== id));
                 }} />
               <Text class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{user().unknown
-                ? label("用户目录中无此主体", "Unknown principal")
+                ? props.t("agents.panel.settings_unknown_principal")
                 : `(${user().user_id})${user().status === "active" ? "" : ` · ${user().status}`}`}</Text>
             </View>}
           </Each>
         </PanelSection>
       </View>
     </Scroll>
-    <If when={status()}>{(feedback) => <PanelStatus error={feedback().error} message={feedback().message} />}</If>
+    <If when={status()}>{(feedback) => <PanelStatus error={feedback().error} message={feedback().messages.map(message => props.t(message)).join(" ")} />}</If>
     <View class="flex-row flex-wrap justify-end gap-2 border-t border-border pt-3">
       <PanelAction tone="primary" busy={props.state.saving()} onPress={() => void save()}
         disabled={props.pending() || locked() || !Object.keys(patch()).length}
-        label={label("保存智能体设置", "Save Agent settings")} />
+        label={props.t("agents.panel.settings_save_agent_settings")} />
       <If when={acknowledged()}>
         <PanelAction disabled={props.pending() || props.state.saving()} onPress={() => void confirmReadBack()}
-          label={label("重试确认智能体设置", "Retry Agent settings confirmation")} />
+          label={props.t("agents.panel.settings_retry_agent_settings_confirmation")} />
       </If>
     </View>
   </View>;

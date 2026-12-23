@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import type { PanelSdk } from "../shell/sdk";
 
 export type TeamTask = {
@@ -37,12 +38,12 @@ export function teamTaskTimestamp(value: unknown): number | undefined {
   return Number.isFinite(millis) && Math.abs(millis) <= 8_640_000_000_000_000 ? millis : undefined;
 }
 
-export function formatTeamTaskTimestamp(millis: number | undefined, chinese: boolean): string | undefined {
-  return millis === undefined ? undefined : new Date(millis).toLocaleString(chinese ? "zh-CN" : "en-US");
+export function formatTeamTaskTimestamp(millis: number | undefined, t: Translator): string | undefined {
+  return millis === undefined ? undefined : new Date(millis).toLocaleString(t("teams.panel.task_en_us"));
 }
 
-export function formatTeamTaskTime(value: unknown, chinese: boolean): string | undefined {
-  return formatTeamTaskTimestamp(teamTaskTimestamp(value), chinese);
+export function formatTeamTaskTime(value: unknown, t: Translator): string | undefined {
+  return formatTeamTaskTimestamp(teamTaskTimestamp(value), t);
 }
 
 function taskAttention(status: string) {
@@ -64,42 +65,42 @@ export function mostSalientTask(tasks: TeamTask[]) {
 }
 
 export const BOARD_COLUMNS = [
-  ["pending", "Pending", "待处理", "bg-muted-foreground"],
-  ["blocked", "Blocked", "受阻", "bg-amber-500"],
-  ["in_progress", "In progress", "进行中", "bg-primary"],
-  ["waiting_review", "Waiting review", "等待审核", "bg-primary"],
-  ["paused", "Paused", "已暂停", "bg-amber-500"],
-  ["completed", "Completed", "已完成", "bg-emerald-500"],
-  ["skipped", "Skipped", "已跳过", "bg-muted-foreground"],
-  ["failed", "Failed", "失败", "bg-destructive"],
-  ["cancelled", "Cancelled", "已取消", "bg-muted-foreground"],
+  ["pending", (t: Translator) => t("teams.panel.status_pending"), "bg-muted-foreground"],
+  ["blocked", (t: Translator) => t("teams.panel.status_blocked"), "bg-amber-500"],
+  ["in_progress", (t: Translator) => t("teams.panel.status_in_progress"), "bg-primary"],
+  ["waiting_review", (t: Translator) => t("teams.panel.status_waiting_review"), "bg-primary"],
+  ["paused", (t: Translator) => t("teams.panel.status_paused"), "bg-amber-500"],
+  ["completed", (t: Translator) => t("teams.panel.status_completed"), "bg-emerald-500"],
+  ["skipped", (t: Translator) => t("teams.panel.status_skipped"), "bg-muted-foreground"],
+  ["failed", (t: Translator) => t("teams.panel.status_failed"), "bg-destructive"],
+  ["cancelled", (t: Translator) => t("teams.panel.status_cancelled"), "bg-muted-foreground"],
 ] as const;
 
 export type BoardColumn = typeof BOARD_COLUMNS[number][0];
 export const taskColumn = (status: string) => status === "unsatisfiable" ? "blocked" : status;
 
-export function taskStatusLabel(status: string, chinese: boolean) {
-  if (status === "unsatisfiable") return chinese ? "依赖无法满足" : "Unsatisfiable";
+export function taskStatusLabel(status: string, t: Translator) {
+  if (status === "unsatisfiable") return t("teams.panel.task_unsatisfiable");
   const column = BOARD_COLUMNS.find(([key]) => key === status);
-  return column ? column[chinese ? 2 : 1] : status.replaceAll("_", " ");
+  return column ? column[1](t) : status.replaceAll("_", " ");
 }
 
 export function taskStatusColor(status: string) {
-  return BOARD_COLUMNS.find(([key]) => key === taskColumn(status))?.[3] ?? "bg-muted-foreground";
+  return BOARD_COLUMNS.find(([key]) => key === taskColumn(status))?.[2] ?? "bg-muted-foreground";
 }
 
 const UPDATE = "teams.update_task";
 export const TASK_ACTIONS = {
-  start: { en: "Start task", zh: "开始任务", method: UPDATE, target: "in_progress", confirm: false },
-  complete: { en: "Complete task", zh: "完成任务", method: UPDATE, target: "completed", confirm: true },
-  fail: { en: "Fail task", zh: "标记失败", method: UPDATE, target: "failed", confirm: true },
-  cancel: { en: "Cancel task", zh: "取消任务", method: UPDATE, target: "cancelled", confirm: true },
-  pause: { en: "Pause task", zh: "暂停任务", method: "teams.task.pause", target: "paused", confirm: false },
-  resume: { en: "Resume task", zh: "恢复任务", method: "teams.task.resume", target: "pending", confirm: false },
-  retry: { en: "Retry task", zh: "重试任务", method: "teams.task.retry", target: "pending", confirm: false },
-  skip: { en: "Skip task", zh: "跳过任务", method: "teams.task.skip", target: "skipped", confirm: true },
-  approve: { en: "Approve task", zh: "批准任务", method: "teams.workflow.approve_step", target: "completed", confirm: true },
-  reject: { en: "Reject task", zh: "拒绝任务", method: "teams.workflow.reject_step", target: "failed", confirm: true },
+  start: { label: (t: Translator) => t("teams.panel.action_start"), method: UPDATE, target: "in_progress", confirm: false },
+  complete: { label: (t: Translator) => t("teams.panel.action_complete"), method: UPDATE, target: "completed", confirm: true },
+  fail: { label: (t: Translator) => t("teams.panel.action_fail"), method: UPDATE, target: "failed", confirm: true },
+  cancel: { label: (t: Translator) => t("teams.panel.action_cancel"), method: UPDATE, target: "cancelled", confirm: true },
+  pause: { label: (t: Translator) => t("teams.panel.action_pause"), method: "teams.task.pause", target: "paused", confirm: false },
+  resume: { label: (t: Translator) => t("teams.panel.action_resume"), method: "teams.task.resume", target: "pending", confirm: false },
+  retry: { label: (t: Translator) => t("teams.panel.action_retry"), method: "teams.task.retry", target: "pending", confirm: false },
+  skip: { label: (t: Translator) => t("teams.panel.action_skip"), method: "teams.task.skip", target: "skipped", confirm: true },
+  approve: { label: (t: Translator) => t("teams.panel.action_approve"), method: "teams.workflow.approve_step", target: "completed", confirm: true },
+  reject: { label: (t: Translator) => t("teams.panel.action_reject"), method: "teams.workflow.reject_step", target: "failed", confirm: true },
 } as const;
 
 export type TaskAction = keyof typeof TASK_ACTIONS;

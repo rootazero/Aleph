@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { Canvas, cleanup, effect, keymap, lifecycle, reduceMotion, type GestureResponderEvent, signal, Text, View } from "nsh";
 import { PanelAction } from "../ui";
 
@@ -30,7 +31,7 @@ const INTERACTION_SETTLE_MS = 200;
 // The view controls float over the canvas, so they need their own fill.
 const CONTROLS = "bg-background";
 
-export function NebulaCanvas(props: {
+export function NebulaCanvas(props: { t: Translator;
   scene: Scene;
   windowKey?: string;
   selected: () => number;
@@ -212,10 +213,10 @@ export function NebulaCanvas(props: {
 
   return (
     <View class="relative flex-1 min-h-0 overflow-hidden rounded-(--radius)">
-      <View class="flex-1 min-h-0" focusable accessibilityLabel="Graph viewport">
+      <View class="flex-1 min-h-0" focusable accessibilityLabel={props.t("memory.panel.viewport")}>
       <Canvas
         class="flex-1 min-h-0"
-        accessibilityLabel="Memory graph"
+        accessibilityLabel={props.t("memory.panel.graph")}
         onStartShouldSetResponder={() => true}
         onResponderGrant={grant}
         onResponderStart={startFinger}
@@ -300,15 +301,15 @@ export function NebulaCanvas(props: {
       />
       </View>
       <View class={`absolute bottom-2 left-2 flex-row flex-wrap items-center gap-1 ${props.hasOverlay() ? "right-[62%]" : "right-2"}`}>
-        <PanelAction icon class={CONTROLS} accessibilityLabel="Zoom out" onPress={() => zoom(1 / ZOOM)}>
+        <PanelAction icon class={CONTROLS} accessibilityLabel={props.t("memory.panel.zoom_out")} onPress={() => zoom(1 / ZOOM)}>
           <Text class="text-sm text-foreground">−</Text>
         </PanelAction>
-        <PanelAction icon class={CONTROLS} accessibilityLabel="Zoom in" onPress={() => zoom(ZOOM)}>
+        <PanelAction icon class={CONTROLS} accessibilityLabel={props.t("memory.panel.zoom_in")} onPress={() => zoom(ZOOM)}>
           <Text class="text-sm text-foreground">+</Text>
         </PanelAction>
-        <PanelAction class={CONTROLS} label="Fit graph" onPress={() => fit()} />
-        <PanelAction class={CONTROLS} label="Reset view" onPress={() => fit(true)} />
-        <PanelAction class={CONTROLS} label="Focus note" disabled={props.selected() < 0} onPress={() => focus(props.selected())} />
+        <PanelAction class={CONTROLS} label={props.t("memory.panel.fit")} onPress={() => fit()} />
+        <PanelAction class={CONTROLS} label={props.t("memory.panel.reset")} onPress={() => fit(true)} />
+        <PanelAction class={CONTROLS} label={props.t("memory.panel.focus")} disabled={props.selected() < 0} onPress={() => focus(props.selected())} />
       </View>
     </View>
   );

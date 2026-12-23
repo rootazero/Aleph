@@ -115,7 +115,11 @@ mod tests {
             Some("http://box.lan:18790/")
         );
         assert!(matches!(
-            crate::connect_form::initial_view(&launch.settings.target, launch.rejected_address),
+            crate::connect_form::initial_view(
+                &launch.settings.target,
+                launch.rejected_address,
+                aleph_i18n::Locale::En
+            ),
             crate::connect_form::View::Connect { back: None, .. }
         ));
     }

@@ -1,12 +1,13 @@
+import type { Translator } from "../i18n";
 import { Image, Text, View, cleanup, host, signal } from "nsh";
 import { ViewerModel } from "aleph/panel";
 
 const notices = {
-  opening: "Opening viewer…",
-  live: "Waiting for a frame…",
-  invalid: "This viewer link is invalid or expired.",
-  failed: "Could not connect to the viewer.",
-  closed: "Viewer closed.",
+  opening: (t: Translator) => t("browser.panel.opening_viewer"),
+  live: (t: Translator) => t("browser.panel.waiting_for_a_frame"),
+  invalid: (t: Translator) => t("browser.panel.this_viewer_link_is_invalid_or_expired"),
+  failed: (t: Translator) => t("browser.panel.could_not_connect_to_the_viewer"),
+  closed: (t: Translator) => t("browser.panel.viewer_closed"),
 };
 type ViewerState = keyof typeof notices;
 type Request = { url: string; body: unknown; timeout: number; limit: number };
@@ -14,7 +15,7 @@ type Reply = { status: number; body: string };
 type Stream = { url: string; hello: string; timeout: number; binaryLimit: number; textLimit: number };
 type Result<T> = T | { state: ViewerState };
 
-export function BrowserViewer() {
+export function BrowserViewer(props: { t: Translator }) {
   const model = new ViewerModel();
   const state = signal<ViewerState>("opening");
   const image = signal<string | null>(null);
@@ -73,15 +74,15 @@ export function BrowserViewer() {
   void open();
 
   return <View testID="browser-live-viewer" class="flex-1 gap-3 p-4" style={{ backgroundColor: "#17191d" }}>
-    <View focusable role="header" accessibilityLevel={1} accessibilityLabel="Browser Viewer"
+    <View focusable role="header" accessibilityLevel={1} accessibilityLabel={props.t("browser.panel.browser_viewer")}
       ref={(ref) => { if (ref) requestAnimationFrame(() => { if (!disposed) ref.focus(); }); }}>
-      <Text class="text-2xl" style={{ color: "#f2f3f4" }}>Browser Viewer</Text>
+      <Text class="text-2xl" style={{ color: "#f2f3f4" }}>{props.t("browser.panel.browser_viewer")}</Text>
     </View>
     <If when={!image()}>
-      <Text testID="browser-live-status" accessibilityLiveRegion="polite" style={{ color: "#d1d7df" }}>{notices[state()]}</Text>
+      <Text testID="browser-live-status" accessibilityLiveRegion="polite" style={{ color: "#d1d7df" }}>{notices[state()](props.t)}</Text>
     </If>
     <If when={image()}>
-      <Image testID="browser-live-frame" src={image() ?? undefined} accessibilityLabel="Live browser frame"
+      <Image testID="browser-live-frame" src={image() ?? undefined} accessibilityLabel={props.t("browser.panel.live_browser_frame")}
         style={{ width: "100%", flex: 1, objectFit: "contain" }} />
     </If>
   </View>;

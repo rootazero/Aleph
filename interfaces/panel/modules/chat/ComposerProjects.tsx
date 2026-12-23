@@ -1,3 +1,4 @@
+import { resolveMessage, type Translator } from "../../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { ComposerDirectoryBrowser } from "./ComposerDirectoryBrowser";
@@ -11,35 +12,34 @@ export function DirectoryStatus(props: {
   state: ReturnType<typeof createSessionDirectory>;
   draftPath: string | null;
   defaultInMenu: boolean;
-  chinese: boolean;
+  t: Translator;
   disabled: boolean;
 }) {
   const current = () => props.state.snapshot();
   const visiblePath = () => props.defaultInMenu && !props.state.showDefaultPath() && !props.state.busy() && !props.state.correction()
     ? undefined : props.draftPath ?? current()?.cwd;
-  const label = (zh: string, en: string) => props.chinese ? zh : en;
   return <>
     <If when={props.state.busy() && !current()}>
-      <PanelStatus message={label("正在刷新工作目录…", "Refreshing working directory…")} />
+      <PanelStatus message={props.t("chat.panel.directory_refreshing_working_directory")} />
     </If>
     <If when={visiblePath()}>{(path) => <View class="flex-row items-center gap-2">
-      <Text class="text-xs text-muted-foreground">{props.draftPath ? label("Core 主机 · 首发时验证", "Core host · checked on send") : label("Core 主机", "Core host")}</Text>
+      <Text class="text-xs text-muted-foreground">{props.draftPath ? props.t("chat.panel.directory_core_host_checked_on_send") : props.t("chat.panel.directory_core_host")}</Text>
       <Text class="flex-1 truncate text-xs text-foreground" accessibilityLabel={path()}>{path()}</Text>
     </View>}</If>
     <If when={props.state.recentsFailed()}>
-      <PanelStatus message={label("已切换目录，但未能保存到最近项目。", "Folder switched. Could not save it to recent projects.")} />
+      <PanelStatus message={props.t("chat.panel.directory_folder_switched_could_not_save_it")} />
     </If>
     <If when={current()?.state === "restricted"}>
-      <PanelStatus error message={label("目录访问受限", "Directory access restricted")} />
+      <PanelStatus error message={props.t("chat.panel.directory_directory_access_restricted")} />
     </If>
     <If when={current()?.state === "unavailable"}>
-      <PanelStatus error message={label("目录不可用，请重新选择或重置。", "Directory unavailable. Choose another folder or reset.")} />
+      <PanelStatus error message={props.t("chat.panel.directory_directory_unavailable_choose_another_folder_or")} />
     </If>
     <If when={props.state.correction()}>{(issue) => <View class="gap-1">
-      <PanelStatus error={!issue().creating} message={issue().message} />
+      <PanelStatus error={!issue().creating} message={resolveMessage(props.t, issue().message)} />
       <If when={issue().confirmation && issue().target}>{(path) => <View class="gap-1">
         <Text class="text-xs text-foreground">{path()}</Text>
-        <PanelAction class="self-start" disabled={props.disabled} label={label("确认新建目录", "Confirm create folder")}
+        <PanelAction class="self-start" disabled={props.disabled} label={props.t("chat.panel.directory_confirm_create_folder")}
           onPress={() => void props.state.request({ action: "create", path: path(), confirmation: issue().confirmation! }, issue().command)} />
       </View>}</If>
       <Scroll class="max-h-32" scrollbar>
@@ -53,7 +53,7 @@ export function DirectoryStatus(props: {
 export function ComposerProjects(props: {
   toolDisplay?: ComposerToolDisplay;
   sdk: PanelSdk;
-  chinese: boolean;
+  t: Translator;
   workingDirectory: {
     selected: string | null | undefined;
     defaultPath?: string;
@@ -74,7 +74,6 @@ export function ComposerProjects(props: {
   let generation = 0;
   cleanup(() => { generation += 1; });
 
-  const label = (zh: string, en: string) => props.chinese ? zh : en;
   const directory = () => props.workingDirectory;
   const projectMode = () => menu() === "projects";
   const choices = () => projectMode() ? projects() : projects()?.filter((project) =>
@@ -113,18 +112,18 @@ export function ComposerProjects(props: {
     change(false);
   }
 
-  const defaultChoice = () => <ComposerChoice title={label("智能体默认目录", "Agent default directory")}
-    description={directory().defaultPath ? `${label("Core 主机", "Core host")} · ${directory().defaultPath}` : undefined}
+  const defaultChoice = () => <ComposerChoice title={props.t("chat.panel.agent_directory")}
+    description={directory().defaultPath ? `${props.t("chat.panel.directory_core_host")} · ${directory().defaultPath}` : undefined}
     selected={directory().selected === null} disabled={directory().disabled} onPress={() => selectDirectory({ action: "reset" })} />;
 
   return (
     <ComposerPopover open={opened()} change={change} trigger={
-      <ComposerTool display={props.toolDisplay} icon="projects" label={label("选择工作目录", "Choose working directory")}
-        value={label("工作目录", "Working directory")} description={directory().selected ?? undefined}>
+      <ComposerTool display={props.toolDisplay} icon="projects" label={props.t("chat.panel.directory_choose_working_directory")}
+        value={props.t("chat.panel.directory_working_directory")} description={directory().selected ?? undefined}>
         <PanelAction class="self-start"
-          accessibilityLabel={label("选择工作目录", "Choose working directory")}
+          accessibilityLabel={props.t("chat.panel.directory_choose_working_directory")}
           accessibilityDescription={directory().selected ?? undefined}>
-          <Text class="text-xs text-foreground">{label("工作目录", "Working directory")}</Text>
+          <Text class="text-xs text-foreground">{props.t("chat.panel.directory_working_directory")}</Text>
         </PanelAction>
       </ComposerTool>
     }>
@@ -135,13 +134,13 @@ export function ComposerProjects(props: {
               <Scroll class="max-h-32" scrollbar>{defaultChoice()}</Scroll>
             </If>
           }>
-            <ComposerChoice title={label("返回工作目录选项", "Back to working directory choices")} onPress={() => menu.set("folders")} />
-            <ComposerChoice title={label("所有项目", "All projects")} onPress={() => navigate()} />
+            <ComposerChoice title={props.t("chat.panel.directory_back_to_working_directory_choices")} onPress={() => menu.set("folders")} />
+            <ComposerChoice title={props.t("chat.panel.directory_all_projects")} onPress={() => navigate()} />
           </If>
           <Scroll class="max-h-48" scrollbar>
             <Each of={choices() ?? []} key={(project) => project.id}>
               {(project) => <ComposerChoice accessibilityLabel={`${projectMode()
-                ? label("打开项目 ", "Open project ") : label("使用工作目录 ", "Use working directory ")}${project().name}`}
+                ? props.t("chat.panel.directory_open_project") : props.t("chat.panel.directory_use_working_directory")}${project().name}`}
                 title={project().name} description={projectMode() ? undefined : project().workspace_path ?? undefined}
                 selected={!projectMode() && directory().selected === project().workspace_path}
                 disabled={!projectMode() && directory().disabled}
@@ -153,22 +152,22 @@ export function ComposerProjects(props: {
             </Each>
           </Scroll>
           <If when={failed()}>
-            <PanelAction class="self-start" onPress={() => void load()} label={label("项目读取失败，重试", "Could not load projects. Retry")} />
+            <PanelAction class="self-start" onPress={() => void load()} label={props.t("chat.panel.directory_could_not_load_projects_retry")} />
           </If>
-          <If when={!failed() && projects() === null}><PanelStatus message={label("正在读取项目…", "Loading projects…")} /></If>
+          <If when={!failed() && projects() === null}><PanelStatus message={props.t("chat.panel.directory_loading_projects")} /></If>
           <If when={choices()?.length === 0}><PanelStatus message={projectMode()
-            ? label("没有可用项目。", "No projects are available.")
-            : label("没有项目绑定工作目录。", "No projects have a working directory.")} /></If>
-          <If when={navigationFailed()}><PanelStatus error message={label("项目页面不可用。", "The Projects module is unavailable.")} /></If>
+            ? props.t("chat.panel.directory_no_projects_are_available")
+            : props.t("chat.panel.directory_no_projects_have_a_working_directory")} /></If>
+          <If when={navigationFailed()}><PanelStatus error message={props.t("chat.panel.directory_the_projects_module_is_unavailable")} /></If>
           <If when={!projectMode()}><View class="gap-1">
-            <ComposerChoice title={label("使用现有目录", "Use an existing folder")} disabled={directory().disabled}
+            <ComposerChoice title={props.t("chat.panel.directory_use_an_existing_folder")} disabled={directory().disabled}
               onPress={() => menu.set("existing")} />
-            <ComposerChoice title={label("新建空目录", "New blank")} disabled={directory().disabled}
+            <ComposerChoice title={props.t("chat.panel.directory_new_blank")} disabled={directory().disabled}
               onPress={() => menu.set("new")} />
-            <ComposerChoice title={label("打开项目", "Open projects")} onPress={() => menu.set("projects")} />
+            <ComposerChoice title={props.t("chat.panel.directory_open_projects")} onPress={() => menu.set("projects")} />
           </View></If>
         </View>
-      }>{(mode) => <ComposerDirectoryBrowser sdk={props.sdk} chinese={props.chinese} mode={mode()}
+      }>{(mode) => <ComposerDirectoryBrowser sdk={props.sdk} t={props.t} mode={mode()}
         draft={directory().draft} disabled={directory().disabled}
         back={() => menu.set("folders")} select={selectDirectory} />}</If>
     </ComposerPopover>

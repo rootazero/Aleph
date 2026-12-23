@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { PanelModel } from "aleph/panel";
 import {
@@ -33,7 +34,7 @@ function statusTone(status: string) {
   return "bg-muted-foreground";
 }
 
-function TraceEntry(props: { entry(): TraceRow; selected?: boolean; label: string; onPress: () => void; buttonRef?: (ref: ViewRef) => void }) {
+function TraceEntry(props: { t: Translator; entry(): TraceRow; selected?: boolean; label: string; onPress: () => void; buttonRef?: (ref: ViewRef) => void }) {
   const row = () => props.entry().row;
   return <NavigationRow label={props.label} selected={props.selected} onPress={props.onPress} buttonRef={props.buttonRef}
     class="items-start p-3">
@@ -43,31 +44,31 @@ function TraceEntry(props: { entry(): TraceRow; selected?: boolean; label: strin
         <Text class="text-muted-foreground">{row().kind.replaceAll("_", " ")} · {row().status.replaceAll("_", " ")}</Text>
         <Text class="font-mono text-foreground">{row().content}</Text>
       </View>
-      <If when={row().duration_ms !== undefined}><Text class="shrink-0 text-muted-foreground">{row().duration_ms}ms</Text></If>
+      <If when={row().duration_ms !== undefined}><Text class="shrink-0 text-muted-foreground">{props.t("agents.panel.elapsed_ms", { duration: String(row().duration_ms) })}</Text></If>
       <Text class="shrink-0 text-muted-foreground">{props.entry().step}</Text>
     </View>
   </NavigationRow>;
 }
 
-function TraceDetails(props: { entry: () => TraceRow; t: (en: string, zh: string) => string }) {
+function TraceDetails(props: { entry: () => TraceRow; t: Translator }) {
   const { entry, t } = props;
   return <Scroll class="min-h-0 flex-1" scrollbar><View class="gap-3 p-4">
     <Text class="text-lg font-semibold text-foreground">{entry().row.kind.replaceAll("_", " ")}</Text>
-    <Text class="text-muted-foreground">{t("Status", "状态")} · {entry().row.status.replaceAll("_", " ")}</Text>
+    <Text class="text-muted-foreground">{t("agents.panel.trace_status")} · {entry().row.status.replaceAll("_", " ")}</Text>
     <Text class="font-mono text-foreground">{entry().row.content}</Text>
-    <Text class="text-muted-foreground">{t("Step", "步骤")} · {entry().step}</Text>
+    <Text class="text-muted-foreground">{t("agents.panel.trace_step")} · {entry().step}</Text>
     <If when={entry().row.duration_ms !== undefined}>
-      <Text class="text-muted-foreground">{t("Duration", "耗时")} · {entry().row.duration_ms}ms</Text>
+      <Text class="text-muted-foreground">{t("agents.panel.trace_duration")} · {props.t("agents.panel.elapsed_ms", { duration: String(entry().row.duration_ms) })}</Text>
     </If>
     <If when={entry().run}>
-      <Text class="text-muted-foreground">Run ID · {entry().run}</Text>
+      <Text class="text-muted-foreground">{props.t("agents.panel.run_id", { id: String(entry().run) })}</Text>
     </If>
   </View></Scroll>;
 }
 
-export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chinese?: () => boolean }) {
+export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; t: Translator }) {
   const { sdk } = props;
-  const t = (en: string, zh: string) => props.chinese?.() ? zh : en;
+  const { t } = props;
   const mode = signal<"live" | "replay">("live");
   const live = signal<LiveRow[]>([]);
   const interrupted = signal(false);
@@ -253,39 +254,39 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
   const directoryRow = () => directory().find((row) => `directory:${row.task_id}` === selected());
 
   return <>
-    <PanelHeader title={t("Agent Trace", "Agent 追踪")} />
+    <PanelHeader title={t("agents.panel.trace_agent_trace")} />
     <View class={PANEL_PAGE_BODY}>
       <If when={props.contextAgentId}>
         {(agent) => <View class="gap-1">
-          <Text class="text-foreground">{t("Agent", "Agent")} · {agent()}</Text>
-          <Text class="text-muted-foreground">{t("Live trace shows every agent event visible to this connection.", "实时追踪显示此连接可见的所有 Agent 事件。")}</Text>
-          <Text class="text-muted-foreground">{t(`Enter a task ID to replay recorded steps for ${agent()}. Trace history covers all agents visible to operators.`, `输入任务 ID 回放 ${agent()} 的记录步骤。追踪历史涵盖操作员可见的所有 Agent。`)}</Text>
+          <Text class="text-foreground">{t("agents.panel.trace_agent")} · {agent()}</Text>
+          <Text class="text-muted-foreground">{t("agents.panel.trace_live_trace_shows_every_agent_event")}</Text>
+          <Text class="text-muted-foreground">{t("agents.panel.trace_enter_a_task_id_to_replay", { agent: String(agent()) })}</Text>
         </View>}
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
-        <PanelAction onPress={showLive} label={t("Live trace", "实时追踪")} />
+        <PanelAction onPress={showLive} label={t("agents.panel.trace_live_trace")} />
         <If when={mode() === "live"}>
-          <PanelAction tone="quiet" onPress={clearLive} disabled={live().length === 0} label={t("Clear live trace", "清空实时追踪")} />
+          <PanelAction tone="quiet" onPress={clearLive} disabled={live().length === 0} label={t("agents.panel.trace_clear_live_trace")} />
         </If>
         <If when={!directoryOpen()}>
-          <PanelAction onPress={browseHistory} label={t("Browse trace history", "浏览追踪历史")} />
+          <PanelAction onPress={browseHistory} label={t("agents.panel.trace_browse_trace_history")} />
         </If>
-        <If when={directoryOpen()}><PanelAction onPress={closeHistory} label={t("Close trace history", "关闭追踪历史")} /></If>
-        <PanelInput value={task()} onChange={({ value }) => task.set(value)} accessibilityLabel={t("Trace task ID", "追踪任务 ID")} placeholder={t("Task ID", "任务 ID")} />
-        <PanelAction disabled={!task().trim() || loading()} onPress={() => void loadReplay()} label={t("Load replay", "加载回放")} />
+        <If when={directoryOpen()}><PanelAction onPress={closeHistory} label={t("agents.panel.trace_close_trace_history")} /></If>
+        <PanelInput value={task()} onChange={({ value }) => task.set(value)} accessibilityLabel={t("agents.panel.trace_trace_task_id")} placeholder={t("agents.panel.trace_task_id")} />
+        <PanelAction disabled={!task().trim() || loading()} onPress={() => void loadReplay()} label={t("agents.panel.trace_load_replay")} />
       </View>
       <If when={!directoryOpen() && mode() === "live"}>
-        <If when={interrupted()}><PanelStatus message={t("Live trace was interrupted. Replay can recover recorded steps.", "实时追踪已中断。可通过回放恢复记录步骤。")} /></If>
-        <If when={live().length === 0}><PanelStatus message={t("Waiting for agent trace events…", "正在等待 Agent 追踪事件…")} /></If>
-        <PanelListDetail id="agent-trace" selected={() => detailEntry() !== undefined} detailLabel={t("Trace event details", "追踪事件详情")}
-          backLabel={t("Back to trace", "返回追踪列表")} back={backToList}
+        <If when={interrupted()}><PanelStatus message={t("agents.panel.trace_live_trace_was_interrupted_replay_can")} /></If>
+        <If when={live().length === 0}><PanelStatus message={t("agents.panel.trace_waiting_for_agent_trace_events")} /></If>
+        <PanelListDetail id="agent-trace" selected={() => detailEntry() !== undefined} detailLabel={t("agents.panel.trace_trace_event_details")}
+          backLabel={t("agents.panel.trace_back_to_trace")} back={backToList}
           returnFocus={() => selectedButton?.focus()}
           list={() => <Scroll class="min-h-0 flex-1" scrollbar><View class="gap-2">
             <Each of={live()} key={(entry) => JSON.stringify([entry.run, entry.step])}>{(entry) => {
               const key = `live:${entry().run}:${entry().step}`;
-              const label = t(`Trace event ${entry().step}: ${entry().row.kind}, ${entry().row.status}`, `追踪事件 ${entry().step}：${entry().row.kind}，${entry().row.status}`);
+              const label = () => t("agents.panel.trace_trace_event_step_kind_status", { step: String(entry().step), kind: String(entry().row.kind), status: String(entry().row.status) });
               let button: ViewRef | undefined;
-              return <TraceEntry entry={entry} label={label} selected={selected() === key} onPress={() => selectRow(key, button)}
+              return <TraceEntry t={t} entry={entry} label={label()} selected={selected() === key} onPress={() => selectRow(key, button)}
                 buttonRef={(ref) => { button = ref; }} />;
             }}</Each>
           </View></Scroll>}
@@ -294,34 +295,34 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
       <If when={directoryOpen() || mode() === "replay"}>
         <If when={directoryOpen()}>
           <PanelListDetail id="agent-trace" selected={() => selected() !== null && directoryRow() !== undefined}
-            detailLabel={t("Trace task details", "追踪任务详情")} backLabel={t("Back to trace", "返回追踪列表")}
+            detailLabel={t("agents.panel.trace_trace_task_details")} backLabel={t("agents.panel.trace_back_to_trace")}
             back={backToList} returnFocus={() => selectedButton?.focus()}
             list={() => <Scroll class="min-h-0 flex-1" scrollbar><View class="gap-1">
               <If when={directoryError()}>{(failure) => <PanelStatus error message={failure() === "denied"
-                ? t("Trace history requires operator access.", "追踪历史需要操作员权限。")
-                : t("Trace history could not be loaded.", "无法加载追踪历史。")} />}</If>
+                ? t("agents.panel.trace_trace_history_requires_operator_access")
+                : t("agents.panel.trace_trace_history_could_not_be_loaded")} />}</If>
               <If when={directoryError() === null && !directoryLoading() && directory().length === 0}>
-                <PanelStatus message={t("No recorded traces.", "没有已记录的追踪。")} />
+                <PanelStatus message={t("agents.panel.trace_no_recorded_traces")} />
               </If>
               <Each of={directory()} key={(record) => record.task_id}>{(record) => {
                 const key = `directory:${record().task_id}`;
-                const label = t(`Trace task ${record().task_id}, ${record().status}, ${record().event_count} events`, `追踪任务 ${record().task_id}，${record().status}，${record().event_count} 个事件`);
+                const label = () => t("agents.panel.trace_trace_task_task_id_status_event", { task_id: String(record().task_id), status: String(record().status), event_count: record().event_count });
                 let button: ViewRef | undefined;
-                return <NavigationRow label={label} selected={selected() === key} onPress={() => selectRow(key, button)}
+                return <NavigationRow label={label()} selected={selected() === key} onPress={() => selectRow(key, button)}
                   buttonRef={(ref) => { button = ref; }} class="items-start p-3">
                   <View class="min-w-0 flex-1 gap-1">
                     <Text class="font-mono text-sm text-foreground">{record().task_id}</Text>
                     <Text class="text-muted-foreground">{record().status} · {new Date(record().last_timestamp * 1000).toLocaleString()}</Text>
-                    <Text class="text-muted-foreground">{t(`${record().event_count} events`, `${record().event_count} 个事件`)}</Text>
+                    <Text class="text-muted-foreground">{t("agents.panel.trace_event_count_events", { event_count: record().event_count })}</Text>
                   </View>
                 </NavigationRow>;
               }}</Each>
-              <If when={directoryLoading()}><PanelStatus message={t("Loading trace history…", "正在加载追踪历史…")} /></If>
+              <If when={directoryLoading()}><PanelStatus message={t("agents.panel.trace_loading_trace_history")} /></If>
               <If when={directoryError() === "unavailable" && directory().length === 0}>
-                <PanelAction onPress={() => void fetchDirectory()} label={t("Retry trace history", "重试追踪历史")} />
+                <PanelAction onPress={() => void fetchDirectory()} label={t("agents.panel.trace_retry_trace_history")} />
               </If>
               <If when={nextCursor() !== null && directoryError() !== "denied"}>
-                <PanelAction disabled={directoryLoading()} onPress={() => void fetchDirectory(true)} label={t("Load older traces", "加载更早追踪")} />
+                <PanelAction disabled={directoryLoading()} onPress={() => void fetchDirectory(true)} label={t("agents.panel.trace_load_older_traces")} />
               </If>
             </View></Scroll>}
             detail={() => {
@@ -329,32 +330,32 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
               if (!record) return <></>;
               return <View class="gap-3 p-4">
                 <Text class="text-lg font-semibold text-foreground">{record.task_id}</Text>
-                <Text class="text-muted-foreground">{t("Status", "状态")} · {record.status}</Text>
-                <Text class="text-muted-foreground">{t("Last event", "最近事件")} · {new Date(record.last_timestamp * 1000).toLocaleString()}</Text>
-                <Text class="text-muted-foreground">{t("Events", "事件数")} · {record.event_count}</Text>
-                <PanelAction tone="primary" class="self-start" onPress={() => void loadReplay(record.task_id)} label={t("Load this trace", "加载此追踪")} />
+                <Text class="text-muted-foreground">{t("agents.panel.trace_status")} · {record.status}</Text>
+                <Text class="text-muted-foreground">{t("agents.panel.trace_last_event")} · {new Date(record.last_timestamp * 1000).toLocaleString()}</Text>
+                <Text class="text-muted-foreground">{t("agents.panel.trace_events")} · {record.event_count}</Text>
+                <PanelAction tone="primary" class="self-start" onPress={() => void loadReplay(record.task_id)} label={t("agents.panel.trace_load_this_trace")} />
               </View>;
             }} />
         </If>
         <If when={!directoryOpen()}>
-          <If when={loading()}><PanelStatus message={t("Loading trace…", "正在加载追踪…")} /></If>
+          <If when={loading()}><PanelStatus message={t("agents.panel.trace_loading_trace")} /></If>
           <If when={error()}>{(failure) => <PanelStatus error message={failure() === "denied"
-            ? t("Trace replay requires operator access.", "追踪回放需要操作员权限。")
-            : t("This trace could not be loaded.", "无法加载此追踪。")} />}</If>
-          <If when={!loading() && !error() && replay().length === 0}><PanelStatus message={t("No displayable trace steps.", "没有可显示的追踪步骤。")} /></If>
+            ? t("agents.panel.trace_trace_replay_requires_operator_access")
+            : t("agents.panel.trace_this_trace_could_not_be_loaded")} />}</If>
+          <If when={!loading() && !error() && replay().length === 0}><PanelStatus message={t("agents.panel.trace_no_displayable_trace_steps")} /></If>
           <If when={replay().length > 0}>
             <View class="gap-2">
               <View class="flex-row flex-wrap items-center gap-2">
-                <PanelAction disabled={cursor() === 0} onPress={() => seek(cursor() - 1)} label={t("Previous step", "上一步")} />
+                <PanelAction disabled={cursor() === 0} onPress={() => seek(cursor() - 1)} label={t("agents.panel.trace_previous_step")} />
                 <PanelAction disabled={replay().length < 2} onPress={() => playing() ? pause() : play()}
-                  label={playing() ? t("Pause replay", "暂停回放") : t("Play replay", "播放回放")} />
-                <PanelAction disabled={cursor() === replay().length - 1} onPress={() => seek(cursor() + 1)} label={t("Next step", "下一步")} />
-                <Text class="text-sm tabular-nums text-muted-foreground">{t(`Step ${cursor() + 1} of ${replay().length}`, `第 ${cursor() + 1} 步，共 ${replay().length} 步`)}</Text>
+                  label={playing() ? t("agents.panel.trace_pause_replay") : t("agents.panel.trace_play_replay")} />
+                <PanelAction disabled={cursor() === replay().length - 1} onPress={() => seek(cursor() + 1)} label={t("agents.panel.trace_next_step")} />
+                <Text class="text-sm tabular-nums text-muted-foreground">{t("agents.panel.trace_step_value1_of_length", { value1: String(cursor() + 1), length: String(replay().length) })}</Text>
               </View>
               {/* The visible step counter above is 1-based; the slider shows the same number. */}
-              <PanelSlider label={t("Trace replay step", "追踪回放步骤")} value={cursor()} min={0} max={Math.max(1, replay().length - 1)}
+              <PanelSlider label={t("agents.panel.trace_trace_replay_step")} value={cursor()} min={0} max={Math.max(1, replay().length - 1)}
                 step={1} disabled={replay().length < 2} format={(value) => String(value + 1)} change={seek} />
-              <PanelRadioGroup label={t("Replay speed", "回放速度")} axis="horizontal">
+              <PanelRadioGroup label={t("agents.panel.trace_replay_speed")} axis="horizontal">
                 <Each of={SPEEDS} key={(value) => value}>{(value) => <PanelRadio label={`${value()}×`} checked={speed() === value()}
                   choose={() => {
                     speed.set(value());
@@ -363,14 +364,14 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
               </PanelRadioGroup>
             </View>
             <PanelListDetail id="agent-trace" selected={() => selected() !== null && detailEntry() !== undefined}
-              detailLabel={t("Trace event details", "追踪事件详情")} backLabel={t("Back to trace", "返回追踪列表")}
+              detailLabel={t("agents.panel.trace_trace_event_details")} backLabel={t("agents.panel.trace_back_to_trace")}
               back={backToList} returnFocus={() => selectedButton?.focus()}
               list={() => <Scroll class="min-h-0 flex-1" scrollbar><View class="gap-2">
                 <Each of={replay().slice(0, cursor() + 1)} key={(entry) => entry.step}>{(entry) => {
                   const key = `replay:${entry().step}`;
-                  const label = t(`Replay step ${entry().step}: ${entry().row.kind}, ${entry().row.status}`, `回放步骤 ${entry().step}：${entry().row.kind}，${entry().row.status}`);
+                  const label = () => t("agents.panel.trace_replay_step_step_kind_status", { step: String(entry().step), kind: String(entry().row.kind), status: String(entry().row.status) });
                   let button: ViewRef | undefined;
-                  return <TraceEntry entry={entry} label={label} selected={selected() === key} onPress={() => selectRow(key, button)}
+                  return <TraceEntry t={t} entry={entry} label={label()} selected={selected() === key} onPress={() => selectRow(key, button)}
                     buttonRef={(ref) => { button = ref; }} />;
                 }}</Each>
               </View></Scroll>}

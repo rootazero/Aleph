@@ -140,6 +140,7 @@ impl PairedShellRoute {
         let identity = crate::approval::current_call_identity();
         let turn = crate::tools::turn_context::current_turn_context();
         let originator = crate::tools::turn_context::current_originator();
+        let delivery_locale = crate::gateway::i18n::current_delivery_locale();
         let launch_journal = ExecutionJournal::in_handler();
         let session = self.session.clone();
         let _publisher = tokio::spawn(async move {
@@ -192,6 +193,7 @@ impl PairedShellRoute {
             );
             let execute =
                 crate::approval::with_call_identity(identity, with_originator(originator, execute));
+            let execute = crate::gateway::i18n::with_delivery_locale(delivery_locale, execute);
             let result = match turn {
                 Some(turn) => TURN_CONTEXT.scope(turn, execute).await,
                 None => execute.await,

@@ -1863,7 +1863,9 @@ impl AppState {
                 let revision = data["revision"].as_u64();
                 self.directory.invalidate(revision);
                 if data["recents_failed"] == true && self.directory.registration_failed(revision) {
-                    self.add_system_message("Folder switched. Could not save it to recent projects. / 已切换目录，但未能保存到最近项目。".into());
+                    self.add_system_message(
+                        "Folder switched. Could not save it to recent projects.".into(),
+                    );
                 }
             }
             return false;
@@ -2367,18 +2369,10 @@ impl AppState {
         self.cost.view()
     }
 
-    /// The language the working verb is drawn in.
-    ///
-    /// Derived from the same environment reading `aleph_protocol::terminate`
-    /// uses for halt notices, so one terminal does not get an English verb
-    /// over a Chinese notice. The two enums naming En/Zh are a duplication in
-    /// the shared crates, not something this screen can fix from here.
+    /// TUI chrome is English from the first frame, regardless of the shell locale.
     #[must_use]
     pub fn locale(&self) -> shared_ui_logic::transcript::Locale {
-        match aleph_protocol::terminate::UiLocale::from_env() {
-            aleph_protocol::terminate::UiLocale::Zh => shared_ui_logic::transcript::Locale::Zh,
-            aleph_protocol::terminate::UiLocale::En => shared_ui_logic::transcript::Locale::En,
-        }
+        shared_ui_logic::transcript::Locale::En
     }
 
     pub(super) fn mode_override(&self) -> Option<&str> {

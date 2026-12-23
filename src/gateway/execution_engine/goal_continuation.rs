@@ -636,7 +636,10 @@ pub(super) async fn block_goal_on_failure(
             // it), a "pursuit halted" push would be a false alarm.
             notify_origin(
                 origin,
-                format!("⚠️ Autonomous pursuit of your standing goal halted: {reason}"),
+                aleph_i18n::notifications::goal_halted(
+                    crate::gateway::i18n::delivery_locale(),
+                    &reason,
+                ),
             )
             .await;
         }

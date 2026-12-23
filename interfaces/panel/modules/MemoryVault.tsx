@@ -1,8 +1,9 @@
+import { messageSignal, type Translator } from "../i18n";
 import { cleanup, effect, List, Scroll, signal, Text, untracked, View, type JSX, type ListRef, type ViewRef } from "nsh";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 import { NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelStatus, touchLayout } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
-import { MemoryExport, memoryExportStatus, saveMemoryExport } from "./MemoryExport";
+import { type ExportNotice, MemoryExport, memoryExportStatus, saveMemoryExport } from "./MemoryExport";
 import type { NoteRow } from "./MemoryNebula";
 import { isMemoryReadRefused, MemoryProvenance } from "./MemoryProvenance";
 
@@ -27,8 +28,8 @@ type BatchFailure = { row: BatchRow; message: string; retry: boolean };
 function newBatch() {
   return {
     selecting: signal(false), selection: signal<BatchRow[]>([]), busy: signal(false),
-    message: signal(""), failures: signal<BatchFailure[]>([]), deleted: signal<BatchRow[]>([]), refresh: signal(0),
-    exportMessage: signal(""),
+    message: signal<ExportNotice>(""), failures: signal<BatchFailure[]>([]), deleted: signal<BatchRow[]>([]), refresh: signal(0),
+    exportMessage: signal<ExportNotice>(""),
   };
 }
 
@@ -47,11 +48,11 @@ export function createMemoryBatchScopes() {
 type MemoryStats = { totalFacts: number; totalMemories: number };
 type VaultFacet = "all" | "facts" | "feedback" | "lessons";
 export type VaultReturnContext = { agentId: string; term: string; facet: VaultFacet; offset: number; address: NoteAddress };
-const FACETS: { id: VaultFacet; label: string }[] = [
-  { id: "all", label: "All notes" },
-  { id: "facts", label: "Facts" },
-  { id: "feedback", label: "Feedback" },
-  { id: "lessons", label: "Lessons" },
+const FACETS: { id: VaultFacet; label: (t: Translator) => string }[] = [
+  { id: "all", label: (t: Translator) => t("memory.panel.all_notes") },
+  { id: "facts", label: (t: Translator) => t("memory.panel.facts") },
+  { id: "feedback", label: (t: Translator) => t("memory.panel.feedback") },
+  { id: "lessons", label: (t: Translator) => t("memory.panel.lessons") },
 ];
 
 /** Keep touch targets on one scrollable line so the list retains its height. */
@@ -65,7 +66,7 @@ export function MemoryToolbar(props: { children: JSX.Element; desktopClass?: str
 
 export function MemoryVault(props: {
   sdk: PanelSdk;
-  chinese: () => boolean;
+  t: Translator;
   refreshGeneration: () => number;
   editing: () => boolean;
   agentId: () => string | null;
@@ -81,7 +82,6 @@ export function MemoryVault(props: {
   onDeleteSettled: (agent: string | null, deleted: NoteAddress[]) => void;
   batchScope: ReturnType<typeof createMemoryBatchScopes>;
 }) {
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const agentId = () => props.agentId();
   let restoration = props.returnContext;
   const original = restoration?.address;
@@ -91,7 +91,7 @@ export function MemoryVault(props: {
   const rawRecord = signal<Entry | null>(null);
   const offset = signal(0);
   const loading = signal(false);
-  const error = signal<string | null>(null);
+  const error = messageSignal(props.t);
   const confirming = signal(false);
   let batchScope = 0;
   let request = 0;
@@ -248,7 +248,7 @@ export function MemoryVault(props: {
         state.deleted.set(completed);
         state.failures.set(failed);
         state.selection.set(failed.filter((failure) => failure.retry).map((failure) => failure.row));
-        state.message.set(`${completed.length} deleted · ${failed.length} failed`);
+        state.message.set({ key: "memory.panel.batch_result", args: { deleted: String(completed.length), failed: String(failed.length) } });
         state.refresh.update((revision) => revision + 1);
         if (deleted.length) props.onDeleteSettled(agent, deleted);
       } else if (live()) {
@@ -259,15 +259,14 @@ export function MemoryVault(props: {
             export_type: isRaw ? "raw_records" : "knowledge_notes", items: exported,
           }, null, 2);
           const outcome = await saveMemoryExport(content, isMarkdown ? "markdown" : "json");
-          if (live()) message.set(memoryExportStatus(outcome, props.chinese(),
-            label(`已准备 ${prepared} 条 · ${failed.length} 条不可用`, `${prepared} prepared · ${failed.length} unavailable`)));
+          if (live()) message.set({ outcome, detail:
+            { key: "memory.panel.vault_prepared_prepared_length_unavailable", args: { prepared: String(prepared), length: String(failed.length) } } });
         } else {
-          message.set(label(`所选条目无法导出 · ${failed.length} 条不可用`,
-            `Selected items are unavailable for export · ${failed.length} unavailable`));
+          message.set({ key: "memory.panel.vault_selected_items_are_unavailable_for_export_length", args: { length: String(failed.length) } });
         }
       }
     } catch {
-      if (live()) message.set(label("无法导出所选条目。", "Unable to save the selected memory export."));
+      if (live()) message.set({ key: "memory.panel.vault_unable_to_save_the_selected_memory_export", args: undefined });
     } finally {
       state.busy.set(false);
     }
@@ -277,7 +276,7 @@ export function MemoryVault(props: {
   const pageLimit = () => raw() ? 20 : PAGE_SIZE;
   const rows = () => page()?.rows ?? [];
   const total = () => page()?.total ?? 0;
-  const collection = () => matches() ? "matches" : raw() ? "records" : "notes";
+  const collection = () => matches() ? props.t("memory.panel.matches") : raw() ? props.t("memory.panel.records") : props.t("memory.panel.notes");
 
   async function loadStats(id: string) {
     const generation = ++statsRequest;
@@ -337,7 +336,7 @@ export function MemoryVault(props: {
     const previous = page();
     if (previous?.key !== key || (!showingMatches && offset() !== start)) page.set(null);
     loading.set(true);
-    error.set(null);
+    error.set("");
     offset.set(start);
     try {
       const filtered = filter === "all" ? {} : { facet: filter };
@@ -370,8 +369,8 @@ export function MemoryVault(props: {
         page.set(null);
         props.onReadRefused();
       }
-      error.set(showingMatches ? "Unable to search notes."
-        : readingRaw ? "Unable to read raw records." : "Unable to read notes.");
+      error.set(showingMatches ? { key: "memory.panel.search_failed", args: undefined }
+        : readingRaw ? { key: "memory.panel.read_raw_failed", args: undefined } : { key: "memory.panel.read_notes_failed", args: undefined });
     } finally {
       if (current(generation)) {
         loading.set(false);
@@ -397,7 +396,7 @@ export function MemoryVault(props: {
       scope = undefined;
       request += 1;
       page.set(null);
-      error.set(null);
+      error.set("");
       loading.set(false);
       return;
     }
@@ -420,61 +419,61 @@ export function MemoryVault(props: {
         void loadPage(offset());
         void loadStats(id);
       }
-    }} label={raw() ? "Refresh records" : "Refresh notes"} />
+    }} label={raw() ? props.t("memory.panel.refresh_records") : props.t("memory.panel.refresh_notes")} />
     <PanelAction disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => props.onChangeCollection(!raw())}
-      label={raw() ? "Knowledge notes" : "Raw records"} />
+      label={raw() ? props.t("memory.panel.knowledge") : props.t("memory.panel.raw")} />
     <PanelAction disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => {
       if (selecting()) clearBatch();
       else {
         if (props.compact()) rawRecord.set(null);
         batchState().selecting.set(true);
       }
-    }} label={selecting() ? "Done selecting" : "Select items"} />
+    }} label={selecting() ? props.t("memory.panel.done") : props.t("memory.panel.select")} />
   </MemoryToolbar>;
 
   return <View class={`flex-1 min-h-0 ${touchLayout() ? "gap-1" : "gap-2"}`}>
     <If when={stats()}>{(totals) => <Text class="text-xs tabular-nums text-muted-foreground">
-      {`${totals().totalFacts} notes · ${totals().totalMemories} raw records`}
+      {props.t("memory.panel.vault_totals", { notes: String(totals().totalFacts), records: String(totals().totalMemories) })}
     </Text>}</If>
     <If when={agentId()} else={actions()}>{(id) => <Each of={[id()]} key={(value) => value}>
-      {(agent) => <MemoryExport sdk={props.sdk} chinese={props.chinese} agentId={agent} toolbar={actions} />}
+      {(agent) => <MemoryExport sdk={props.sdk} t={props.t} agentId={agent} toolbar={actions} />}
     </Each>}</If>
     <If when={selecting()}>
       <MemoryToolbar>
-        <Text class="text-sm tabular-nums text-foreground">{label(`已选择 ${selection().length} 条`, `${selection().length} selected`)}</Text>
+        <Text class="text-sm tabular-nums text-foreground">{props.t("memory.panel.vault_length_selected", { length: String(selection().length) })}</Text>
         <PanelAction disabled={loading() || busy() || confirming()} onPress={() => {
           const visible = visibleRows().filter((row) => row.agent_id && !isSelected(row));
           for (const row of visible) toggleRow(row);
-        }} label={label("选择当前页条目", "Select visible entries")} />
+        }} label={props.t("memory.panel.vault_select_visible_entries")} />
         <PanelAction disabled={!selection().length || !connected() || busy() || confirming() || selection().length > MARKDOWN_EXPORT_MAX}
-          onPress={() => void runBatch("markdown")} label={label("导出 Markdown", "Export Markdown")} />
+          onPress={() => void runBatch("markdown")} label={props.t("memory.panel.vault_export_markdown")} />
         <PanelAction disabled={!selection().length || !connected() || busy() || confirming()}
-          onPress={() => void runBatch("export")} label="Export selected" />
+          onPress={() => void runBatch("export")} label={props.t("memory.panel.export")} />
         <If when={canDelete()}>
           <PanelAction tone="danger" disabled={!selection().length || !connected() || busy() || confirming()}
             onPress={() => confirming.set(true)} label={failures().some((failure) => failure.retry)
-              ? "Retry failed deletes" : "Delete selected"} />
+              ? props.t("memory.panel.retry_deletes") : props.t("memory.panel.delete_selected")} />
         </If>
       </MemoryToolbar>
       <If when={selection().length > MARKDOWN_EXPORT_MAX}>
-        <PanelStatus message={label(`最多可导出 ${MARKDOWN_EXPORT_MAX} 条 Markdown 记录。`, `Select ${MARKDOWN_EXPORT_MAX} entries or fewer to export.`)} />
+        <PanelStatus message={props.t("memory.panel.vault_select_markdown_export_max_entries_or_fewer", { markdown_export_max: String(MARKDOWN_EXPORT_MAX) })} />
       </If>
     </If>
     <If when={confirming()}>
       {/* runBatch closes the dialog as it starts, so the run is not awaited here. */}
-      <PanelDialog title={raw() ? "Delete raw records" : "Delete notes"}
-        confirm={{ label: "Confirm batch delete", tone: "danger", disabled: !canDelete() || !connected(),
+      <PanelDialog title={raw() ? props.t("memory.panel.delete_raw") : props.t("memory.panel.delete_notes")}
+        confirm={{ label: props.t("memory.panel.confirm_batch"), tone: "danger", disabled: !canDelete() || !connected(),
           run: () => { void runBatch("delete"); } }}
-        cancel={{ label: "Cancel", run: () => confirming.set(false) }}>
-        <Text class="text-sm text-foreground">{`Permanently delete ${selection().length} selected ${raw() ? "raw records" : "notes"}?`}</Text>
+        cancel={{ label: props.t("common.cancel"), run: () => confirming.set(false) }}>
+        <Text class="text-sm text-foreground">{raw() ? props.t("memory.panel.confirm_raw", { count: String(selection().length) }) : props.t("memory.panel.confirm_notes", { count: String(selection().length) })}</Text>
       </PanelDialog>
     </If>
-    <If when={batchMessage()}>{(message) => <PanelStatus message={message()} />}</If>
-    <If when={batchState().exportMessage()}>{(message) => <PanelStatus message={message()} />}</If>
+    <If when={batchMessage()}>{(message) => <PanelStatus message={memoryExportStatus(props.t, message())} />}</If>
+    <If when={batchState().exportMessage()}>{(message) => <PanelStatus message={memoryExportStatus(props.t, message())} />}</If>
     <If when={deletedRows().length > 0 || failures().length > 0}>
       <Scroll class="max-h-28">
         <Each of={deletedRows()} key={rowKey}>{(row) => <Text class="text-xs text-muted-foreground">
-          {`${row().content.slice(0, 80)} · Deleted`}
+          {props.t("memory.panel.deleted_row", { item: String(row().content.slice(0, 80)) })}
         </Text>}</Each>
         <Each of={failures()} key={(failure) => rowKey(failure.row)}>{(failure) => <Text class="text-xs text-destructive">
           {`${failure().row.content.slice(0, 80)} · ${failure().message}`}
@@ -483,7 +482,7 @@ export function MemoryVault(props: {
     </If>
     <If when={!raw()}>
       <MemoryToolbar desktopClass="flex-row flex-wrap gap-1">
-        <Each of={FACETS} key={(item) => item.id}>{(item) => <PanelAction tone="quiet" label={item().label}
+        <Each of={FACETS} key={(item) => item.id}>{(item) => <PanelAction tone="quiet" label={item().label(props.t)}
           class="border-border selected:border-primary selected:bg-(--pane-raised)"
           selected={facet() === item().id} disabled={props.editing()} onPress={() => facet.set(item().id)} />}</Each>
       </MemoryToolbar>
@@ -491,15 +490,15 @@ export function MemoryVault(props: {
     <If when={error()}>{(message) => <View class="flex-row items-center gap-2">
       <View class="min-w-0 flex-1"><PanelStatus error message={message()} /></View>
       <PanelAction disabled={!connected() || loading()} onPress={() => void loadPage(offset())}
-        label={matches() ? "Retry search" : `Retry ${collection()}`} />
+        label={matches() ? props.t("memory.panel.retry_search") : props.t("memory.panel.vault_retry", { name: String(collection()) })} />
     </View>}</If>
     <If when={loading()}><PanelStatus
-      message={page() ? `Refreshing ${collection()}…` : matches() ? "Searching…" : raw() ? "Loading records…" : "Loading notes…"} />
+      message={page() ? props.t("memory.panel.vault_refreshing", { name: String(collection()) }) : matches() ? props.t("memory.panel.searching") : raw() ? props.t("memory.panel.loading_records") : props.t("memory.panel.loading_notes")} />
     </If>
     <If when={!rawRecord() || !props.compact()}>
       <List testID="memory-vault-list" ref={(node) => { list = node; }} each={visibleRows()} keyExtractor={rowKey} class="flex-1 min-h-0"
         empty={<If when={page() && !loading() && !error()}>
-          <PanelEmpty text={matches() ? "No matching notes" : raw() ? "No records" : "No notes"} />
+          <PanelEmpty text={matches() ? props.t("memory.panel.no_matches") : raw() ? props.t("memory.panel.no_records") : props.t("memory.panel.no_notes")} />
         </If>}>
         {(row) => {
           const title = () => raw() ? row().content.slice(0, 120) : row().content;
@@ -513,7 +512,7 @@ export function MemoryVault(props: {
           const returningToRow = isOriginalRow(row());
           if (returningToRow) cleanup(() => { originalRow = undefined; });
           return <If when={row().agent_id} else={<Text class="py-2 text-sm text-muted-foreground">{title()}</Text>}>
-            {(owner) => <NavigationRow label={selecting() ? `Select ${title()}` : title()} disabled={props.editing() || busy() || confirming()}
+            {(owner) => <NavigationRow label={selecting() ? props.t("memory.panel.select_row", { title: String(title()) }) : title()} disabled={props.editing() || busy() || confirming()}
               selected={selecting() && isSelected(row())}
               buttonRef={returningToRow ? (node) => { originalRow = node; } : undefined}
               onLayout={returningToRow ? focusOriginalRow : undefined}
@@ -536,23 +535,23 @@ export function MemoryVault(props: {
       <If when={page()}><MemoryToolbar>
         <If when={!matches() || total() > PAGE_SIZE}>
           <PanelAction disabled={!offset() || loading() || props.editing()} onPress={() => movePage(-1)}
-            label={`Previous ${collection()}`} />
+            label={props.t("memory.panel.vault_previous", { name: String(collection()) })} />
         </If>
         <Text class="text-xs tabular-nums text-muted-foreground">{total()
-          ? `${offset() + 1}–${offset() + visibleRows().length} of ${total()}${matches() ? " returned matches" : ""}`
-          : `0 ${collection()}`}</Text>
+          ? matches() ? props.t("memory.panel.matches_range", { start: String(offset() + 1), end: String(offset() + visibleRows().length), total: String(total()) }) : props.t("memory.panel.vault_range", { start: String(offset() + 1), end: String(offset() + visibleRows().length), total: String(total()) })
+          : props.t("memory.panel.vault_zero", { name: String(collection()) })}</Text>
         <If when={!matches() || total() > PAGE_SIZE}>
           <PanelAction disabled={offset() + pageLimit() >= total() || loading() || props.editing()} onPress={() => movePage(1)}
-            label={`Next ${collection()}`} />
+            label={props.t("memory.panel.vault_next", { name: String(collection()) })} />
         </If>
       </MemoryToolbar></If>
     </If>
     <If when={rawRecord()}>{(record) => <View class="flex-1 min-h-0 gap-2">
-      <PanelAction tone="quiet" class="self-start" onPress={() => rawRecord.set(null)} label="Back to records" />
+      <PanelAction tone="quiet" class="self-start" onPress={() => rawRecord.set(null)} label={props.t("memory.panel.back")} />
       <Scroll scrollbar class="flex-1 min-h-0">
         <Text class="text-sm text-foreground">{record().content}</Text>
         <Each of={record().agent_id ? [record()] : []} key={rowKey}>
-          {(row) => <MemoryProvenance sdk={props.sdk} kind="raw" agentId={row().agent_id!} target={row().id} />}
+          {(row) => <MemoryProvenance t={props.t} sdk={props.sdk} kind="raw" agentId={row().agent_id!} target={row().id} />}
         </Each>
       </Scroll>
     </View>}</If>

@@ -21,6 +21,7 @@ name = "aleph-tui"
 path = "src/main.rs"
 
 [dependencies]
+aleph-i18n = { path = "../../shared/i18n" }
 # Aleph dependencies
 aleph-client = { path = "../../shared/client" }
 aleph-protocol = { path = "../../shared/protocol" }

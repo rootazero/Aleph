@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelDialog, PanelEmpty, PanelInput, PanelStatus } from "../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
@@ -11,10 +12,9 @@ type TeamDetail = {
 type LifecycleAction = "disband" | "delete";
 
 export function TeamDetails(props: {
-  sdk: PanelSdk; teamId: string; chinese: () => boolean; inline?: boolean; allowDelete?: boolean;
+  sdk: PanelSdk; teamId: string; t: Translator; inline?: boolean; allowDelete?: boolean;
   onUnavailable: () => void; onName: (name: string) => void; onChanged: () => void;
 }) {
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const details = signal<TeamDetail | null>(null);
   const loading = signal(false);
   const error = signal(false);
@@ -23,7 +23,7 @@ export function TeamDetails(props: {
   const renameError = signal(false);
   const lifecycle = signal<{ action: LifecycleAction; name: string; key: string } | null>(null);
   const lifecycleError = signal(false);
-  const title = (action: LifecycleAction) => action === "delete" ? t("Delete team", "删除团队") : t("Disband team", "解散团队");
+  const title = (action: LifecycleAction) => action === "delete" ? props.t("teams.panel.details_delete_team") : props.t("teams.panel.details_disband_team");
   const closeLifecycle = () => { if (!saving()) lifecycle.set(null); };
   let attempt: { name: string; key: string } | null = null;
   let disposed = false;
@@ -118,29 +118,29 @@ export function TeamDetails(props: {
   void load();
   const content = <View class="gap-3 p-2">
       <PanelAction class="self-start" disabled={loading() || saving() || draft() !== null} onPress={() => void load()}
-        label={t("Refresh team details", "刷新团队详情")} />
-      <If when={loading()}><PanelStatus message={t("Loading team details…", "正在加载团队详情…")} /></If>
-      <If when={error()}><PanelStatus error message={t("Unable to read team details.", "无法读取团队详情。")} /></If>
+        label={props.t("teams.panel.details_refresh_team_details")} />
+      <If when={loading()}><PanelStatus message={props.t("teams.panel.details_loading_team_details")} /></If>
+      <If when={error()}><PanelStatus error message={props.t("teams.panel.details_unable_to_read_team_details")} /></If>
       <If when={details()}>{(data) => <View class="gap-2">
         <Text class="text-base font-semibold text-foreground">{data().team.name}</Text>
         <If when={draft() !== null} else={
-          <PanelAction class="self-start" onPress={() => draft.set(data().team.name)} label={t("Rename team", "重命名团队")} />
+          <PanelAction class="self-start" onPress={() => draft.set(data().team.name)} label={props.t("teams.panel.details_rename_team")} />
         }>
-          <PanelInput accessibilityLabel={t("Team name", "团队名称")} value={draft() ?? ""} disabled={saving() || renameError()}
+          <PanelInput accessibilityLabel={props.t("teams.panel.details_team_name")} value={draft() ?? ""} disabled={saving() || renameError()}
             onChange={({ value }) => draft.set(value)} />
           <View class="flex-row flex-wrap gap-2">
             <PanelAction tone="primary" disabled={saving() || !draft()?.trim() || draft()?.trim() === data().team.name} onPress={() => void rename()}
-              label={renameError() ? t("Retry team rename", "重试重命名") : t("Save team name", "保存团队名称")} />
+              label={renameError() ? props.t("teams.panel.details_retry_team_rename") : props.t("teams.panel.details_save_team_name")} />
             <PanelAction tone="quiet" disabled={saving()} onPress={() => { draft.set(null); attempt = null; renameError.set(false); }}
-              label={renameError() ? t("Close rename", "关闭重命名") : t("Cancel rename", "取消重命名")} />
+              label={renameError() ? props.t("teams.panel.details_close_rename") : props.t("teams.panel.details_cancel_rename")} />
           </View>
-          <If when={renameError()}><PanelStatus error message={t("Team rename could not be confirmed.", "无法确认团队名称已变更。")} /></If>
+          <If when={renameError()}><PanelStatus error message={props.t("teams.panel.details_team_rename_could_not_be_confirmed")} /></If>
         </If>
         <If when={data().team.description}><Text class="text-foreground">{data().team.description}</Text></If>
-        <Text class="text-muted-foreground">{t("Status", "状态")} · {data().team.status === "disbanded" ? t("Disbanded", "已解散") : t("Active", "活跃")}</Text>
-        <Text class="text-muted-foreground">{t("Lead", "组长")} · {data().team.leader_id}</Text>
-        <Text class="text-sm font-semibold text-foreground">{t("Members", "成员")}</Text>
-        <If when={data().members.length === 0}><PanelEmpty text={t("No team members.", "暂无团队成员。")} /></If>
+        <Text class="text-muted-foreground">{props.t("teams.panel.details_status")} · {data().team.status === "disbanded" ? props.t("teams.panel.details_disbanded") : props.t("teams.panel.details_active")}</Text>
+        <Text class="text-muted-foreground">{props.t("teams.panel.details_lead")} · {data().team.leader_id}</Text>
+        <Text class="text-sm font-semibold text-foreground">{props.t("teams.panel.details_members")}</Text>
+        <If when={data().members.length === 0}><PanelEmpty text={props.t("teams.panel.details_no_team_members")} /></If>
         <Each of={data().members} key={(member) => member.agent_id}>{(row) =>
           <View class="flex-row flex-wrap justify-between gap-2 border-b border-border py-2">
             <Text class="text-foreground">{row().agent_id}</Text>
@@ -152,20 +152,20 @@ export function TeamDetails(props: {
             <PanelAction tone="danger" disabled={saving()} onPress={() => {
               lifecycleError.set(false);
               lifecycle.set({ action: data().team.status === "active" ? "disband" : "delete", name: data().team.name, key: newIdempotencyKey() });
-            }} label={title(data().team.status === "active" ? "disband" : "delete")} />
+            }} label={data().team.status === "active" ? props.t("teams.panel.details_disband_team") : props.t("teams.panel.details_delete_team")} />
           </View>
         </If>
       </View>}</If>
       <If when={lifecycle()}>{(request) => <PanelDialog title={title(request().action)}
-        cancel={{ label: t("Cancel", "取消"), run: closeLifecycle }}
+        cancel={{ label: props.t("common.cancel"), run: closeLifecycle }}
         confirm={{
-          label: lifecycleError() ? t("Retry team change", "重试团队变更") : title(request().action),
+          label: lifecycleError() ? props.t("teams.panel.details_retry_team_change") : title(request().action),
           tone: "danger", disabled: saving(), run: () => changeTeam(request()),
         }}>
         <Text class="text-sm text-foreground">{request().action === "delete"
-          ? t(`Permanently delete ${request().name} and its task history?`, `永久删除 ${request().name} 及其任务历史？`)
-          : t(`Disband ${request().name}?`, `解散 ${request().name}？`)}</Text>
-        <If when={lifecycleError()}><PanelStatus error message={t("The team change could not be confirmed.", "无法确认团队状态已变更。")} /></If>
+          ? props.t("teams.panel.details_permanently_delete_name_and_its_task_history", { name: String(request().name) })
+          : props.t("teams.panel.details_disband_name", { name: String(request().name) })}</Text>
+        <If when={lifecycleError()}><PanelStatus error message={props.t("teams.panel.details_the_team_change_could_not_be_confirmed")} /></If>
       </PanelDialog>}</If>
     </View>;
   return props.inline ? content : <Scroll class="min-h-0 flex-1">{content}</Scroll>;

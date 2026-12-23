@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { PanelFloat } from "../../ui";
 import { PanelAction } from "../../ui";
@@ -22,14 +23,13 @@ export function ContextSheet(props: {
   turnTokens: () => number | null;
   sdk: PanelSdk;
   project: (data: unknown) => unknown;
-  chinese: () => boolean;
+  t: Translator;
   close: () => void;
 }) {
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
-  const unknown = () => label("未知", "Unknown");
+  const unknown = () => props.t("chat.panel.context_sheet_unknown");
   const zoneLabel = (zone: string) => {
-    if (zone === "stable") return label("稳定", "stable");
-    if (zone === "dynamic") return label("动态", "dynamic");
+    if (zone === "stable") return props.t("chat.panel.context_sheet_stable");
+    if (zone === "dynamic") return props.t("chat.panel.context_sheet_dynamic");
     return zone;
   };
   const state = signal<State>({ kind: "loading" });
@@ -64,58 +64,55 @@ export function ContextSheet(props: {
   return (
     <PanelFloat inset class="gap-2 p-3">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="font-semibold">{label("上下文", "Context")}</Text>
+        <Text class="font-semibold">{props.t("chat.panel.context")}</Text>
         <View class="flex-row gap-2">
           <PanelAction onPress={() => void load(props.session())} disabled={state().kind === "loading"}>
-            <Text>{label("刷新上下文", "Refresh Context")}</Text>
+            <Text>{props.t("chat.panel.context_sheet_refresh_context")}</Text>
           </PanelAction>
-          <PanelAction onPress={props.close}><Text>{label("关闭上下文", "Close Context")}</Text></PanelAction>
+          <PanelAction onPress={props.close}><Text>{props.t("chat.panel.context_sheet_close_context")}</Text></PanelAction>
         </View>
       </View>
       <If when={props.turnTokens() !== null}>
-        <Text>{label(`最近完成的回合累计 · ${props.turnTokens()} 个 token`,
-          `Last completed turn · ${props.turnTokens()} tokens`)}</Text>
+        <Text>{props.t("chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens", { turn_tokens: props.turnTokens()! })}</Text>
       </If>
-      <If when={state().kind === "loading"}><Text>{label("正在加载上下文…", "Loading Context…")}</Text></If>
+      <If when={state().kind === "loading"}><Text>{props.t("chat.panel.context_sheet_loading_context")}</Text></If>
       <If when={state().kind === "unmeasured"}>
-        <Text class="text-muted-foreground">{label("尚未测量任何请求。", "No request measured yet.")}</Text>
+        <Text class="text-muted-foreground">{props.t("chat.panel.context_sheet_no_request_measured_yet")}</Text>
       </If>
       <If when={state().kind === "unavailable"}>
-        <Text class="text-muted-foreground">{label("无法获取上下文。", "Context is unavailable.")}</Text>
+        <Text class="text-muted-foreground">{props.t("chat.panel.context_sheet_context_is_unavailable")}</Text>
       </If>
       <If when={counts()}>
         {(view) => (
           <Scroll class="max-h-56">
             <View class="gap-1">
               <Text class="text-muted-foreground">
-                {label(`最近一次测量的请求 · 第 ${view().turn} 轮`, `Last measured request · turn ${view().turn}`)}
+                {props.t("chat.panel.context_sheet_last_measured_request_turn_turn", { turn: String(view().turn) })}
               </Text>
               <Text>
-                {label("系统提示词", "System Prompt")} · {view().system_prompt_bytes === null ? unknown() :
-                  label(`发送了 ${view().system_prompt_bytes} 字节`, `${view().system_prompt_bytes} bytes sent`)}
+                {props.t("chat.panel.context_sheet_system_prompt")} · {view().system_prompt_bytes === null ? unknown() :
+                  props.t("chat.panel.context_sheet_system_prompt_bytes_bytes_sent", { system_prompt_bytes: String(view().system_prompt_bytes) })}
               </Text>
-              <Text>{label(`技能 · 裁剪前 ${view().skill_pre_trim_bytes} 字节（属于系统提示词）`,
-                `Skill · ${view().skill_pre_trim_bytes} bytes before trimming (part of System Prompt)`)}</Text>
-              <Text>{label(`工具定义 · ${view().tool_schema_bytes} 字节`, `Tool schemas · ${view().tool_schema_bytes} bytes`)}</Text>
+              <Text>{props.t("chat.panel.context_sheet_skill_skill_pre_trim_bytes_bytes", { skill_pre_trim_bytes: String(view().skill_pre_trim_bytes) })}</Text>
+              <Text>{props.t("chat.panel.context_sheet_tool_schemas_tool_schema_bytes_bytes", { tool_schema_bytes: String(view().tool_schema_bytes) })}</Text>
               <Text>
-                {label("工具结果", "Tool results")} · {view().tool_result_tokens === null ? unknown() :
-                  label(`约 ${view().tool_result_tokens} 个 token`, `${view().tool_result_tokens} estimated tokens`)}
+                {props.t("chat.panel.context_sheet_tool_results")} · {view().tool_result_tokens === null ? unknown() :
+                  props.t("chat.panel.context_sheet_tool_result_tokens_estimated_tokens", { tool_result_tokens: String(view().tool_result_tokens) })}
               </Text>
               <Text>
-                {label("提供商输入", "Provider input")} · {view().provider_total === null ? unknown() :
-                  label(`${view().provider_total} 个 token`, `${view().provider_total} tokens`)}
+                {props.t("chat.panel.context_sheet_provider_input")} · {view().provider_total === null ? unknown() :
+                  props.t("chat.panel.context_sheet_provider_total_tokens", { provider_total: view().provider_total! })}
               </Text>
               <If when={view().tools.length > 0}>
-                <Text class="mt-2 text-muted-foreground">{label("工具定义测量", "Tool schema measurements")}</Text>
+                <Text class="mt-2 text-muted-foreground">{props.t("chat.panel.context_sheet_tool_schema_measurements")}</Text>
                 <Each of={view().tools} key={(tool) => tool.name}>
-                  {(tool) => <Text>{tool().name} · {label(`定义 ${tool().schema_bytes} 字节 · 描述 ${tool().description_bytes} 字节`,
-                    `${tool().schema_bytes} schema bytes · ${tool().description_bytes} description bytes`)}</Text>}
+                  {(tool) => <Text>{tool().name} · {props.t("chat.panel.context_sheet_schema_bytes_schema_bytes_description_bytes", { schema_bytes: String(tool().schema_bytes), description_bytes: String(tool().description_bytes) })}</Text>}
                 </Each>
               </If>
               <If when={view().layers.length > 0}>
-                <Text class="mt-2 text-muted-foreground">{label("裁剪前的系统提示词分层", "System Prompt layers before trimming")}</Text>
+                <Text class="mt-2 text-muted-foreground">{props.t("chat.panel.context_sheet_system_prompt_layers_before_trimming")}</Text>
                 <Each of={view().layers} key={(layer) => `${layer.zone}/${layer.name}`}>
-                  {(layer) => <Text>{layer().name} · {label(`${layer().bytes} 字节`, `${layer().bytes} bytes`)} ({zoneLabel(layer().zone)})</Text>}
+                  {(layer) => <Text>{layer().name} · {props.t("chat.panel.context_sheet_bytes_bytes", { bytes: String(layer().bytes) })} ({zoneLabel(layer().zone)})</Text>}
                 </Each>
               </If>
             </View>

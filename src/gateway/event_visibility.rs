@@ -3873,6 +3873,7 @@ mod tests {
                 run_id: "r1".into(),
                 seq: 1,
                 error: "e".into(),
+                receipt: Default::default(),
                 error_code: None,
                 session_key: None,
             },

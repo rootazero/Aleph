@@ -1,3 +1,4 @@
+import { resolveMessage, type Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { PanelAction, PanelCheck, PanelHeading, PanelStatus } from "../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
@@ -20,7 +21,7 @@ export function createCapabilitySettings(
   const loadError = signal("");
   const unsupported = signal(false);
   const writing = signal<string | null>(null);
-  const notice = signal<{ id: string; text(chinese?: boolean): string; failed: boolean } | null>(null);
+  const notice = signal<{ id: string; text(t: Translator): string; failed: boolean } | null>(null);
   let mounted = true;
   const active = () => mounted && sdk.active();
   let revision = 0;
@@ -59,7 +60,7 @@ export function createCapabilitySettings(
       const receipt = await setCapabilitySetting(sdk, item, enabled);
       if (!active()) return { kind: "ignored" };
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
-      notice.set({ id: item.id, text: (chinese) => capabilityReceiptMessage(receipt, chinese), failed: receipt.outcome === "apply_failed" });
+      notice.set({ id: item.id, text: t => resolveMessage(t, capabilityReceiptMessage(receipt)), failed: receipt.outcome === "apply_failed" });
       return { kind: "confirmed", receipt };
     } catch (error) {
       if (!active()) return { kind: "ignored" };
@@ -67,7 +68,7 @@ export function createCapabilitySettings(
       const text = conflict ? "This setting changed. Review its current value and try again."
         : error instanceof Error ? error.message : String(error);
       notice.set({ id: item.id, failed: true,
-        text: (chinese) => conflict && chinese ? "此设置已变更。请核对当前值后重试。" : text });
+        text: t => conflict ? t("capabilities.panel.this_setting_changed_review_its_current_value_and") : text });
       reloadPending = true;
       loading.set(true);
       return !(error instanceof RpcError) || error.code === HOST_UNAVAILABLE
@@ -99,48 +100,48 @@ export function createCapabilitySettings(
 
 export type CapabilitySettingsModel = ReturnType<typeof createCapabilitySettings>;
 
-export function CapabilityStatus(props: { model: CapabilitySettingsModel; chinese?: boolean }) {
+export function CapabilityStatus(props: { model: CapabilitySettingsModel; t: Translator }) {
   return (
     <>
       <If when={props.model.loading()}>
-        <PanelStatus message={props.chinese ? "正在加载能力设置…" : "Loading capability settings…"} />
+        <PanelStatus message={props.t("capabilities.panel.loading_capability_settings")} />
       </If>
       <If when={props.model.loadError() && !props.model.unsupported()}>
         <View class="items-start gap-1">
           <PanelStatus error message={props.model.loadError()} />
-          <PanelAction onPress={() => void props.model.refresh()} label={props.chinese ? "重试能力设置" : "Retry capability settings"} />
+          <PanelAction onPress={() => void props.model.refresh()} label={props.t("capabilities.panel.retry_capability_settings")} />
         </View>
       </If>
     </>
   );
 }
 
-const chineseRuntime: Record<string, string> = {
-  available: "可用", disabled: "已停用", failed: "失败", ready: "已就绪", pending: "待处理",
-  connecting: "正在连接", disconnected: "未连接", cold: "未连接", starting: "正在启动", stopping: "正在停止",
-  retryable_error: "可重试", connected: "已连接", unavailable: "不可用", restart_required: "需要重启",
+const runtimeLabels: Record<string, (t: Translator) => string> = {
+  available: t => t("capabilities.panel.runtime_available"), disabled: t => t("capabilities.panel.runtime_disabled"), failed: t => t("capabilities.panel.runtime_failed"), ready: t => t("capabilities.panel.runtime_ready"), pending: t => t("capabilities.panel.runtime_pending"),
+  connecting: t => t("capabilities.panel.runtime_connecting"), disconnected: t => t("capabilities.panel.runtime_disconnected"), cold: t => t("capabilities.panel.runtime_cold"), starting: t => t("capabilities.panel.runtime_starting"), stopping: t => t("capabilities.panel.runtime_stopping"),
+  retryable_error: t => t("capabilities.panel.runtime_retryable_error"), connected: t => t("capabilities.panel.runtime_connected"), unavailable: t => t("capabilities.panel.runtime_unavailable"), restart_required: t => t("capabilities.panel.runtime_restart_required"),
 };
 
 export function CapabilityToggle(props: {
   model: CapabilitySettingsModel;
   item: CapabilitySetting;
   label?: string;
-  chinese?: boolean;
+  t: Translator;
   disabled?: boolean;
   onApplied?: () => void;
 }) {
   const label = () => {
     if (props.label) return props.label;
-    if (props.chinese && props.item.kind === "memory") return "记忆与 Nebula";
-    if (props.chinese && props.item.id === "gateway:network") return "Gateway 网络接入";
+    if (props.item.kind === "memory") return props.t("capabilities.panel.memory_and_nebula");
+    if (props.item.id === "gateway:network") return props.t("capabilities.panel.gateway_network_access");
     return props.item.label;
   };
   const state = () => {
     const item = props.item;
     const observed = item.id !== "gateway:network" || item.configured_enabled === item.effective_enabled ? undefined
-      : item.effective_enabled ? (props.chinese ? "当前已启用" : "Currently enabled")
-      : (props.chinese ? "当前已停用" : "Currently disabled");
-    const runtime = (props.chinese ? chineseRuntime[item.runtime_state] : undefined) ?? item.runtime_state.replaceAll("_", " ");
+      : item.effective_enabled ? (props.t("capabilities.panel.currently_enabled"))
+      : (props.t("capabilities.panel.currently_disabled"));
+    const runtime = Object.hasOwn(runtimeLabels, item.runtime_state) ? runtimeLabels[item.runtime_state](props.t) : item.runtime_state.replaceAll("_", " ");
     return [item.origin, ...item.aliases, runtime, observed, item.blocked_reason].filter(Boolean).join(" · ");
   };
   const apply = (enabled: boolean) => props.model.set(props.item, enabled).then((result) => {
@@ -154,11 +155,11 @@ export function CapabilityToggle(props: {
         disabled={disabled()} change={apply} />
       <Text class="text-xs text-muted-foreground">{state()}</Text>
       <If when={props.item.id === "gateway:network" && props.item.runtime_state === "retryable_error"}>
-        <PanelAction label={props.chinese ? "重试网络接入" : "Retry network access"}
+        <PanelAction label={props.t("capabilities.panel.retry_network_access")}
           disabled={disabled()} onPress={() => void apply(true)} />
       </If>
       <If when={props.model.notice()?.id === props.item.id}>
-        <PanelStatus error={props.model.notice()?.failed} message={props.model.notice()?.text(props.chinese) ?? ""} />
+        <PanelStatus error={props.model.notice()?.failed} message={props.model.notice()?.text(props.t) ?? ""} />
       </If>
     </View>
   );
@@ -169,7 +170,7 @@ export function CapabilityActivation(props: {
   kinds: readonly string[];
   title?: string;
   filter?: (item: CapabilitySetting) => boolean;
-  chinese?: () => boolean;
+  t: Translator;
   disabled?: () => boolean;
   onApplied?: () => void;
 }) {
@@ -177,12 +178,12 @@ export function CapabilityActivation(props: {
   return (
     <View class="gap-2">
       <If when={props.title}><PanelHeading level={2}>{props.title ?? ""}</PanelHeading></If>
-      <CapabilityStatus model={props.model} chinese={props.chinese?.()} />
+      <CapabilityStatus model={props.model} t={props.t} />
       <If when={props.model.unsupported() && props.kinds.includes("memory")}>
-        <PanelStatus message={props.chinese?.() ? "此网关未提供能力设置。" : "This Gateway does not expose capability settings."} />
+        <PanelStatus message={props.t("capabilities.panel.this_gateway_does_not_expose_capability_settings")} />
       </If>
       <Each of={selected()} key={(item) => item.id}>
-        {(item) => <CapabilityToggle model={props.model} item={item()} chinese={props.chinese?.()}
+        {(item) => <CapabilityToggle model={props.model} item={item()} t={props.t}
           disabled={props.disabled?.()} onApplied={props.onApplied} />}
       </Each>
     </View>

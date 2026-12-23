@@ -57,17 +57,7 @@ impl DeliveryTarget for WebhookTarget {
             }
         };
 
-        let body = serde_json::json!({
-            "source_type": payload.source_type,
-            "task_name": payload.task_name,
-            "agent_id": payload.agent_id,
-            "output": payload.output,
-            "channel_id": payload.channel_id,
-            "metadata": payload.metadata,
-        });
-
-        let body_bytes =
-            serde_json::to_vec(&body).map_err(|e| DeliveryError::Failed(e.to_string()))?;
+        let body_bytes = webhook_body(payload)?;
 
         // Build headers
         let mut header_map = HeaderMap::new();
@@ -110,5 +100,29 @@ impl DeliveryTarget for WebhookTarget {
             ))),
             Err(e) => Err(DeliveryError::Failed(format!("Request failed: {e}"))),
         }
+    }
+}
+
+fn webhook_body(payload: &DeliveryPayload) -> Result<Vec<u8>, DeliveryError> {
+    serde_json::to_vec(payload).map_err(|e| DeliveryError::Failed(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::shared::alert::failure_alert_payload;
+
+    #[test]
+    fn i18n_cron_webhook_omits_missing_locale() {
+        let mut payload = failure_alert_payload("cron", "daily", "job", "timeout", None);
+        let body = |payload: &DeliveryPayload| {
+            serde_json::from_slice::<serde_json::Value>(&webhook_body(payload).unwrap()).unwrap()
+        };
+        let mut expected = body(&payload);
+        assert!(expected.get("locale").is_none());
+        assert_eq!(expected.as_object().unwrap().len(), 6);
+        expected["locale"] = "zh-Hans".into();
+        payload.locale = Some("zh-Hans".into());
+        assert_eq!(body(&payload), expected);
     }
 }

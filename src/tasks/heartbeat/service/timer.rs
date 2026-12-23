@@ -449,6 +449,7 @@ async fn execute_heartbeat_tick_as(
                                         task.delivery_config
                                     {
                                         let payload = DeliveryPayload {
+                                            locale: None,
                                             source_type: "heartbeat".into(),
                                             task_name: task.name.clone(),
                                             agent_id: task.agent_id.clone(),
@@ -759,7 +760,8 @@ async fn deliver_alert(
     alert: PendingHeartbeatAlert,
     ctx: &TickContext,
 ) {
-    let payload = failure_alert_payload("heartbeat", &alert.task_name, task_id, &alert.message);
+    let payload =
+        failure_alert_payload("heartbeat", &alert.task_name, task_id, &alert.message, None);
     let config = crate::tasks::shared::delivery::DeliveryConfig {
         mode: crate::tasks::shared::delivery::DeliveryMode::Primary,
         targets: vec![alert.target],

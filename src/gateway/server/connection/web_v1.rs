@@ -397,6 +397,13 @@ async fn redirect_community_entry(
     redirect_panel_entry(query, &format!("/v1/panel/#{path}")).await
 }
 
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 async fn redirect_panel_entry(
     query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
     destination: &str,
@@ -404,8 +411,11 @@ async fn redirect_panel_entry(
     if query.is_some() {
         // The middleware keeps query contents out of this handler. Only the
         // browser sees its original URL and submits a ticket to the session API.
+        let locale = crate::gateway::i18n::delivery_locale();
+        let tag = locale.tag();
+        let open = escape_html(&aleph_i18n::notifications::open_panel(locale));
         let handoff = format!(
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Aleph Panel</title><script src="/v1/panel-entry.js" defer></script></head><body><a id="panel-entry" href="{destination}">Open Aleph Panel</a></body></html>"#,
+            r#"<!doctype html><html lang="{tag}"><head><meta charset="utf-8"><title>Aleph Panel</title><script src="/v1/panel-entry.js" defer></script></head><body><a id="panel-entry" href="{destination}">{open}</a></body></html>"#,
         );
         return (
             [
@@ -429,10 +439,21 @@ async fn redirect_panel_entry(
 }
 
 async fn canvas_frame() -> impl IntoResponse {
-    let document = include_str!("canvas_frame.html").replace(
-        "MAX_CANVAS_FRAME_CHARS",
-        &aleph_protocol::canvas::MAX_HTML_ASSET_BYTES.to_string(),
-    );
+    let locale = crate::gateway::i18n::delivery_locale();
+    let document = include_str!("canvas_frame.html")
+        .replace("FRAME_LANGUAGE", locale.tag())
+        .replace(
+            "{frame_title}",
+            &escape_html(&aleph_i18n::notifications::canvas_frame(locale)),
+        )
+        .replace(
+            "{content_title}",
+            &escape_html(&aleph_i18n::notifications::canvas_content(locale)),
+        )
+        .replace(
+            "MAX_CANVAS_FRAME_CHARS",
+            &aleph_protocol::canvas::MAX_HTML_ASSET_BYTES.to_string(),
+        );
     (
         [
             (header::CACHE_CONTROL, "no-store"),

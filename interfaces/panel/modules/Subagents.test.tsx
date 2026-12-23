@@ -11,7 +11,7 @@ type Method = (params: unknown) => unknown;
 async function openSubagents(methods: Record<string, Method>, width = 1440, chinese = false) {
   const calls: { method: string; params: unknown }[] = [];
   const app = await open("../App.tsx", {
-    platform: "linux", width, height: 1400,
+    platform: "linux", locale: "en-US", width, height: 1400,
     storage: { [`aleph.panel.layout.v1:${CONNECTED.endpoint}:${CONNECTED.subject}`]: JSON.stringify({
       version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" },
     }) },
@@ -20,7 +20,7 @@ async function openSubagents(methods: Record<string, Method>, width = 1440, chin
       "aleph.rpc": async ({ method, params }: { method: string; params: unknown }) => {
         calls.push({ method, params });
         if (method === "health") return { result: { status: "healthy" } };
-        if (method === "general_config.get") return { result: { language: chinese ? "zh-CN" : "en" } };
+        if (method === "general_config.get") return { result: { language: chinese ? "zh-CN" : null } };
         if (method === "panel.capabilities.snapshot") return { result: { revision: 1, declarations: [], project_context: { project_id: null, generation: 0 } } };
         if (method === "sessions.list") return { result: { sessions: [{ key: "session-a", label: "Latency conversation" }] } };
         const handler = methods[method];
@@ -117,7 +117,7 @@ test("Subagents compact Back restores focus and ArrowRight reaches the child", a
   await app.waitFor("Model · nested-model");
 });
 
-test("Subagents distinguishes missing child, empty history, failure and denied retry", async () => {
+test("i18n_subagent_errors_switch Subagents distinguishes missing child, empty history, failure and denied retry", async () => {
   let current = { ...node, child_session: null as string | null };
   let attempt = 0;
   const { app, reads } = await openSubagents({
@@ -139,6 +139,10 @@ test("Subagents distinguishes missing child, empty history, failure and denied r
   await app.press("Refresh transcript");
   await app.waitFor("Child transcript could not be loaded.");
   await app.press("Refresh transcript");
+  await app.waitFor("This account cannot read the child transcript.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("当前账号无权读取子会话记录。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("This account cannot read the child transcript.");
   expect(reads().length).toBe(3);
 });
@@ -217,4 +221,13 @@ test("Subagents drops pending transcript replies across module cleanup and SDK r
     expect(app.shows("id:subagents-detail")).toBe(false);
     expect(reads().length).toBe(1);
   }
+});
+
+test("i18n_subagent_errors_switch keeps the tree refusal visible", async () => {
+  const { app } = await openSubagents({ "subagent.tree": () => { throw new Error("Forbidden"); } });
+  await app.waitFor("Subagents are unavailable for this account.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("当前账号无权查看子 Agent。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Subagents are unavailable for this account.");
 });

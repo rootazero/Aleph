@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, computed, host, Image, platform, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { archiveImageSource, archiveImageSupported, archiveRecords, archiveToolFields } from "./SessionArchiveFormat";
@@ -18,10 +19,10 @@ export function SessionArchivePreview(props: {
   sdk: PanelSdk;
   sessionId: string;
   onClose?: () => void;
-  chinese?: () => boolean;
+  t: Translator;
   onChatOpened: () => void;
 }) {
-  const t = (en: string, zh: string) => props.chinese?.() ? zh : en;
+  const { t } = props;
   const result = signal<Preview | null>(null);
   const attachments = signal<Attachment[] | null>(null);
   const section = signal<Section>("transcript");
@@ -126,37 +127,37 @@ export function SessionArchivePreview(props: {
     <View class="gap-2">
       <View class="flex-row flex-wrap gap-2">
         <If when={props.onClose}>
-          <PanelAction tone="quiet" onPress={() => props.onClose?.()} label={t("Back to session history", "返回会话历史")} />
+          <PanelAction tone="quiet" onPress={() => props.onClose?.()} label={t("archive.panel.back_to_session_history")} />
         </If>
-        <PanelAction onPress={openChat} disabled={!result() && !attachments()} label={t("Open in Chat", "在聊天中打开")} />
+        <PanelAction onPress={openChat} disabled={!result() && !attachments()} label={t("archive.panel.open_in_chat")} />
       </View>
-      <If when={navigationFailed()}><PanelStatus error message={t("Chat is unavailable.", "无法打开聊天。")} /></If>
-      <PanelTabs label={t("Archive details", "归档详情")} selected={section()}
+      <If when={navigationFailed()}><PanelStatus error message={t("archive.panel.chat_is_unavailable")} /></If>
+      <PanelTabs label={t("archive.panel.archive_details")} selected={section()}
         select={(next: Section) => { if (section() !== next) void read(next); }}
         items={[
-          { key: "transcript", label: t("Transcript", "对话记录") },
-          { key: "tool_outputs", label: t("Tool outputs", "工具输出") },
-          { key: "attachments", label: t("Archived attachments", "归档附件") },
+          { key: "transcript", label: t("archive.panel.transcript") },
+          { key: "tool_outputs", label: t("archive.panel.tool_outputs") },
+          { key: "attachments", label: t("archive.panel.archived_attachments") },
         ]} />
-      <Text class="text-lg text-foreground">{section() === "transcript" ? t("Archived transcript", "归档对话记录") : section() === "tool_outputs" ? t("Archived tool outputs", "归档工具输出") : t("Attachments", "附件")}</Text>
+      <Text class="text-lg text-foreground">{section() === "transcript" ? t("archive.panel.archived_transcript") : section() === "tool_outputs" ? t("archive.panel.archived_tool_outputs") : t("archive.panel.attachments")}</Text>
       <Text class="text-sm text-muted-foreground">{props.sessionId}</Text>
-      <If when={busy()}><PanelStatus message={t("Loading archive preview…", "正在加载会话归档预览…")} /></If>
+      <If when={busy()}><PanelStatus message={t("archive.panel.loading_archive_preview")} /></If>
       <If when={error()}>
-        <PanelStatus error message={t("Archive preview is unavailable.", "无法读取会话归档预览。")} />
-        <PanelAction class="self-start" onPress={() => void read()} label={t("Retry archive preview", "重试读取归档预览")} />
+        <PanelStatus error message={t("archive.panel.archive_preview_is_unavailable")} />
+        <PanelAction class="self-start" onPress={() => void read()} label={t("archive.panel.retry_archive_preview")} />
       </If>
-      <If when={attachments()?.length === 0}><PanelEmpty text={t("No attachments were recorded.", "没有保存附件。")} /></If>
+      <If when={attachments()?.length === 0}><PanelEmpty text={t("archive.panel.no_attachments_were_recorded")} /></If>
       <If when={section() === "attachments" && downloadFailed()}>
-        <PanelStatus error message={t("Could not download this attachment.", "无法下载此附件。")} />
+        <PanelStatus error message={t("archive.panel.could_not_download_this_attachment")} />
       </If>
       <Each of={attachments() ?? []} key={(item) => item.attachment_id}>
         {(item) => <PanelSection gap="gap-1">
           <Text class="text-sm text-foreground">{item().filename}</Text>
-          <Text class="text-xs tabular-nums text-muted-foreground">{`${item().mime_type} · ${item().size_bytes} B`}</Text>
-          <If when={archiveImageSupported(item().mime_type, item().size_bytes)} else={<Text class="text-sm text-muted-foreground">{t("Inline preview unavailable.", "无法在此处预览。")}</Text>}>
-            <PanelAction class="self-start" accessibilityLabel={t(`Preview ${item().filename}`, `预览${item().filename}`)}
+          <Text class="text-xs tabular-nums text-muted-foreground">{t("archive.panel.mime_size_b", { mime: String(item().mime_type), size: String(item().size_bytes) })}</Text>
+          <If when={archiveImageSupported(item().mime_type, item().size_bytes)} else={<Text class="text-sm text-muted-foreground">{t("archive.panel.inline_preview_unavailable")}</Text>}>
+            <PanelAction class="self-start" accessibilityLabel={t("archive.panel.preview_filename", { filename: String(item().filename) })}
               disabled={image()?.id === item().attachment_id && !image()?.failed} onPress={() => void showImage(item())}
-              label={t("Preview image", "预览图片")} />
+              label={t("archive.panel.preview_image")} />
             <If when={image()?.id === item().attachment_id}>
               <If when={image()?.src}>
                 <Image class="w-full h-48" style={{ objectFit: "contain" }} src={image()?.src} accessibilityLabel={item().filename}
@@ -165,19 +166,19 @@ export function SessionArchivePreview(props: {
                     if (current?.id === item().attachment_id && current.src) image.set({ id: current.id, failed: true });
                   }} />
               </If>
-              <If when={!image()?.src && !image()?.failed}><PanelStatus message={t("Loading image preview…", "正在加载图片预览…")} /></If>
-              <If when={image()?.failed}><PanelStatus error message={t("Could not read this archived image.", "无法读取归档图片。")} /></If>
+              <If when={!image()?.src && !image()?.failed}><PanelStatus message={t("archive.panel.loading_image_preview")} /></If>
+              <If when={image()?.failed}><PanelStatus error message={t("archive.panel.could_not_read_this_archived_image")} /></If>
             </If>
           </If>
           <If when={nativeSave || platform.os === "web"}>
-            <PanelAction class="self-start" accessibilityLabel={t(`Download ${item().filename}`, `下载${item().filename}`)} disabled={downloading()}
-              onPress={() => void download(item())} label={nativeSave ? t("Save as…", "另存为…") : t("Download", "下载")} />
+            <PanelAction class="self-start" accessibilityLabel={t("archive.panel.download_filename", { filename: String(item().filename) })} disabled={downloading()}
+              onPress={() => void download(item())} label={nativeSave ? t("archive.panel.save_as") : t("archive.panel.download")} />
           </If>
         </PanelSection>}
       </Each>
       <If when={result()}>
         <If when={records().length > 0} else={
-          <Text class="text-sm text-foreground">{result()?.text || (section() === "transcript" ? t("This archived transcript is empty.", "此归档对话记录为空。") : t("No tool outputs were recorded.", "没有保存工具输出。"))}</Text>
+          <Text class="text-sm text-foreground">{result()?.text || (section() === "transcript" ? t("archive.panel.this_archived_transcript_is_empty") : t("archive.panel.no_tool_outputs_were_recorded"))}</Text>
         }>
           <Each of={records()}>
             {(record) => <PanelSection gap="gap-1">
@@ -198,8 +199,8 @@ export function SessionArchivePreview(props: {
         </If>
         <If when={result()?.truncated}>
           <Text class="text-sm text-muted-foreground">{section() === "transcript"
-            ? t("Showing the first 64 KiB of this transcript.", "仅显示对话记录的前 64 KiB。")
-            : t("Showing the first 64 KiB of these tool outputs.", "仅显示工具输出的前 64 KiB。")}</Text>
+            ? t("archive.panel.showing_the_first_64_kib_of_this_transcript")
+            : t("archive.panel.showing_the_first_64_kib_of_these_tool_outputs")}</Text>
         </If>
       </If>
     </View>

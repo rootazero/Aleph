@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 import { PanelAction, PanelStatus } from "../ui";
@@ -13,7 +14,7 @@ type Trace = {
   incomplete?: boolean;
 };
 
-const sourceStatus = { available: "Available", unavailable: "Unavailable", not_visited: "Not checked within the trace limit" };
+const sourceStatus = { available: (t: Translator) => t("memory.panel.available"), unavailable: (t: Translator) => t("memory.panel.unavailable"), not_visited: (t: Translator) => t("memory.panel.not_checked") };
 
 export function isMemoryReadRefused(error: unknown, nodeId?: string): boolean {
   return error instanceof RpcError && (error.code === -32000 || error.code === -32008 ||
@@ -21,14 +22,14 @@ export function isMemoryReadRefused(error: unknown, nodeId?: string): boolean {
     (nodeId !== undefined && error.code === -32602 && error.message === `Note not found: ${nodeId}`));
 }
 
-export function MemoryProvenance(props: {
+export function MemoryProvenance(props: { t: Translator;
   sdk: PanelSdk;
   agentId: string;
   target: string;
   kind: TraceKind;
   onReadRefused?: () => void;
 }) {
-  const noun = () => props.kind === "note" ? "sources" : "provenance";
+  const noun = () => props.kind === "note" ? props.t("memory.panel.sources") : props.t("memory.panel.provenance");
   const open = signal(false);
   const busy = signal(false);
   const trace = signal<Trace | null>(null);
@@ -75,21 +76,21 @@ export function MemoryProvenance(props: {
 
   return <View class="gap-2">
     <PanelAction tone="quiet" class="self-start" onPress={toggle} expanded={open()}
-      label={open() ? `Hide ${noun()}` : `Show ${noun()}`} />
+      label={open() ? props.t("memory.panel.trace_hide", { name: String(noun()) }) : props.t("memory.panel.trace_show", { name: String(noun()) })} />
     <If when={open()}>
-      <If when={busy()}><PanelStatus message={`Loading ${noun()}…`} /></If>
-      <If when={failed()}><PanelStatus error message={`Unable to read ${noun()}.`} /></If>
+      <If when={busy()}><PanelStatus message={props.t("memory.panel.trace_loading", { name: String(noun()) })} /></If>
+      <If when={failed()}><PanelStatus error message={props.t("memory.panel.trace_read_failed", { name: String(noun()) })} /></If>
       <If when={trace()}>{(data) => <View class="gap-2">
         <If when={props.kind === "raw" && data().notes.length > 0}>
-          <Text class="text-xs text-muted-foreground">Citing notes</Text>
+          <Text class="text-xs text-muted-foreground">{props.t("memory.panel.citing")}</Text>
           <Each of={data().notes} key={(note) => note}>{(note) => <Text class="text-sm text-foreground">{note()}</Text>}</Each>
         </If>
         <If when={(props.kind === "note" || !data().notes.length) && !data().note_sources?.length && !data().facts?.length && !data().evidence.length && !data().truncated && !data().incomplete}>
-          <PanelStatus message="No recorded sources." />
+          <PanelStatus message={props.t("memory.panel.no_sources")} />
         </If>
         <Each of={data().note_sources ?? []} key={(row) => JSON.stringify([row.note_path, row.source_path])}>{(row) => <View>
           <Text class="text-sm text-foreground">{row().source_path}</Text>
-          <Text class="text-xs text-muted-foreground">{row().note_path} · {sourceStatus[row().status]}</Text>
+          <Text class="text-xs text-muted-foreground">{row().note_path} · {sourceStatus[row().status](props.t)}</Text>
         </View>}</Each>
         <Each of={data().facts ?? []} key={(row) => JSON.stringify([row.note_path, row.fact_idx])}>{(row) => <View>
           <Text class="text-sm text-foreground">{row().text}</Text>
@@ -99,10 +100,10 @@ export function MemoryProvenance(props: {
         <Each of={data().evidence} key={(row) => JSON.stringify([row.raw_id, row.via_note, row.via_session])}>{(row) => <View>
           <Text class="text-xs text-muted-foreground">{row().raw_id}</Text>
           <If when={row().via_note ?? row().via_session}><Text class="text-xs text-muted-foreground">{row().via_note ?? row().via_session}</Text></If>
-          <Text class="text-sm text-foreground">{row().pruned ? "Evidence was pruned." : row().content ?? "Evidence is unavailable."}</Text>
+          <Text class="text-sm text-foreground">{row().pruned ? props.t("memory.panel.pruned") : row().content ?? props.t("memory.panel.evidence_unavailable")}</Text>
         </View>}</Each>
-        <If when={data().truncated}><PanelStatus message="Trace limit reached." /></If>
-        <If when={data().incomplete}><PanelStatus message="Some recorded sources are unavailable." /></If>
+        <If when={data().truncated}><PanelStatus message={props.t("memory.panel.trace_limit")} /></If>
+        <If when={data().incomplete}><PanelStatus message={props.t("memory.panel.sources_missing")} /></If>
       </View>}</If>
     </If>
   </View>;

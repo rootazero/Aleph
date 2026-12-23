@@ -27,7 +27,9 @@ pub(crate) struct Notice {
     target: RunSpec,
     summary: String,
 }
-const AUTHORITY_TEXT: &str = "Swarm 已暂停，协调者或执行者的授权已变更。";
+fn authority_text() -> String {
+    aleph_i18n::notifications::authority_changed(crate::gateway::i18n::delivery_locale())
+}
 
 impl Notice {
     fn key(&self) -> String {
@@ -50,8 +52,19 @@ impl Notice {
         Ok(None)
     }
     fn text(&self) -> Result<String> {
+        let locale = crate::gateway::i18n::delivery_locale();
+        if self.kind == "started" {
+            let id = &self.reference.run_id;
+            return Ok(match self.target.kind {
+                RunKind::Swarm => aleph_i18n::notifications::swarm_started(locale, id),
+                RunKind::Workflow => aleph_i18n::notifications::workflow_started(locale, id),
+            });
+        }
+        if self.kind == "budget" {
+            return Ok(aleph_i18n::notifications::swarm_budget(locale));
+        }
         if self.kind == "authority" {
-            return Ok(AUTHORITY_TEXT.into());
+            return Ok(authority_text());
         }
         if self.kind == "clarify" {
             let meta: crate::workflow::clarify::ClarifyTaskMeta =
@@ -68,7 +81,9 @@ impl Notice {
             _ => String::new(),
         };
         let id = &self.reference.run_id;
-        Ok(format!("申请运行已保存的工作流。请核对输入、版本和预算。\n{preview}\n/swarm --control {id} approve {token}{team}\n/swarm --control {id} decline {token}{team}"))
+        let heading =
+            aleph_i18n::notifications::workflow_approval(crate::gateway::i18n::delivery_locale());
+        Ok(format!("{heading}\n{preview}\n/swarm --control {id} approve {token}{team}\n/swarm --control {id} decline {token}{team}"))
     }
 }
 impl RunRef {
@@ -95,7 +110,7 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     CREATE TRIGGER IF NOT EXISTS coord_notice_started AFTER INSERT ON coord_runs
     WHEN json_extract(NEW.spec,'$.parent_run') IS NULL AND json_extract(NEW.spec,'$.authorization_digest')<>'' BEGIN
       INSERT INTO coord_notices(run_id,version,kind,summary) VALUES(NEW.run_id,1,'started',
-        json_extract(NEW.spec,'$.kind') || ' 已启动 ' || NEW.run_id);
+        NEW.run_id);
     END;
     CREATE VIEW IF NOT EXISTS coord_notice_steps AS
       SELECT s.*,t.result,CASE WHEN t.status='pending' AND json_type(t.metadata,'$.tolerate_failed_deps') IS NOT 'true'
@@ -128,8 +143,8 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
       INSERT INTO coord_notices(run_id,version,kind,summary)
       SELECT NEW.run_id,1+coalesce((SELECT max(version) FROM coord_notices WHERE run_id=NEW.run_id),0),
         CASE WHEN NEW.state IN ('authority','budget','approval') THEN NEW.state ELSE 'summary' END,
-        CASE NEW.state WHEN 'authority' THEN 'Swarm 已暂停，协调者或执行者的授权已变更。'
-          WHEN 'budget' THEN 'Swarm 已暂停，等待预算。' WHEN 'approval' THEN NEW.feedback ELSE coalesce(NEW.summary,NEW.state) END
+        CASE WHEN NEW.state IN ('authority','budget') THEN NEW.state
+          WHEN NEW.state='approval' THEN NEW.feedback ELSE coalesce(NEW.summary,NEW.state) END
       FROM coord_runs WHERE run_id=NEW.run_id AND (json_extract(spec,'$.parent_run') IS NULL OR NEW.state IN ('authority','budget','approval'));
     END;
     "#).map_err(db_err)?;
@@ -361,7 +376,9 @@ impl TaskScheduler {
         }
         if route.is_some() {
             metadata["external_delivery"] = json!("unknown");
-            text.push_str("\n外部渠道送达状态未知");
+            text.push_str(&aleph_i18n::notifications::delivery_unknown(
+                crate::gateway::i18n::delivery_locale(),
+            ));
         }
         let sessions = self.context.session_store();
         let inserted = sessions
@@ -1334,7 +1351,7 @@ mod tests {
                 let history = sessions.get_history(&key, None).await.unwrap();
                 assert_eq!(history.len(), 4);
                 assert!(history[2].content.contains("temporary"));
-                assert_eq!(history[3].content, super::AUTHORITY_TEXT);
+                assert_eq!(history[3].content, super::authority_text());
                 assert_eq!(count.load(Ordering::SeqCst), 2);
                 assert!(store
                     .due_notices(capacity_now + 600, super::NOTICE_BATCH)
@@ -1400,7 +1417,7 @@ mod tests {
                     let history = sessions.get_history(&key, None).await.unwrap();
                     assert_eq!(history.len(), 2);
                     assert!(history[0].content.contains("healthy"));
-                    assert_eq!(history[1].content, super::AUTHORITY_TEXT);
+                    assert_eq!(history[1].content, super::authority_text());
                     assert_eq!(count.load(Ordering::SeqCst), 1);
                     session_db
                         .execute_batch("DROP TRIGGER temporary_failure")

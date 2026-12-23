@@ -1,3 +1,4 @@
+import { messageSignal, type Translator, type MessageRef } from "../i18n";
 import { cleanup, horizontalSizeClass, List, signal, Text, View } from "nsh";
 import { PanelAction, panelCard, PanelEmpty, PanelInput, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
@@ -5,9 +6,8 @@ import { type PanelSdk, RpcError } from "../shell/sdk";
 type WorkspaceFile = { filename: string; size_bytes: number | null };
 const FIXED_FILES = ["SOUL.md", "IDENTITY.md", "AGENTS.md", "TOOLS.md", "HEARTBEAT.md"];
 
-export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () => boolean }) {
+export function AgentFiles(props: { sdk: PanelSdk; agentId: string; t: Translator }) {
   const { sdk, agentId } = props;
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const files = signal<WorkspaceFile[] | null>(null);
   const selected = signal<string | null>(null);
   const content = signal<string | null>(null);
@@ -16,17 +16,17 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
   const writing = signal(false);
   const acknowledged = signal(false);
   const saved = signal(false);
-  const listError = signal<string | null>(null);
-  const fileError = signal<string | null>(null);
+  const listError = messageSignal(props.t);
+  const fileError = messageSignal(props.t);
   const compact = () => horizontalSizeClass() === "compact";
   const dirty = () => draft() !== null && draft() !== content();
   let operation = 0;
   cleanup(() => { operation++; });
   const current = (token: number) => token === operation && sdk.active();
 
-  function message(cause: unknown, fallback: string) {
+  function message(cause: unknown, fallback: MessageRef): MessageRef {
     return cause instanceof RpcError && cause.code === -32000
-      ? label("需要管理员权限才能访问工作区文件。", "Workspace file access requires administrator permission.")
+      ? { key: "agents.panel.files_workspace_file_access_requires_administrator_permission", args: undefined }
       : fallback;
   }
 
@@ -37,7 +37,7 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
   }
 
   async function loadFiles(token: number) {
-    listError.set(null);
+    listError.set("");
     try {
       const result = await sdk.invoke("agents.files.list", { agent_id: agentId, include_missing_identity_files: true }) as {
         files: { filename: string; size_bytes: number }[];
@@ -50,7 +50,7 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
     } catch (cause) {
       if (current(token)) {
         files.set(null);
-        listError.set(message(cause, label("无法加载工作区文件。", "Could not list workspace files.")));
+        listError.set(message(cause, { key: "agents.panel.files_could_not_list_workspace_files", args: undefined }));
       }
     }
   }
@@ -62,7 +62,7 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
     reading.set(false);
     acknowledged.set(false);
     saved.set(false);
-    fileError.set(null);
+    fileError.set("");
   }
 
   async function list() {
@@ -106,9 +106,9 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
       if (create && !acknowledged()) {
         clearEditor();
         files.set(null);
-        listError.set(message(cause, label("无法创建文件。请重新加载列表后重试。", "Could not create this file. Reload the list before retrying.")));
+        listError.set(message(cause, { key: "agents.panel.files_could_not_create_this_file_reload", args: undefined }));
       } else {
-        fileError.set(message(cause, label("无法读取文件。", "Could not read this file.")));
+        fileError.set(message(cause, { key: "agents.panel.files_could_not_read_this_file", args: undefined }));
       }
     } finally {
       if (current(token)) {
@@ -124,7 +124,7 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
     const value = draft();
     writing.set(true);
     saved.set(false);
-    fileError.set(null);
+    fileError.set("");
     try {
       if (!retry) {
         const result = await sdk.invoke("agents.files.set", { agent_id: agentId, filename, content: value }) as { success: boolean };
@@ -135,8 +135,8 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
       await confirmContent(filename, token);
     } catch (cause) {
       if (current(token)) fileError.set(message(cause, acknowledged()
-        ? label("已保存文件，但无法重新读取。", "File saved. Could not reload it.")
-        : label("未能确认文件保存。", "Could not confirm the save.")));
+        ? { key: "agents.panel.files_file_saved_could_not_reload_it", args: undefined }
+        : { key: "agents.panel.files_could_not_confirm_the_save", args: undefined }));
     } finally {
       if (current(token)) writing.set(false);
     }
@@ -146,62 +146,62 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
   return <View class={`flex-1 min-h-0 gap-3 ${compact() ? "" : "flex-row"}`}>
     <If when={!compact() || !selected()}>
       <View class={`${panelCard()} min-h-0 gap-2 p-3 ${compact() ? "flex-1" : "w-64 shrink-0"}`}>
-        <Text class="text-sm font-semibold text-foreground">{label("工作区文件", "Workspace files")}</Text>
+        <Text class="text-sm font-semibold text-foreground">{props.t("agents.panel.files_workspace_files")}</Text>
         <List each={files() ?? []} class="flex-1" keyExtractor={(file) => file.filename} empty={
-          <If when={listError()} else={<PanelStatus message={label("正在加载工作区文件…", "Loading workspace files…")} />}>
+          <If when={listError()} else={<PanelStatus message={props.t("agents.panel.files_loading_workspace_files")} />}>
             {(failure) => <View class="gap-2">
               <PanelStatus error message={failure()} />
               <PanelAction class="self-start" disabled={writing() || dirty() || acknowledged()} onPress={() => void list()}
-                label={label("重试加载工作区文件", "Retry workspace files")} />
+                label={props.t("agents.panel.files_retry_workspace_files")} />
             </View>}
           </If>
         }>{(file) => <View class="mb-1 gap-1">
           <PanelAction tone="quiet" class="w-full justify-between selected:bg-muted" selected={selected() === file().filename}
             disabled={writing() || dirty() || acknowledged()}
-            accessibilityLabel={file().size_bytes === null ? label(`创建 ${file().filename}`, `Create ${file().filename}`)
-              : label(`打开文件 ${file().filename}`, `Open file ${file().filename}`)}
+            accessibilityLabel={file().size_bytes === null ? props.t("agents.panel.files_create_filename", { filename: String(file().filename) })
+              : props.t("agents.panel.files_open_file_filename", { filename: String(file().filename) })}
             onPress={() => void open(file().filename, file().size_bytes === null)}>
             <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{file().filename}</Text>
-            <Text class="shrink-0 text-xs tabular-nums text-muted-foreground">{file().size_bytes === null ? label("创建", "Create") : label(`${file().size_bytes} 字节`, `${file().size_bytes} bytes`)}</Text>
+            <Text class="shrink-0 text-xs tabular-nums text-muted-foreground">{file().size_bytes === null ? props.t("agents.panel.files_create") : props.t("agents.panel.files_size_bytes_bytes", { size_bytes: String(file().size_bytes) })}</Text>
           </PanelAction>
         </View>}</List>
       </View>
     </If>
     <If when={selected()} else={<If when={!compact()}>
       <View class={`${panelCard()} flex-1 items-center justify-center p-3`}>
-        <PanelEmpty text={label("选择一个文件以查看或编辑。", "Select a file to view or edit.")} />
+        <PanelEmpty text={props.t("agents.panel.files_select_a_file_to_view_or")} />
       </View>
     </If>}>
       {(filename) => <View class={`${panelCard()} min-w-0 min-h-0 flex-1 gap-2 p-3`}>
         <View class="flex-row items-center gap-2">
           <If when={compact()}>
             <PanelAction tone="quiet" disabled={writing() || dirty() || acknowledged()} onPress={() => { operation++; clearEditor(); }}
-              label={label("全部文件", "All files")} />
+              label={props.t("agents.panel.files_all_files")} />
           </If>
           <Text class="flex-1 font-mono text-sm font-semibold text-foreground">{filename()}</Text>
         </View>
-        <If when={reading()}><PanelStatus message={label("正在读取文件…", "Loading file…")} /></If>
-        <If when={fileError()} else={<If when={saved()}><PanelStatus message={label("已保存文件。", "File saved.")} /></If>}>
+        <If when={reading()}><PanelStatus message={props.t("agents.panel.files_loading_file")} /></If>
+        <If when={fileError()} else={<If when={saved()}><PanelStatus message={props.t("agents.panel.files_file_saved")} /></If>}>
           {(failure) => <PanelStatus error message={failure()} />}
         </If>
         <If when={content() !== null}>
           <PanelInput value={draft() ?? content() ?? ""} onChange={({ value }) => { draft.set(value); saved.set(false); }}
             readonly={writing() || acknowledged()} multiline submitBehavior="newline" autoCorrect={false} autoCapitalize="none"
-            accessibilityLabel={label("工作区文件内容", "Workspace file contents")} class="flex-1 font-mono" />
+            accessibilityLabel={props.t("agents.panel.files_workspace_file_contents")} class="flex-1 font-mono" />
           <View class="flex-row justify-end gap-2">
-            <PanelAction tone="quiet" disabled={writing() || acknowledged() || !dirty()} onPress={() => { draft.set(null); fileError.set(null); }}
-              label={label("取消", "Cancel")} />
+            <PanelAction tone="quiet" disabled={writing() || acknowledged() || !dirty()} onPress={() => { draft.set(null); fileError.set(""); }}
+              label={props.t("common.cancel")} />
             <PanelAction tone="primary" busy={writing()} disabled={writing() || acknowledged() || !dirty()} onPress={() => void save(filename())}
-              label={writing() ? label("正在保存…", "Saving…") : label("保存", "Save")} />
+              label={writing() ? props.t("agents.panel.files_saving") : props.t("agents.panel.files_save")} />
           </View>
         </If>
         <If when={fileError() && (content() === null || acknowledged())}>
           <PanelAction class="self-start" disabled={writing() || reading()} onPress={() => void (acknowledged() ? save(filename(), true) : open(filename()))}
-            label={label("重试读取文件", "Retry reading file")} />
+            label={props.t("agents.panel.files_retry_reading_file")} />
         </If>
         <If when={fileError() && acknowledged()}>
           <PanelAction class="self-start" disabled={writing()} onPress={() => void list()}
-            label={label("返回文件列表", "Return to file list")} />
+            label={props.t("agents.panel.files_return_to_file_list")} />
         </If>
       </View>}
     </If>

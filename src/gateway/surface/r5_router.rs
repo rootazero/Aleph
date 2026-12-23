@@ -36,9 +36,11 @@ pub fn notification_for(frame: &GatewayEventFrame) -> Option<SurfaceNotification
         GatewayEventFrame::AskUser { question, .. } => {
             let q = question.trim();
             Some(SurfaceNotification {
-                title: "Aleph has a question".to_string(),
+                title: aleph_i18n::notifications::surface_ask(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
                 body: if q.is_empty() {
-                    "Aleph is waiting for your reply.".to_string()
+                    aleph_i18n::notifications::surface_reply(crate::gateway::i18n::delivery_locale())
                 } else {
                     truncate_with_marker(q, MAX_BODY_CHARS, "…")
                 },
@@ -52,8 +54,12 @@ pub fn notification_for(frame: &GatewayEventFrame) -> Option<SurfaceNotification
                 return None;
             }
             Some(SurfaceNotification {
-                title: "Aleph finished".to_string(),
-                body: "Your turn is complete.".to_string(),
+                title: aleph_i18n::notifications::surface_finished(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
+                body: aleph_i18n::notifications::surface_complete(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
                 source_topic: frame.topic_name(),
             })
         }
@@ -103,8 +109,10 @@ pub fn approval_for(frame: &GatewayEventFrame) -> Option<SurfaceApproval> {
         } => Some(SurfaceApproval {
             approval_id: approval_id.clone(),
             session_key: session_key.clone(),
-            title: "Aleph needs your approval".to_string(),
-            body: "A tool call is waiting for you.".to_string(),
+            title: aleph_i18n::notifications::surface_approve(
+                crate::gateway::i18n::delivery_locale(),
+            ),
+            body: aleph_i18n::notifications::surface_tool(crate::gateway::i18n::delivery_locale()),
         }),
         _ => None,
     }
@@ -168,7 +176,7 @@ mod tests {
             answered: 0,
         };
         let n = notification_for(&f).expect("ask_user notifies");
-        assert_eq!(n.title, "Aleph has a question");
+        assert_eq!(n.title, "Aleph 有一个问题");
         assert_eq!(n.body, "Delete it?");
         assert_eq!(n.source_topic, "agent.ask.user");
     }
@@ -187,7 +195,7 @@ mod tests {
         };
         assert_eq!(
             notification_for(&f).unwrap().body,
-            "Aleph is waiting for your reply."
+            "Aleph 正在等待你的回复。"
         );
     }
 
@@ -196,8 +204,8 @@ mod tests {
         assert!(notification_for(&run_complete(COMPLETION_NOTIFY_MIN_MS - 1)).is_none());
         let n =
             notification_for(&run_complete(COMPLETION_NOTIFY_MIN_MS)).expect("long run notifies");
-        assert_eq!(n.title, "Aleph finished");
-        assert_eq!(n.body, "Your turn is complete.");
+        assert_eq!(n.title, "Aleph 已完成");
+        assert_eq!(n.body, "本轮任务已完成。");
         assert_eq!(n.source_topic, "agent.run.complete");
     }
 
@@ -224,8 +232,8 @@ mod tests {
         };
         let a = approval_for(&f).expect("approval is surfaced");
         assert_eq!(a.approval_id, "a1");
-        assert_eq!(a.title, "Aleph needs your approval");
-        assert_eq!(a.body, "A tool call is waiting for you.");
+        assert_eq!(a.title, "Aleph 需要你审批");
+        assert_eq!(a.body, "有一项工具调用正在等待你审批。");
     }
 
     /// The banner's routing information. Dropping it here is what pinned the
@@ -333,7 +341,7 @@ mod tests {
         let got = seen.lock().unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].approval_id, "a1");
-        assert_eq!(got[0].title, "Aleph needs your approval");
+        assert_eq!(got[0].title, "Aleph 需要你审批");
     }
 
     #[tokio::test]
@@ -374,6 +382,6 @@ mod tests {
 
         let got = seen.lock().unwrap();
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].title, "Aleph finished");
+        assert_eq!(got[0].title, "Aleph 已完成");
     }
 }

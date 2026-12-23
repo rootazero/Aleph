@@ -1,3 +1,4 @@
+import { type Translator } from "../i18n";
 import { cleanup, colorScheme, effect, signal, token, View, WebView, type WebViewRef } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "./chatIdempotency";
@@ -13,7 +14,15 @@ const terminalEffects = new Set(["pty.spawn", "pty.attach", "pty.input", "pty.re
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// Error payloads are part of the third-party module protocol.
+export function communityFailureReply(reason: "identity" | "denied" | "call", failure?: unknown) {
+  if (reason === "identity") return { error: "Panel module identity mismatch" };
+  if (reason === "denied") return { error: "Panel capability denied" };
+  return { error: failure instanceof Error ? failure.message : "Panel call failed" };
+}
+
 export function CommunityModule(props: {
+  t: Translator;
   sdk: PanelSdk;
   tab: PanelTab;
   revision: number;
@@ -120,7 +129,7 @@ export function CommunityModule(props: {
           described = true;
           reply({ result: null });
         } else {
-          reply({ error: "Panel module identity mismatch" });
+          reply(communityFailureReply("identity"));
         }
         return;
       }
@@ -142,9 +151,9 @@ export function CommunityModule(props: {
         reply({ result: null });
         return;
       }
-      reply({ error: "Panel capability denied" });
+      reply(communityFailureReply("denied"));
     } catch (error) {
-      reply({ error: error instanceof Error ? error.message : "Panel call failed" });
+      reply(communityFailureReply("call", error));
     } finally {
       pending.delete(id);
     }
@@ -180,8 +189,8 @@ export function CommunityModule(props: {
 
   return (
     <View class="flex-1">
-      <If when={status() === "loading"}><PanelStatus message={`Loading ${tab.label}…`} /></If>
-      <If when={status() === "failed"}><PanelStatus error message={`${tab.label} could not be opened.`} /></If>
+      <If when={status() === "loading"}><PanelStatus message={props.t("operations.panel.loading_name", { name: String(tab.label) })} /></If>
+      <If when={status() === "failed"}><PanelStatus error message={props.t("operations.panel.name_could_not_be_opened", { name: String(tab.label) })} /></If>
       <If when={status() !== "failed"}>
         <WebView html={communityDocument} incognito class="flex-1" accessibilityLabel={tab.label}
           ref={(value) => { frame = value; }} onMessage={receive} onError={fail} />

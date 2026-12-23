@@ -1,3 +1,4 @@
+import { resolveMessage, type MessageRef, type Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { PanelAction, PanelCheck, PanelHeading, PanelInput, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "./sdk";
@@ -89,7 +90,7 @@ type CorrectionsReport = { corrections: Correction[] };
 type SectionState<T> = {
   status: "idle" | "loading" | "ready" | "error";
   data: T | null;
-  error: string | null;
+  error: string | MessageRef | null;
 };
 
 function asRecord(value: unknown): Unknown | null {
@@ -305,10 +306,9 @@ function parseCorrections(raw: unknown): CorrectionsReport | null {
   return { corrections };
 }
 
-export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolean; agentId?: string }) {
+export function MemoryDiagnostics(props: { sdk: PanelSdk; t: Translator; agentId?: string }) {
   const agentId = props.agentId;
   const scope = agentId ? { agent_id: agentId } : {};
-  const text = (english: string, chinese: string) => props.chinese?.() ? chinese : english;
 
   const query = signal("");
   const includeDistilled = signal(true);
@@ -333,15 +333,15 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
   let correctionsRequest = 0;
   const active = () => !disposed && props.sdk.active();
 
-  function failure(error: unknown): string {
+  function failure(error: unknown): string | MessageRef {
     if (error instanceof RpcError) {
       if (error.code === -32000) {
-        return text("This memory report is outside your Gateway permissions.", "当前网关权限无法查看这份记忆报告。");
+        return { key: "memory.panel.diagnostics_this_memory_report_is_outside_your_gateway", args: undefined };
       }
-      return error.message || text("The Gateway refused the request.", "网关拒绝了该请求。");
+      return error.message || { key: "memory.panel.diagnostics_the_gateway_refused_the_request", args: undefined };
     }
     if (error instanceof Error) return error.message;
-    return text("The Gateway returned an unreadable memory report.", "网关返回的记忆报告无法读取。");
+    return { key: "memory.panel.diagnostics_the_gateway_returned_an_unreadable_memory_report", args: undefined };
   }
 
   // Each section keeps its own request counter, so a reply that arrives after
@@ -354,7 +354,7 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
       trace.set({
         status: "error",
         data: null,
-        error: text("Enter a query before running the retrieval trace.", "请先输入查询再运行检索轨迹。"),
+        error: { key: "memory.panel.diagnostics_enter_a_query_before_running_the_retrieval", args: undefined },
       });
       return;
     }
@@ -368,7 +368,7 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
         trace.set({
           status: "error",
           data: null,
-          error: text("The Gateway returned an unreadable retrieval trace.", "网关返回的检索轨迹无法读取。"),
+          error: { key: "memory.panel.diagnostics_the_gateway_returned_an_unreadable_retrieval_trace", args: undefined },
         });
         return;
       }
@@ -408,7 +408,7 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
         dream.set({
           status: "error",
           data: null,
-          error: text("The Gateway returned an unreadable dream report.", "网关返回的梦境报告无法读取。"),
+          error: { key: "memory.panel.diagnostics_the_gateway_returned_an_unreadable_dream_report", args: undefined },
         });
         return;
       }
@@ -443,7 +443,7 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
         corrections.set({
           status: "error",
           data: null,
-          error: text("The Gateway returned an unreadable corrections report.", "网关返回的纠正报告无法读取。"),
+          error: { key: "memory.panel.diagnostics_the_gateway_returned_an_unreadable_corrections_report", args: undefined },
         });
         return;
       }
@@ -497,42 +497,42 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
   // gate is worth naming: they are sequential, so a later one would not have
   // changed the outcome.
   function daemonState(daemon: DreamDaemon | null): string {
-    if (!daemon) return text("No dream daemon status reported.", "没有梦境守护进程状态。");
-    if (!daemon.enabled) return text("Dream daemon disabled", "梦境守护进程已禁用");
-    if (daemon.is_running) return text("Dream daemon running", "梦境守护进程运行中");
+    if (!daemon) return props.t("memory.panel.diagnostics_no_dream_daemon_status_reported");
+    if (!daemon.enabled) return props.t("memory.panel.diagnostics_dream_daemon_disabled");
+    if (daemon.is_running) return props.t("memory.panel.diagnostics_dream_daemon_running");
     if (daemon.missing_dependencies) {
-      return `${text("Missing dependencies", "缺少依赖")}: ${daemon.missing_dependencies}`;
+      return `${props.t("memory.panel.diagnostics_missing_dependencies")}: ${daemon.missing_dependencies}`;
     }
     if (!daemon.within_window) {
-      return `${text("Outside window", "不在时间窗口")} (${daemon.window_start_local}-${daemon.window_end_local})`;
+      return `${props.t("memory.panel.diagnostics_outside_window")} (${daemon.window_start_local}-${daemon.window_end_local})`;
     }
     if (daemon.user_active) {
-      return `${text("User active", "用户活跃")} (${daemon.idle_seconds}s / ${daemon.idle_threshold_seconds}s)`;
+      return `${props.t("memory.panel.diagnostics_user_active")} (${daemon.idle_seconds}s / ${daemon.idle_threshold_seconds}s)`;
     }
-    return text("Ready", "就绪");
+    return props.t("memory.panel.diagnostics_ready");
   }
 
   function renderTrace(report: TraceReport) {
     return (
       <View class="gap-2">
-        <Text class="text-muted-foreground">{text("Query", "查询")}</Text>
+        <Text class="text-muted-foreground">{props.t("memory.panel.diagnostics_query")}</Text>
         <Text class="text-foreground">{report.query}</Text>
-        <Text class="text-muted-foreground">{`${report.results.length} ${text("retrieval matches", "条检索匹配")}`}</Text>
+        <Text class="text-muted-foreground">{`${report.results.length} ${props.t("memory.panel.diagnostics_retrieval_matches")}`}</Text>
         <Each of={report.stages} key={(stage, index) => `${stage.name}-${index}`}>
           {(stage) => (
             <Text class="text-muted-foreground">
-              {`${stage().name} · ${stage().input_count} → ${stage().output_count} · ${stage().duration_ms} ms`}
+              {props.t("memory.panel.stage", { name: String(stage().name), input: String(stage().input_count), output: String(stage().output_count), time: String(stage().duration_ms) })}
             </Text>
           )}
         </Each>
         <If when={report.results.length === 0}>
-          <Text class="text-muted-foreground">{text("No memories matched this query.", "没有记忆匹配该查询。")}</Text>
+          <Text class="text-muted-foreground">{props.t("memory.panel.diagnostics_no_memories_matched_this_query")}</Text>
         </If>
         <Each of={report.results} key={(result, index) => `${result.id}-${index}`}>
           {(result) => (
             <View class="gap-1 border-t border-border pt-2">
               <Text class="text-muted-foreground">{result().id}</Text>
-              <Text class="text-muted-foreground">{`score: ${result().score.toFixed(4)}`}</Text>
+              <Text class="text-muted-foreground">{props.t("memory.panel.score", { score: String(result().score.toFixed(4)) })}</Text>
               <Text class="text-foreground">{result().content}</Text>
             </View>
           )}
@@ -557,7 +557,7 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
               <If when={evolution().merges_rejected}>
                 {(rejected) => (
                   <Text class="text-muted-foreground">
-                    {`${rejected()} ${text("merges rejected", "次合并被拒")}`}
+                    {`${rejected()} ${props.t("memory.panel.diagnostics_merges_rejected")}`}
                   </Text>
                 )}
               </If>
@@ -571,28 +571,28 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
                 {(rationale) => <Text class="text-muted-foreground">{rationale()}</Text>}
               </If>
               <If when={decision().strategy}>
-                {(strategy) => <Text class="text-muted-foreground">{`${text("Strategy", "策略")}: ${strategy()}`}</Text>}
+                {(strategy) => <Text class="text-muted-foreground">{`${props.t("memory.panel.diagnostics_strategy")}: ${strategy()}`}</Text>}
               </If>
               <If when={gate}>
                 {(value) => (
                   <Text class="text-muted-foreground">
-                    {`${value().type === "conserve" ? "⚠ " : ""}${value().type}: ${value().reason ?? ""}${value().cooldown_remaining === null ? "" : ` (${text("Cooldown", "冷却")} ${value().cooldown_remaining})`}`}
+                    {props.t("memory.panel.gate", { type: String((value().type === "conserve" ? "⚠ " : "") + value().type), reason: String(value().reason ?? ""), cooldown: String(value().cooldown_remaining === null ? "" : props.t("memory.panel.gate_cooldown", { time: String(value().cooldown_remaining) })) })}
                   </Text>
                 )}
               </If>
               <If when={decision().stages.length > 0 ? decision().stages : null}>
                 {(stages) => (
-                  <Text class="text-muted-foreground">{`${text("Stages", "阶段")}: ${stages().join(" → ")}`}</Text>
+                  <Text class="text-muted-foreground">{`${props.t("memory.panel.diagnostics_stages")}: ${stages().join(" → ")}`}</Text>
                 )}
               </If>
               <If when={decision().validation_passed === false}>
-                <Text class="text-destructive">{text("Validation failed", "校验未通过")}</Text>
+                <Text class="text-destructive">{props.t("memory.panel.diagnostics_validation_failed")}</Text>
               </If>
             </View>
           )}
         </If>
         <If when={!run.errors && !run.evolution && !run.decision}>
-          <Text class="text-muted-foreground">{text("No decision recorded for this cycle.", "该周期没有决策记录。")}</Text>
+          <Text class="text-muted-foreground">{props.t("memory.panel.diagnostics_no_decision_recorded_for_this_cycle")}</Text>
         </If>
       </View>
     );
@@ -603,38 +603,38 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
     return (
       <View class="gap-3">
         <If when={empty}>
-          <Text class="text-muted-foreground">{text("No Dream activity recorded.", "没有梦境活动记录。")}</Text>
+          <Text class="text-muted-foreground">{props.t("memory.panel.diagnostics_no_dream_activity_recorded")}</Text>
         </If>
         <View class="gap-1">
-          <Text class="text-foreground">{text("Daemon", "守护进程")}</Text>
-          <Text class="text-muted-foreground">{`${text("State", "状态")}: ${daemonState(report.daemon)}`}</Text>
+          <Text class="text-foreground">{props.t("memory.panel.diagnostics_daemon")}</Text>
+          <Text class="text-muted-foreground">{`${props.t("memory.panel.diagnostics_state")}: ${daemonState(report.daemon)}`}</Text>
           <If when={report.last_run}>
             {(last) => (
               <Text class="text-muted-foreground">
-                {`${text("Last run", "上次运行")}: ${last().status === "stale_running" ? text("crashed", "已崩溃") : last().status} · ${formatTime(last().run_at)}`}
+                {`${props.t("memory.panel.diagnostics_last_run")}: ${last().status === "stale_running" ? props.t("memory.panel.diagnostics_crashed") : last().status} · ${formatTime(last().run_at)}`}
               </Text>
             )}
           </If>
         </View>
         <View class="gap-1">
-          <Text class="text-foreground">{text("Daily insights (global)", "每日洞察（全局）")}</Text>
+          <Text class="text-foreground">{props.t("memory.panel.diagnostics_daily_insights_global")}</Text>
           <Each of={report.daily} key={(entry, index) => `${entry.date}-${index}`}>
             {(entry) => (
               <View class="gap-1">
                 <Text class="text-muted-foreground">{entry().date}</Text>
-                <Text class="text-muted-foreground">{`${entry().source_memory_count} ${text("memories", "条记忆")}`}</Text>
+                <Text class="text-muted-foreground">{`${entry().source_memory_count} ${props.t("memory.panel.diagnostics_memories")}`}</Text>
                 <Text class="text-foreground">{entry().content}</Text>
               </View>
             )}
           </Each>
         </View>
         <View class="gap-1">
-          <Text class="text-foreground">{text("Synthesis notes", "综合笔记")}</Text>
+          <Text class="text-foreground">{props.t("memory.panel.diagnostics_synthesis_notes")}</Text>
           <Each of={report.synthesis} key={(entry, index) => `${entry.path}-${index}`}>
             {(entry) => (
               <View class="gap-1">
                 <Text class="text-foreground">{entry().title}</Text>
-                <Text class="text-muted-foreground">{`${text("corpus", "语料库")}: ${report.agent_id.trim() || DEFAULT_CORPUS}`}</Text>
+                <Text class="text-muted-foreground">{`${props.t("memory.panel.diagnostics_corpus")}: ${report.agent_id.trim() || DEFAULT_CORPUS}`}</Text>
                 <Text class="text-muted-foreground">{entry().path}</Text>
                 <Each of={entry().tags} key={(tag, index) => `${tag}-${index}`}>
                   {(tag) => <Text class="text-muted-foreground">{tag()}</Text>}
@@ -644,22 +644,22 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
           </Each>
         </View>
         <View class="gap-1">
-          <Text class="text-foreground">{text("Dream runs", "梦境运行")}</Text>
+          <Text class="text-foreground">{props.t("memory.panel.diagnostics_dream_runs")}</Text>
           <Each of={report.runs} key={(run, index) => `${run.id}-${index}`}>
             {(run) => (
               <View class="gap-1 border-t border-border pt-2">
-                <Text class="text-muted-foreground">{`${run().pipeline_type} · ${run().duration_ms} ms`}</Text>
-                <Text class="text-muted-foreground">{`${text("corpus", "语料库")}: ${run().namespace || report.agent_id.trim() || DEFAULT_CORPUS}`}</Text>
+                <Text class="text-muted-foreground">{props.t("memory.panel.run_time", { type: String(run().pipeline_type), time: String(run().duration_ms) })}</Text>
+                <Text class="text-muted-foreground">{`${props.t("memory.panel.diagnostics_corpus")}: ${run().namespace || report.agent_id.trim() || DEFAULT_CORPUS}`}</Text>
                 <Text class="text-muted-foreground">
-                  {`${run().synthesis_count} ${text("synth", "综合")} · ${run().notes_consolidated} ${text("merged", "合并")} · ${run().notes_woven} ${text("woven", "关联")} · ${run().notes_archived} ${text("archived", "归档")} · ${run().feedback_distilled} ${text("rules", "规则")}`}
+                  {`${run().synthesis_count} ${props.t("memory.panel.diagnostics_synth")} · ${run().notes_consolidated} ${props.t("memory.panel.diagnostics_merged")} · ${run().notes_woven} ${props.t("memory.panel.diagnostics_woven")} · ${run().notes_archived} ${props.t("memory.panel.diagnostics_archived")} · ${run().feedback_distilled} ${props.t("memory.panel.diagnostics_rules")}`}
                 </Text>
                 <Text class="text-muted-foreground">{formatTime(run().started_at)}</Text>
                 <Text class="text-muted-foreground">{formatTime(run().finished_at)}</Text>
                 <PanelAction tone="quiet" class="self-start"
-                  accessibilityLabel={text(`Details for ${run().id}`, `${run().id} 的详情`)}
+                  accessibilityLabel={props.t("memory.panel.diagnostics_details_for_id", { id: String(run().id) })}
                   expanded={isExpanded(run().id)}
                   onPress={() => toggleRun(run().id)}
-                  label={text("Details", "详情")} />
+                  label={props.t("memory.panel.diagnostics_details")} />
                 <If when={isExpanded(run().id)}>{renderRunDetails(run())}</If>
               </View>
             )}
@@ -674,9 +674,9 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
     const distilled = report.corrections.filter((row) => row.status === "distilled").length;
     return (
       <View class="gap-2">
-        <Text class="text-muted-foreground">{`${pending} ${text("pending", "待处理")} · ${distilled} ${text("distilled", "已蒸馏")}`}</Text>
+        <Text class="text-muted-foreground">{`${pending} ${props.t("memory.panel.diagnostics_pending")} · ${distilled} ${props.t("memory.panel.diagnostics_distilled")}`}</Text>
         <If when={report.corrections.length === 0}>
-          <Text class="text-muted-foreground">{text("No corrections recorded.", "没有纠正记录。")}</Text>
+          <Text class="text-muted-foreground">{props.t("memory.panel.diagnostics_no_corrections_recorded")}</Text>
         </If>
         <Each of={report.corrections} key={(row, index) => `${row.id}-${index}`}>
           {(row) => (
@@ -711,28 +711,28 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
 
   return (
     <View class="gap-3 border-t border-border pt-3">
-      <PanelHeading level={2}>{text("Memory diagnostics", "记忆诊断")}</PanelHeading>
+      <PanelHeading level={2}>{props.t("memory.panel.show_diagnostics")}</PanelHeading>
       <View class="gap-2">
         <View class="flex-row items-center gap-2">
           <Text class="text-muted-foreground">{traceOpen() ? "-" : "+"}</Text>
-          <PanelAction tone="quiet" expanded={traceOpen()} onPress={toggleTrace} label={text("Retrieval Debug", "检索调试")} />
+          <PanelAction tone="quiet" expanded={traceOpen()} onPress={toggleTrace} label={props.t("memory.panel.diagnostics_retrieval_debug")} />
         </View>
         <If when={traceOpen()}>
           <View class="gap-2">
             <PanelInput
-              accessibilityLabel={text("Memory retrieval query", "记忆检索查询")}
+              accessibilityLabel={props.t("memory.panel.diagnostics_memory_retrieval_query")}
               value={query()}
-              placeholder={text("Search the visible memories", "搜索可见记忆")}
+              placeholder={props.t("memory.panel.diagnostics_search_the_visible_memories")}
               onChange={({ value }) => query.set(value)}
             />
             <View class="flex-row flex-wrap gap-2">
-              <PanelAction onPress={() => void loadTrace()} label={text("Run retrieval trace", "运行检索轨迹")} />
+              <PanelAction onPress={() => void loadTrace()} label={props.t("memory.panel.diagnostics_run_retrieval_trace")} />
             </View>
             <If when={trace().status === "loading"}>
-              <PanelStatus message={text("Running the retrieval trace…", "正在执行检索轨迹…")} />
+              <PanelStatus message={props.t("memory.panel.diagnostics_running_the_retrieval_trace")} />
             </If>
             <If when={trace().status === "error"}>
-              <PanelStatus error message={trace().error ?? ""} />
+              <PanelStatus error message={resolveMessage(props.t, trace().error ?? "")} />
             </If>
             <If when={trace().data}>{(report) => renderTrace(report())}</If>
           </View>
@@ -742,30 +742,30 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
         <View class="gap-2">
           <View class="flex-row items-center gap-2">
             <Text class="text-muted-foreground">{dreamOpen() ? "-" : "+"}</Text>
-            <PanelAction tone="quiet" expanded={dreamOpen()} onPress={toggleDream} label={text("Dream Insights", "梦境洞察")} />
+            <PanelAction tone="quiet" expanded={dreamOpen()} onPress={toggleDream} label={props.t("memory.panel.diagnostics_dream_insights")} />
           </View>
           <If when={dreamOpen()}>
             <View class="gap-2">
               <If when={corpora().length > 0}>
-                <Text class="text-sm font-medium text-foreground">{text("Corpora", "语料库")}</Text>
+                <Text class="text-sm font-medium text-foreground">{props.t("memory.panel.diagnostics_corpora")}</Text>
                 <View class="flex-row flex-wrap gap-2">
                   <Each of={corpora()} key={(entry) => entry.namespace}>
                     {(entry) => (
                       <View class="flex-row items-center gap-2">
                         <PanelAction tone="quiet" class="selected:bg-muted" selected={corpus() === entry().namespace}
                           onPress={() => selectCorpus(entry().namespace)} label={entry().namespace} />
-                        <Text class="text-xs tabular-nums text-muted-foreground">{`${entry().runs} ${text("runs", "次运行")}`}</Text>
+                        <Text class="text-xs tabular-nums text-muted-foreground">{`${entry().runs} ${props.t("memory.panel.diagnostics_runs")}`}</Text>
                       </View>
                     )}
                   </Each>
                 </View>
               </If>
               <If when={dream().status === "loading"}>
-                <PanelStatus message={text("Loading dream insights…", "正在加载梦境洞察…")} />
+                <PanelStatus message={props.t("memory.panel.diagnostics_loading_dream_insights")} />
               </If>
               <If when={dream().status === "error"}>
-                <PanelStatus error message={dream().error ?? ""} />
-                <PanelAction class="self-start" onPress={() => void loadDream(corpus())} label={text("Retry dream insights", "重试加载梦境洞察")} />
+                <PanelStatus error message={resolveMessage(props.t, dream().error ?? "")} />
+                <PanelAction class="self-start" onPress={() => void loadDream(corpus())} label={props.t("memory.panel.diagnostics_retry_dream_insights")} />
               </If>
               <If when={dream().data}>{(report) => renderDream(report())}</If>
             </View>
@@ -775,21 +775,21 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
       <View class="gap-2">
         <View class="flex-row items-center gap-2">
           <Text class="text-muted-foreground">{correctionsOpen() ? "-" : "+"}</Text>
-          <PanelAction tone="quiet" expanded={correctionsOpen()} onPress={toggleCorrections} label={text("Corrections", "纠正记录")} />
+          <PanelAction tone="quiet" expanded={correctionsOpen()} onPress={toggleCorrections} label={props.t("memory.panel.diagnostics_corrections")} />
         </View>
         <If when={correctionsOpen()}>
           <View class="gap-2">
             <PanelCheck
-              label={text("Include distilled corrections", "包含已蒸馏的纠正记录")}
+              label={props.t("memory.panel.diagnostics_include_distilled_corrections")}
               checked={includeDistilled()}
               change={(next) => toggleDistilled(next)}
             />
             <If when={corrections().status === "loading"}>
-              <PanelStatus message={text("Loading corrections…", "正在加载纠正记录…")} />
+              <PanelStatus message={props.t("memory.panel.diagnostics_loading_corrections")} />
             </If>
             <If when={corrections().status === "error"}>
-              <PanelStatus error message={corrections().error ?? ""} />
-              <PanelAction class="self-start" onPress={() => void loadCorrections()} label={text("Retry corrections", "重试加载纠正记录")} />
+              <PanelStatus error message={resolveMessage(props.t, corrections().error ?? "")} />
+              <PanelAction class="self-start" onPress={() => void loadCorrections()} label={props.t("memory.panel.diagnostics_retry_corrections")} />
             </If>
             <If when={corrections().data}>{(report) => renderCorrections(report())}</If>
           </View>

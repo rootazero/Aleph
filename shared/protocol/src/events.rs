@@ -115,6 +115,8 @@ pub enum StreamEvent {
         seq: u64,
         error: String,
         error_code: Option<String>,
+        #[serde(flatten)]
+        receipt: crate::receipt::ReceiptDisplay,
     },
 
     /// Agent is asking the user a question

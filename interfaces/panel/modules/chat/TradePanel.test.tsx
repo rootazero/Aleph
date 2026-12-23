@@ -102,6 +102,7 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
       },
     } } });
   async function directory() {
+    await app.setLocaleSettings({ languages: ["en-US"] });
     await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("label:Open chat Trade room") || app.shows("Trade ready"));
     if (!app.shows("Trade ready")) {
       if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
@@ -111,6 +112,7 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
     }
     if (!app.shows("a")) await app.press("label:Open workspace");
     await app.waitFor("a");
+    await app.setLocaleSettings({ languages: ["zh-CN"] });
   }
   async function reconnect() {
     await app.host.send("aleph.connection", { ...connection(), state: "disconnected", subject: null });
@@ -273,8 +275,10 @@ test("trade restores drafts and history after leaving and reconnecting, never th
   await app.press("画线");
   await app.drag("label:模拟行情图", { x: 40, y: 20 });
   await app.press("核对委托");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.press("label:Close simulation");
   await app.press("label:Open workspace");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.press("a");
   await app.waitFor("label:限价");
   expect(app.value("label:限价")).toBe("8.25");
@@ -380,8 +384,10 @@ test("read-only trade restores local chart per symbol, on reopen and on reconnec
   expect(app.enabled("清线")).toBe(false);
   expect(app.enabled("放大")).toBe(true);
   await app.press("AAA");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.press("label:Close simulation");
   await app.press("label:Open workspace");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.press("a");
   restored();
   await reconnect();
@@ -528,4 +534,18 @@ test("only a confirmed trade retry conflict unlocks the record across reopening"
   expect(app.shows("核对原回执")).toBe(false);
   expect(app.enabled("核对委托")).toBe(true);
   expect(submitted).toHaveLength(3);
+});
+
+test("i18n_chat_trade_switch keeps the market data source while changing labels", async () => {
+  const { app } = await tradeApp(390);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:行情来源");
+  await app.type("label:行情来源", "行情 <sample>");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Market data source");
+  expect(app.value("label:Market data source")).toBe("行情 <sample>");
+  expect(app.layout("label:Market data source")!.clipped).toBe(false);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:行情来源");
+  expect(app.value("label:行情来源")).toBe("行情 <sample>");
 });

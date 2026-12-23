@@ -21,15 +21,29 @@ use crate::utils::text_format::truncate_with_marker;
 /// *told* about — and telling somebody about `always` on a card whose record
 /// will narrow it to a session grant is the same defect as a button that lies.
 fn plain_text_menu(allowed: &[ApprovalDecisionType]) -> String {
-    let mut parts = vec!["回复 /approve 批准本次".to_string()];
+    let locale = crate::gateway::i18n::delivery_locale();
+    let mut parts = vec![aleph_i18n::notifications::menu_once(locale)];
     if allowed.contains(&ApprovalDecisionType::AllowSession) {
-        parts.push("/approve session 本会话内不再询问".to_string());
+        parts.push(aleph_i18n::notifications::menu_session(locale));
     }
     if allowed.contains(&ApprovalDecisionType::AllowAlways) {
-        parts.push("/approve always 永久允许这次调用（可在设置里撤销）".to_string());
+        parts.push(aleph_i18n::notifications::menu_always(locale));
     }
-    parts.push("/deny 拒绝（可附原因：/deny 原因…，会转告给 agent）".to_string());
-    format!("{}。", parts.join("、"))
+    parts.push(aleph_i18n::notifications::menu_deny(locale));
+    parts.join("\n")
+}
+
+#[tokio::test]
+async fn plain_text_menu_keeps_the_approval_locale_and_offered_tiers() {
+    use crate::gateway::i18n::{with_delivery_locale, Locale};
+    with_delivery_locale(Some(Locale::En), async {
+        let menu = plain_text_menu(&crate::exec::allowed_decisions::session_max());
+        assert!(menu.contains(&aleph_i18n::notifications::menu_once(Locale::En.0)));
+        assert!(menu.contains(&aleph_i18n::notifications::menu_session(Locale::En.0)));
+        assert!(!menu.contains("/approve always"));
+        assert!(menu.contains(&aleph_i18n::notifications::menu_deny(Locale::En.0)));
+    })
+    .await;
 }
 
 const DELIVERY_TIMEOUT_SECS: u64 = 30;
@@ -493,9 +507,12 @@ impl ChannelApprovalBridge {
             // keyboard path uses. A plain-text channel that kept a fixed menu
             // would be the third copy of "which tiers exist" — and the one that
             // teaches the user a word (`always`) the resolver would narrow.
-            let text = format!(
-                "⚠️ 工具 `{tool_name}` 需要你的授权。\n```\n{summary}\n```\n{reason}\n\n{}",
-                plain_text_menu(&action.allowed_decisions)
+            let text = aleph_i18n::notifications::approval_tool(
+                crate::gateway::i18n::delivery_locale(),
+                &plain_text_menu(&action.allowed_decisions),
+                &reason,
+                &summary,
+                tool_name,
             );
             // Through `ChannelRegistry::send_reported`, not the channel handle:
             // the registry owns rate-limit retry, the durable queue and
@@ -625,7 +642,7 @@ impl ChannelApprovalBridge {
     ) {
         let msg = OutboundMessage::text(
             conversation_id.as_str(),
-            "\u{23f1} 审批请求已超时，操作被拒绝。",
+            aleph_i18n::notifications::approval_timeout(crate::gateway::i18n::delivery_locale()),
         );
         match delivery {
             Some(delivery) => {

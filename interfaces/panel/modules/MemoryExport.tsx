@@ -1,3 +1,4 @@
+import { type MessageRef, type Translator } from "../i18n";
 import { cleanup, host, signal, View, type JSX } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { PanelAction, PanelStatus } from "../ui";
@@ -16,22 +17,25 @@ export async function saveMemoryExport(content: string, format: "json" | "markdo
   return "download-started";
 }
 
-export function memoryExportStatus(outcome: ExportOutcome, chinese: boolean, details = "") {
-  const label = outcome === "saved" ? (chinese ? "已保存" : "Saved")
-    : outcome === "canceled" ? (chinese ? "已取消导出" : "Export canceled")
-    : chinese ? "已发起下载" : "Download started";
-  return details ? `${label} · ${details}` : `${label}.`;
+export type ExportNotice = { outcome: ExportOutcome; detail: MessageRef } | MessageRef | string;
+export function memoryExportStatus(t: Translator, notice: ExportNotice) {
+  if (typeof notice === "string") return notice;
+  if (!("outcome" in notice)) return t(notice);
+  const { outcome, detail } = notice;
+  const label = outcome === "saved" ? (t("memory.panel.export_saved"))
+    : outcome === "canceled" ? (t("memory.panel.export_export_canceled"))
+    : t("memory.panel.export_download_started");
+  return t("memory.panel.export_summary", { status: label, details: t(detail) });
 }
 
 export function MemoryExport(props: {
   sdk: PanelSdk;
-  chinese: () => boolean;
+  t: Translator;
   agentId?: () => string;
   toolbar?: (action: JSX.Element) => JSX.Element;
 }) {
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const saving = signal(false);
-  const status = signal("");
+  const status = signal<ExportNotice>("");
   let disposed = false;
   cleanup(() => { disposed = true; });
   const active = () => !disposed && props.sdk.active();
@@ -63,19 +67,19 @@ export function MemoryExport(props: {
         facts: page.facts,
       }, null, 2);
       const outcome = await saveMemoryExport(content);
-      if (scoped()) status.set(memoryExportStatus(outcome, props.chinese(), truncated
-        ? label(`${page.total} 条可用记忆事实中的 ${count} 条`, `${count} of ${page.total} available memory facts`)
-        : label(`${count} 条记忆事实`, `${count} memory facts`)));
+      if (scoped()) status.set({ outcome, detail: truncated
+        ? { key: "memory.panel.export_count_of_total_available_memory_facts", args: { count: String(count), total: String(page.total) } }
+        : { key: "memory.panel.export_count_memory_facts", args: { count: String(count) } } });
     } catch {
-      if (scoped()) status.set(label("无法导出记忆事实。", "Unable to export memory facts."));
+      if (scoped()) status.set({ key: "memory.panel.export_unable_to_export_memory_facts", args: undefined });
     } finally {
       if (active()) saving.set(false);
     }
   }
 
   const action = <PanelAction class="self-start" disabled={saving()} onPress={() => void save()}
-    label={saving() ? label("正在准备导出…", "Preparing export…") : label("导出记忆事实", "Export memory facts")} />;
-  const feedback = <If when={status()}>{(message) => <PanelStatus message={message()} />}</If>;
+    label={saving() ? props.t("memory.panel.export_preparing_export") : props.t("memory.panel.export_export_memory_facts")} />;
+  const feedback = <If when={status()}>{(message) => <PanelStatus message={memoryExportStatus(props.t, message())} />}</If>;
   if (props.toolbar) return <>{props.toolbar(action)}{feedback}</>;
   return <View class="gap-1">{action}{feedback}</View>;
 }

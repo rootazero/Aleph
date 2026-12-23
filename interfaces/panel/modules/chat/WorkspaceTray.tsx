@@ -1,3 +1,4 @@
+import { type Translator, type MessageRef, messageSignal } from "../../i18n";
 import { cleanup, host, Picker, Scroll, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
@@ -52,7 +53,7 @@ export async function pinTrayArtifact(sdk: PanelSdk, session: string, id: string
 
 export function WorkspaceTray(props: {
   sdk: PanelSdk;
-  chinese: boolean;
+  t: Translator;
   capacity: () => number;
   attachmentTarget: () => string | null;
   attach: (payload: DraftPayload, size: number) => boolean;
@@ -60,10 +61,9 @@ export function WorkspaceTray(props: {
 }) {
   const items = signal<TrayItem[] | null>(null);
   const pending = signal(false);
-  const notice = signal<string | null>(null);
+  const notice = messageSignal(props.t);
   let disposed = false;
   const active = () => !disposed && props.sdk.active();
-  const t = (english: string, chinese: string) => props.chinese ? chinese : english;
   cleanup(() => { disposed = true; });
 
   async function refresh() {
@@ -73,20 +73,20 @@ export function WorkspaceTray(props: {
     items.set(response.items);
   }
 
-  async function run(action: () => Promise<void>, english: string, chinese: string) {
+  async function run(action: () => Promise<void>, failure: MessageRef) {
     if (pending() || !active()) return;
     pending.set(true);
-    notice.set(null);
+    notice.set("");
     try {
       await action();
     } catch {
-      if (active()) notice.set(t(english, chinese));
+      if (active()) notice.set(failure);
     } finally {
       if (active()) pending.set(false);
     }
   }
 
-  function load() { return run(refresh, "Could not load the tray.", "无法加载托盘。"); }
+  function load() { return run(refresh, { key: "workbench.panel.could_not_load_the_tray", args: undefined }); }
   void load();
 
   function pick() {
@@ -96,7 +96,7 @@ export function WorkspaceTray(props: {
       if (!entry.file) throw new Error("Tray picker could not read the file");
       await pinTrayFile(props.sdk, entry.file, active);
       if (active()) await refresh();
-    }, "Could not pin this file.", "无法固定此文件。");
+    }, { key: "workbench.panel.could_not_pin_this_file", args: undefined });
   }
 
   function download(item: TrayItem) {
@@ -107,7 +107,7 @@ export function WorkspaceTray(props: {
       }
       const response = await host.call("aleph.downloadArtifact", { source: "tray", id: item.id, size: item.size }) as { ok?: boolean } | null;
       if (!response?.ok) throw new Error("Tray download unavailable");
-    }, "Could not save this file.", "无法保存此文件。");
+    }, { key: "workbench.panel.could_not_save_this_file", args: undefined });
   }
 
   function attach(item: TrayItem) {
@@ -125,36 +125,36 @@ export function WorkspaceTray(props: {
         throw new Error("Attachment unavailable");
       }
       props.attached();
-    }, "Could not attach this file to the draft.", "无法将此文件加入草稿。");
+    }, { key: "workbench.panel.could_not_attach_this_file_to_the_draft", args: undefined });
   }
 
   function remove(item: TrayItem) {
     return run(async () => {
       await props.sdk.invoke(METHOD, { op: "remove", id: item.id });
       if (active()) await refresh();
-    }, "Could not remove this file.", "无法移除此文件。");
+    }, { key: "workbench.panel.could_not_remove_this_file", args: undefined });
   }
 
   return (
     <View class="flex-1 min-h-0 gap-2 p-3">
       <View class="flex-row flex-wrap gap-2">
-        <PanelAction disabled={pending()} onPress={pick} label={t("Pin a file", "固定文件")} />
-        <PanelAction disabled={pending()} onPress={load} label={t("Refresh", "刷新")} />
+        <PanelAction disabled={pending()} onPress={pick} label={props.t("workbench.panel.pin_a_file")} />
+        <PanelAction disabled={pending()} onPress={load} label={props.t("workbench.panel.refresh")} />
       </View>
       <If when={notice()}>{(message) => <PanelStatus error message={message()} />}</If>
-      <If when={!pending() && items()?.length === 0}><PanelEmpty text={t("No pinned files", "暂无固定文件")} /></If>
+      <If when={!pending() && items()?.length === 0}><PanelEmpty text={props.t("workbench.panel.no_pinned_files")} /></If>
       <Scroll class="min-h-0 flex-1" scrollbar>
         <Each of={items() ?? []} key={(item) => item.id}>
           {(item) => <View class="gap-1 border-b border-border py-2">
             <Text class="text-sm font-semibold text-foreground">{item().filename}</Text>
             <View class="flex-row flex-wrap gap-1">
-              <PanelAction accessibilityLabel={`${t("Attach", "添加附件")} ${item().filename}`}
+              <PanelAction accessibilityLabel={props.t("workbench.panel.attach_filename", { filename: String(item().filename) })}
                 disabled={pending() || !props.attachmentTarget() || item().size > props.capacity()} onPress={() => attach(item())}
-                label={t("Attach", "添加附件")} />
-              <PanelAction accessibilityLabel={`${t("Save", "保存")} ${item().filename}`}
-                disabled={pending()} onPress={() => download(item())} label={t("Save", "保存")} />
-              <PanelAction accessibilityLabel={`${t("Unpin", "取消固定")} ${item().filename}`}
-                disabled={pending()} onPress={() => remove(item())} label={t("Unpin", "取消固定")} />
+                label={props.t("workbench.panel.attach")} />
+              <PanelAction accessibilityLabel={props.t("workbench.panel.save_filename", { filename: String(item().filename) })}
+                disabled={pending()} onPress={() => download(item())} label={props.t("workbench.panel.save")} />
+              <PanelAction accessibilityLabel={props.t("workbench.panel.unpin_filename", { filename: String(item().filename) })}
+                disabled={pending()} onPress={() => remove(item())} label={props.t("workbench.panel.unpin")} />
             </View>
           </View>}
         </Each>

@@ -1787,11 +1787,11 @@ fn last_run_notice(last_run: &LastRunState) -> Option<String> {
         .zip(last_run.never_completed_count())
         .map(|(d, never_completed)| (d.len() - never_completed, never_completed));
     let parked_line = |m: usize| {
-        format!("上一轮有 {m} 次工具调用未完成 — 服务停止时它们还在等审批 / 等回答，或已被拒绝")
+        format!("Previous run had incomplete tool calls: {m}. They were awaiting approval or a reply when the service stopped, or had been denied.")
     };
     let with_parked = |base: String, m: usize| {
         if m > 0 {
-            format!("{base}；{}", parked_line(m))
+            format!("{base}. {}", parked_line(m))
         } else {
             base
         }
@@ -1799,32 +1799,32 @@ fn last_run_notice(last_run: &LastRunState) -> Option<String> {
     match last_run.disposition() {
         LastRunDisposition::LogInconsistent => {
             let tags = if last_run.contradictions.is_empty() {
-                "未报告".to_string()
+                "not reported".to_string()
             } else {
-                last_run.contradictions.join("、")
+                last_run.contradictions.join(", ")
             };
             Some(format!(
-                "会话日志不一致（{tags}）— 恢复已拒绝，请运行 al doctor"
+                "Session log is inconsistent ({tags}). Recovery refused. Run al doctor."
             ))
         }
         LastRunDisposition::Interrupted => Some(match (last_run.progress, counts) {
             (Some(p), Some((unknown, never_completed))) => with_parked(
                 format!(
-                    "上一轮运行被中断 — {}/{} 次工具回执已落盘，{unknown} 次结果未知",
+                    "Previous run interrupted — {}/{} tool results saved, unknown outcomes: {unknown}",
                     p.tool_calls_answered, p.tool_calls_dispatched
                 ),
                 never_completed,
             ),
-            _ => "上一轮运行被中断".to_string(),
+            _ => "Previous run interrupted".to_string(),
         }),
         LastRunDisposition::Unrecognized => Some(format!(
-            "上一轮运行状态未知（{}）— 本客户端无法判断",
+            "Previous run has a status this client cannot interpret ({})",
             last_run.disposition
         )),
         // No numbers: nothing ran, so there is nothing to count. The server
         // stopped between the seed and the run's own marker; recovery retries.
         LastRunDisposition::Unanswered => {
-            Some("上一条消息没有得到回答 — 运行在开始前就中断了，恢复会重试".to_string())
+            Some("The last message went unanswered. The run was interrupted before it started. Recovery will retry.".to_string())
         }
         // A log can hold dispatched calls that never came back and still carry
         // no run marker at all, which reduces to `never_ran`. Keying the notice
@@ -1832,7 +1832,7 @@ fn last_run_notice(last_run: &LastRunState) -> Option<String> {
         // rendered by nobody (criterion #17).
         LastRunDisposition::Clean | LastRunDisposition::NeverRan => match counts {
             Some((unknown, never_completed)) if unknown > 0 => Some(with_parked(
-                format!("上一轮留下 {unknown} 次未回执的工具调用 — 结果未知"),
+                format!("Previous run left unanswered tool calls: {unknown}. Their outcomes are unknown"),
                 never_completed,
             )),
             Some((0, never_completed)) if never_completed > 0 => Some(parked_line(never_completed)),
@@ -4336,6 +4336,11 @@ mod tests {
             cwd(&mut s, &h, "").await;
             cwd(&mut s, &h, "/new").await;
             assert!(notices(&s).join("\n").contains("--create"));
+            cwd(&mut s, &h, "--cancel").await;
+            assert_eq!(notices(&s).last().unwrap(), "Creation cancelled");
+            cwd(&mut s, &h, "--create").await;
+            assert_eq!(notices(&s).last().unwrap(), "No pending creation");
+            cwd(&mut s, &h, "/new").await;
             s.handle_topic_event(
                 "sessions.directory.changed",
                 json!({"session_key":"s", "revision":2}),
@@ -6030,7 +6035,7 @@ mod last_run_face_tests {
         apply_history(&mut state, history, AttachMode::Replace);
         system_rows(&state)
             .into_iter()
-            .filter(|r| r.contains("上一轮") || r.contains("会话日志不一致"))
+            .filter(|r| r.contains("Previous run") || r.contains("Session log is inconsistent"))
             .collect()
     }
 
@@ -6040,7 +6045,7 @@ mod last_run_face_tests {
         let lines = notices(&history_with(Some(Some(interrupted()))));
         assert_eq!(lines.len(), 1, "exactly one line about the previous run");
         assert!(
-            lines[0].contains("2/3") && lines[0].contains("1 次结果未知"),
+            lines[0].contains("2/3") && lines[0].contains("unknown outcomes: 1"),
             "the landed/dispatched pair and the unknown count both ride: {}",
             lines[0]
         );
@@ -6111,7 +6116,11 @@ mod last_run_face_tests {
         };
         let lines = notices(&history_with(Some(Some(unmarked))));
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("1 次未回执"), "{}", lines[0]);
+        assert!(
+            lines[0].contains("unanswered tool calls: 1"),
+            "{}",
+            lines[0]
+        );
     }
 
     /// §6.1: a call the log shows parked at a gate never completed, and this
@@ -6125,7 +6134,8 @@ mod last_run_face_tests {
         let lines = notices(&history_with(Some(Some(lr))));
         assert_eq!(lines.len(), 1, "still one line about the previous run");
         assert!(
-            lines[0].contains("0 次结果未知") && lines[0].contains("1 次工具调用未完成"),
+            lines[0].contains("unknown outcomes: 0")
+                && lines[0].contains("incomplete tool calls: 1"),
             "the parked call moves out of the unknown count: {}",
             lines[0]
         );
@@ -6203,7 +6213,7 @@ mod last_run_face_tests {
             ..LastRunState::default()
         };
         let notice = last_run_notice(&attached).expect("an unanswered message is news");
-        assert!(notice.contains("没有得到回答"), "{notice}");
+        assert!(notice.contains("last message went unanswered"), "{notice}");
     }
 
     /// A row the server said nothing about, and a row it said was clean, are

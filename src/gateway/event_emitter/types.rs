@@ -182,6 +182,8 @@ pub enum StreamEvent {
         seq: u64,
         error: String,
         error_code: Option<String>,
+        #[serde(flatten)]
+        receipt: aleph_protocol::receipt::ReceiptDisplay,
         /// The session this failure belongs to, when the producer knows it
         /// **and the run may not be resolvable by id yet**.
         ///

@@ -1,12 +1,13 @@
+import { type Translator, messageSignal, MessageError } from "../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { PanelAction, PanelCheck, PanelDatePicker, PanelInput, PanelRadio, PanelRadioGroup, PanelRow, PanelSelect, PanelStatus } from "../ui";
 import type { FailureAlert, FailureAlertTarget, Job, Schedule } from "./ScheduledJobs";
 
 const SCHEDULES = [
-  { kind: "cron", label: "Cron expression", chinese: "Cron 表达式" },
-  { kind: "every", label: "Interval", chinese: "固定间隔" },
-  { kind: "at", label: "One time", chinese: "一次性" },
+  { kind: "cron", label: (t: Translator) => t("tasks.panel.cron_expression") },
+  { kind: "every", label: (t: Translator) => t("tasks.panel.interval") },
+  { kind: "at", label: (t: Translator) => t("tasks.panel.one_time") },
 ] as const;
 
 type ScheduleKind = Schedule["kind"];
@@ -34,15 +35,15 @@ function sameFailureAlert(first: FailureAlert | null, second: FailureAlert | nul
   return false;
 }
 
-function milliseconds(value: string, minimum: number): number {
+function milliseconds(t: Translator, value: string, minimum: number): number {
   const number = Number(value);
   if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(number) || number < minimum) {
-    throw new Error("Use whole milliseconds for the interval, anchor, or stagger.");
+    throw new MessageError(t, { key: "tasks.panel.use_whole_milliseconds_for_the_interval_anchor_or_stagger", args: undefined });
   }
   return number;
 }
 
-function timestamp(value: string): number {
+function timestamp(t: Translator, value: string): number {
   const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::(\d\d)(\.\d{1,3})?)?(Z|([+-])(\d\d):(\d\d))$/.exec(value);
   if (match) {
     const date = Date.parse(value);
@@ -52,7 +53,7 @@ function timestamp(value: string): number {
     if (Number.isFinite(date) && hours < 24 && minutes < 60 &&
         new Date(date + offset).toISOString().startsWith(`${match[1]}:${match[2] ?? "00"}.`)) return date;
   }
-  throw new Error("Enter a date and time with a zone, such as 2030-01-12T09:30:00Z.");
+  throw new MessageError(t, { key: "tasks.panel.enter_a_date_and_time_with_a_zone_such_as", args: undefined });
 }
 
 function scheduleValue(schedule: Schedule | null | undefined): string {
@@ -82,7 +83,7 @@ export type ScheduledJobDraft = { name: string; prompt: string; schedule: Schedu
 export function ScheduledJobEditor(props: {
   sdk: PanelSdk;
   job: Job | null;
-  chinese?: () => boolean;
+  t: Translator;
   draft?: ScheduledJobDraft;
   // An agent handed over by a landing intent; it is never trusted without Core verification.
   initialAgentId?: string;
@@ -92,7 +93,7 @@ export function ScheduledJobEditor(props: {
   onSave: (jobs: Job[], saved: Job) => void;
 }) {
   const { job, sdk, draft } = props;
-  const t = (english: string, chinese: string) => props.chinese?.() ? chinese : english;
+  const { t } = props;
   const schedule = job?.schedule_kind ?? draft?.schedule;
   const name = signal(job?.name ?? draft?.name ?? "");
   const initialAgent = props.initialAgentId?.trim() ?? "";
@@ -120,7 +121,7 @@ export function ScheduledJobEditor(props: {
   const alertEdited = signal(false);
   const saving = signal(false);
   const uncertain = signal(false);
-  const error = signal<string | null>(null);
+  const error = messageSignal(t);
   const verifying = signal(initialAgent !== "");
   const locked = () => saving() || uncertain();
   let alive = true;
@@ -136,10 +137,10 @@ export function ScheduledJobEditor(props: {
         : []);
       roster.set(choices);
       if (initialAgent && choices.some(({ value }) => value === initialAgent)) agentId.set(initialAgent);
-      else if (initialAgent) error.set(`Agent ${initialAgent} is no longer in the Core roster. Enter an Agent ID.`);
+      else if (initialAgent) error.set({ key: "tasks.panel.agent_id_is_no_longer_in_the_core_roster_enter", args: { id: String(initialAgent) } });
     } catch {
       if (initialAgent && alive && sdk.active()) {
-        error.set(`Agent ${initialAgent} could not be verified. Enter an Agent ID.`);
+        error.set({ key: "tasks.panel.agent_id_could_not_be_verified_enter_an_agent_id", args: { id: String(initialAgent) } });
       }
     } finally {
       if (alive && sdk.active()) verifying.set(false);
@@ -153,7 +154,7 @@ export function ScheduledJobEditor(props: {
 
   function pickerValue() {
     try {
-      return new Date(timestamp(value().trim())).toISOString().slice(0, 19);
+      return new Date(timestamp(t, value().trim())).toISOString().slice(0, 19);
     } catch {
       return null;
     }
@@ -161,13 +162,13 @@ export function ScheduledJobEditor(props: {
 
   function buildSchedule(): Schedule {
     const text = value().trim();
-    if (!text) throw new Error("Enter a schedule.");
+    if (!text) throw new MessageError(t, { key: "tasks.panel.enter_a_schedule", args: undefined });
     switch (kind()) {
       case "cron": return { kind: "cron", expr: text, tz: timezone().trim() || null,
-        stagger_ms: stagger().trim() === "" ? null : milliseconds(stagger().trim(), 0) };
-      case "every": return { kind: "every", every_ms: milliseconds(text, 1),
-        anchor_ms: anchor().trim() === "" ? null : milliseconds(anchor().trim(), Number.MIN_SAFE_INTEGER) };
-      case "at": return { kind: "at", at: timestamp(text), delete_after_run: deleteAfterRun() };
+        stagger_ms: stagger().trim() === "" ? null : milliseconds(t, stagger().trim(), 0) };
+      case "every": return { kind: "every", every_ms: milliseconds(t, text, 1),
+        anchor_ms: anchor().trim() === "" ? null : milliseconds(t, anchor().trim(), Number.MIN_SAFE_INTEGER) };
+      case "at": return { kind: "at", at: timestamp(t, text), delete_after_run: deleteAfterRun() };
     }
   }
 
@@ -181,10 +182,10 @@ export function ScheduledJobEditor(props: {
     const after = Number(alertThreshold());
     const cooldown = Number(alertCooldown());
     if (!/^\d+$/.test(alertThreshold()) || !Number.isInteger(after) || after < 1 || after > 0xffffffff) {
-      throw new Error("Enter a positive whole number for the failure threshold.");
+      throw new MessageError(t, { key: "tasks.panel.enter_a_positive_whole_number_for_the_failure_threshold", args: undefined });
     }
     if (!/^\d+$/.test(alertCooldown()) || !Number.isSafeInteger(cooldown)) {
-      throw new Error("Enter the cooldown in whole milliseconds.");
+      throw new MessageError(t, { key: "tasks.panel.enter_the_cooldown_in_whole_milliseconds", args: undefined });
     }
     let target: FailureAlertTarget;
     const previous = originalAlert?.target;
@@ -192,13 +193,13 @@ export function ScheduledJobEditor(props: {
       case "Gateway": {
         const channel = alertChannel().trim();
         const chatId = alertConversation().trim();
-        if (!channel || !chatId) throw new Error("Enter the alert channel and conversation.");
+        if (!channel || !chatId) throw new MessageError(t, { key: "tasks.panel.enter_the_alert_channel_and_conversation", args: undefined });
         target = { ...(previous?.kind === "Gateway" ? previous : {}), kind: "Gateway", channel, chat_id: chatId };
         break;
       }
       case "Webhook": {
         const url = alertUrl().trim();
-        if (!url) throw new Error("Enter the alert webhook URL.");
+        if (!url) throw new MessageError(t, { key: "tasks.panel.enter_the_alert_webhook_url", args: undefined });
         target = { ...(previous?.kind === "Webhook" ? previous : {}), kind: "Webhook", url };
         break;
       }
@@ -211,10 +212,10 @@ export function ScheduledJobEditor(props: {
 
   async function save() {
     if (locked() || verifying() || !sdk.active()) return;
-    error.set(null);
+    error.set("");
     const fields: Fields = {};
     try {
-      if (!name().trim() || !agentId().trim()) throw new Error("Enter a job name and Agent ID.");
+      if (!name().trim() || !agentId().trim()) throw new MessageError(t, { key: "tasks.panel.enter_a_job_name_and_agent_id", args: undefined });
       if (!job || name() !== job.name) fields.name = name().trim();
       if (!job || agentId() !== job.agent_id) fields.agent_id = agentId().trim();
       if (!job || prompt() !== job.prompt) fields.prompt = prompt();
@@ -227,11 +228,12 @@ export function ScheduledJobEditor(props: {
         if (!sameFailureAlert(originalAlert, alert)) fields.failure_alert = alert;
       }
     } catch (failure) {
-      if (failure instanceof Error) error.set(failure.message);
+      if (failure instanceof MessageError) error.set(failure.ref);
+      else if (failure instanceof Error) error.set(failure.message);
       return;
     }
     if (job && Object.keys(fields).length === 0) {
-      error.set("Change a field before saving.");
+      error.set({ key: "tasks.panel.change_a_field_before_saving", args: undefined });
       return;
     }
     saving.set(true);
@@ -244,7 +246,7 @@ export function ScheduledJobEditor(props: {
       accepted = !!id && (!job || job.id === id);
       if (!accepted) {
         uncertain.set(true);
-        error.set("The save could not be confirmed. Return to the list and refresh before retrying.");
+        error.set({ key: "tasks.panel.the_save_could_not_be_confirmed_return_to_the_list", args: undefined });
         return;
       }
       const inventory = await props.readJobs();
@@ -258,7 +260,7 @@ export function ScheduledJobEditor(props: {
             return saved[field] !== fields[field];
           })) {
         uncertain.set(true);
-        error.set("The changes could not be confirmed. Return to the list and refresh before retrying.");
+        error.set({ key: "tasks.panel.the_changes_could_not_be_confirmed_return_to_the_list", args: undefined });
         return;
       }
       props.onSave(inventory, saved);
@@ -270,8 +272,8 @@ export function ScheduledJobEditor(props: {
         error.set(failure.message);
       } else {
         uncertain.set(true);
-        error.set(accepted ? "The Gateway accepted the save. Return to the list to refresh the job."
-          : "The save could not be confirmed. Return to the list and refresh before retrying.");
+        error.set(accepted ? { key: "tasks.panel.the_gateway_accepted_the_save_return_to_the_list_to", args: undefined }
+          : { key: "tasks.panel.the_save_could_not_be_confirmed_return_to_the_list", args: undefined });
       }
     } finally {
       if (current()) saving.set(false);
@@ -279,27 +281,27 @@ export function ScheduledJobEditor(props: {
   }
 
   return <View class="flex-1 gap-3 p-4">
-    <Text class="text-sm font-semibold text-foreground">{job ? t("Edit scheduled job", "编辑计划任务") : t("New scheduled job", "新建计划任务")}</Text>
+    <Text class="text-sm font-semibold text-foreground">{job ? t("tasks.panel.edit_scheduled_job") : t("tasks.panel.new_scheduled_job")}</Text>
     <Scroll class="flex-1" scrollbar>
       <View class="gap-3">
-        <Text class="text-foreground">{t("Job name", "任务名称")}</Text>
-        <PanelInput accessibilityLabel={t("Job name", "任务名称")} value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
-        <Text class="text-foreground">Agent ID</Text>
-        <PanelInput accessibilityLabel={t("Scheduled job Agent ID", "计划任务 Agent ID")} value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
+        <Text class="text-foreground">{t("tasks.panel.job_name")}</Text>
+        <PanelInput accessibilityLabel={t("tasks.panel.job_name")} value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
+        <Text class="text-foreground">{t("tasks.panel.agent_identifier")}</Text>
+        <PanelInput accessibilityLabel={t("tasks.panel.scheduled_job_agent_id")} value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
         <If when={roster().length > 0}>
-          <PanelSelect label={t("Choose scheduled job Agent", "选择计划任务 Agent")} placeholder={t("Choose an Agent from the Core roster", "从 Core 列表选择 Agent")}
+          <PanelSelect label={t("tasks.panel.choose_scheduled_job_agent")} placeholder={t("tasks.panel.choose_an_agent_from_the_core_roster")}
             value={agentId()} items={roster()} disabled={locked() || verifying()}
             onChange={(id) => { if (id) agentId.set(id); }} />
         </If>
         <If when={job}>
-          <Text class="text-muted-foreground">{t("Source channel", "来源频道")} · {job?.source_channel_id || t("None", "无")}</Text>
+          <Text class="text-muted-foreground">{t("tasks.panel.source_channel")} · {job?.source_channel_id || t("tasks.panel.none")}</Text>
         </If>
-        <Text class="text-foreground">{t("Prompt", "提示词")}</Text>
-        <PanelInput accessibilityLabel={t("Scheduled job prompt", "计划任务提示词")} multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
-        <Text class="text-foreground">{t("Schedule", "调度计划")}</Text>
-        <PanelRadioGroup label={t("Schedule kind", "调度类型")} axis={null} class="flex-row flex-wrap gap-2">
+        <Text class="text-foreground">{t("tasks.panel.prompt")}</Text>
+        <PanelInput accessibilityLabel={t("tasks.panel.scheduled_job_prompt")} multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
+        <Text class="text-foreground">{t("tasks.panel.schedule")}</Text>
+        <PanelRadioGroup label={t("tasks.panel.schedule_kind")} axis={null} class="flex-row flex-wrap gap-2">
           <Each of={SCHEDULES} key={(option) => option.kind}>
-            {(option) => <PanelRadio checked={kind() === option().kind} label={t(option().label, option().chinese)} disabled={locked()} choose={() => {
+            {(option) => <PanelRadio checked={kind() === option().kind} label={option().label(t)} disabled={locked()} choose={() => {
               if (kind() !== option().kind) updateSchedule(() => {
                 kind.set(option().kind);
                 value.set(option().kind === schedule?.kind ? scheduleValue(schedule) : "");
@@ -307,73 +309,73 @@ export function ScheduledJobEditor(props: {
             }} />}
           </Each>
         </PanelRadioGroup>
-        <Text class="text-muted-foreground">{kind() === "cron" ? t("Six-field cron expression, including seconds", "六字段 Cron 表达式，包含秒")
-          : kind() === "every" ? t("Interval in milliseconds", "间隔（毫秒）") : t("Date and time with a zone, such as 2030-01-12T09:30:00Z", "带时区的日期与时间，例如 2030-01-12T09:30:00Z")}</Text>
-        <PanelInput accessibilityLabel={t("Schedule value", "调度值")} value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
+        <Text class="text-muted-foreground">{kind() === "cron" ? t("tasks.panel.six_field_cron_expression_including_seconds")
+          : kind() === "every" ? t("tasks.panel.interval_in_milliseconds") : t("tasks.panel.date_and_time_with_a_zone_such_as_2030_01")}</Text>
+        <PanelInput accessibilityLabel={t("tasks.panel.schedule_value")} value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
         <If when={kind() === "cron"}>
-          <Text class="text-foreground">{t("Time zone", "时区")}</Text>
-          <PanelInput accessibilityLabel={t("Cron time zone", "Cron 时区")} placeholder="UTC" value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
-          <Text class="text-foreground">Stagger in milliseconds</Text>
-          <PanelInput accessibilityLabel="Cron stagger" value={stagger()} onChange={({ value }) => updateSchedule(() => stagger.set(value))} disabled={locked()} />
+          <Text class="text-foreground">{t("tasks.panel.time_zone")}</Text>
+          <PanelInput accessibilityLabel={t("tasks.panel.cron_time_zone")} placeholder={t("tasks.panel.utc")} value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
+          <Text class="text-foreground">{t("tasks.panel.stagger_in_milliseconds")}</Text>
+          <PanelInput accessibilityLabel={t("tasks.panel.cron_stagger")} value={stagger()} onChange={({ value }) => updateSchedule(() => stagger.set(value))} disabled={locked()} />
         </If>
         <If when={kind() === "every"}>
-          <Text class="text-foreground">Anchor timestamp in epoch milliseconds</Text>
-          <PanelInput accessibilityLabel="Interval anchor" value={anchor()} onChange={({ value }) => updateSchedule(() => anchor.set(value))} disabled={locked()} />
+          <Text class="text-foreground">{t("tasks.panel.anchor_timestamp_in_epoch_milliseconds")}</Text>
+          <PanelInput accessibilityLabel={t("tasks.panel.interval_anchor")} value={anchor()} onChange={({ value }) => updateSchedule(() => anchor.set(value))} disabled={locked()} />
         </If>
         <If when={kind() === "at"}>
           <PanelDatePicker disabled={locked()} value={pickerValue()} timePrecision="second" hourCycle="h23"
-            accessibilityLabel={t("Choose one-time date and time (UTC)", "选择一次性任务的日期与时间（UTC）")}
-            timeAccessibilityLabel={t("One-time run time (UTC)", "一次性任务运行时间（UTC）")}
-            timeLabel={<Text>UTC</Text>}
-            caption={`${pickerValue()?.replace("T", " ") ?? t("Choose date and time", "选择日期与时间")} UTC`}
+            accessibilityLabel={t("tasks.panel.choose_one_time_date_and_time_utc")}
+            timeAccessibilityLabel={t("tasks.panel.one_time_run_time_utc")}
+            timeLabel={<Text>{t("tasks.panel.utc")}</Text>}
+            caption={t("tasks.panel.time_utc", { time: String(pickerValue()?.replace("T", " ") ?? t("tasks.panel.choose_date_and_time")) })}
             onChange={({ value: next }) => {
               if (typeof next === "string" && next.includes("T")) updateSchedule(() => value.set(`${next}Z`));
             }} />
-          <PanelCheck label="Delete after the run" checked={deleteAfterRun()} disabled={locked()}
+          <PanelCheck label={t("tasks.panel.delete_after_the_run")} checked={deleteAfterRun()} disabled={locked()}
             change={(checked) => updateSchedule(() => deleteAfterRun.set(checked))} />
         </If>
-        <Text class="text-foreground">Session</Text>
-        <PanelRadioGroup label="Scheduled job session" axis={null} class="flex-row flex-wrap gap-2">
-          <PanelRadio label="Isolated" checked={sessionTarget() === "isolated"} disabled={locked()} choose={() => sessionTarget.set("isolated")} />
-          <PanelRadio label="Main" checked={sessionTarget() === "main"} disabled={locked()} choose={() => sessionTarget.set("main")} />
+        <Text class="text-foreground">{t("tasks.panel.session")}</Text>
+        <PanelRadioGroup label={t("tasks.panel.scheduled_job_session")} axis={null} class="flex-row flex-wrap gap-2">
+          <PanelRadio label={t("tasks.panel.isolated")} checked={sessionTarget() === "isolated"} disabled={locked()} choose={() => sessionTarget.set("isolated")} />
+          <PanelRadio label={t("tasks.panel.main")} checked={sessionTarget() === "main"} disabled={locked()} choose={() => sessionTarget.set("main")} />
         </PanelRadioGroup>
-        <Text class="text-foreground">Tags, separated by commas</Text>
-        <PanelInput accessibilityLabel="Scheduled job tags" value={tags()} onChange={({ value }) => tags.set(value)} disabled={locked()} />
-        <PanelCheck label="Enabled" checked={enabled()} disabled={locked()} change={(checked) => enabled.set(checked)} />
-        <PanelCheck label="Enable failure alert" checked={alertEnabled()} disabled={locked()}
+        <Text class="text-foreground">{t("tasks.panel.tags_separated_by_commas")}</Text>
+        <PanelInput accessibilityLabel={t("tasks.panel.scheduled_job_tags")} value={tags()} onChange={({ value }) => tags.set(value)} disabled={locked()} />
+        <PanelCheck label={t("tasks.panel.enabled")} checked={enabled()} disabled={locked()} change={(checked) => enabled.set(checked)} />
+        <PanelCheck label={t("tasks.panel.enable_failure_alert")} checked={alertEnabled()} disabled={locked()}
           change={(checked) => updateAlert(() => alertEnabled.set(checked))} />
         <If when={alertEnabled()}>
-          <Text class="text-foreground">Consecutive failures</Text>
-          <PanelInput accessibilityLabel="Failure threshold" value={alertThreshold()} disabled={locked()}
+          <Text class="text-foreground">{t("tasks.panel.consecutive_failures")}</Text>
+          <PanelInput accessibilityLabel={t("tasks.panel.failure_threshold")} value={alertThreshold()} disabled={locked()}
             onChange={({ value }) => updateAlert(() => alertThreshold.set(value))} />
-          <Text class="text-foreground">Cooldown in milliseconds</Text>
-          <PanelInput accessibilityLabel="Failure alert cooldown" value={alertCooldown()} disabled={locked()}
+          <Text class="text-foreground">{t("tasks.panel.cooldown_in_milliseconds")}</Text>
+          <PanelInput accessibilityLabel={t("tasks.panel.failure_alert_cooldown")} value={alertCooldown()} disabled={locked()}
             onChange={({ value }) => updateAlert(() => alertCooldown.set(value))} />
-          <PanelRadioGroup label="Failure alert target" axis={null} class="flex-row flex-wrap gap-2">
+          <PanelRadioGroup label={t("tasks.panel.failure_alert_target")} axis={null} class="flex-row flex-wrap gap-2">
             <Each of={["Gateway", "Webhook", "Memory"] as const} key={(target) => target}>
-              {(target) => <PanelRadio label={target()} accessibilityLabel={`Alert via ${target()}`} checked={alertKind() === target()}
+              {(target) => <PanelRadio label={target()} accessibilityLabel={t("tasks.panel.alert_via_target", { target: String(target()) })} checked={alertKind() === target()}
                 disabled={locked()} choose={() => updateAlert(() => alertKind.set(target()))} />}
             </Each>
           </PanelRadioGroup>
           <If when={alertKind() === "Gateway"}>
-            <Text class="text-foreground">Channel</Text>
-            <PanelInput accessibilityLabel="Failure alert channel" value={alertChannel()} disabled={locked()}
+            <Text class="text-foreground">{t("tasks.panel.channel")}</Text>
+            <PanelInput accessibilityLabel={t("tasks.panel.failure_alert_channel")} value={alertChannel()} disabled={locked()}
               onChange={({ value }) => updateAlert(() => alertChannel.set(value))} />
-            <Text class="text-foreground">Conversation</Text>
-            <PanelInput accessibilityLabel="Failure alert conversation" value={alertConversation()} disabled={locked()}
+            <Text class="text-foreground">{t("tasks.panel.conversation")}</Text>
+            <PanelInput accessibilityLabel={t("tasks.panel.failure_alert_conversation")} value={alertConversation()} disabled={locked()}
               onChange={({ value }) => updateAlert(() => alertConversation.set(value))} />
           </If>
           <If when={alertKind() === "Webhook"}>
-            <Text class="text-foreground">Webhook URL</Text>
-            <PanelInput accessibilityLabel="Failure alert webhook URL" value={alertUrl()} disabled={locked()}
+            <Text class="text-foreground">{t("tasks.panel.webhook_url")}</Text>
+            <PanelInput accessibilityLabel={t("tasks.panel.failure_alert_webhook_url")} value={alertUrl()} disabled={locked()}
               onChange={({ value }) => updateAlert(() => alertUrl.set(value))} />
           </If>
         </If>
         <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
         <PanelRow>
-          <PanelAction onPress={() => props.onCancel(uncertain())} disabled={saving()} label={t("Return to scheduled jobs", "返回计划任务")} />
+          <PanelAction onPress={() => props.onCancel(uncertain())} disabled={saving()} label={t("tasks.panel.return_to_scheduled_jobs")} />
           <PanelAction tone="primary" onPress={() => void save()} disabled={locked() || verifying()}
-            label={job ? t("Save job changes", "保存任务变更") : t("Create scheduled job", "创建计划任务")} />
+            label={job ? t("tasks.panel.save_job_changes") : t("tasks.panel.create_scheduled_job")} />
         </PanelRow>
       </View>
     </Scroll>

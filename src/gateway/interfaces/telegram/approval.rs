@@ -29,16 +29,15 @@ impl TelegramChannelApprovalCapability {
     fn render_approval_text(request: &ApprovalRequest) -> String {
         match request {
             ApprovalRequest::Command(cmd) => {
-                let mut text = format!(
-                    "⚠️ *Command Approval Required*\n\n\
-                     A command requires your approval:\n\n\
-                     `{}`\n\n\
-                     CWD: {}",
-                    cmd.command,
-                    cmd.cwd.as_deref().unwrap_or("default")
+                let locale = crate::gateway::i18n::delivery_locale();
+                let default = aleph_i18n::notifications::approval_default(locale);
+                let mut text = aleph_i18n::notifications::approval_command(
+                    locale,
+                    &cmd.command,
+                    cmd.cwd.as_deref().unwrap_or(&default),
                 );
                 if let Some(reason) = cmd.reason.as_deref().filter(|r| !r.is_empty()) {
-                    text.push_str(&format!("\n\n*Why:* {reason}"));
+                    text.push_str(&aleph_i18n::notifications::approval_reason(locale, reason));
                 }
                 text
             }
@@ -139,8 +138,12 @@ impl ChannelApprovalCapability for TelegramChannelApprovalCapability {
         // already-decided approval, so the resolving edit both retires the
         // keyboard and turns the card into a terminal message.
         let text = match action {
-            ApprovalAction::Approve => "✅ Approval granted.",
-            ApprovalAction::Deny => "❌ Approval denied.",
+            ApprovalAction::Approve => {
+                aleph_i18n::notifications::approval_granted(crate::gateway::i18n::delivery_locale())
+            }
+            ApprovalAction::Deny => {
+                aleph_i18n::notifications::approval_rejected(crate::gateway::i18n::delivery_locale())
+            }
         };
         let delivery = match self.channel.delivery_for(&pending.conversation_id) {
             Ok(delivery) => delivery,
@@ -159,7 +162,7 @@ impl ChannelApprovalCapability for TelegramChannelApprovalCapability {
             &delivery.bot,
             pending.conversation_id.as_str(),
             &crate::gateway::channel::MessageId::new(msg_id.to_string()),
-            Some(text),
+            Some(&text),
             None,
         )
         .await
@@ -268,6 +271,17 @@ mod tests {
         let json = serde_json::to_string(&kb).unwrap();
         assert!(!json.contains("approve:danger-1:always"));
         assert!(json.contains("approve:danger-1:session"));
+    }
+
+    #[test]
+    fn i18n_delivery_telegram_escapes_command_markup_only_at_render_time() {
+        use crate::gateway::formatter::{MarkupFormat, MessageFormatter};
+        let request = command_request("echo <b>{count}</b>", vec![ApprovalDecisionType::AllowOnce]);
+        let text = TelegramChannelApprovalCapability::render_approval_text(&request);
+        assert!(text.contains("<b>{count}</b>"));
+        let html = MessageFormatter::format(&text, MarkupFormat::TelegramHtml);
+        assert!(html.contains("&lt;b&gt;{count}&lt;/b&gt;"));
+        assert!(!html.contains("&amp;lt;"));
     }
 
     #[test]

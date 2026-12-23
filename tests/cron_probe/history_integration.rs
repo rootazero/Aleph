@@ -18,6 +18,7 @@ fn setup_db() -> Connection {
 /// Helper: create a CronRunRecord with the given fields.
 fn make_record(id: &str, job_id: &str, created_at: i64) -> CronRunRecord {
     CronRunRecord {
+        locale: None,
         id: id.to_string(),
         job_id: job_id.to_string(),
         trigger_source: "schedule".to_string(),
@@ -40,6 +41,7 @@ fn make_record(id: &str, job_id: &str, created_at: i64) -> CronRunRecord {
 fn execution_produces_history_record() {
     let conn = setup_db();
     let record = CronRunRecord {
+        locale: Some("zh-Hans".into()),
         id: "run-hist-1".to_string(),
         job_id: "job-alpha".to_string(),
         trigger_source: "manual".to_string(),
@@ -61,6 +63,7 @@ fn execution_produces_history_record() {
     assert_eq!(runs.len(), 1);
     let r = &runs[0];
     assert_eq!(r.id, "run-hist-1");
+    assert_eq!(r.locale.as_deref(), Some("zh-Hans"));
     assert_eq!(r.job_id, "job-alpha");
     assert_eq!(r.trigger_source, "manual");
     assert_eq!(r.status, "ok");

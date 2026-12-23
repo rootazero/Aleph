@@ -16,39 +16,39 @@ pub fn get_tool_display(tool_name: &str) -> ToolDisplay {
     match tool_name {
         "exec" | "shell" | "bash" | "run_command" => ToolDisplay {
             emoji: "🔨",
-            label: "Exec".to_string(),
+            label: aleph_i18n::notifications::tool_exec(crate::gateway::i18n::delivery_locale()),
         },
         "read" | "read_file" | "cat" => ToolDisplay {
             emoji: "📄",
-            label: "Read".to_string(),
+            label: aleph_i18n::notifications::tool_read(crate::gateway::i18n::delivery_locale()),
         },
         "write" | "write_file" => ToolDisplay {
             emoji: "✏️",
-            label: "Write".to_string(),
+            label: aleph_i18n::notifications::tool_write(crate::gateway::i18n::delivery_locale()),
         },
         "edit" | "edit_file" | "patch" => ToolDisplay {
             emoji: "📝",
-            label: "Edit".to_string(),
+            label: aleph_i18n::notifications::tool_edit(crate::gateway::i18n::delivery_locale()),
         },
         "web_fetch" | "fetch" | "http" => ToolDisplay {
             emoji: "🌐",
-            label: "Fetch".to_string(),
+            label: aleph_i18n::notifications::tool_fetch(crate::gateway::i18n::delivery_locale()),
         },
         "search" | "grep" | "find" | "ripgrep" => ToolDisplay {
             emoji: "🔍",
-            label: "Search".to_string(),
+            label: aleph_i18n::notifications::tool_search(crate::gateway::i18n::delivery_locale()),
         },
         "list" | "ls" | "dir" => ToolDisplay {
             emoji: "📁",
-            label: "List".to_string(),
+            label: aleph_i18n::notifications::tool_list(crate::gateway::i18n::delivery_locale()),
         },
         "think" | "reason" => ToolDisplay {
             emoji: "💭",
-            label: "Think".to_string(),
+            label: aleph_i18n::notifications::tool_think(crate::gateway::i18n::delivery_locale()),
         },
         "memory" | "remember" => ToolDisplay {
             emoji: "🧠",
-            label: "Memory".to_string(),
+            label: aleph_i18n::notifications::tool_memory(crate::gateway::i18n::delivery_locale()),
         },
         _ => ToolDisplay {
             emoji: "⚙️",
@@ -227,7 +227,7 @@ mod tests {
     fn test_get_tool_display() {
         let display = get_tool_display("exec");
         assert_eq!(display.emoji, "🔨");
-        assert_eq!(display.label, "Exec");
+        assert_eq!(display.label, "执行");
 
         let display = get_tool_display("read_file");
         assert_eq!(display.emoji, "📄");
@@ -267,6 +267,6 @@ mod tests {
     fn test_format_tool_summary() {
         let params = json!({"path": "src/lib.rs"});
         let summary = format_tool_summary("read", &params);
-        assert_eq!(summary, "📄 Read: src/lib.rs");
+        assert_eq!(summary, "📄 读取: src/lib.rs");
     }
 }

@@ -1,3 +1,4 @@
+import { MessageError, messageSignal } from "../i18n";
 import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
 import { PanelAction } from "../ui";
 import { AcpHarnessEditor, AcpSwitch, encodeHarness, harnessDraft, type Harness, type HarnessDraft, type HarnessMode } from "./AcpHarnessEditor";
@@ -12,7 +13,7 @@ import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 type Preset = { id: string; display_name: string; executable: string; default_mode: HarnessMode };
 type Probe = { success: boolean; message: string; duration_ms?: number };
 type DirectoryRow = { id: string; title: string; executable: string; mode?: HarnessMode; preset: boolean; harness?: Harness };
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const message = (error: unknown) => error instanceof MessageError ? error.ref : error instanceof Error ? error.message : String(error);
 const hasCode = (error: unknown, code: number) => error instanceof RpcError && error.code === code;
 const unknownWrite = (error: unknown) => !(error instanceof RpcError)
   || [HOST_UNAVAILABLE, -32603, -32010].includes(error.code);
@@ -21,7 +22,7 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
   sdk: PanelSdk;
   capabilitySettings: CapabilitySettingsModel | null;
 }) {
-  const t = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const { t } = props;
   const capabilityModel = props.capabilitySettings;
   const activation = computed(() => capabilityModel?.items().find(item => item.id === "acp:native"));
   const runtime = computed(() => {
@@ -41,10 +42,10 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
   const loading = signal(false);
   const busy = signal(false);
   const uncertain = signal(false);
-  const error = signal("");
-  const readError = signal("");
-  const metadataError = signal("");
-  const notice = signal("");
+  const error = messageSignal(props.t);
+  const readError = messageSignal(props.t);
+  const metadataError = messageSignal(props.t);
+  const notice = messageSignal(props.t);
   const probing = signal(false);
   const probe = signal<Probe | null>(null);
   let disposed = false;
@@ -96,14 +97,14 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
 
   async function readHarness(id: string) {
     const canonical = await props.sdk.invoke("acp.get", { id }) as Harness;
-    if (canonical?.id !== id || !canonical.config) throw new Error(t("Gateway returned an unreadable ACP harness.", "Gateway 返回了无法读取的适配器。"));
+    if (canonical?.id !== id || !canonical.config) throw new MessageError(t, { key: "gateway.panel.gateway_returned_an_unreadable_acp_harness", args: undefined });
     return canonical;
   }
 
   async function readPresets() {
     try {
       const result = await props.sdk.invoke("acp.presets_meta") as Preset[];
-      if (!Array.isArray(result)) throw new Error(t("Gateway returned an unreadable preset directory.", "Gateway 返回了无法读取的预设目录。"));
+      if (!Array.isArray(result)) throw new MessageError(t, { key: "gateway.panel.gateway_returned_an_unreadable_preset_directory", args: undefined });
       if (!disposed) {
         presets.set(result);
         metadataError.set("");
@@ -136,14 +137,14 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
       if (!detailOnly) {
         if (state === "legacy") {
           const result = await props.sdk.invoke("config.get", { section: "acp" }) as { enabled?: boolean };
-          if (typeof result?.enabled !== "boolean") throw new Error(t("Gateway returned an unreadable ACP configuration.", "Gateway 返回了无法读取的 ACP 配置。"));
+          if (typeof result?.enabled !== "boolean") throw new MessageError(t, { key: "gateway.panel.gateway_returned_an_unreadable_acp_configuration", args: undefined });
           configured = result.enabled;
         }
         rows = null;
         if (state !== "stopped") {
           try {
             rows = await props.sdk.invoke("acp.list") as Harness[];
-            if (!Array.isArray(rows)) throw new Error(t("Gateway returned an unreadable ACP harness list.", "Gateway 返回了无法读取的适配器列表。"));
+            if (!Array.isArray(rows)) throw new MessageError(t, { key: "gateway.panel.gateway_returned_an_unreadable_acp_harness_list", args: undefined });
           } catch (failure) {
             if (!hasCode(failure, -32099) && !(configured === false && hasCode(failure, -32601))) throw failure;
           }
@@ -253,13 +254,13 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
       if (disposed) return;
       if (result?.id !== id || !result.config) {
         uncertain.set(true);
-        throw new Error(t("Gateway returned an unreadable save result.", "Gateway 返回了无法读取的保存结果。"));
+        throw new MessageError(t, { key: "gateway.panel.gateway_returned_an_unreadable_save_result", args: undefined });
       }
       selected.set(id);
       draft.set(harnessDraft(result));
       dirty = false;
       probe.set(null);
-      notice.set(t("Harness saved.", "已保存适配器。"));
+      notice.set({ key: "gateway.panel.harness_saved", args: undefined });
       refreshPending = true;
     });
   }
@@ -300,7 +301,7 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
       await write("acp.delete", { id: current.id });
       if (disposed) return;
       openRow();
-      notice.set(t("Harness removed.", "已删除适配器。"));
+      notice.set({ key: "gateway.panel.harness_removed", args: undefined });
       refreshPending = true;
     });
   }
@@ -320,18 +321,18 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
 
   const activationControls = () => <View class="gap-2">
     <If when={activation() || legacyConfigured() !== null}>
-      <AcpSwitch label={t("Enable ACP", "启用 ACP")} checked={activation()?.configured_enabled ?? legacyConfigured() ?? false}
+      <AcpSwitch label={t("gateway.panel.enable_acp")} checked={activation()?.configured_enabled ?? legacyConfigured() ?? false}
         disabled={busy() || loading() || uncertain() || !!capabilityModel?.writing() || !!capabilityModel?.loading()
           || (activation() ? !activation()?.editable || !!capabilityModel?.loadError() : !!readError())}
         onChange={setActivation} />
     </If>
     <If when={pendingRestart()}>
       <Text class="text-sm text-muted-foreground">{(activation()?.effective_enabled ?? harnesses() !== null)
-        ? t("ACP is still running. Restart the Gateway to disable it.", "ACP 仍在运行。重启 Gateway 后停用。")
-        : t("ACP is currently stopped. Restart the Gateway to enable it.", "ACP 当前已停用。重启 Gateway 后启用。")}</Text>
+        ? t("gateway.panel.acp_is_still_running_restart_the_gateway_to_disable_it")
+        : t("gateway.panel.acp_is_currently_stopped_restart_the_gateway_to_enable_it")}</Text>
     </If>
     <If when={capabilityModel?.notice()?.id === "acp:native" && (!pendingRestart() || capabilityModel?.notice()?.failed)}>
-      <Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{capabilityModel?.notice()?.text(props.chinese())}</Text>
+      <Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{capabilityModel?.notice()?.text(props.t)}</Text>
     </If>
     <If when={capabilityModel?.loadError() && !capabilityModel.unsupported()}>
       <Text class="text-sm text-destructive">{capabilityModel?.loadError()}</Text>
@@ -339,50 +340,50 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
   </View>;
 
   const modeLabel = (mode: HarnessMode | undefined) => mode === "native_acp"
-    ? t("Native ACP", "原生 ACP") : t("Oneshot", "单次执行");
+    ? t("gateway.panel.native_acp") : t("gateway.panel.oneshot");
   const renderRows = (preset: boolean) => <Each of={directory().filter(row => row.preset === preset)} key={row => row.id}>
     {row => <ProviderDirectoryRow title={row().title} selected={selected() === row().id} disabled={busy() || loading() || uncertain()}
       subtitle={[row().executable, row().mode && modeLabel(row().mode), row().harness?.enabled
-        ? row().harness?.available ? t("Available", "可用") : t("Unavailable", "不可用")
-        : t("Availability not checked", "未检查可用性")].filter(Boolean).join(" · ")}
-      badge={!row().harness ? undefined : row().harness?.enabled ? t("Enabled", "已启用") : t("Disabled", "已停用")}
+        ? row().harness?.available ? t("gateway.panel.available") : t("gateway.panel.unavailable")
+        : t("gateway.panel.availability_not_checked")].filter(Boolean).join(" · ")}
+      badge={!row().harness ? undefined : row().harness?.enabled ? t("gateway.panel.enabled") : t("gateway.panel.disabled")}
       onPress={() => openRow(row())} />}
   </Each>;
 
   const actions = () => <View class="gap-2">
     <If when={conflict()}><View class="gap-2">
-      <Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{t("This harness changed in Gateway. Review the current configuration before saving.", "Gateway 中的适配器配置已变更。请查看当前配置后再保存。")}</Text>
+      <Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{t("gateway.panel.this_harness_changed_in_gateway_review_the_current_configuration_before")}</Text>
       <PanelAction class="self-start" disabled={busy() || loading()} onPress={() => openRow(selectedRow())}
-        label={t("Discard draft and load current configuration", "放弃草稿并加载当前配置")} />
+        label={t("gateway.panel.discard_draft_and_load_current_configuration")} />
     </View></If>
     <If when={uncertain()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">
-      {t("The write outcome is unknown. Refresh ACP settings before writing again.", "写入结果未知。请刷新 ACP 设置后再写入。")}
+      {t("gateway.panel.the_write_outcome_is_unknown_refresh_acp_settings_before_writing")}
     </Text></If>
     <If when={readError()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{readError()}</Text></If>
     <If when={error()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{error()}</Text></If>
     <If when={notice()}><Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{notice()}</Text></If>
   </View>;
   const refreshButton = () => <PanelAction class="self-start" disabled={busy() || loading()} onPress={refresh}
-    label={t("Refresh ACP settings", "刷新 ACP 设置")} />;
+    label={t("gateway.panel.refresh_acp_settings")} />;
 
-  return <ModelSettingsLayout chinese={props.chinese} wide={props.wide} page="acp"
+  return <ModelSettingsLayout t={props.t} wide={props.wide} page="acp"
     detailOpen={() => !!draft() || !!selectedRow()} onBack={() => openRow()} backDisabled={() => busy() || loading()} list={() => <>
       {activationControls()}
       {refreshButton()}
       <If when={!props.wide() || (!selectedRow() && !draft())}>{actions}</If>
       <If when={metadataError()}><Text class="text-sm text-destructive">{metadataError()}</Text></If>
-      <If when={loading() || capabilityModel?.loading()}><Text class="text-sm text-muted-foreground">{t("Loading ACP settings…", "正在加载 ACP 设置…")}</Text></If>
+      <If when={loading() || capabilityModel?.loading()}><Text class="text-sm text-muted-foreground">{t("gateway.panel.loading_acp_settings")}</Text></If>
       <If when={directory().some(row => row.preset)}>
         <View class="gap-2">
-          <ProviderSectionTitle>{t("Preset CLI", "预设 CLI")}</ProviderSectionTitle>
+          <ProviderSectionTitle>{t("gateway.panel.preset_cli")}</ProviderSectionTitle>
           {renderRows(true)}
         </View>
       </If>
       <If when={harnesses() !== null}>
         <View class="gap-2">
-          <ProviderSectionTitle>{t("Custom CLI", "自定义 CLI")}</ProviderSectionTitle>
+          <ProviderSectionTitle>{t("gateway.panel.custom_cli")}</ProviderSectionTitle>
           {renderRows(false)}
-          <AddProviderRow label={t("Add Custom CLI", "添加自定义 CLI")} disabled={locked()} onPress={() => {
+          <AddProviderRow label={t("gateway.panel.add_custom_cli")} disabled={locked()} onPress={() => {
             openRow();
             draft.set(harnessDraft(null));
           }} />
@@ -400,13 +401,13 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
         <If when={selectedRow()}>{row => <View class="gap-2">
           <Text class="text-xl font-semibold text-foreground">{row().title}</Text>
           <Text class="text-sm text-muted-foreground">{[row().executable, row().mode && modeLabel(row().mode)].filter(Boolean).join(" · ")}</Text>
-          <Text class="text-sm text-muted-foreground">{loading() ? t("Loading harness…", "正在加载适配器…") : row().harness
-            ? t("The saved configuration is unavailable.", "无法读取已保存的配置。")
-            : t("Start ACP to manage this harness.", "启用 ACP 后可管理此适配器。")}</Text>
+          <Text class="text-sm text-muted-foreground">{loading() ? t("gateway.panel.loading_harness") : row().harness
+            ? t("gateway.panel.the_saved_configuration_is_unavailable")
+            : t("gateway.panel.start_acp_to_manage_this_harness")}</Text>
         </View>}</If>
         <If when={!selectedRow()}>
-          <ProviderDetailEmpty title={t("Select an ACP harness", "选择 ACP 适配器")}
-            description={t("Choose an adapter from the directory.", "从目录中选择一个适配器。")} />
+          <ProviderDetailEmpty title={t("gateway.panel.select_an_acp_harness")}
+            description={t("gateway.panel.choose_an_adapter_from_the_directory")} />
         </If>
       </If>
     </>} />;

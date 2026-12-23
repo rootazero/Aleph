@@ -8,27 +8,23 @@ use crate::gateway::channel::OutboundMessage;
 use crate::gateway::event_emitter::{EventEmitError, EventEmitter, RunSummary, StreamEvent};
 use crate::gateway::streaming::StreamAction;
 
-/// Status strings shown while a Teams-native stream is buffering.
-/// Relocated from `gateway::interfaces::msteams::types` after the
-/// msteams channel module was severed — the only live consumer was
-/// the native-stream `start` path here.
-const TEAMS_STATUS_TEXTS: &[&str] = &[
-    "Looking that up...",
-    "Pulling the pieces together...",
-    "Checking the details...",
-    "Putting an answer together...",
-];
-
-/// Pick a pseudo-random status string from `TEAMS_STATUS_TEXTS`.
-/// Originally `pick_status_text` in the now-deleted msteams tree.
-#[must_use]
-fn pick_status_text() -> &'static str {
+/// Status shown while the native channel stream is buffering.
+fn pick_status_text(locale: aleph_i18n::Locale) -> String {
+    use aleph_i18n::notifications::{
+        stream_answer, stream_assemble, stream_details, stream_lookup,
+    };
+    let statuses = [
+        stream_lookup,
+        stream_assemble,
+        stream_details,
+        stream_answer,
+    ];
     use std::time::SystemTime;
     let seed = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .subsec_nanos() as usize;
-    TEAMS_STATUS_TEXTS[seed % TEAMS_STATUS_TEXTS.len()]
+    statuses[seed % statuses.len()](locale)
 }
 
 impl ReplyEmitter {
@@ -510,9 +506,9 @@ impl EventEmitter for ReplyEmitter {
                             let mut state = self.native_stream_state.lock().await;
                             if state.is_none() && accumulated.chars().count() >= 20 {
                                 // First chunk with enough content: start streaming
-                                let status = pick_status_text();
+                                let status = pick_status_text(self.config.locale.0);
                                 match handler
-                                    .stream_start(&self.route.conversation_id, status)
+                                    .stream_start(&self.route.conversation_id, &status)
                                     .await
                                 {
                                     Ok(stream_id) => {
@@ -793,7 +789,7 @@ fn cap_notice_for(
         summary.terminate_reason.as_deref(),
         summary.terminate_detail.as_deref(),
     )?;
-    let label = aleph_protocol::terminate::label(token, locale.into());
+    let label = aleph_protocol::terminate::label_for_locale(token, locale.0);
     Some(format!("\n\n\u{26a0}\u{fe0f} {label}"))
 }
 

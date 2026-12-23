@@ -223,19 +223,13 @@ impl InboundMessageRouter {
                     .as_ref()
                     .map_or("typewriter", |b| b.output_mode.as_str());
                 let mut config = ReplyEmitterConfig::from_output_mode(mode);
-                // Same config read, same derivation as the `metadata["locale"]`
-                // stamp below (`general.language` -> `Locale::from_config`), so
-                // the halt tag this emitter appends and the halt paragraph
-                // `run_loop::inner` renders from that stamp cannot disagree
-                // about which language this reply is in. Resolved here rather
-                // than from the request for the ordering reason `side_answer`
-                // documents: the `RunRequest` does not exist yet.
                 config.locale =
                     crate::gateway::i18n::Locale::from_config(cfg.general.language.as_deref());
                 config
             }
             None => ReplyEmitterConfig::default(),
         };
+        let locale = reply_config.locale;
         reply_config.voice_enabled = voice_enabled;
         reply_config.voice_reply_hint = ctx.voice_reply_hint;
         // Pull the process-wide runtime-footer config installed at boot.
@@ -406,12 +400,7 @@ impl InboundMessageRouter {
             metadata.insert("platform".to_string(), channel.channel_type().to_string());
         }
 
-        // Inject user locale for downstream i18n (run_loop, error messages)
-        if let Some(ref cfg) = self.app_config {
-            let cfg = cfg.read().await;
-            let lang = cfg.general.language.as_deref().unwrap_or("zh");
-            metadata.insert("locale".to_string(), lang.to_string());
-        }
+        metadata.insert("locale".to_string(), locale.tag().to_owned());
         // Stamp this channel's permission tier as the run's caller_role so the
         // tool-dispatch config gate (tools/scoped/dispatch.rs) applies uniformly
         // to external-channel messages. Unconfigured channels default to Chat
@@ -607,13 +596,8 @@ impl InboundMessageRouter {
 
         // Crash-durability write point (one of two; the Panel/CLI twin lives
         // in `busy_queue::spawn`). Only a *registered* ticket is journaled —
-        // a `None` here is REJECT_NEWEST, the sender already heard no. The
-        // locale rides `metadata["locale"]` (stamped above), same source the
-        // outcome path below re-derives from.
+        // a `None` here is REJECT_NEWEST, the sender already heard no.
         if ticket.is_some() && crate::gateway::busy_queue::durable::is_armed() {
-            let locale = crate::gateway::i18n::Locale::from_config(
-                request.metadata.get("locale").map(String::as_str),
-            );
             if let Some(payload) =
                 crate::gateway::busy_queue::QueuedRunPayload::from_request(&request, locale)
             {
@@ -627,7 +611,6 @@ impl InboundMessageRouter {
         // ticket attempts delivery, so bursts deliver in arrival order.
         let error_channel_registry = self.channel_registry.clone();
         let error_reply_route = ctx.reply_route.clone();
-        let error_app_config = self.app_config.clone();
         let ingress_receipt = ctx.ingress_receipt.clone();
         let inherited = ingress_receipt.clone();
         let run = async move {
@@ -737,14 +720,6 @@ impl InboundMessageRouter {
                 "Message never reached the agent (run_id: {}): {}",
                 run_id, e
             );
-
-            // Resolve user locale from config
-            let locale = if let Some(ref cfg) = error_app_config {
-                let cfg = cfg.read().await;
-                crate::gateway::i18n::Locale::from_config(cfg.general.language.as_deref())
-            } else {
-                crate::gateway::i18n::Locale::Zh
-            };
 
             // Routes through the SAME typed receipt the Panel/engine paths use
             // (`ExecutionError::user_receipt`) — this site used to stringify the

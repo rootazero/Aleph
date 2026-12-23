@@ -78,14 +78,29 @@ impl ApprovalBridge {
         allowed: &[ApprovalDecisionType],
     ) -> InlineKeyboard {
         let allow_row = [
-            (ApprovalDecisionType::AllowOnce, "✅ Allow Once"),
-            (ApprovalDecisionType::AllowSession, "✅ Allow Session"),
-            (ApprovalDecisionType::AllowAlways, "♾️ Allow Always"),
+            (
+                ApprovalDecisionType::AllowOnce,
+                aleph_i18n::notifications::decision_allow_once(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
+            ),
+            (
+                ApprovalDecisionType::AllowSession,
+                aleph_i18n::notifications::decision_allow_session(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
+            ),
+            (
+                ApprovalDecisionType::AllowAlways,
+                aleph_i18n::notifications::decision_allow_always(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
+            ),
         ]
         .into_iter()
         .filter(|(decision, _)| allowed.contains(decision))
         .map(|(decision, label)| InlineButton {
-            text: label.into(),
+            text: label,
             callback_data: format!("approve:{approval_id}:{}", Self::decision_token(&decision)),
         })
         .collect::<Vec<_>>();
@@ -96,7 +111,7 @@ impl ApprovalBridge {
         }
         if allowed.contains(&ApprovalDecisionType::Deny) {
             keyboard = keyboard.button(
-                "❌ Deny",
+                aleph_i18n::notifications::decision_deny(crate::gateway::i18n::delivery_locale()),
                 format!(
                     "approve:{approval_id}:{}",
                     Self::decision_token(&ApprovalDecisionType::Deny)
@@ -149,16 +164,29 @@ impl ApprovalBridge {
     /// `AllowAlways` reports a session grant — that is what the manager
     /// actually applies (see `ExecApprovalManager::clamp_decision`).
     #[must_use]
-    pub const fn decision_response_text(decision: &ApprovalDecisionType) -> &'static str {
+    pub fn decision_response_text(decision: &ApprovalDecisionType) -> String {
+        Self::decision_response_text_in(decision, crate::gateway::i18n::delivery_locale())
+    }
+
+    pub(crate) fn decision_response_text_in(
+        decision: &ApprovalDecisionType,
+        locale: aleph_i18n::Locale,
+    ) -> String {
         match decision {
-            ApprovalDecisionType::AllowOnce => "✅ Allowed (once)",
-            ApprovalDecisionType::AllowSession => "✅ Allowed (session)",
+            ApprovalDecisionType::AllowOnce => {
+                aleph_i18n::notifications::decision_allowed_once(locale)
+            }
+            ApprovalDecisionType::AllowSession => {
+                aleph_i18n::notifications::decision_allowed_session(locale)
+            }
             // The decision reaching here is post-clamp, so `AllowAlways` means
             // the card really did offer the persistent tier and the grant
             // really is durable. Echoing "(session)" would understate what the
             // user just did — and this echo IS the read-what-you-approved loop.
-            ApprovalDecisionType::AllowAlways => "✅ Allowed (always — revocable in settings)",
-            ApprovalDecisionType::Deny => "❌ Denied",
+            ApprovalDecisionType::AllowAlways => {
+                aleph_i18n::notifications::decision_allowed_always(locale)
+            }
+            ApprovalDecisionType::Deny => aleph_i18n::notifications::decision_denied(locale),
         }
     }
 }
@@ -280,15 +308,38 @@ mod tests {
         assert!(keyboard.rows[0][0].callback_data.contains("deny"));
     }
 
+    #[tokio::test]
+    async fn approval_keyboard_and_receipt_follow_the_run_snapshot() {
+        use crate::gateway::i18n::{with_delivery_locale, Locale};
+        for tag in ["en", "zh-Hans"] {
+            let locale = Locale::from_run_metadata(&[("locale".into(), tag.into())].into());
+            with_delivery_locale(Some(locale), async {
+                let decision = ApprovalDecisionType::AllowOnce;
+                let keyboard = ApprovalBridge::build_approval_keyboard("id", &[decision]);
+                let json = serde_json::to_string(&keyboard).unwrap();
+                assert!(
+                    json.contains(&aleph_i18n::notifications::decision_allow_once(locale.0)),
+                    "{json}"
+                );
+                assert!(json.contains("approve:id:once"));
+                assert_eq!(
+                    ApprovalBridge::decision_response_text(&decision),
+                    aleph_i18n::notifications::decision_allowed_once(locale.0)
+                );
+            })
+            .await;
+        }
+    }
+
     #[test]
     fn test_decision_response_text() {
         assert_eq!(
             ApprovalBridge::decision_response_text(&ApprovalDecisionType::AllowOnce),
-            "✅ Allowed (once)"
+            "✅ 已允许一次"
         );
         assert_eq!(
             ApprovalBridge::decision_response_text(&ApprovalDecisionType::AllowSession),
-            "✅ Allowed (session)"
+            "✅ 已允许本会话"
         );
         // The decision reaching this renderer is post-clamp, so `AllowAlways`
         // means the card really offered the persistent tier and the grant
@@ -297,11 +348,11 @@ mod tests {
         // just did, on the one echo that closes the read-what-you-approved loop.
         assert_eq!(
             ApprovalBridge::decision_response_text(&ApprovalDecisionType::AllowAlways),
-            "✅ Allowed (always — revocable in settings)"
+            "✅ 已始终允许（可在设置中撤销）"
         );
         assert_eq!(
             ApprovalBridge::decision_response_text(&ApprovalDecisionType::Deny),
-            "❌ Denied"
+            "❌ 已拒绝"
         );
     }
 }

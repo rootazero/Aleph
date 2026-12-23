@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { Canvas, cleanup, effect, lifecycle, openUrl, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { createLiveTextReveal, type RevealPhase } from "./liveTextReveal";
 import { TextView, type TextViewCustomNode } from "nsh/base";
@@ -8,12 +9,12 @@ export type Diagram = { scene: Scene } | { reason: string };
 
 const MERMAID = [{ name: "mermaid", language: "mermaid" }, { name: "mermaid", language: "mmd" }];
 
-function Flowchart(props: { scene: Scene }) {
+function Flowchart(props: { t: Translator; scene: Scene }) {
   const scene = props.scene;
   return (
     <Scroll horizontal class="rounded bg-muted">
       <Canvas style={{ width: scene.width, height: scene.height }}
-        accessibilityLabel={`Mermaid flowchart: ${scene.nodes.map((node) => node.label).join(", ")}`}
+        accessibilityLabel={props.t("transcript.panel.mermaid_flowchart_nodes", { nodes: String(scene.nodes.map((node) => node.label).join(", ")) })}
         draw={(cx) => {
           cx.fillStyle = "#f4f6fb";
           cx.fillRect(0, 0, scene.width, scene.height);
@@ -51,7 +52,7 @@ function Flowchart(props: { scene: Scene }) {
   );
 }
 
-export function MessageBody(props: {
+export function MessageBody(props: { t: Translator;
   text: string;
   streaming: boolean;
   reveal: RevealPhase;
@@ -102,10 +103,10 @@ export function MessageBody(props: {
   const renderDiagram = (node: TextViewCustomNode) => {
     const source = node.text ?? "";
     const result = props.layout(source);
-    if ("scene" in result) return <Flowchart scene={result.scene} />;
+    if ("scene" in result) return <Flowchart t={props.t} scene={result.scene} />;
     return (
       <View class="gap-1 rounded bg-muted p-2" selectable>
-        <Text class="text-muted-foreground">Mermaid source · {result.reason}</Text>
+        <Text class="text-muted-foreground">{props.t("transcript.panel.mermaid_source_reason", { reason: String(result.reason) })}</Text>
         <Text class="font-mono text-sm">{source}</Text>
       </View>
     );
@@ -114,7 +115,7 @@ export function MessageBody(props: {
     <View class="relative">
       <TextView markdown={visible().text} options={{ html: false, mdx: false, alerts: true, streaming: streaming() }}
         extensions={streaming() ? [] : MERMAID} renderCustom={renderDiagram} selectable
-        renderImage={({ alt }) => <Text class="text-muted-foreground">{alt || "Image not loaded"}</Text>}
+        renderImage={({ alt }) => <Text class="text-muted-foreground">{alt || props.t("transcript.panel.image_not_loaded")}</Text>}
         onLinkPress={({ url }) => {
           if (/^https?:\/\/[^\s\\/]/i.test(url)) void openUrl(url).catch(() => undefined);
         }} />

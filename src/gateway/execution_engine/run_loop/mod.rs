@@ -264,6 +264,11 @@ where
     F: std::future::Future<Output = T>,
 {
     let author = request.metadata.get(super::AUTHOR_USER_KEY).cloned();
+    let locale = request
+        .metadata
+        .get("locale")
+        .map(|tag| crate::gateway::i18n::Locale::from_config(Some(tag)));
+    let fut = crate::gateway::i18n::with_delivery_locale(locale, fut);
     crate::scope::with_scope(
         request_scope(request),
         crate::scope::with_room_author(
@@ -362,6 +367,7 @@ pub(super) async fn report_admission_denial<E: EventEmitter + Send + Sync>(
                 run_id: request.run_id.clone(),
                 seq,
                 error: error_message,
+                receipt: e.receipt_kind().display(),
                 error_code: Some(error_code.to_string()),
                 session_key: Some(request.session_key.to_key_string()),
             })
