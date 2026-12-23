@@ -1,3 +1,7 @@
+import csv
+import gzip
+import json
+from pathlib import Path
 import unittest
 
 from sidebar_reverse_linux import diagnose, outcome, screen_point, summarize
@@ -61,6 +65,24 @@ class ReverseTests(unittest.TestCase):
             list(summarize([trial], stream[::-1]))
         trial['click']['x'] += 1
         self.assertEqual(diagnose(trial, events), 'unknown')
+
+    def test_replay_all_native_trials(self):
+        root = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux'
+        with (root / 'trials.csv').open(encoding='utf-8') as source:
+            expected = {(row['run'], int(row['n'])): row['diagnostic'] for row in csv.DictReader(source)}
+        self.assertEqual(len(expected), 408)
+        for path in root.glob('*.jsonl.gz'):
+            run = path.name.split('.')[0]
+            with gzip.open(path, 'rt', encoding='utf-8') as source:
+                trials = list(map(json.loads, source))
+            trace = root / f'{run}.trace.gz'
+            events = []
+            if trace.exists():
+                with gzip.open(trace, 'rt', encoding='utf-8') as source:
+                    events = [line.split()[1:] for line in source]
+            for n, row in enumerate(summarize(trials, events), 1):
+                self.assertEqual(row['diagnosis'], expected.pop((run, n)), (run, n))
+        self.assertFalse(expected)
 
     def test_prior_dark_trials(self):
         for minimum in (7, 9, 12, 78):

@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux/**'
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
@@ -68,6 +69,7 @@ on:
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
     paths:
+      - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux/**'
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
