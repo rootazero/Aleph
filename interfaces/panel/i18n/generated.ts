@@ -4145,6 +4145,108 @@ export type Args = {
   "usage.panel.vendor_reference": undefined;
   "usage.panel.version": undefined;
   "usage.panel.waiting_waiting_for_a_slot": { "waiting": string };
+  "wakeups.panel.adaptive": undefined;
+  "wakeups.panel.adaptive_model_paced": undefined;
+  "wakeups.panel.an_event": undefined;
+  "wakeups.panel.background_process_value": { "value": string };
+  "wakeups.panel.cadence": undefined;
+  "wakeups.panel.calendar": undefined;
+  "wakeups.panel.calendar_expression": undefined;
+  "wakeups.panel.chat_is_hidden_show_it_in_settings_to_open_this": undefined;
+  "wakeups.panel.checking_session_wakeups": undefined;
+  "wakeups.panel.cleanup_pending_this_wakeup_is_being_removed": undefined;
+  "wakeups.panel.coordination_task_id": undefined;
+  "wakeups.panel.could_not_load_session_wakeups": undefined;
+  "wakeups.panel.could_not_read_back_the_wakeup_refresh_session_wakeups": undefined;
+  "wakeups.panel.create_session_wakeup": undefined;
+  "wakeups.panel.deadline": undefined;
+  "wakeups.panel.edit_session_wakeup": undefined;
+  "wakeups.panel.enter_a_calendar_expression": undefined;
+  "wakeups.panel.enter_a_time_zone": undefined;
+  "wakeups.panel.enter_an_interval": undefined;
+  "wakeups.panel.enter_an_interval_such_as_30s_5m_or_2h": undefined;
+  "wakeups.panel.enter_the_coordination_task_id": undefined;
+  "wakeups.panel.enter_the_iteration_limit_as_a_whole_number": undefined;
+  "wakeups.panel.enter_the_prompt_the_session_should_receive": undefined;
+  "wakeups.panel.enter_the_timeout_as_a_whole_number": undefined;
+  "wakeups.panel.enter_the_token_budget_as_a_whole_number": undefined;
+  "wakeups.panel.event": undefined;
+  "wakeups.panel.every_value": { "value": string };
+  "wakeups.panel.expression_unavailable": undefined;
+  "wakeups.panel.fixed": undefined;
+  "wakeups.panel.fixed_every_value": { "value": string };
+  "wakeups.panel.fixed_interval": undefined;
+  "wakeups.panel.in_time": { "time": string };
+  "wakeups.panel.interval": undefined;
+  "wakeups.panel.interval_such_as_30s_5m_or_2h": undefined;
+  "wakeups.panel.iteration_limit": undefined;
+  "wakeups.panel.iterations": undefined;
+  "wakeups.panel.last_wake": undefined;
+  "wakeups.panel.model_paced_fallback_value": { "value": string };
+  "wakeups.panel.new_session_wakeup": undefined;
+  "wakeups.panel.next_wake": undefined;
+  "wakeups.panel.no_session_wakeups": undefined;
+  "wakeups.panel.no_sessions_are_available_for_a_wakeup": undefined;
+  "wakeups.panel.observed_status": undefined;
+  "wakeups.panel.open_session": undefined;
+  "wakeups.panel.open_session_wakeup_name": { "name": string };
+  "wakeups.panel.ordered_workflow_value": { "value": string };
+  "wakeups.panel.pause_session_wakeup": undefined;
+  "wakeups.panel.prompt": undefined;
+  "wakeups.panel.refresh_session_wakeups": undefined;
+  "wakeups.panel.resume_session_wakeup": undefined;
+  "wakeups.panel.return_to_session_wakeups": undefined;
+  "wakeups.panel.save_session_wakeup": undefined;
+  "wakeups.panel.select_a_session_wakeup": undefined;
+  "wakeups.panel.select_the_session_this_wakeup_belongs_to": undefined;
+  "wakeups.panel.session_wakeup": undefined;
+  "wakeups.panel.session_wakeup_created": undefined;
+  "wakeups.panel.session_wakeup_paused": undefined;
+  "wakeups.panel.session_wakeup_prompt": undefined;
+  "wakeups.panel.session_wakeup_resumed": undefined;
+  "wakeups.panel.session_wakeup_save_accepted_by_the_gateway": undefined;
+  "wakeups.panel.session_wakeup_stopped": undefined;
+  "wakeups.panel.session_wakeup_updated": undefined;
+  "wakeups.panel.session_wakeups": undefined;
+  "wakeups.panel.session_wakeups_are_unavailable_on_this_gateway": undefined;
+  "wakeups.panel.session_wakeups_require_permission_for_this_session": undefined;
+  "wakeups.panel.source_unavailable": undefined;
+  "wakeups.panel.status": undefined;
+  "wakeups.panel.stop_reason": undefined;
+  "wakeups.panel.stop_session_wakeup": undefined;
+  "wakeups.panel.subagent_batch": undefined;
+  "wakeups.panel.target_session": undefined;
+  "wakeups.panel.task": undefined;
+  "wakeups.panel.the_changes_could_not_be_confirmed_return_to_the_list": undefined;
+  "wakeups.panel.the_gateway_accepted_the_save_return_to_the_list_to": undefined;
+  "wakeups.panel.the_gateway_refused_the_request": undefined;
+  "wakeups.panel.the_interval_must_be_at_least_one_second": undefined;
+  "wakeups.panel.the_operation_could_not_be_confirmed_refresh_the_list_before": undefined;
+  "wakeups.panel.the_request_was_refused": undefined;
+  "wakeups.panel.the_save_could_not_be_confirmed_return_to_the_list": undefined;
+  "wakeups.panel.this_wakeup_does_not_name_a_session": undefined;
+  "wakeups.panel.time_ago": { "time": string };
+  "wakeups.panel.time_zone": undefined;
+  "wakeups.panel.time_zone_such_as_europe_berlin": undefined;
+  "wakeups.panel.timeout_in_minutes": undefined;
+  "wakeups.panel.token_budget": undefined;
+  "wakeups.panel.trigger": undefined;
+  "wakeups.panel.trigger_value": { "value": string };
+  "wakeups.panel.unavailable": undefined;
+  "wakeups.panel.unknown": undefined;
+  "wakeups.panel.unknown_session": undefined;
+  "wakeups.panel.waiting_for": undefined;
+  "wakeups.panel.wake_when_a_coordination_task_settles": undefined;
+  "wakeups.panel.wakeup_calendar_expression": undefined;
+  "wakeups.panel.wakeup_calendar_time_zone": undefined;
+  "wakeups.panel.wakeup_event_id": undefined;
+  "wakeups.panel.wakeup_interval": undefined;
+  "wakeups.panel.wakeup_iteration_limit": undefined;
+  "wakeups.panel.wakeup_session": undefined;
+  "wakeups.panel.wakeup_session_name": { "name": string };
+  "wakeups.panel.wakeup_timeout_minutes": undefined;
+  "wakeups.panel.wakeup_token_budget": undefined;
+  "wakeups.panel.wakeup_trigger_kind": undefined;
   "web.pair_changed": undefined;
   "web.pair_failed": undefined;
   "web.pair_params": undefined;
@@ -33196,6 +33298,720 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return String(args["waiting"]) + " waiting for a slot";
           case "zh-Hans": return String(args["waiting"]) + " 个运行等待槽位";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.adaptive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Adaptive";
+          case "zh-Hans": return "自适应";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.adaptive_model_paced":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Adaptive · model-paced";
+          case "zh-Hans": return "自适应 · 由模型决定";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.an_event":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "an event";
+          case "zh-Hans": return "事件";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.background_process_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Background process " + String(args["value"]);
+          case "zh-Hans": return "后台进程 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.cadence":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cadence";
+          case "zh-Hans": return "频率";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.calendar":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Calendar";
+          case "zh-Hans": return "日历";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.calendar_expression":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Calendar expression";
+          case "zh-Hans": return "日历表达式";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.chat_is_hidden_show_it_in_settings_to_open_this":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat is hidden. Show it in Settings to open this session.";
+          case "zh-Hans": return "聊天已隐藏。请在设置中显示聊天后再打开此会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.checking_session_wakeups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking session wakeups…";
+          case "zh-Hans": return "正在检查会话唤醒…";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.cleanup_pending_this_wakeup_is_being_removed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cleanup pending · this wakeup is being removed.";
+          case "zh-Hans": return "等待清理 · 正在移除此唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.coordination_task_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Coordination task ID";
+          case "zh-Hans": return "协调任务 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.could_not_load_session_wakeups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load session wakeups.";
+          case "zh-Hans": return "无法加载会话唤醒列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.could_not_read_back_the_wakeup_refresh_session_wakeups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read back the wakeup. Refresh session wakeups.";
+          case "zh-Hans": return "无法回读唤醒设置。请刷新会话唤醒列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.create_session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create session wakeup";
+          case "zh-Hans": return "创建会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.deadline":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deadline";
+          case "zh-Hans": return "截止时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.edit_session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit session wakeup";
+          case "zh-Hans": return "编辑会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_a_calendar_expression":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a calendar expression.";
+          case "zh-Hans": return "请输入日历表达式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_a_time_zone":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a time zone.";
+          case "zh-Hans": return "请输入时区。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_an_interval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter an interval.";
+          case "zh-Hans": return "请输入间隔。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_an_interval_such_as_30s_5m_or_2h":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter an interval such as 30s, 5m, or 2h.";
+          case "zh-Hans": return "请输入间隔，例如 30s、5m 或 2h。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_the_coordination_task_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter the coordination task ID.";
+          case "zh-Hans": return "请输入协调任务 ID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_the_iteration_limit_as_a_whole_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter the iteration limit as a whole number.";
+          case "zh-Hans": return "迭代上限必须是整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_the_prompt_the_session_should_receive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter the prompt the session should receive.";
+          case "zh-Hans": return "请输入要发送给会话的提示词。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_the_timeout_as_a_whole_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter the timeout as a whole number.";
+          case "zh-Hans": return "超时时间必须是整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.enter_the_token_budget_as_a_whole_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter the token budget as a whole number.";
+          case "zh-Hans": return "Token 预算必须是整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.event":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Event";
+          case "zh-Hans": return "事件";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.every_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Every " + String(args["value"]);
+          case "zh-Hans": return "每 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.expression_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "expression unavailable";
+          case "zh-Hans": return "表达式不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.fixed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fixed";
+          case "zh-Hans": return "固定";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.fixed_every_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fixed · every " + String(args["value"]);
+          case "zh-Hans": return "固定 · 每 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.fixed_interval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fixed interval";
+          case "zh-Hans": return "固定间隔";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.in_time":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "time") || typeof args["time"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "in " + String(args["time"]);
+          case "zh-Hans": return String(args["time"]) + " 后";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.interval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interval";
+          case "zh-Hans": return "间隔";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.interval_such_as_30s_5m_or_2h":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interval such as 30s, 5m, or 2h";
+          case "zh-Hans": return "间隔，例如 30s、5m 或 2h";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.iteration_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Iteration limit";
+          case "zh-Hans": return "迭代上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.iterations":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Iterations";
+          case "zh-Hans": return "迭代次数";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.last_wake":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last wake";
+          case "zh-Hans": return "上次唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.model_paced_fallback_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model-paced · fallback " + String(args["value"]);
+          case "zh-Hans": return "由模型决定 · 备用间隔 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.new_session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New session wakeup";
+          case "zh-Hans": return "新建会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.next_wake":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next wake";
+          case "zh-Hans": return "下次唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.no_session_wakeups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No session wakeups.";
+          case "zh-Hans": return "暂无会话唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.no_sessions_are_available_for_a_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No sessions are available for a wakeup.";
+          case "zh-Hans": return "没有可唤醒的会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.observed_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Observed status";
+          case "zh-Hans": return "观测状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.open_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open session";
+          case "zh-Hans": return "打开会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.open_session_wakeup_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open session wakeup " + String(args["name"]);
+          case "zh-Hans": return "打开会话唤醒 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.ordered_workflow_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ordered workflow " + String(args["value"]);
+          case "zh-Hans": return "有序工作流 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.pause_session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pause session wakeup";
+          case "zh-Hans": return "暂停会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Prompt";
+          case "zh-Hans": return "提示词";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.refresh_session_wakeups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh session wakeups";
+          case "zh-Hans": return "刷新会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.resume_session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resume session wakeup";
+          case "zh-Hans": return "恢复会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.return_to_session_wakeups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Return to session wakeups";
+          case "zh-Hans": return "返回会话唤醒列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.save_session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save session wakeup";
+          case "zh-Hans": return "保存会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.select_a_session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a session wakeup.";
+          case "zh-Hans": return "请选择一个会话唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.select_the_session_this_wakeup_belongs_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select the session this wakeup belongs to.";
+          case "zh-Hans": return "请选择此唤醒所属的会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup";
+          case "zh-Hans": return "会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeup_created":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup created.";
+          case "zh-Hans": return "已创建会话唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeup_paused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup paused.";
+          case "zh-Hans": return "已暂停会话唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeup_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup prompt";
+          case "zh-Hans": return "会话唤醒提示词";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeup_resumed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup resumed.";
+          case "zh-Hans": return "已恢复会话唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeup_save_accepted_by_the_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup save accepted by the Gateway.";
+          case "zh-Hans": return "网关已接受会话唤醒保存请求。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeup_stopped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup stopped.";
+          case "zh-Hans": return "已停止会话唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeup_updated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup updated.";
+          case "zh-Hans": return "已更新会话唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeups";
+          case "zh-Hans": return "会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeups_are_unavailable_on_this_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeups are unavailable on this Gateway.";
+          case "zh-Hans": return "此网关不支持会话唤醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.session_wakeups_require_permission_for_this_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeups require permission for this session.";
+          case "zh-Hans": return "唤醒此会话需要相应权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.source_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "source unavailable";
+          case "zh-Hans": return "来源不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Status";
+          case "zh-Hans": return "状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.stop_reason":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop reason";
+          case "zh-Hans": return "停止原因";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.stop_session_wakeup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop session wakeup";
+          case "zh-Hans": return "停止会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.subagent_batch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagent batch";
+          case "zh-Hans": return "子智能体批次";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.target_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Target session";
+          case "zh-Hans": return "目标会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task";
+          case "zh-Hans": return "任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.the_changes_could_not_be_confirmed_return_to_the_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The changes could not be confirmed. Return to the list and refresh before retrying.";
+          case "zh-Hans": return "无法确认更改。请返回列表刷新后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.the_gateway_accepted_the_save_return_to_the_list_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway accepted the save. Return to the list to refresh the wakeup.";
+          case "zh-Hans": return "网关已接受保存请求。请返回列表刷新唤醒设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.the_gateway_refused_the_request":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway refused the request.";
+          case "zh-Hans": return "网关拒绝了请求。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.the_interval_must_be_at_least_one_second":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The interval must be at least one second.";
+          case "zh-Hans": return "间隔至少为一秒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.the_operation_could_not_be_confirmed_refresh_the_list_before":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The operation could not be confirmed. Refresh the list before trying again.";
+          case "zh-Hans": return "无法确认操作结果。请刷新列表后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.the_request_was_refused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The request was refused.";
+          case "zh-Hans": return "请求已被拒绝。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.the_save_could_not_be_confirmed_return_to_the_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The save could not be confirmed. Return to the list and refresh before retrying.";
+          case "zh-Hans": return "无法确认保存结果。请返回列表刷新后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.this_wakeup_does_not_name_a_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This wakeup does not name a session.";
+          case "zh-Hans": return "此唤醒未指定会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.time_ago":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "time") || typeof args["time"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["time"]) + " ago";
+          case "zh-Hans": return String(args["time"]) + " 前";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.time_zone":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Time zone";
+          case "zh-Hans": return "时区";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.time_zone_such_as_europe_berlin":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Time zone, such as Europe/Berlin";
+          case "zh-Hans": return "时区，例如 Europe/Berlin";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.timeout_in_minutes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Timeout in minutes";
+          case "zh-Hans": return "超时分钟数";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.token_budget":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Token budget";
+          case "zh-Hans": return "Token 预算";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.trigger":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trigger";
+          case "zh-Hans": return "触发器";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.trigger_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trigger · " + String(args["value"]);
+          case "zh-Hans": return "触发器 · " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unavailable";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unknown";
+          case "zh-Hans": return "未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.unknown_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unknown session";
+          case "zh-Hans": return "未知会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.waiting_for":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for";
+          case "zh-Hans": return "等待中";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wake_when_a_coordination_task_settles":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wake when a coordination task settles";
+          case "zh-Hans": return "协调任务结束时唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_calendar_expression":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup calendar expression";
+          case "zh-Hans": return "唤醒日历表达式";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_calendar_time_zone":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup calendar time zone";
+          case "zh-Hans": return "唤醒日历时区";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_event_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup event id";
+          case "zh-Hans": return "唤醒事件 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_interval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup interval";
+          case "zh-Hans": return "唤醒间隔";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_iteration_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup iteration limit";
+          case "zh-Hans": return "唤醒迭代上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup session";
+          case "zh-Hans": return "唤醒会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_session_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup session " + String(args["name"]);
+          case "zh-Hans": return "唤醒会话 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_timeout_minutes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup timeout minutes";
+          case "zh-Hans": return "唤醒超时分钟数";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_token_budget":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup token budget";
+          case "zh-Hans": return "唤醒 Token 预算";
+        }
+        throw new RangeError("Unknown locale");
+      case "wakeups.panel.wakeup_trigger_kind":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Wakeup trigger kind";
+          case "zh-Hans": return "唤醒触发类型";
         }
         throw new RangeError("Unknown locale");
       case "web.pair_changed":

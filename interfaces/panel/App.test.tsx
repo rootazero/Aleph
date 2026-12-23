@@ -1229,7 +1229,7 @@ test("i18n_tasks_switch Scheduled job editor preserves a single-time schedule wh
   await app.waitFor("Failure alert · After 2 consecutive failures");
 });
 
-test("session wakeups create edit pause resume stop and open", async () => {
+test("i18n_wakeups_switch session wakeups create edit pause resume stop and open", async () => {
   const requests: Record<string, unknown>[] = [];
   const rows: Record<string, unknown>[] = [];
   const sessionQueries: unknown[] = [];
@@ -1276,6 +1276,12 @@ test("session wakeups create edit pause resume stop and open", async () => {
   await app.press("label:Wakeup session Release notes · s-1");
   expect(sessionQueries).toEqual([{ owned_only: true }, { owned_only: true }]);
   await app.type("label:Session wakeup prompt", "Check the release");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:创建会话唤醒");
+  expect(app.value("label:会话唤醒提示词")).toBe("Check the release");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Create session wakeup");
+  expect(app.value("label:Session wakeup prompt")).toBe("Check the release");
   await app.press("Create session wakeup");
   await app.waitFor("Session wakeup created.");
   await app.waitFor("Release notes · s-1 · active");
