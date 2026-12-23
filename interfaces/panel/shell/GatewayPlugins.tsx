@@ -181,6 +181,12 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
                 label={scope() ? props.t("extensions.panel.enable_plugin_name_scope", { name: String(plugin().name), scope: String(scope()) }) : props.t("extensions.panel.enable_plugin_name", { name: String(plugin().name) })} checked={current().configured_enabled}
                 disabled={blocked() || !current().editable || !!props.capabilitySettings.loadError()}
                 change={(checked) => activate(current(), checked)} />
+              <If when={current().label !== plugin().name && current().label !== plugin().description}>
+                <Text class={MUTED}>{current().label}</Text>
+              </If>
+              <If when={current().description && current().description !== plugin().description && current().description !== current().label}>
+                <Text class={MUTED}>{current().description}</Text>
+              </If>
               <If when={current().blocked_reason}>{reason => <Text class={MUTED}>{reason()}</Text>}</If>
               <If when={props.capabilitySettings.notice()?.id === current().id}>
                 <Text accessibilityLiveRegion="polite" class={MUTED}>{props.capabilitySettings.notice()?.text(props.t)}</Text>

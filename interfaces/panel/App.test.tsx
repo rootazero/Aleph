@@ -6048,14 +6048,14 @@ test("Plugin Settings unknown writes require the affected inventory", async () =
   expect(installs).toBe(2);
 });
 
-test("Plugin Settings capability uses exact selectors and Core revisions", async () => {
+test("i18n_plugin_scope_switch Plugin Settings capability uses exact selectors and Core revisions", async () => {
   const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project", status_detail: "Fixture runtime diagnostic" };
   const globalItem = {
     id: `plugin:${settingsPlugin.selector}`, kind: "plugin", category: "plugins", label: "Fixture global plugin",
     origin: "test", aliases: [], configured_enabled: true, effective_enabled: true,
     runtime_state: "available", editable: false, blocked_reason: "Fixture protected capability", revision: "global-1",
   };
-  const item = { ...globalItem, id: `plugin:${project.selector}`, label: "Fixture project plugin", editable: true, blocked_reason: undefined, revision: "project-1" };
+  const item = { ...globalItem, id: `plugin:${project.selector}`, label: "Fixture project plugin", description: "Custom activation details", editable: true, blocked_reason: undefined, revision: "project-1" };
   const current = { ...item, configured_enabled: false, effective_enabled: false, revision: "project-2" };
   let writes = 0;
   const host = gateway({
@@ -6070,10 +6070,18 @@ test("Plugin Settings capability uses exact selectors and Core revisions", async
       : { result: { item: { ...item, revision: "project-3" }, outcome: "applied" } };
   });
   await app.waitFor("Fixture protected capability");
+  await app.waitFor("label:Enable plugin manifest-id (Global)");
+  await app.waitFor("Custom activation details");
+  await app.waitFor("Fixture project plugin");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:启用插件 manifest-id（项目）");
+  await app.waitFor("label:启用插件 manifest-id（全局）");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Enable plugin manifest-id (Project)");
   expect(app.shows("Runtime · Fixture runtime diagnostic")).toBe(true);
-  await app.press("label:Fixture project plugin");
+  await app.press("label:Enable plugin manifest-id (Project)");
   await app.waitFor("This setting changed. Review its current value and try again.");
-  await app.press("label:Fixture project plugin");
+  await app.press("label:Enable plugin manifest-id (Project)");
   await app.waitFor("Saved.");
   expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
     { id: item.id, enabled: false, revision: "project-1" },
@@ -6082,7 +6090,7 @@ test("Plugin Settings capability uses exact selectors and Core revisions", async
   expect(rpcCalls(app, "plugins.list")).toBe(3);
 });
 
-test("a capability switch shows its new value at once and rolls back when the write is refused", async () => {
+test("i18n_plugin_scope_switch a capability switch shows its new value at once and rolls back when the write is refused", async () => {
   const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project" };
   const item = {
     id: `plugin:${project.selector}`, kind: "plugin", category: "plugins", label: "Fixture optimistic plugin",
@@ -6099,7 +6107,7 @@ test("a capability switch shows its new value at once and rolls back when the wr
     await refusal.wait();
     return { error: { code: -32000, message: "Fixture write refused" } };
   });
-  const control = "label:Fixture optimistic plugin";
+  const control = "label:Enable plugin manifest-id (Project)";
   await app.waitFor(control);
   expect(app.accessibility(control)?.checked).toBe("true");
   // The press settles only once the write answers, so it is not awaited here.
