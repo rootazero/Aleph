@@ -34,9 +34,9 @@
 | 发现 | [回合入口](../../src/gateway/execution_engine/run_loop/inner.rs#L236)合并 MCP 与呈现配置延迟集合。[配置](../../src/config/types/tools.rs#L267)默认关闭 `defer_mcp_tools`。[搜索工具](../../src/tools/tool_search.rs#L202)对名称和描述做 BM25 排序，返回命中并共享提升状态 | 模型是否知道该搜什么，提升后下次真实请求的工具数组、缓存和调用成功率如何变化 |
 | 契约与准入 | [Capability 架构](../reference/ARCHITECTURE.md#capability-plane)规定来源持有契约。[作用域派发](../../src/tools/scoped/dispatch.rs)处理调用。目录可见性、可调用性和执行授权需要分别验收 | 同名替换、临时授权到期及跨会话恢复时，旧绑定是否仍能触发新操作 |
 | MCP 双向接入 | [MCP Capability](../reference/MCP_CAPABILITY.md)区分 Gateway 向外暴露与 Provider 向内接入。[桥接代码](../../src/mcp/tool_bridge.rs#L390)协调工具发布。[连接实现](../../crates/aleph-mcp-provider/src/connection.rs#L721)有多轮请求处理，[能力声明测试](../../crates/aleph-mcp-provider/src/modern/mod.rs#L334)未声明 Elicitation | 能处理部分多轮请求不能推出已支持用户审批。工具目录变化通知也不能代替业务事件 |
-| 结果进入上下文 | [结果准入](../../src/context/fabric/tool_admission.rs#L137)和[旧结果裁剪](../../src/context/budget/cheap_passes/tool_result_pruning.rs#L87)提供通用入口与预算控制 | 压缩后能否根据引用重新取得获准的同版本事实，错误和截断能否区分 |
+| 结果进入上下文 | [结果准入](../../src/context/fabric/tool_admission.rs#L150)和[旧结果裁剪](../../src/context/budget/cheap_passes/tool_result_pruning.rs#L87)提供通用入口与预算控制 | 压缩后能否根据引用重新取得获准的同版本事实，错误和截断能否区分 |
 | 执行结算 | [执行日志](../../src/tools/execution_journal.rs)与[持久执行边界](../reference/TOOL_SYSTEM.md#L150)按回合和调用记录受跟踪尝试，允许超时后由执行方补回执 | 本地一次准入不能证明第三方只写一次。需要独立比对外部效果 |
-| 等待与唤醒 | [会话唤醒](../../src/looping/wakeups.rs#L18)已有定时、任务、进程、工作流和批次原因，另有准入、暂停、结算与预算。现有测试覆盖暂停、重开和多个到期时段 | 外部事件如何绑定委托，如何处理断线缺口、来源撤销和通知重复 |
+| 等待与唤醒 | [会话唤醒](../../src/looping/wakeups.rs#L23)已有定时、任务、进程、工作流和批次原因，另有准入、暂停、结算与预算。现有测试覆盖暂停、重开和多个到期时段 | 外部事件如何绑定委托，如何处理断线缺口、来源撤销和通知重复 |
 | 浏览器 | [Browser Provider](../reference/BROWSER_PROVIDER.md)承载多个后端。[等待探针](../../crates/aleph-browser-provider/src/browser/wait_probe.rs)已把部分条件等待移到确定性代码。[CLI 后端](../../crates/aleph-browser-provider/src/browser/playwright_cli_backend.rs)封装命令 | 对比同一动作语义下的后端差异。现有 Chrome DevTools MCP 与 Playwright MCP 是不同实现 |
 | 程序组合 | [QuickJS 运行时](../../src/capability/codemode/runtime.rs)已有脚本执行路径。[既有基准](2026-12-05-code-mode-verification.md)比较了逐项返回和脚本聚合 | 对实际 MCP 子调用，需同时核对逐项授权、部分失败和取消后的剩余副作用 |
 
@@ -250,7 +250,7 @@ PY
 | 浏览器是否切换后端 | 复用 [browser_dual](../../qa/browser_dual/) 和 [browser_managed](../../qa/browser_managed/)，先固定后端比较分步与操作后观察，再固定语义比较可用后端。专门评估 Playwright MCP 需单独接入实验适配器 | 若收益只来自等待和观测，优先改共享动作。若同等语义下其他后端在可靠性和资源成本上优势稳定，再提切换 |
 | 何时用 Code Mode | 复用 [现有基准](../../qa/code_mode_bench.py)，加一组同结果的多对象读取、一次子调用拒绝和中途取消 | 若减少返回字节却丢失错误、改变权限或放大重试，拒绝该路径。短任务无收益则保留直调 |
 | 如何托管长任务与人工输入 | 扩展 [MCP Provider 夹具](../../qa/mcp_provider/README.md)，模拟受理后掉线、审批中撤权、迟到回执和进程重启。用独立效果表计数 | 发生重复写入、撤权后新执行或把未知误报成功即阻止扩大范围。没有远端查证能力时返回未知 |
-| 如何接入外部事件 | 用同一状态序列分别测试带回放通知、无回放通知和差量轮询，加入重复、倒序、短暂离线和到期。对照[现有唤醒测试](../../src/looping/wakeups.rs#L491) | 若事件丢失无从查证，降低可靠性承诺。若后台开销或误唤醒过高，缩小订阅范围或降低频率 |
+| 如何接入外部事件 | 用同一状态序列分别测试带回放通知、无回放通知和差量轮询，加入重复、倒序、短暂离线和到期。对照[现有唤醒测试](../../src/looping/wakeups.rs#L580) | 若事件丢失无从查证，降低可靠性承诺。若后台开销或误唤醒过高，缩小订阅范围或降低频率 |
 | 摘要应放在哪里 | 用同一项目比较全量状态、活跃委托摘要、纯按需读取。制造版本变化并切换会话，要求指出原始依据 | 若摘要让模型采用过期事实或跨越账户边界，收紧范围。若重复探路主导成本，再增加相关摘要 |
 
 评测至少保留四类原始证据。第一类是脱敏的真实模型请求和计费用量，区分缓存命中与未命中。第二类是工具尝试、等待时间与结果大小。第三类是独立的服务端最终状态和副作用次数。第四类是委托、撤销、唤醒与终止时间线。模型自述“完成”不能充当成功判据。缺少计费字段时只报告测得的字节与延迟。
