@@ -65,11 +65,11 @@
 
 **接口**　消费 `Grant`、`Store`、`Row` 与现有 `McpManagerHandle`、`SessionStore`。`D/registration.rs` 定义 `Manifest`，只包含隔离目录内的来源定义引用、实例标识、版本、账户、接收进程和位置白名单。提供 `Registration::install(store: &Store, manifest: &Manifest) -> Result<Registration>`、`Authority::bind(&self, principal: &str, grant: &Grant) -> Result<Binding>` 和 `Authority::authorize(&self, row: &Row, action: Action) -> Result<Permit>`，后两者为异步。`Action` 为 `View`、`Stop`、`Resume`、`Read`、`Send`。前三者携带当前已验证主体，后两者核对原主体实时权限。`Permit` 仅由本模块构造，绑定当前控制版本、动作和有效租约，不能序列化为未来权限。
 
-- [ ] 写 `same_name_new_instance`、`agent_round_trip`、`disabled_source_and_wrong_receiver`，断言 `assert!(old_permit.validate().is_err())`、`assert_ne!(before.agent_revision, after.agent_revision)`。另验旧配置无 ID、清单冲突、变更中断、普通重启重新取得连接、跨作用域和仅有管理员可见性。
-- [ ] 跑 `"${C[@]}" tasks::pr_delegation::identity_tests`，观察旧实例无法识别的失败。
-- [ ] 持久登记隔离清单中的实例、服务定义版本、提供者、账户、只读契约、接收端和位置。定义更新或删除先持久退役旧登记，失败不续权，断线不等于删除。验证租约时使用当前 `McpBinding`、目录代次和 Capability 可用性。直接预览由 `HandoffService::snapshot` 和 `admit_turn` 校验当前本人。只保存 Core 生成的 `RunHandoff` 证据。定时调用走 `restore_turn` 和 `AdmittedTurn::revalidate`，拒绝非桌面会话或缺失所有者与绑定证明的请求，不放宽 `owned_by` 的模块可见性。`Permit::validate(&self) -> Result<()>` 复核已捕获的有效性。接入设置、定义、会话变更已有失效机制，使最后交付和失效有序。原主人失去业务读权仍能停止，不能读历史详情。
-- [ ] 重跑身份用例和 `"${C[@]}" gateway::handoff`。用同名删除再建、甲乙甲切换及普通重启做三组相反断言。缺少权威绑定时拒绝。
-- [ ] 提交 `feat: 校验委托的持久来源与当前会话授权`。
+- [x] 写 `same_name_new_instance`、`agent_round_trip`、`disabled_source_and_wrong_receiver`，断言 `assert!(old_permit.validate().is_err())`、`assert_ne!(before.agent_revision, after.agent_revision)`。另验旧配置无 ID、清单冲突、变更中断、普通重启重新取得连接、跨作用域和仅有管理员可见性。
+- [x] 跑 `"${C[@]}" tasks::pr_delegation::identity_tests`，观察旧实例无法识别的失败。
+- [x] 持久登记隔离清单中的实例、服务定义版本、提供者、账户、只读契约、接收端和位置。定义更新或删除先持久退役旧登记，失败不续权，断线不等于删除。验证租约时使用当前 `McpBinding`、目录代次和 Capability 可用性。直接预览由 `HandoffService::snapshot` 和 `admit_turn` 校验当前本人。只保存 Core 生成的 `RunHandoff` 证据。定时调用走 `restore_turn` 和 `AdmittedTurn::revalidate`，拒绝非桌面会话或缺失所有者与绑定证明的请求，不放宽 `owned_by` 的模块可见性。`Permit::validate(&self) -> Result<()>` 复核已捕获的有效性。接入设置、定义、会话变更已有失效机制，使最后交付和失效有序。原主人失去业务读权仍能停止，不能读历史详情。
+- [x] 重跑身份用例和 `"${C[@]}" gateway::handoff`。用同名删除再建、甲乙甲切换及普通重启做三组相反断言。缺少权威绑定时拒绝。
+- [x] 提交 `feat: 校验委托的持久来源与当前会话授权`。
 
 ### 任务 4　实现本人预览、确认和最小工具权限
 
