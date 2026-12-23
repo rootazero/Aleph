@@ -1,3 +1,4 @@
+import { type Translator, messageSignal } from "../../i18n";
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
@@ -9,20 +10,20 @@ import { listResearch, type ResearchIdentity } from "./research";
 import type { BrowserWorkspaceTab } from "./BrowserWorkspace";
 
 export const labels = {
-  files: ["Files", "文件", "Conversation files", "会话文件", "Close conversation files", "关闭会话文件"],
-  canvas: ["Canvas", "画布", "Canvas library", "画布库", "Close Canvas library", "关闭画布库"],
-  research: ["Research", "研究", "Research", "研究", "Close research", "关闭研究"],
-  browser: ["Browser", "浏览器", "Browser workspace", "浏览器", "Back to Chat", "返回对话"],
-  design: ["Design preview", "设计预览", "Prototype preview", "原型预览", "Close preview", "关闭预览"],
-  tray: ["Tray", "托盘", "File tray", "文件托盘"],
-  activity: ["Activity", "活动", "Conversation activity", "会话活动"],
-  approvals: ["Approvals", "审批", "Execution approvals", "执行审批"],
-  design_draft: ["Design drafts", "设计稿", "Design drafts", "设计稿", "Close design draft", "关闭设计稿"],
-  sheet: ["Sheets", "表格", "Sheets", "表格", "Close sheet", "关闭表格"],
-  document: ["Documents", "文档", "Documents", "文档", "Close document", "关闭文档"],
-  trade: ["Simulated trading", "模拟交易", "Simulated trading", "模拟交易", "Close simulation", "关闭模拟交易"],
-  catalog: ["Forms", "表单与仪表盘", "Forms and dashboards", "表单与仪表盘", "Close forms", "关闭表单"],
-} satisfies Record<ViewId, string[]>;
+  files: [(t: Translator) => t("workbench.panel.files"), (t: Translator) => t("workbench.panel.conversation_files"), (t: Translator) => t("workbench.panel.close_conversation_files")],
+  canvas: [(t: Translator) => t("workbench.panel.canvas"), (t: Translator) => t("workbench.panel.canvas_library"), (t: Translator) => t("workbench.panel.close_canvas_library")],
+  research: [(t: Translator) => t("workbench.panel.research"), (t: Translator) => t("workbench.panel.research"), (t: Translator) => t("workbench.panel.close_research")],
+  browser: [(t: Translator) => t("workbench.panel.browser"), (t: Translator) => t("workbench.panel.browser_workspace"), (t: Translator) => t("workbench.panel.back_to_chat")],
+  design: [(t: Translator) => t("workbench.panel.design_preview"), (t: Translator) => t("workbench.panel.prototype_preview"), (t: Translator) => t("workbench.panel.close_preview")],
+  tray: [(t: Translator) => t("workbench.panel.tray"), (t: Translator) => t("workbench.panel.file_tray")],
+  activity: [(t: Translator) => t("workbench.panel.activity"), (t: Translator) => t("workbench.panel.conversation_activity")],
+  approvals: [(t: Translator) => t("workbench.panel.approvals"), (t: Translator) => t("workbench.panel.execution_approvals")],
+  design_draft: [(t: Translator) => t("workbench.panel.design_drafts"), (t: Translator) => t("workbench.panel.design_drafts"), (t: Translator) => t("workbench.panel.close_design_draft")],
+  sheet: [(t: Translator) => t("workbench.panel.sheets"), (t: Translator) => t("workbench.panel.sheets"), (t: Translator) => t("workbench.panel.close_sheet")],
+  document: [(t: Translator) => t("workbench.panel.documents"), (t: Translator) => t("workbench.panel.documents"), (t: Translator) => t("workbench.panel.close_document")],
+  trade: [(t: Translator) => t("workbench.panel.simulated_trading"), (t: Translator) => t("workbench.panel.simulated_trading"), (t: Translator) => t("workbench.panel.close_simulation")],
+  catalog: [(t: Translator) => t("workbench.panel.forms"), (t: Translator) => t("workbench.panel.forms_and_dashboards"), (t: Translator) => t("workbench.panel.close_forms")],
+} satisfies Record<ViewId, ((t: Translator) => string)[]>;
 
 export function visibleViewer(id: ViewId | null, views: readonly WorkspaceViewSpec[], visible: boolean) {
   return visible && views.some(row => row.id === id && row.status === "enabled") ? id : null;
@@ -56,7 +57,7 @@ type Context = {
   editing(): boolean;
   composing(): boolean;
   dirty(): boolean;
-  chinese(): boolean;
+  t: Translator;
   focusComposer(): void;
   openerVisible(view: ViewId): boolean;
   onShow(): void;
@@ -108,7 +109,7 @@ export function createWorkbench(ctx: Context) {
   const current = signal<ViewId | null>(null);
   const instance = signal(0);
   const hint = signal<Resource | null>(null);
-  const error = signal<string | null>(null);
+  const error = messageSignal(ctx.t);
   const retry = signal<ResourceKey | null>(null);
   const loaded = signal<ViewData | null>(null);
   const resource = signal<Resource | null>(null);
@@ -148,7 +149,7 @@ export function createWorkbench(ctx: Context) {
     current.set(null);
     hint.set(null);
     retry.set(null);
-    error.set(null);
+    error.set("");
     loaded.set(null);
     resource.set(null);
     viewport = null;
@@ -188,7 +189,7 @@ export function createWorkbench(ctx: Context) {
     instance.set(revision);
     current.set(view);
     retry.set(null);
-    error.set(null);
+    error.set("");
     hint.set(null);
     ctx.onShow();
   }
@@ -238,7 +239,7 @@ export function createWorkbench(ctx: Context) {
       if (result.effect === "close") closeUnavailable();
       if (status === "denied") remembered.delete(view);
       if (!run) {
-        error.set(ctx.chinese() ? "无法打开此资源" : "Cannot open this resource");
+        error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
         retry.set(status === "failed" ? key : null);
       }
     }
@@ -337,7 +338,7 @@ type WorkbenchProps = {
   sdk: PanelSdk;
   controller: ReturnType<typeof createWorkbench>;
   hidden: boolean;
-  chinese: boolean;
+  t: Translator;
   preferredWidth: number | null;
   onCommitWidth(width: number | null): void;
   main: JSX.Element;
@@ -348,33 +349,33 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
   const controller = props.controller;
   const text = (offset: number) => {
     const id = controller.visible();
-    return (id && labels[id][offset + Number(props.chinese)]) || (props.chinese ? "关闭工作区" : "Close workspace");
+    return (id && labels[id][offset / 2]?.(props.t)) || (props.t("workbench.panel.close_workspace"));
   };
-  const tabs = () => controller.views().map(({ id }) => ({ key: id, label: labels[id][Number(props.chinese)] }));
+  const tabs = () => controller.views().map(({ id }) => ({ key: id, label: labels[id][0](props.t) }));
   const mounted = () => {
     const view = controller.visible();
     return view ? [{ view, instance: controller.instance() }] : [];
   };
   return <View class={props.hidden ? "hidden" : "flex-1 min-w-0"}>
     <If when={controller.error()}>{(message) => <PanelStatus message={message()} />}</If>
-    <If when={controller.retry()}>{key => <PanelAction label={props.chinese ? "重试" : "Retry"}
+    <If when={controller.retry()}>{key => <PanelAction label={props.t("workbench.panel.retry")}
       onPress={() => controller.openResource(key())} />}</If>
     <If when={controller.hint()}>{(offer) => <PanelAction
-      label={`${props.chinese ? "打开" : "Open"} ${labels[offer().view][Number(props.chinese)]} · ${offer().key.id}`}
+      label={props.t("workbench.panel.open_view_id", { view: String(labels[offer().view][0](props.t)), id: String(offer().key.id) })}
       onPress={() => controller.openResource(offer().key, offer().view)} />}</If>
     <WorkspacePane open={controller.visible() !== null} hidden={props.hidden}
       preferredWidth={props.preferredWidth} onCommitWidth={props.onCommitWidth}
-      title={text(2)} closeLabel={text(4)} chinese={props.chinese} close={controller.close}
+      title={text(2)} closeLabel={text(4)} t={props.t} close={controller.close}
       closeText={controller.visible() === "design" || controller.visible() === "browser" ? text(4) : undefined}
       main={props.main}>
       <If when={controller.visible() !== null}>
         <View class="shrink-0 border-b border-border px-2">
-          <PanelTabs label={props.chinese ? "工作区视图" : "Workspace views"} items={tabs()}
+          <PanelTabs label={props.t("workbench.panel.workspace_views")} items={tabs()}
             selected={controller.visible() ?? "canvas"} select={controller.select} />
         </View>
       </If>
       <Each of={mounted()} key={item => `${item.view}:${item.instance}`}>{(item) => <ErrorBoundary fallback={() =>
-        <PanelAction label={props.chinese ? "重试" : "Retry"} onPress={() => {
+        <PanelAction label={props.t("workbench.panel.retry")} onPress={() => {
           if (!props.sdk.active()) return;
           controller.select(item().view);
         }} />}>{props.render[item().view]()}</ErrorBoundary>}</Each>

@@ -1,3 +1,4 @@
+import { type Translator, messageSignal } from "../../i18n";
 import { cleanup, effect, host, Image, openUrl, platform, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { PanelModel } from "aleph/panel";
@@ -38,9 +39,9 @@ export async function exportConversationArtifact(sdk: PanelSdk, sessionKey: stri
 }
 
 
-export function createConversationFiles(sdk: PanelSdk, session: () => string | null, onArrival?: (count: number) => void) {
+export function createConversationFiles(t: Translator, sdk: PanelSdk, session: () => string | null, onArrival?: (count: number) => void) {
   const rows = signal<Artifact[] | null>(null);
-  const failure = signal<string | null>(null);
+  const failure = messageSignal(t);
   let scope: { key: string; connection: object; known: Set<string> | null; loading: boolean; pending: boolean } | null = null;
   const active = (current: NonNullable<typeof scope>) =>
     scope === current && session() === current.key && sdk.active() && sdk.connectionScope() === current.connection;
@@ -59,7 +60,7 @@ export function createConversationFiles(sdk: PanelSdk, session: () => string | n
       const previous = current.known;
       current.known = ids;
       rows.set(result.items);
-      failure.set(null);
+      failure.set("");
       if (onArrival && previous) {
         const count = [...ids].filter((id) => !previous.has(id)).length;
         if (count) onArrival(count);
@@ -67,7 +68,7 @@ export function createConversationFiles(sdk: PanelSdk, session: () => string | n
     } catch {
       if (!active(current)) return;
       rows.set(null);
-      failure.set("Could not load the conversation files.");
+      failure.set({ key: "workbench.panel.could_not_load_the_conversation_files", args: undefined });
     } finally {
       current.loading = false;
       if (current.pending && active(current)) { current.pending = false; void refresh(); }
@@ -80,7 +81,7 @@ export function createConversationFiles(sdk: PanelSdk, session: () => string | n
     if (scope?.key === key && scope.connection === connection) return;
     scope = key === null ? null : { key, connection, known: null, loading: false, pending: false };
     rows.set(null);
-    failure.set(null);
+    failure.set("");
     if (scope) void refresh();
   });
   cleanup(sdk.on("session.artifact", ({ data }) => {
@@ -105,17 +106,15 @@ export function ConversationFiles(props: {
   sheets?: () => void;
   openOffice?: (key: ResourceKey) => void;
   pin?: (id: string) => Promise<void>;
-  t: import("../../i18n").Translator;
-  chinese: () => boolean;
+  t: Translator;
 }) {
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const workspace = signal(false);
   const showWorkspace = () => workspace() ? props.projectId : null;
   const openingBrowser = signal(false);
-  const { rows, failure: listFailure, refresh } = props.files ?? createConversationFiles(props.sdk, () => props.sessionKey);
+  const { rows, failure: listFailure, refresh } = props.files ?? createConversationFiles(props.t, props.sdk, () => props.sessionKey);
   const preview = signal<Preview | null>(null);
   const selected = signal<Artifact | null>(null);
-  const failure = signal<string | null>(null);
+  const failure = messageSignal(props.t);
   const downloading = signal(false);
   const pinning = signal(false);
   async function pin(id: string) {
@@ -128,7 +127,7 @@ export function ConversationFiles(props: {
     }
   }
   const exporting = signal(false);
-  const exportStatus = signal<string | null>(null);
+  const exportStatus = messageSignal(props.t);
   let disposed = false;
   let previewRequest = 0;
 
@@ -149,13 +148,13 @@ export function ConversationFiles(props: {
         const result = value as { exports?: Source[] };
         sources.set((result.exports ?? []).filter(item => item.key.session === session));
       }
-    }).catch(() => { if (active() && lookup === request) failure.set(label("无法读取原稿记录", "Cannot load source records")); });
+    }).catch(() => { if (active() && lookup === request) failure.set({ key: "workbench.panel.cannot_load_source_records", args: undefined }); });
   });
   async function importOffice(row: Artifact) {
     const kind = kindFor(row.filename), session = props.sessionKey, scope = props.sdk.connectionScope();
     if (!kind || !allowed(kind) || importing()) return;
     const current = () => active() && scope === props.sdk.connectionScope() && session === props.sessionKey && allowed(kind);
-    importing.set(true); failure.set(null);
+    importing.set(true); failure.set("");
     try {
       const { session_instance } = await props.sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { session_instance: string };
       if (!current() || !session_instance) return;
@@ -175,7 +174,7 @@ export function ConversationFiles(props: {
       if (!sameKey(receipt?.key, request.key) || receipt.request_id !== request.request_id || receipt.revision !== "1") throw new Error();
       if (memory.importing === request) memory.importing = undefined;
       props.openOffice?.(request.key);
-    } catch { if (current()) failure.set(label("导入失败，请检查文件后重试", "Import failed. Check the file and retry.")); }
+    } catch { if (current()) failure.set({ key: "workbench.panel.import_failed_check_the_file_and_retry", args: undefined }); }
     finally { if (active()) importing.set(false); }
   }
   const imageSource = () => {
@@ -195,7 +194,7 @@ export function ConversationFiles(props: {
   function failImage(src: string) {
     if (!active() || imageSource() !== src) return;
     clearPreview();
-    failure.set("Could not preview this file.");
+    failure.set({ key: "workbench.panel.could_not_preview_this_file", args: undefined });
   }
 
   effect(() => {
@@ -209,7 +208,7 @@ export function ConversationFiles(props: {
     const ticket = ++previewRequest;
     selected.set(row);
     preview.set(null);
-    failure.set(null);
+    failure.set("");
     try {
       const params = { session_key: props.sessionKey, id: row.id };
       if (row.image_preview) {
@@ -234,20 +233,20 @@ export function ConversationFiles(props: {
         rows.set(null);
         void refresh();
       }
-      failure.set("Could not preview this file.");
+      failure.set({ key: "workbench.panel.could_not_preview_this_file", args: undefined });
     }
   }
 
   async function exportConversation(format: "html" | "markdown") {
     if (!active() || exporting()) return;
     exporting.set(true);
-    exportStatus.set(null);
+    exportStatus.set("");
     try {
       const filename = await exportConversationArtifact(props.sdk, props.sessionKey, format);
-      if (active()) exportStatus.set(`Exported ${filename}`);
+      if (active()) exportStatus.set({ key: "workbench.panel.exported_filename", args: { filename: String(filename) } });
     } catch (error) {
       if (active()) exportStatus.set(error instanceof RpcError
-        ? error.message : "The export could not be confirmed. Check the file list before trying again.");
+        ? error.message : { key: "workbench.panel.the_export_could_not_be_confirmed_check_the_file_list", args: undefined });
     } finally {
       if (active()) {
         await refresh();
@@ -262,7 +261,7 @@ export function ConversationFiles(props: {
     const origin = props.sdk.connection().browser_origin;
     if (!active() || !origin || !row.browser_preview || openingBrowser()) return;
     openingBrowser.set(true);
-    failure.set(null);
+    failure.set("");
     try {
       const result = await props.sdk.invoke("artifacts.list", { session_key: props.sessionKey }) as
         { session_key?: string; items?: { id: string; url: string }[] } | null;
@@ -272,7 +271,7 @@ export function ConversationFiles(props: {
       const { opened } = await openUrl(`${origin}${url}`);
       if (!opened) throw new Error();
     } catch {
-      if (active()) failure.set("Could not open this document in a browser.");
+      if (active()) failure.set({ key: "workbench.panel.could_not_open_this_document_in_a_browser", args: undefined });
     } finally {
       if (active()) openingBrowser.set(false);
     }
@@ -281,7 +280,7 @@ export function ConversationFiles(props: {
   async function download(row: Artifact) {
     if (!active() || downloading()) return;
     downloading.set(true);
-    failure.set(null);
+    failure.set("");
     try {
       if (nativeSave) {
         await PanelModel.saveNativeArtifact(props.sessionKey, row.id);
@@ -292,7 +291,7 @@ export function ConversationFiles(props: {
       }) as { ok?: boolean } | null;
       if (!answer?.ok) throw new Error();
     } catch {
-      if (active()) failure.set(nativeSave ? "Could not save this file." : "Could not download this file.");
+      if (active()) failure.set(nativeSave ? { key: "workbench.panel.could_not_save_this_file", args: undefined } : { key: "workbench.panel.could_not_download_this_file", args: undefined });
     } finally {
       if (active()) downloading.set(false);
     }
@@ -303,52 +302,52 @@ export function ConversationFiles(props: {
   return (
     <View class="min-h-0 flex-1 gap-2 p-3">
       <View class="flex-row flex-wrap items-center gap-2">
-        <If when={props.sheets}><Button onPress={() => props.sheets?.()}><Text>{label("表格", "Sheets")}</Text></Button></If>
+        <If when={props.sheets}><Button onPress={() => props.sheets?.()}><Text>{props.t("workbench.panel.sheets")}</Text></Button></If>
         <If when={props.projectId}>
           <Button onPress={() => workspace.set(!workspace())}>
-            <Text>{showWorkspace() ? label("已发布文件", "Published files") : label("项目工作区", "Project workspace")}</Text>
+            <Text>{showWorkspace() ? props.t("workbench.panel.published_files") : props.t("workbench.panel.project_workspace")}</Text>
           </Button>
         </If>
         <If when={!showWorkspace()}>
-          <Button accessibilityLabel="Refresh conversation files" onPress={() => { failure.set(null); void refresh(); }}><Text>Refresh</Text></Button>
-          <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>Export HTML</Text></Button>
-          <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>Export Markdown</Text></Button>
+          <Button accessibilityLabel={props.t("workbench.panel.refresh_conversation_files")} onPress={() => { failure.set(""); void refresh(); }}><Text>{props.t("workbench.panel.refresh")}</Text></Button>
+          <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>{props.t("workbench.panel.export_html")}</Text></Button>
+          <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>{props.t("workbench.panel.export_markdown")}</Text></Button>
         </If>
       </View>
       <If when={!showWorkspace()}>
-        <If when={failure() ?? listFailure()}>{(error) => <Text class="text-destructive">{error()}</Text>}</If>
+        <If when={failure() || listFailure()}>{(error) => <Text class="text-destructive">{error()}</Text>}</If>
         <If when={exportStatus()}><Text accessibilityLiveRegion="polite">{exportStatus()}</Text></If>
         <If when={selected()} else={
           <Scroll class="flex-1" scrollbar>
-            <If when={!failure() && !listFailure() && rows() === null}><Text>Loading files…</Text></If>
-            <If when={rows()?.length === 0}><Text>No files in this conversation.</Text></If>
+            <If when={!failure() && !listFailure() && rows() === null}><Text>{props.t("workbench.panel.loading_files")}</Text></If>
+            <If when={rows()?.length === 0}><Text>{props.t("workbench.panel.no_files_in_this_conversation")}</Text></If>
             <Each of={rows() ?? []} key={(row) => row.id}>
               {(row) => (
                 <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2">
                   <View class="min-w-0 flex-1">
                     <Text>{row().filename}</Text>
-                    <Text class="text-muted-foreground">{row().size.toLocaleString()} bytes</Text>
+                    <Text class="text-muted-foreground">{props.t("workbench.panel.bytes", { count: row().size })}</Text>
                   </View>
                   <If when={source(row().id)}>{item =>
-                    <Button onPress={() => props.openOffice?.(item().key)}><Text>{label("打开原稿", "Open source")} · v{item().revision}</Text></Button>
+                    <Button onPress={() => props.openOffice?.(item().key)}><Text>{props.t("workbench.panel.open_source_v_revision", { revision: String(item().revision) })}</Text></Button>
                   }</If>
                   <If when={kindFor(row().filename) && allowed(kindFor(row().filename)!)}>
-                    <Button disabled={importing()} onPress={() => void importOffice(row())}><Text>{label("导入编辑", "Import to edit")}</Text></Button>
+                    <Button disabled={importing()} onPress={() => void importOffice(row())}><Text>{props.t("workbench.panel.import_to_edit")}</Text></Button>
                   </If>
                   <If when={row().text_preview || row().image_preview}>
-                    <Button accessibilityLabel={`Preview ${row().filename}`} onPress={() => void open(row())}><Text>Preview</Text></Button>
+                    <Button accessibilityLabel={props.t("workbench.panel.preview_filename", { filename: String(row().filename) })} onPress={() => void open(row())}><Text>{props.t("workbench.panel.preview")}</Text></Button>
                   </If>
                   <If when={row().browser_preview && props.sdk.connection().browser_origin}>
-                    <Button accessibilityLabel={`Open ${row().filename} in browser`} disabled={openingBrowser()}
-                      onPress={() => void openInBrowser(row())}><Text>Open in browser</Text></Button>
+                    <Button accessibilityLabel={props.t("workbench.panel.open_filename_in_browser", { filename: String(row().filename) })} disabled={openingBrowser()}
+                      onPress={() => void openInBrowser(row())}><Text>{props.t("workbench.panel.open_in_browser")}</Text></Button>
                   </If>
                   <If when={!!props.pin}>
-                    <Button accessibilityLabel={`${label("固定", "Pin")} ${row().filename}`}
-                      disabled={pinning()} onPress={() => void pin(row().id)}><Text>{label("固定", "Pin")}</Text></Button>
+                    <Button accessibilityLabel={props.t("workbench.panel.pin_filename", { filename: String(row().filename) })}
+                      disabled={pinning()} onPress={() => void pin(row().id)}><Text>{props.t("workbench.panel.pin")}</Text></Button>
                   </If>
                   <If when={nativeSave || (platform.os === "web" && host.available())}>
-                    <Button accessibilityLabel={`${nativeSave ? "Save" : "Download"} ${row().filename}`} disabled={downloading()}
-                      onPress={() => void download(row())}><Text>{nativeSave ? "Save As…" : "Download"}</Text></Button>
+                    <Button accessibilityLabel={nativeSave ? props.t("workbench.panel.save_filename", { filename: String(row().filename) }) : props.t("workbench.panel.download_filename", { filename: String(row().filename) })} disabled={downloading()}
+                      onPress={() => void download(row())}><Text>{nativeSave ? props.t("workbench.panel.save_as") : props.t("workbench.panel.download")}</Text></Button>
                   </If>
                 </View>
               )}
@@ -357,12 +356,12 @@ export function ConversationFiles(props: {
         }>
           {(file) => (
             <View class="flex-1 gap-2">
-              <Button class="self-start" onPress={clearPreview}><Text>Back to files</Text></Button>
+              <Button class="self-start" onPress={clearPreview}><Text>{props.t("workbench.panel.back_to_files")}</Text></Button>
               <Text class="font-medium">{file().filename}</Text>
-              <If when={preview() === null}><Text>Loading preview…</Text></If>
+              <If when={preview() === null}><Text>{props.t("workbench.panel.loading_preview")}</Text></If>
               <If when={imageSource()}>
                 {(src) => (
-                  <Image src={src()} accessibilityLabel={`Image preview for ${file().filename}`}
+                  <Image src={src()} accessibilityLabel={props.t("workbench.panel.image_preview_for_filename", { filename: String(file().filename) })}
                     class="flex-1 object-contain"
                     onError={() => failImage(src())} />
                 )}
@@ -373,7 +372,7 @@ export function ConversationFiles(props: {
                     <If when={isMarkdown(text().mime_type)} else={<Text class="font-mono">{text().content}</Text>}>
                       <TextView markdown={text().content} options={{ html: false, mdx: false }} links="report" selectable />
                     </If>
-                    <If when={text().truncated}><Text class="text-muted-foreground">Preview truncated.</Text></If>
+                    <If when={text().truncated}><Text class="text-muted-foreground">{props.t("workbench.panel.preview_truncated")}</Text></If>
                   </Scroll>
                 )}
               </If>

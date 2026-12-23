@@ -1,3 +1,4 @@
+import { type Translator, messageSignal } from "../../i18n";
 import { cleanup, Image, signal, Text, View, type Modifiers } from "nsh";
 import { PanelAction, PanelInput, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
@@ -22,6 +23,7 @@ function modifierBits(modifiers: Modifiers) {
 }
 
 export function BrowserWorkspace(props: {
+  t: Translator;
   sdk: PanelSdk;
   beginFeedback?: () => ((capture: DesignCapture) => boolean) | null;
   selectedTab: string | null;
@@ -40,7 +42,7 @@ export function BrowserWorkspace(props: {
   const frame = signal<Frame | null>(null);
   const capturing = signal(false);
   const address = signal(initialTab?.url ?? "");
-  const problem = signal("");
+  const problem = messageSignal(props.t);
   const busy = signal(false);
   const box = signal({ width: 0, height: 0 });
   let disposed = false;
@@ -85,12 +87,12 @@ export function BrowserWorkspace(props: {
     const painted = frame();
     if (!tab || !painted || capturing() || busy()) return;
     if (pendingInput) {
-      problem.set("Wait for the page to finish handling input before attaching feedback.");
+      problem.set({ key: "workbench.panel.wait_for_the_page_to_finish_handling_input_before_attaching", args: undefined });
       return;
     }
     const finish = props.beginFeedback?.();
     if (!finish) {
-      problem.set("Cannot attach feedback to the current draft.");
+      problem.set({ key: "workbench.panel.cannot_attach_feedback_to_the_current_draft", args: undefined });
       return;
     }
     const epoch = selection;
@@ -104,14 +106,14 @@ export function BrowserWorkspace(props: {
           reply.type !== "frame" || reply.tab.id !== tab.id || reply.tab.generation !== tab.generation ||
           reply.tab.url !== tab.url || reply.frame.document_epoch !== painted.document_epoch ||
           active()?.generation !== tab.generation || active()?.url !== tab.url || frame()?.document_epoch !== painted.document_epoch) {
-        problem.set("Page changed. Check the page before attaching feedback.");
+        problem.set({ key: "workbench.panel.page_changed_check_the_page_before_attaching_feedback", args: undefined });
         return;
       }
       // Attach only pixels the user actually saw, never a later animation or dialog.
       const { width, height } = painted.viewport;
       const attached = finish({ locator: ":root", page_url: tab.url, bounds: { x: 0, y: 0, width, height },
         screenshot: { status: "image", jpeg_base64: painted.jpeg_base64_chunks.join("") } });
-      if (!attached) problem.set("The draft changed or is full. Try again.");
+      if (!attached) problem.set({ key: "workbench.panel.the_draft_changed_or_is_full_try_again", args: undefined });
     } catch (error) {
       if (current()) showError(error);
     } finally {
@@ -245,30 +247,30 @@ export function BrowserWorkspace(props: {
   return (
     <View class="flex-1 min-w-0 gap-2 p-4" testID="desktop-browser-workspace">
       <View class="flex-row flex-wrap items-center gap-2">
-        <PanelAction disabled={busy()} onPress={() => select()} label="New tab" />
+        <PanelAction disabled={busy()} onPress={() => select()} label={props.t("workbench.panel.new_tab")} />
         <If when={props.beginFeedback && active()}>
           <PanelAction disabled={!frame() || busy() || capturing()} onPress={() => void attachFeedback()}
-            label="Website feedback" accessibilityHint="Attach a screenshot of the current page to this conversation" />
+            label={props.t("workbench.panel.website_feedback")} accessibilityHint={props.t("workbench.panel.attach_a_screenshot_of_the_current_page_to_this_conversation")} />
         </If>
         <Each of={tabs()} key={(tab) => tab.id}>{(tab) => (
-          <PanelAction disabled={busy()} accessibilityState={{ selected: selected() === tab().id }} onPress={() => select(tab())} label={tab().url || "Blank tab"} />
+          <PanelAction disabled={busy()} accessibilityState={{ selected: selected() === tab().id }} onPress={() => select(tab())} label={tab().url || props.t("workbench.panel.blank_tab")} />
         )}</Each>
       </View>
       <View class="flex-row items-center gap-2">
-        <PanelInput class="flex-1" accessibilityLabel="Browser address" placeholder="https://example.com"
+        <PanelInput class="flex-1" accessibilityLabel={props.t("workbench.panel.browser_address")} placeholder="https://example.com"
           value={address()} onChange={({ value }) => address.set(value)}
           onSubmit={({ text }) => navigate(text)} submitBehavior="submit" disabled={busy()} />
-        <PanelAction onPress={() => navigate(address())} disabled={busy() || !address().trim()} label="Go" />
-        <PanelAction onPress={() => tabAction("reload")} disabled={busy() || !active()} label="Reload" />
-        <PanelAction onPress={() => tabAction("close")} disabled={busy() || !active()} label="Close tab" />
+        <PanelAction onPress={() => navigate(address())} disabled={busy() || !address().trim()} label={props.t("workbench.panel.go")} />
+        <PanelAction onPress={() => tabAction("reload")} disabled={busy() || !active()} label={props.t("workbench.panel.reload")} />
+        <PanelAction onPress={() => tabAction("close")} disabled={busy() || !active()} label={props.t("workbench.panel.close_tab")} />
       </View>
       <View class="flex-row items-center gap-2">
-        <If when={active()}>{(tab) => <Text class="text-sm text-muted-foreground">{tab().engine === "chromium" ? "Chromium" : "Obscura"}</Text>}</If>
+        <If when={active()}>{(tab) => <Text class="text-sm text-muted-foreground">{tab().engine === "chromium" ? props.t("workbench.panel.chromium") : props.t("workbench.panel.obscura")}</Text>}</If>
         <If when={active()?.engine === "obscura"}>
-          <PanelAction disabled={busy()} onPress={() => tabAction("recover_chromium")} label="Reopen in Chromium" />
+          <PanelAction disabled={busy()} onPress={() => tabAction("recover_chromium")} label={props.t("workbench.panel.reopen_in_chromium")} />
         </If>
         <If when={problem()}><PanelStatus error message={problem()} /></If>
-        <If when={busy()}><PanelStatus message="Loading…" /></If>
+        <If when={busy()}><PanelStatus message={props.t("workbench.panel.loading")} /></If>
       </View>
       <View class="flex-1 min-h-0 overflow-hidden bg-muted" focusable captureKeys="all"
         onLayout={({ bounds }) => box.set(bounds.size)}
@@ -292,7 +294,7 @@ export function BrowserWorkspace(props: {
         onKeyUp={(event) => sendInput({ action: "key_up", key: event.key, code: event.code, modifiers: modifierBits(event.modifiers) })}>
         <If when={frame()}>{(painted) =>
           <Image class="flex-1 w-full" style={{ objectFit: "contain" }}
-            accessibilityLabel="Browser page" testID="desktop-browser-frame"
+            accessibilityLabel={props.t("workbench.panel.browser_page")} testID="desktop-browser-frame"
             src={`data:image/jpeg;base64,${painted().jpeg_base64_chunks.join("")}`} />
         }</If>
       </View>

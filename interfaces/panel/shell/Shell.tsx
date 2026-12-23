@@ -1181,7 +1181,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             right={<>
               {/* Key the button by its claim so a new owner receives the focus ref. */}
               <Each of={[bandWorkspace()].filter((workspace) => workspace !== null)}>
-                {(workspace) => <WorkspaceToggle icon open={workspace().open()} chinese={chinese()}
+                {(workspace) => <WorkspaceToggle icon open={workspace().open()} t={i18n.t}
                   onPress={workspace().toggle} buttonRef={workspace().buttonRef} unread={workspace().unread()}
                   openLabel={workspace().openLabel} closeLabel={workspace().closeLabel} />}
               </Each>

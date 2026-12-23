@@ -1,3 +1,4 @@
+import { type Translator } from "../i18n";
 import { cleanup, effect, keymap, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { PaneFrame, PanelAction } from "../ui";
@@ -22,7 +23,7 @@ export function snapWidth(size: number, rest: number): number {
 
 export function WorkspaceToggle(props: {
   open: boolean;
-  chinese: boolean;
+  t: Translator;
   onPress: () => void;
   buttonRef?: (node: ViewRef) => void;
   openLabel?: string;
@@ -32,11 +33,11 @@ export function WorkspaceToggle(props: {
   unread?: number;
 }) {
   const label = () => props.open
-    ? props.closeLabel ?? (props.chinese ? "收起工作区" : "Collapse workspace")
-    : props.openLabel ?? (props.chinese ? "展开工作区" : "Open workspace");
+    ? props.closeLabel ?? (props.t("workbench.panel.collapse_workspace"))
+    : props.openLabel ?? (props.t("workbench.panel.open_workspace"));
   const unread = () => props.open ? 0 : props.unread ?? 0;
   const count = () => unread() > 9 ? "9+" : String(unread());
-  const description = () => unread() ? (props.chinese ? `${count()} 个新文件` : `${count()} new files`) : undefined;
+  const description = () => unread() ? (props.t("workbench.panel.new_files", { count: unread() })) : undefined;
   return <PanelAction tone="quiet" icon={props.icon} ref={props.buttonRef} expanded={props.open} testID="panel-workspace-toggle"
     accessibilityLabel={label()} accessibilityDescription={description()} tooltip={label()}
     class={props.icon ? "relative shrink-0" : "shrink-0 flex-row gap-1.5"} onPress={props.onPress}>
@@ -57,7 +58,7 @@ export function WorkspacePane(props: {
   title: string;
   closeLabel: string;
   closeText?: string;
-  chinese: boolean;
+  t: Translator;
   close: () => void;
   main: JSX.Element;
   children: JSX.Element;
@@ -93,7 +94,7 @@ export function WorkspacePane(props: {
       onLayout={({ bounds }) => measuredWidth.set(bounds.size.width)}>
       <ResizablePanelGroup class="min-h-0 min-w-0 flex-1" axis="horizontal"
         handleClass="bg-border group-hover:bg-primary" handleThumbClass="h-7 w-1 rounded-full bg-muted-foreground"
-        handleAccessibilityLabel={props.chinese ? "调整工作区宽度" : "Resize workspace"}>
+        handleAccessibilityLabel={props.t("workbench.panel.resize_workspace")}>
         <ResizablePanel visible={!props.open || !compact()} minSize={props.open ? MAIN_MIN : 0}>
           {props.main}
         </ResizablePanel>
@@ -113,18 +114,18 @@ export function WorkspacePane(props: {
                 <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
                 <If when={!compact()}>
                   <View focusable ref={node => { resizer = node; }}
-                    accessibilityLabel={props.chinese ? "键盘调整工作区宽度" : "Resize workspace with keyboard"}
+                    accessibilityLabel={props.t("workbench.panel.resize_workspace_with_keyboard")}
                     onFocus={() => adjusting.set(true)} onBlur={() => adjusting.set(false)}>
-                    <PanelAction tone="quiet" accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
-                      accessibilityHint={props.chinese ? "用左右方向键调宽" : "Use the left and right arrow keys to resize"}
+                    <PanelAction tone="quiet" accessibilityLabel={props.t("workbench.panel.reset_workspace_width")}
+                      accessibilityHint={props.t("workbench.panel.use_the_left_and_right_arrow_keys_to_resize")}
                       onPress={() => { resizer?.focus(); props.onCommitWidth(null); }}>
-                      <Text class="text-muted-foreground">{props.chinese ? "重置宽度" : "Reset width"}</Text>
+                      <Text class="text-muted-foreground">{props.t("workbench.panel.reset_width")}</Text>
                     </PanelAction>
                   </View>
                 </If>
                 <PanelAction ref={(node) => { closeButton = node; }}
                   accessibilityLabel={props.closeLabel} onPress={props.close}>
-                  <Text class="text-foreground">{compact() ? (props.chinese ? "返回" : "Back") : props.closeText ?? (props.chinese ? "关闭" : "Close")}</Text>
+                  <Text class="text-foreground">{compact() ? (props.t("workbench.panel.back")) : props.closeText ?? (props.t("workbench.panel.close"))}</Text>
                 </PanelAction>
               </View>
             </If>

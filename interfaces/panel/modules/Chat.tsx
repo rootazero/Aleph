@@ -252,7 +252,7 @@ export function Chat(props: {
     pendingSendEvents.set(run, { ...prior, ...event });
   };
   const workbench = createWorkbench({
-    sdk, chinese: () => chinese(), session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
+    sdk, t: props.t, session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
     hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing, dirty: () => !!draft() || attachments.files().length > 0,
     focusComposer: () => focusComposer(), openerVisible: view => view === "design" ? showDesignOpener() : view === "approvals" ? awaitingApproval() :
@@ -2562,7 +2562,7 @@ export function Chat(props: {
     if (!workbench.available("research")) researchHistory = false;
   });
   const filesAvailable = () => workbench.available("files");
-  const conversationFiles = createConversationFiles(sdk, () => filesAvailable() ? sessionKey() : null, (count) => {
+  const conversationFiles = createConversationFiles(props.t, sdk, () => filesAvailable() ? sessionKey() : null, (count) => {
     if (!workspaceOpen()) unreadFiles.update((prior) => Math.min(10, prior + count));
   });
   const browserAvailable = () => workbench.available("browser");
@@ -2673,15 +2673,15 @@ export function Chat(props: {
       <If when={!props.projectRoom && !desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <PaneFrame role="navigation" class="w-60">{sessionWorkspace()}</PaneFrame>
       </If>
-      <If when={team()}>{(selected) => <TeamConversationView t={props.t} sdk={sdk} team={selected} chinese={chinese} initialTask={requestedTask()}
+      <If when={team()}>{(selected) => <TeamConversationView t={props.t} sdk={sdk} team={selected} initialTask={requestedTask()}
         preferredWorkspaceWidth={props.workspaceWidth()} onWorkspaceWidth={props.changeWorkspaceWidth}
         unreadRevision={id => unreadTeams().get(id) ?? 0} onHistoryRead={clearTeamUnread}
         close={() => team.set(null)} />}</If>
       <If when={thoughtTarget()}>
-        {(target) => <ThoughtReader sdk={sdk} target={target()} chinese={chinese} close={() => thoughtTarget.set(null)} />}
+        {(target) => <ThoughtReader sdk={sdk} target={target()} t={props.t} close={() => thoughtTarget.set(null)} />}
       </If>
       <Workbench sdk={sdk} controller={workbench} hidden={team() !== null || thoughtTarget() !== null}
-        preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth} chinese={chinese()} main={
+        preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth} t={props.t} main={
       <View class={desktop() ? "flex-1 min-w-0 gap-2 px-3 pb-3" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen() && (showConversationTitleRow() || showConversationTools())}>
           <View class={desktop() ? "gap-1" : "gap-1 border-b border-border pb-2"}>
@@ -2710,7 +2710,7 @@ export function Chat(props: {
                 </If>
               </View>
               <If when={touchLayout()}>
-                <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()} icon={enlargedCompact()}
+                <WorkspaceToggle open={visibleWorkspace() !== null} t={props.t} icon={enlargedCompact()}
                   buttonRef={workspaceButtonRef} onPress={toggleWorkspace} unread={unreadFiles()} />
               </If>
             </View>
@@ -3062,7 +3062,7 @@ export function Chat(props: {
             draft.set(draft() ? `${draft()}\n${text}` : text);
             workbench.close();
           }} />,
-        files: () => <ConversationFiles t={props.t} openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
+        files: () => <ConversationFiles t={props.t} openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} t={props.t} run={researchRun}
           selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} capture={workbench.capture}
@@ -3073,7 +3073,7 @@ export function Chat(props: {
             researchHistory = false;
             workbench.openResource({ kind: "research", session: item.session_key, id: item.study_id });
           }} />,
-        tray: () => <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
+        tray: () => <WorkspaceTray sdk={sdk} t={props.t} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
           attach={attachments.addEncoded} attached={closeWorkspace} />,
         design_draft: () => <CanvasLibrary t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
@@ -3085,7 +3085,7 @@ export function Chat(props: {
           draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
           initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
-        browser: () => <BrowserWorkspace sdk={sdk} beginFeedback={designAvailable() ? () => beginDesignCapture("browser") : undefined}
+        browser: () => <BrowserWorkspace t={props.t} sdk={sdk} beginFeedback={designAvailable() ? () => beginDesignCapture("browser") : undefined}
           selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}
           initialTabs={workbench.loaded()?.tabs}
           onSelectTab={id => { browserTab.set(id); workbench.rememberBrowser(id); }} onBinding={(available) => { if (!available) browserTab.set(null); }} />,

@@ -123,7 +123,6 @@ export function TeamConversationView(props: {
   t: Translator;
   sdk: PanelSdk;
   team: () => TeamConversation;
-  chinese: () => boolean;
   preferredWorkspaceWidth: number | null;
   onWorkspaceWidth: (width: number | null) => void;
   unreadRevision?: (id: string) => number;
@@ -459,12 +458,12 @@ export function TeamConversationView(props: {
       closeLabel={workspace() === "deliverables"
         ? (props.t("chat.panel.team_close_team_deliverables"))
         : (props.t("chat.panel.team_close_team_tasks"))}
-      chinese={props.chinese()} close={closeWorkspace} main={
+      t={props.t} close={closeWorkspace} main={
     <View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <Text class="min-w-0 flex-1 truncate text-foreground font-medium">{props.team().name}</Text>
         <If when={touchLayout()}>
-          <WorkspaceToggle buttonRef={workspaceButtonRef} open={workspaceOpen()} chinese={props.chinese()}
+          <WorkspaceToggle buttonRef={workspaceButtonRef} open={workspaceOpen()} t={props.t}
             text={workspaceOpenLabel()} openLabel={workspaceOpenLabel()} closeLabel={workspaceCloseLabel()} onPress={toggleWorkspace} />
         </If>
         <PanelAction disabled={pending()} onPress={props.close} accessibilityLabel={props.t("chat.panel.team_back")}

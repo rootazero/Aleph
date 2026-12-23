@@ -14923,7 +14923,7 @@ test("Chat reveals live Canvas output and respects dismissal within that run", a
   ]);
 });
 
-test("conversation file previews render Markdown and preserve literal text", async () => {
+test("i18n_workbench_switch conversation file previews render Markdown and preserve literal text", async () => {
   const content = "# Release notes\n\n**Ready for review.**";
   const files = [
     { id: "notes", filename: "release.md", mime_type: "text/markdown; charset=utf-8" },
@@ -14939,6 +14939,10 @@ test("conversation file previews render Markdown and preserve literal text", asy
   const app = await openChat(handlers);
   await app.setViewport(1320, 844);
   await app.press("label:Open conversation files");
+  await app.waitFor("label:Preview release.md");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:预览 release.md");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("label:Preview release.md");
   expect(app.shows("Earlier answer")).toBe(true);
   expect(app.shows("label:Message")).toBe(true);

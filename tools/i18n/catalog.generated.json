@@ -5511,7 +5511,160 @@
     "web.section": {},
     "web.settings_section": {},
     "web.turn_id": {},
-    "web.user_disconnect": {}
+    "web.user_disconnect": {},
+    "workbench.panel.activity": {},
+    "workbench.panel.approvals": {},
+    "workbench.panel.attach": {},
+    "workbench.panel.attach_a_screenshot_of_the_current_page_to_this_conversation": {},
+    "workbench.panel.attach_filename": {
+      "filename": "string"
+    },
+    "workbench.panel.back": {},
+    "workbench.panel.back_to_chat": {},
+    "workbench.panel.back_to_conversation": {},
+    "workbench.panel.back_to_files": {},
+    "workbench.panel.bilingual": {},
+    "workbench.panel.blank_tab": {},
+    "workbench.panel.browser": {},
+    "workbench.panel.browser_address": {},
+    "workbench.panel.browser_page": {},
+    "workbench.panel.browser_workspace": {},
+    "workbench.panel.bytes": {
+      "count": "integer"
+    },
+    "workbench.panel.cancel_translation": {},
+    "workbench.panel.cancelling_translation": {},
+    "workbench.panel.cannot_attach_feedback_to_the_current_draft": {},
+    "workbench.panel.cannot_load_source_records": {},
+    "workbench.panel.cannot_open_this_resource": {},
+    "workbench.panel.canvas": {},
+    "workbench.panel.canvas_library": {},
+    "workbench.panel.chromium": {},
+    "workbench.panel.close": {},
+    "workbench.panel.close_canvas_library": {},
+    "workbench.panel.close_conversation_files": {},
+    "workbench.panel.close_design_draft": {},
+    "workbench.panel.close_document": {},
+    "workbench.panel.close_forms": {},
+    "workbench.panel.close_preview": {},
+    "workbench.panel.close_research": {},
+    "workbench.panel.close_sheet": {},
+    "workbench.panel.close_simulation": {},
+    "workbench.panel.close_tab": {},
+    "workbench.panel.close_workspace": {},
+    "workbench.panel.collapse_workspace": {},
+    "workbench.panel.conversation_activity": {},
+    "workbench.panel.conversation_files": {},
+    "workbench.panel.could_not_attach_this_file_to_the_draft": {},
+    "workbench.panel.could_not_download_this_file": {},
+    "workbench.panel.could_not_load_the_conversation_files": {},
+    "workbench.panel.could_not_load_the_tray": {},
+    "workbench.panel.could_not_open_this_document_in_a_browser": {},
+    "workbench.panel.could_not_pin_this_file": {},
+    "workbench.panel.could_not_preview_this_file": {},
+    "workbench.panel.could_not_remove_this_file": {},
+    "workbench.panel.could_not_save_this_file": {},
+    "workbench.panel.design_drafts": {},
+    "workbench.panel.design_preview": {},
+    "workbench.panel.documents": {},
+    "workbench.panel.download": {},
+    "workbench.panel.download_filename": {
+      "filename": "string"
+    },
+    "workbench.panel.execution_approvals": {},
+    "workbench.panel.export_html": {},
+    "workbench.panel.export_markdown": {},
+    "workbench.panel.exported_filename": {
+      "filename": "string"
+    },
+    "workbench.panel.file_tray": {},
+    "workbench.panel.files": {},
+    "workbench.panel.forms": {},
+    "workbench.panel.forms_and_dashboards": {},
+    "workbench.panel.go": {},
+    "workbench.panel.image_preview_for_filename": {
+      "filename": "string"
+    },
+    "workbench.panel.import_failed_check_the_file_and_retry": {},
+    "workbench.panel.import_to_edit": {},
+    "workbench.panel.language_chinese": {},
+    "workbench.panel.language_english": {},
+    "workbench.panel.loading": {},
+    "workbench.panel.loading_files": {},
+    "workbench.panel.loading_preview": {},
+    "workbench.panel.loading_thought_blocks": {},
+    "workbench.panel.new_files": {
+      "count": "integer"
+    },
+    "workbench.panel.new_tab": {},
+    "workbench.panel.no_files_in_this_conversation": {},
+    "workbench.panel.no_pinned_files": {},
+    "workbench.panel.no_settled_thought_blocks_for_this_turn": {},
+    "workbench.panel.obscura": {},
+    "workbench.panel.open_filename_in_browser": {
+      "filename": "string"
+    },
+    "workbench.panel.open_in_browser": {},
+    "workbench.panel.open_source_v_revision": {
+      "revision": "string"
+    },
+    "workbench.panel.open_view_id": {
+      "id": "string",
+      "view": "string"
+    },
+    "workbench.panel.open_workspace": {},
+    "workbench.panel.original": {},
+    "workbench.panel.page_changed_check_the_page_before_attaching_feedback": {},
+    "workbench.panel.pin": {},
+    "workbench.panel.pin_a_file": {},
+    "workbench.panel.pin_filename": {
+      "filename": "string"
+    },
+    "workbench.panel.preview": {},
+    "workbench.panel.preview_filename": {
+      "filename": "string"
+    },
+    "workbench.panel.preview_truncated": {},
+    "workbench.panel.project_workspace": {},
+    "workbench.panel.prototype_preview": {},
+    "workbench.panel.published_files": {},
+    "workbench.panel.refresh": {},
+    "workbench.panel.refresh_conversation_files": {},
+    "workbench.panel.reload": {},
+    "workbench.panel.reopen_in_chromium": {},
+    "workbench.panel.research": {},
+    "workbench.panel.reset_width": {},
+    "workbench.panel.reset_workspace_width": {},
+    "workbench.panel.resize_workspace": {},
+    "workbench.panel.resize_workspace_with_keyboard": {},
+    "workbench.panel.retry": {},
+    "workbench.panel.save": {},
+    "workbench.panel.save_as": {},
+    "workbench.panel.save_filename": {
+      "filename": "string"
+    },
+    "workbench.panel.sheets": {},
+    "workbench.panel.simulated_trading": {},
+    "workbench.panel.the_draft_changed_or_is_full_try_again": {},
+    "workbench.panel.the_export_could_not_be_confirmed_check_the_file_list": {},
+    "workbench.panel.thought_blocks": {},
+    "workbench.panel.thought_blocks_could_not_be_read": {},
+    "workbench.panel.thought_reading_mode": {},
+    "workbench.panel.translate_to": {},
+    "workbench.panel.translate_with_label": {
+      "label": "string"
+    },
+    "workbench.panel.translation": {},
+    "workbench.panel.translation_could_not_be_completed": {},
+    "workbench.panel.tray": {},
+    "workbench.panel.unpin": {},
+    "workbench.panel.unpin_filename": {
+      "filename": "string"
+    },
+    "workbench.panel.use_the_left_and_right_arrow_keys_to_resize": {},
+    "workbench.panel.wait_for_the_page_to_finish_handling_input_before_attaching": {},
+    "workbench.panel.website_feedback": {},
+    "workbench.panel.workspace_views": {}
   },
   "rules": [
     "en",
