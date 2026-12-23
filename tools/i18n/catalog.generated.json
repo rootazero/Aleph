@@ -2355,6 +2355,59 @@
     "dashboard.panel.tasks": {},
     "dashboard.panel.usage": {},
     "dashboard.panel.view_all_logs": {},
+    "devices.panel.cancel_credential_change": {},
+    "devices.panel.check_the_system_clipboard_prompt": {},
+    "devices.panel.confirm_credential_change": {},
+    "devices.panel.connected_since_time": {
+      "time": "string"
+    },
+    "devices.panel.copied": {},
+    "devices.panel.copy_gateway_token": {},
+    "devices.panel.copy_pairing_code": {},
+    "devices.panel.copy_pairing_link": {},
+    "devices.panel.create_pairing_ticket": {},
+    "devices.panel.device_revoked": {},
+    "devices.panel.expires_time": {
+      "time": "string"
+    },
+    "devices.panel.gateway_credentials": {},
+    "devices.panel.gateway_token_rotated": {},
+    "devices.panel.hide_gateway_token": {},
+    "devices.panel.hide_pairing_ticket": {},
+    "devices.panel.last_seen_time": {
+      "time": "string"
+    },
+    "devices.panel.link_index": {
+      "index": "string"
+    },
+    "devices.panel.name_connected": {
+      "name": "string"
+    },
+    "devices.panel.name_offline": {
+      "name": "string"
+    },
+    "devices.panel.no_paired_devices": {},
+    "devices.panel.no_shared_gateway_token_is_configured": {},
+    "devices.panel.pair_a_device_for_a_user": {},
+    "devices.panel.paired_devices": {},
+    "devices.panel.pairing_link": {},
+    "devices.panel.pairing_qr_code": {},
+    "devices.panel.pairing_ticket": {},
+    "devices.panel.pairing_user_id": {},
+    "devices.panel.qr_code_unavailable_for_this_link": {},
+    "devices.panel.refresh_paired_devices": {},
+    "devices.panel.revoke_device": {},
+    "devices.panel.revoke_device_name": {
+      "name": "string"
+    },
+    "devices.panel.rotate_gateway_token": {},
+    "devices.panel.rotation_disconnects_every_paired_device_including_this_one_if_it": {},
+    "devices.panel.show_gateway_token": {},
+    "devices.panel.the_gateway_did_not_revoke_the_device_refresh_the_roster": {},
+    "devices.panel.the_gateway_returned_an_unreadable_device_roster": {},
+    "devices.panel.the_outcome_is_unknown_refresh_devices_before_changing_credentials_again": {},
+    "devices.panel.this_device_must_pair_again_to_reconnect": {},
+    "devices.panel.unable_to_copy": {},
     "errors.run_stopped": {
       "reason": "string"
     },

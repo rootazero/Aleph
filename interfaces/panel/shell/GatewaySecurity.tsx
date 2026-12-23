@@ -162,7 +162,7 @@ export function GatewaySecurity(props: { sdk: PanelSdk; t: Translator }) {
           cancel={{ label: t("security.panel.cancel_access_changes"), run: () => confirm.set(false) }}
           confirm={{ label: t("security.panel.confirm_access_changes"), tone: "danger", disabled: blocked(), run: () => perform(true) }} />
       </If>
-      <GatewayCredentials sdk={props.sdk} />
+      <GatewayCredentials sdk={props.sdk} t={t} />
     </View>}</If>
   </View>;
 }

@@ -1925,6 +1925,45 @@ export type Args = {
   "dashboard.panel.tasks": undefined;
   "dashboard.panel.usage": undefined;
   "dashboard.panel.view_all_logs": undefined;
+  "devices.panel.cancel_credential_change": undefined;
+  "devices.panel.check_the_system_clipboard_prompt": undefined;
+  "devices.panel.confirm_credential_change": undefined;
+  "devices.panel.connected_since_time": { "time": string };
+  "devices.panel.copied": undefined;
+  "devices.panel.copy_gateway_token": undefined;
+  "devices.panel.copy_pairing_code": undefined;
+  "devices.panel.copy_pairing_link": undefined;
+  "devices.panel.create_pairing_ticket": undefined;
+  "devices.panel.device_revoked": undefined;
+  "devices.panel.expires_time": { "time": string };
+  "devices.panel.gateway_credentials": undefined;
+  "devices.panel.gateway_token_rotated": undefined;
+  "devices.panel.hide_gateway_token": undefined;
+  "devices.panel.hide_pairing_ticket": undefined;
+  "devices.panel.last_seen_time": { "time": string };
+  "devices.panel.link_index": { "index": string };
+  "devices.panel.name_connected": { "name": string };
+  "devices.panel.name_offline": { "name": string };
+  "devices.panel.no_paired_devices": undefined;
+  "devices.panel.no_shared_gateway_token_is_configured": undefined;
+  "devices.panel.pair_a_device_for_a_user": undefined;
+  "devices.panel.paired_devices": undefined;
+  "devices.panel.pairing_link": undefined;
+  "devices.panel.pairing_qr_code": undefined;
+  "devices.panel.pairing_ticket": undefined;
+  "devices.panel.pairing_user_id": undefined;
+  "devices.panel.qr_code_unavailable_for_this_link": undefined;
+  "devices.panel.refresh_paired_devices": undefined;
+  "devices.panel.revoke_device": undefined;
+  "devices.panel.revoke_device_name": { "name": string };
+  "devices.panel.rotate_gateway_token": undefined;
+  "devices.panel.rotation_disconnects_every_paired_device_including_this_one_if_it": undefined;
+  "devices.panel.show_gateway_token": undefined;
+  "devices.panel.the_gateway_did_not_revoke_the_device_refresh_the_roster": undefined;
+  "devices.panel.the_gateway_returned_an_unreadable_device_roster": undefined;
+  "devices.panel.the_outcome_is_unknown_refresh_devices_before_changing_credentials_again": undefined;
+  "devices.panel.this_device_must_pair_again_to_reconnect": undefined;
+  "devices.panel.unable_to_copy": undefined;
   "errors.run_stopped": { "reason": string };
   "errors.terminate.budget_exhausted_partial_result": undefined;
   "errors.terminate.cancelled": undefined;
@@ -18119,6 +18158,279 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "View all logs";
           case "zh-Hans": return "查看全部日志";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.cancel_credential_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel credential change";
+          case "zh-Hans": return "取消凭据更改";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.check_the_system_clipboard_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check the system clipboard prompt.";
+          case "zh-Hans": return "请查看系统剪贴板提示。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.confirm_credential_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm credential change";
+          case "zh-Hans": return "确认凭据更改";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.connected_since_time":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "time") || typeof args["time"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connected since " + String(args["time"]);
+          case "zh-Hans": return "连接开始时间：" + String(args["time"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.copied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copied.";
+          case "zh-Hans": return "已复制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.copy_gateway_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copy Gateway token";
+          case "zh-Hans": return "复制网关令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.copy_pairing_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copy pairing code";
+          case "zh-Hans": return "复制配对码";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.copy_pairing_link":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copy pairing link";
+          case "zh-Hans": return "复制配对链接";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.create_pairing_ticket":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create pairing ticket";
+          case "zh-Hans": return "创建配对票据";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.device_revoked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Device revoked.";
+          case "zh-Hans": return "已撤销设备授权。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.expires_time":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "time") || typeof args["time"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Expires " + String(args["time"]) + ".";
+          case "zh-Hans": return "到期时间：" + String(args["time"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.gateway_credentials":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway credentials";
+          case "zh-Hans": return "网关凭据";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.gateway_token_rotated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway token rotated.";
+          case "zh-Hans": return "已轮换网关令牌。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.hide_gateway_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide Gateway token";
+          case "zh-Hans": return "隐藏网关令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.hide_pairing_ticket":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide pairing ticket";
+          case "zh-Hans": return "隐藏配对票据";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.last_seen_time":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "time") || typeof args["time"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last seen " + String(args["time"]);
+          case "zh-Hans": return "上次在线：" + String(args["time"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.link_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Link " + String(args["index"]);
+          case "zh-Hans": return "链接 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.name_connected":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["name"]) + " (connected)";
+          case "zh-Hans": return String(args["name"]) + "（已连接）";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.name_offline":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["name"]) + " (offline)";
+          case "zh-Hans": return String(args["name"]) + "（离线）";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.no_paired_devices":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No paired devices.";
+          case "zh-Hans": return "暂无已配对设备。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.no_shared_gateway_token_is_configured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No shared Gateway token is configured.";
+          case "zh-Hans": return "未配置共享网关令牌。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.pair_a_device_for_a_user":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pair a device for a user";
+          case "zh-Hans": return "为用户配对设备";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.paired_devices":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paired devices";
+          case "zh-Hans": return "已配对设备";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.pairing_link":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pairing link";
+          case "zh-Hans": return "配对链接";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.pairing_qr_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pairing QR code";
+          case "zh-Hans": return "配对二维码";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.pairing_ticket":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pairing ticket";
+          case "zh-Hans": return "配对票据";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.pairing_user_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pairing user ID";
+          case "zh-Hans": return "配对用户 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.qr_code_unavailable_for_this_link":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "QR code unavailable for this link.";
+          case "zh-Hans": return "此链接无法生成二维码。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.refresh_paired_devices":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh paired devices";
+          case "zh-Hans": return "刷新已配对设备";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.revoke_device":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoke device";
+          case "zh-Hans": return "撤销设备授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.revoke_device_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoke device " + String(args["name"]);
+          case "zh-Hans": return "撤销设备 " + String(args["name"]) + " 的授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.rotate_gateway_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rotate Gateway token";
+          case "zh-Hans": return "轮换网关令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.rotation_disconnects_every_paired_device_including_this_one_if_it":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rotation disconnects every paired device, including this one if it is paired.";
+          case "zh-Hans": return "轮换令牌会断开所有已配对设备的连接。如果此设备已配对，也会断开连接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.show_gateway_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show Gateway token";
+          case "zh-Hans": return "显示网关令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.the_gateway_did_not_revoke_the_device_refresh_the_roster":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not revoke the device. Refresh the roster.";
+          case "zh-Hans": return "网关未撤销设备授权。请刷新设备列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.the_gateway_returned_an_unreadable_device_roster":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway returned an unreadable device roster.";
+          case "zh-Hans": return "网关返回的设备列表无法读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.the_outcome_is_unknown_refresh_devices_before_changing_credentials_again":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The outcome is unknown. Refresh devices before changing credentials again.";
+          case "zh-Hans": return "操作结果未知。请先刷新设备列表，再更改凭据。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.this_device_must_pair_again_to_reconnect":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This device must pair again to reconnect.";
+          case "zh-Hans": return "此设备需要重新配对才能连接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "devices.panel.unable_to_copy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to copy.";
+          case "zh-Hans": return "无法复制。";
         }
         throw new RangeError("Unknown locale");
       case "errors.run_stopped":
