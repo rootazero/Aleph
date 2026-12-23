@@ -16,6 +16,15 @@ from desktop_light import SCENE
 
 
 class MacWindowReplay(unittest.TestCase):
+    def test_closed_workspace_requires_its_toggle(self):
+        from p16_mac import check_cycles, validate
+        out = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac/light'
+        states = json.loads((out / 'states.json').read_text(encoding='utf-8'))
+        for toggle in (None, [1140, 3, 28, 28]):
+            with patch.dict(states['right-reversed'], {'expand': toggle}):
+                with self.assertRaisesRegex(RuntimeError, 'right'):
+                    validate(out, states, check_cycles(states))
+
     def test_stable_state_after_reverse(self):
         from p16_mac import check_cycles, validate
         root = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac'
@@ -26,6 +35,15 @@ class MacWindowReplay(unittest.TestCase):
             self.assertEqual(cycles, json.loads((out / 'cycles.json').read_text()))
             validate(out, states, cycles)
             for side in ('left', 'right'):
+                events = json.loads((out / f'{side}-events.json').read_text())
+                endpoint = 8 if side == 'left' else states['wide-open']['right'][0]
+                events['xs'][-1] = endpoint
+                with tempfile.TemporaryDirectory() as tmp:
+                    for file in out.glob('*.json'):
+                        shutil.copyfile(file, Path(tmp) / file.name)
+                    (Path(tmp) / f'{side}-events.json').write_text(json.dumps(events))
+                    with self.assertRaisesRegex(RuntimeError, side):
+                        validate(Path(tmp), states, cycles)
                 key = f'{side}-reversed'
                 with self.subTest(theme=theme, side=side), patch.dict(states[key], {side: [0, 0, 28, 28] if side == 'right' else None}):
                     with self.assertRaisesRegex(RuntimeError, side):

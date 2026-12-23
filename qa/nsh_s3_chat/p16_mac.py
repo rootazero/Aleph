@@ -48,7 +48,7 @@ def inspect(snapshot):
                 first=labels.get(SCENE['messages'][0]['text']), second=labels.get(SCENE['messages'][2]['text']),
                 tools=tools, last=last, last_edge=last_edge, visible_bottom=bottom, last_action=layout.get('last_action'),
                 jump=any('回到底部' in label for label in labels), pinned=prompts,
-                left=labels.get('隐藏侧栏'), right=labels.get('收起工作区'),
+                left=labels.get('隐藏侧栏'), right=labels.get('收起工作区'), expand=labels.get('展开工作区'),
                 draft=any('12' in row['labels'] for row in rows if row['role'] in ('AXTextField', 'AXTextArea')))
 
 
@@ -64,6 +64,7 @@ def check_cycles(states):
         for i, state in enumerate(samples, 1):
             current = coordinates(state)
             if (state['size'] != [980, 815] or not state['left'] or bool(state['right']) != (action == 'open')
+                    or bool(state['expand']) != (action == 'close')
                     or state['jump'] or not 0 < current[1] <= current[3] <= current[2]
                     or any(abs(a - b) > 2 for a, b in zip(current, baseline))):
                 failures.append(i)
@@ -185,13 +186,14 @@ def validate(out, states, cycles):
         require(any('Close alerts' in row['labels'] for row in rows) == (name == 'notifications'), name)
     for side, end in [('left', 8), ('right', states['wide-open']['right'][0])]:
         stable = states[f'{side}-reversed']
-        require(f'{side}-recovered' not in states and stable['size'] == states['restored']['size'] and
-                stable['left'] == states['restored']['left'] and stable['right'] == states['restored']['right'],
+        baseline = states['restored']
+        require(f'{side}-recovered' not in states and baseline['left'] and baseline['expand'] and
+                baseline['right'] is None and all(stable[k] == baseline[k] for k in ('size', 'left', 'right', 'expand')),
                 f'{side} stable state')
         event = json.loads((out / f'{side}-events.json').read_text())
         after = event['after']
         start = event['xs'][0]
-        require(event['requested'] and after and end + 2 < min(after) < start - 10 and
+        require(event['requested'] and after and end + 2 < min(event['xs'] + after) < start - 10 and
                 abs(after[-1] - start) <= 2, side)
 
 

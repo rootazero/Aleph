@@ -59,6 +59,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "wide-open": {
@@ -126,6 +132,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "narrow-open": {
@@ -193,6 +200,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "up": {
@@ -260,6 +268,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "up-reflow": {
@@ -322,6 +331,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "up-reopen": {
@@ -389,6 +404,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "top": {
@@ -454,6 +470,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "down-partway": {
@@ -521,6 +538,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "bottom": {
@@ -588,6 +606,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "prompt-click": {
@@ -655,6 +674,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "prompt-return": {
@@ -722,6 +742,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-1": {
@@ -784,6 +805,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-1": {
@@ -851,6 +878,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-2": {
@@ -913,6 +941,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-2": {
@@ -980,6 +1014,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-3": {
@@ -1042,6 +1077,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-3": {
@@ -1109,6 +1150,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-4": {
@@ -1171,6 +1213,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-4": {
@@ -1238,6 +1286,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-5": {
@@ -1300,6 +1349,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-5": {
@@ -1367,6 +1422,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-6": {
@@ -1429,6 +1485,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-6": {
@@ -1496,6 +1558,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-7": {
@@ -1558,6 +1621,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-7": {
@@ -1625,6 +1694,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-8": {
@@ -1687,6 +1757,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-8": {
@@ -1754,6 +1830,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-9": {
@@ -1816,6 +1893,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-9": {
@@ -1883,6 +1966,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-10": {
@@ -1945,6 +2029,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-10": {
@@ -2012,6 +2102,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-11": {
@@ -2074,6 +2165,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-11": {
@@ -2141,6 +2238,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-12": {
@@ -2203,6 +2301,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-12": {
@@ -2270,6 +2374,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-13": {
@@ -2332,6 +2437,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-13": {
@@ -2399,6 +2510,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-14": {
@@ -2461,6 +2573,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-14": {
@@ -2528,6 +2646,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-15": {
@@ -2590,6 +2709,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-15": {
@@ -2657,6 +2782,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-16": {
@@ -2719,6 +2845,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-16": {
@@ -2786,6 +2918,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-17": {
@@ -2848,6 +2981,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-17": {
@@ -2915,6 +3054,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-18": {
@@ -2977,6 +3117,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-18": {
@@ -3044,6 +3190,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-19": {
@@ -3106,6 +3253,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-19": {
@@ -3173,6 +3326,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "close-20": {
@@ -3235,6 +3389,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "open-20": {
@@ -3302,6 +3462,7 @@
       28,
       28
     ],
+    "expand": null,
     "draft": false
   },
   "narrow-closed": {
@@ -3364,6 +3525,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "short": {
@@ -3426,6 +3593,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "restored": {
@@ -3488,6 +3661,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "left-reversed": {
@@ -3550,6 +3729,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "right-reversed": {
@@ -3612,6 +3797,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": false
   },
   "typed": {
@@ -3674,6 +3865,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": true
   },
   "notifications": {
@@ -3736,6 +3933,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": true
   },
   "dismissed": {
@@ -3798,6 +4001,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": true
   },
   "draft-resized": {
@@ -3860,6 +4069,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      944,
+      3,
+      28,
+      28
+    ],
     "draft": true
   },
   "draft-restored": {
@@ -3922,6 +4137,12 @@
       28
     ],
     "right": null,
+    "expand": [
+      1164,
+      3,
+      28,
+      28
+    ],
     "draft": true
   }
 }
