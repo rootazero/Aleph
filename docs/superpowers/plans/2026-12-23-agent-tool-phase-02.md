@@ -41,11 +41,11 @@
 
 **接口**　协议提供 `Draft`、`Operation`、`Reply`、`View`、`Phase`、`Delivery` 和独立的 `DelegationId`、`AttemptId`、`OperationId`。Core 在 `D/domain.rs` 定义 `DelegationError`、受限的 `Grant` 与持久 `Binding`。`Grant` 仅代表校验后的授权内容。`Binding` 包含主体、作用域、会话、Core 生成的 `RunHandoff`、来源及接收端实例和版本，禁止从管理请求反序列化为授权。任务 3 实现其受信构造。Core 提供 `Grant::validate(draft: Draft, now: i64) -> Result<Grant>`、`Snapshot::parse(grant: &Grant, value: serde_json::Value) -> Result<Snapshot>`、`Snapshot::matches(&self, grant: &Grant) -> bool`、`next_read(last: i64, interval: i64, errors: u32, retry_at: Option<i64>, deadline: i64) -> Option<i64>`。
 
-- [ ] 写 `wire_denies_authority_fields`，断言 `serde_json::from_value::<Operation>(forged).is_err()`，覆盖未知版本、动作、客户端提交的 owner、额度余额、Agent 版本和 `confirmed`。写 `step_and_budget`，断言 `assert!(!other_step.matches(&grant))`、`assert_eq!(next_read(0, 300000, 1, Some(1200000), 3600000), Some(1200000))`、`assert_eq!(next_read(3300000, 300000, 0, None, 3600000), None)`。加入零额度、过去截止、溢出、极大错误次数、未知状态、账户错配和换提交。
-- [ ] 跑 `cargo test --locked -p aleph-protocol pr_delegation` 和 `"${C[@]}" tasks::pr_delegation`，确认新断言因缺协议或算法而失败。
-- [ ] 定义版本 1 严格枚举。动作含 `PreviewCreate`、`ConfirmCreate`、`List`、`Get`、`Lookup`、`Pause`、`PreviewResume`、`ConfirmResume`、`Revoke`。草稿限定会话、来源、账户、仓库、PR、步骤、截止、读取上限和接收位置。投影覆盖规格「入口与反馈」全部字段，生命周期和通知结算分离。只接受绑定来源的一次完整快照。仅 `failed` 且 `failed_step` 完全匹配才命中。时间差除以正额度向上取整，至少 60000 毫秒。首错二倍，指数退避上限 `max(interval, 900000)`，更晚的限流时刻优先，禁止溢出回绕。
-- [ ] 重跑两条命令，确认各自执行了新增用例且失败数为零。用 6、12、24、60 次额度枚举 3600 个起点，断言 120 秒失败命中 `[601, 1321, 2761, 3541]`。
-- [ ] 提交 `feat: 定义单 PR 委托契约与有界读取规则`。
+- [x] 写 `wire_denies_authority_fields`，断言 `serde_json::from_value::<Operation>(forged).is_err()`，覆盖未知版本、动作、客户端提交的 owner、额度余额、Agent 版本和 `confirmed`。写 `step_and_budget`，断言 `assert!(!other_step.matches(&grant))`、`assert_eq!(next_read(0, 300000, 1, Some(1200000), 3600000), Some(1200000))`、`assert_eq!(next_read(3300000, 300000, 0, None, 3600000), None)`。加入零额度、过去截止、溢出、极大错误次数、未知状态、账户错配和换提交。
+- [x] 跑 `cargo test --locked -p aleph-protocol pr_delegation` 和 `"${C[@]}" tasks::pr_delegation`，确认新断言因缺协议或算法而失败。
+- [x] 定义版本 1 严格枚举。动作含 `PreviewCreate`、`ConfirmCreate`、`List`、`Get`、`Lookup`、`Pause`、`PreviewResume`、`ConfirmResume`、`Revoke`。草稿限定会话、来源、账户、仓库、PR、步骤、截止、读取上限和接收位置。投影覆盖规格「入口与反馈」全部字段，生命周期和通知结算分离。只接受绑定来源的一次完整快照。仅 `failed` 且 `failed_step` 完全匹配才命中。时间差除以正额度向上取整，至少 60000 毫秒。首错二倍，指数退避上限 `max(interval, 900000)`，更晚的限流时刻优先，禁止溢出回绕。
+- [x] 重跑两条命令，确认各自执行了新增用例且失败数为零。用 6、12、24、60 次额度枚举 3600 个起点，断言 120 秒失败命中 `[601, 1321, 2761, 3541]`。
+- [x] 提交 `feat: 定义单 PR 委托契约与有界读取规则`。
 
 ### 任务 2　让持久化领取、控制和结算可线性排序
 
