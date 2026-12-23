@@ -18952,7 +18952,7 @@ const browserSettingsFixture = {
   allowed_domains: ["previous.test"], blocked_domains: [], headless_shadowed_by: [],
 };
 
-test("Browser settings load automatically and retry a refused field without replacing other fields", async () => {
+test("i18n_browser_switch Browser settings load automatically and retry a refused field without replacing other fields", async () => {
   let refuse = true;
   const app = await openPanel({ host: { handlers: gateway({
     "browser_config.get": () => browserSettingsFixture,
@@ -18968,6 +18968,12 @@ test("Browser settings load automatically and retry a refused field without repl
   await app.type("label:Navigation timeout", "4");
   await app.submit("label:Navigation timeout");
   await app.waitFor("Enter a whole number of seconds between 5 and 300.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("请输入 5 到 300 之间的整数秒数。");
+  expect(app.value("label:导航超时")).toBe("4");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Enter a whole number of seconds between 5 and 300.");
+  expect(app.value("label:Navigation timeout")).toBe("4");
   expect(rpcParams(app, "browser_config.update")).toEqual([]);
   await app.clear("label:Navigation timeout");
   await app.type("label:Navigation timeout", "43");

@@ -440,6 +440,74 @@
     "approval.panel.voice": {},
     "approval.panel.waiting_for_the_bound_desktop_operator": {},
     "approval.panel.waiting_for_the_bound_operator_to_respond_on_the_trusted": {},
+    "browser.panel.action_timeout": {},
+    "browser.panel.aleph_cdp_obscura": {},
+    "browser.panel.allowed_domains": {},
+    "browser.panel.block_credentials_in_page_input": {},
+    "browser.panel.block_credentials_in_urls": {},
+    "browser.panel.block_private_network_access": {},
+    "browser.panel.blocked_domains": {},
+    "browser.panel.browser_access_is_unavailable_for_this_connection": {},
+    "browser.panel.browser_runtime_status_unavailable": {},
+    "browser.panel.browser_runtimes_are_ready": {},
+    "browser.panel.browser_runtimes_unavailable_value1": {
+      "value1": "string"
+    },
+    "browser.panel.browser_runtimes_unsupported_on_this_gateway_value1": {
+      "value1": "string"
+    },
+    "browser.panel.browser_viewer": {},
+    "browser.panel.check_again": {},
+    "browser.panel.checking_browser_runtimes": {},
+    "browser.panel.choose_how_aleph_opens_browsers_and_which_network_destinations_it": {},
+    "browser.panel.chrome_devtools_visible": {},
+    "browser.panel.could_not_connect_to_the_viewer": {},
+    "browser.panel.could_not_open_the_browser": {},
+    "browser.panel.default_browser_mode": {},
+    "browser.panel.devtools_profile": {},
+    "browser.panel.enter_a_whole_number_of_seconds_between_min_and_max": {
+      "max": "string",
+      "min": "string"
+    },
+    "browser.panel.enter_one_domain_per_line": {},
+    "browser.panel.invalid_browser_settings_response": {},
+    "browser.panel.isolated_instance": {},
+    "browser.panel.live_browser_frame": {},
+    "browser.panel.loading_browser_settings": {},
+    "browser.panel.navigation_timeout": {},
+    "browser.panel.no_aleph_runtime_required_for_this_mode": {},
+    "browser.panel.open_runtimes": {},
+    "browser.panel.opening_viewer": {},
+    "browser.panel.playwright_cli_engine": {},
+    "browser.panel.playwright_cli_headless": {},
+    "browser.panel.readback_confirmed_the_change_was_saved": {},
+    "browser.panel.redact_credentials_in_page_content": {},
+    "browser.panel.retry_loading": {},
+    "browser.panel.retry_save": {},
+    "browser.panel.run_managed_browsers_headless": {},
+    "browser.panel.save_refused_message": {
+      "message": "string"
+    },
+    "browser.panel.saved": {},
+    "browser.panel.saved_browser_provider_error": {
+      "error": "string"
+    },
+    "browser.panel.saved_restart_required": {},
+    "browser.panel.saving": {},
+    "browser.panel.security": {},
+    "browser.panel.the_gateway_still_reports_a_different_value": {},
+    "browser.panel.the_save_outcome_is_unknown": {},
+    "browser.panel.these_profiles_override_headless_mode_value1": {
+      "value1": "string"
+    },
+    "browser.panel.this_viewer_link_is_invalid_or_expired": {},
+    "browser.panel.value1_seconds": {
+      "value1": "string"
+    },
+    "browser.panel.viewer_closed": {},
+    "browser.panel.waiting_for_a_frame": {},
+    "browser.panel.waiting_for_the_gateway_connection": {},
+    "browser.panel.your_chrome": {},
     "capabilities.panel.a_recovery_command_is_always_available_and_cannot": {},
     "capabilities.panel.already_saved": {},
     "capabilities.panel.applied": {},

@@ -858,7 +858,7 @@ export function CanvasEditor(props: {
         present={deck => { cancelGesture(); presentation.set({ deck, index: 0 }); }} />
       <If when={notice()}><Text>{notice()}</Text></If>
       <If when={platform.os !== "web" && ordered().some((shape) => shape.type === "html" && shape.asset_id)}>
-        <BrowserPanelButton sdk={props.sdk} path={`/canvas/${props.canvasId}`} label={props.t("chat.panel.canvas_open_html")} />
+        <BrowserPanelButton t={props.t} sdk={props.sdk} path={`/canvas/${props.canvasId}`} label={props.t("chat.panel.canvas_open_html")} />
       </If>
       <If when={selected()?.type === "image" && selected()?.asset_id}>
         <PanelAction disabled={generating()} onPress={() => {

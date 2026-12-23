@@ -59,7 +59,7 @@ function App() {
     );
   }
   return <>
-    <If when={surface() === "viewer"}><BrowserViewer /></If>
+    <If when={surface() === "viewer"}><BrowserViewer t={i18n.t} /></If>
     <If when={surface() === "panel"}><Shell i18n={i18n} /></If>
   </>;
 }

@@ -310,6 +310,59 @@ export type Args = {
   "approval.panel.voice": undefined;
   "approval.panel.waiting_for_the_bound_desktop_operator": undefined;
   "approval.panel.waiting_for_the_bound_operator_to_respond_on_the_trusted": undefined;
+  "browser.panel.action_timeout": undefined;
+  "browser.panel.aleph_cdp_obscura": undefined;
+  "browser.panel.allowed_domains": undefined;
+  "browser.panel.block_credentials_in_page_input": undefined;
+  "browser.panel.block_credentials_in_urls": undefined;
+  "browser.panel.block_private_network_access": undefined;
+  "browser.panel.blocked_domains": undefined;
+  "browser.panel.browser_access_is_unavailable_for_this_connection": undefined;
+  "browser.panel.browser_runtime_status_unavailable": undefined;
+  "browser.panel.browser_runtimes_are_ready": undefined;
+  "browser.panel.browser_runtimes_unavailable_value1": { "value1": string };
+  "browser.panel.browser_runtimes_unsupported_on_this_gateway_value1": { "value1": string };
+  "browser.panel.browser_viewer": undefined;
+  "browser.panel.check_again": undefined;
+  "browser.panel.checking_browser_runtimes": undefined;
+  "browser.panel.choose_how_aleph_opens_browsers_and_which_network_destinations_it": undefined;
+  "browser.panel.chrome_devtools_visible": undefined;
+  "browser.panel.could_not_connect_to_the_viewer": undefined;
+  "browser.panel.could_not_open_the_browser": undefined;
+  "browser.panel.default_browser_mode": undefined;
+  "browser.panel.devtools_profile": undefined;
+  "browser.panel.enter_a_whole_number_of_seconds_between_min_and_max": { "max": string, "min": string };
+  "browser.panel.enter_one_domain_per_line": undefined;
+  "browser.panel.invalid_browser_settings_response": undefined;
+  "browser.panel.isolated_instance": undefined;
+  "browser.panel.live_browser_frame": undefined;
+  "browser.panel.loading_browser_settings": undefined;
+  "browser.panel.navigation_timeout": undefined;
+  "browser.panel.no_aleph_runtime_required_for_this_mode": undefined;
+  "browser.panel.open_runtimes": undefined;
+  "browser.panel.opening_viewer": undefined;
+  "browser.panel.playwright_cli_engine": undefined;
+  "browser.panel.playwright_cli_headless": undefined;
+  "browser.panel.readback_confirmed_the_change_was_saved": undefined;
+  "browser.panel.redact_credentials_in_page_content": undefined;
+  "browser.panel.retry_loading": undefined;
+  "browser.panel.retry_save": undefined;
+  "browser.panel.run_managed_browsers_headless": undefined;
+  "browser.panel.save_refused_message": { "message": string };
+  "browser.panel.saved": undefined;
+  "browser.panel.saved_browser_provider_error": { "error": string };
+  "browser.panel.saved_restart_required": undefined;
+  "browser.panel.saving": undefined;
+  "browser.panel.security": undefined;
+  "browser.panel.the_gateway_still_reports_a_different_value": undefined;
+  "browser.panel.the_save_outcome_is_unknown": undefined;
+  "browser.panel.these_profiles_override_headless_mode_value1": { "value1": string };
+  "browser.panel.this_viewer_link_is_invalid_or_expired": undefined;
+  "browser.panel.value1_seconds": { "value1": string };
+  "browser.panel.viewer_closed": undefined;
+  "browser.panel.waiting_for_a_frame": undefined;
+  "browser.panel.waiting_for_the_gateway_connection": undefined;
+  "browser.panel.your_chrome": undefined;
   "capabilities.panel.a_recovery_command_is_always_available_and_cannot": undefined;
   "capabilities.panel.already_saved": undefined;
   "capabilities.panel.applied": undefined;
@@ -5509,6 +5562,377 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Waiting for the bound operator to respond on the trusted desktop.";
           case "zh-Hans": return "正在等待已绑定的操作员在受信任的桌面上响应。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.action_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Action timeout";
+          case "zh-Hans": return "操作超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.aleph_cdp_obscura":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph CDP (obscura)";
+          case "zh-Hans": return "Aleph CDP（obscura）";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.allowed_domains":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed domains";
+          case "zh-Hans": return "允许的域名";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.block_credentials_in_page_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Block credentials in page input";
+          case "zh-Hans": return "阻止网页输入中的凭据";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.block_credentials_in_urls":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Block credentials in URLs";
+          case "zh-Hans": return "阻止 URL 中的凭据";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.block_private_network_access":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Block private network access";
+          case "zh-Hans": return "阻止访问私有网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.blocked_domains":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Blocked domains";
+          case "zh-Hans": return "阻止的域名";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.browser_access_is_unavailable_for_this_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser access is unavailable for this connection.";
+          case "zh-Hans": return "当前连接无法访问浏览器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.browser_runtime_status_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser runtime status unavailable.";
+          case "zh-Hans": return "无法判断浏览器运行时状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.browser_runtimes_are_ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser runtimes are ready.";
+          case "zh-Hans": return "浏览器运行时已就绪。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.browser_runtimes_unavailable_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser runtimes unavailable: " + String(args["value1"]);
+          case "zh-Hans": return "缺少浏览器运行时：" + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.browser_runtimes_unsupported_on_this_gateway_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser runtimes unsupported on this Gateway: " + String(args["value1"]);
+          case "zh-Hans": return "当前 Gateway 系统不支持的浏览器运行时：" + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.browser_viewer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browser Viewer";
+          case "zh-Hans": return "浏览器查看器";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.check_again":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check again";
+          case "zh-Hans": return "再次回读";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.checking_browser_runtimes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking browser runtimes…";
+          case "zh-Hans": return "正在检查浏览器运行时…";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.choose_how_aleph_opens_browsers_and_which_network_destinations_it":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose how Aleph opens browsers and which network destinations it can access.";
+          case "zh-Hans": return "选择 Aleph 打开浏览器的方式，以及可以访问的网络目标。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.chrome_devtools_visible":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chrome DevTools (Visible)";
+          case "zh-Hans": return "Chrome DevTools（可见）";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.could_not_connect_to_the_viewer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not connect to the viewer.";
+          case "zh-Hans": return "无法连接到查看器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.could_not_open_the_browser":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not open the browser.";
+          case "zh-Hans": return "无法打开浏览器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.default_browser_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default browser mode";
+          case "zh-Hans": return "默认浏览器模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.devtools_profile":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "DevTools profile";
+          case "zh-Hans": return "DevTools 配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.enter_a_whole_number_of_seconds_between_min_and_max":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "max") || typeof args["max"] !== "string" || !Object.hasOwn(args, "min") || typeof args["min"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a whole number of seconds between " + String(args["min"]) + " and " + String(args["max"]) + ".";
+          case "zh-Hans": return "请输入 " + String(args["min"]) + " 到 " + String(args["max"]) + " 之间的整数秒数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.enter_one_domain_per_line":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter one domain per line.";
+          case "zh-Hans": return "每行输入一个域名。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.invalid_browser_settings_response":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid browser settings response.";
+          case "zh-Hans": return "浏览器设置响应无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.isolated_instance":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Isolated Instance";
+          case "zh-Hans": return "独立实例";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.live_browser_frame":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Live browser frame";
+          case "zh-Hans": return "浏览器实时画面";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.loading_browser_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading browser settings…";
+          case "zh-Hans": return "正在读取浏览器设置…";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.navigation_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Navigation timeout";
+          case "zh-Hans": return "导航超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.no_aleph_runtime_required_for_this_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No Aleph runtime required for this mode.";
+          case "zh-Hans": return "此模式无需 Aleph 运行时。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.open_runtimes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open Runtimes";
+          case "zh-Hans": return "打开运行时";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.opening_viewer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Opening viewer…";
+          case "zh-Hans": return "正在打开查看器…";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.playwright_cli_engine":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Playwright CLI engine";
+          case "zh-Hans": return "Playwright CLI 引擎";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.playwright_cli_headless":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Playwright CLI (Headless)";
+          case "zh-Hans": return "Playwright CLI（无头）";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.readback_confirmed_the_change_was_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Readback confirmed the change was saved.";
+          case "zh-Hans": return "回读确认修改已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.redact_credentials_in_page_content":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Redact credentials in page content";
+          case "zh-Hans": return "遮盖网页内容中的凭据";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.retry_loading":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry loading";
+          case "zh-Hans": return "重试读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.retry_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry save";
+          case "zh-Hans": return "重试保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.run_managed_browsers_headless":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run managed browsers headless";
+          case "zh-Hans": return "以无头模式运行托管浏览器";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.save_refused_message":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "message") || typeof args["message"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save refused. " + String(args["message"]);
+          case "zh-Hans": return "保存被拒绝。" + String(args["message"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved.";
+          case "zh-Hans": return "已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.saved_browser_provider_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "error") || typeof args["error"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved. Browser provider: " + String(args["error"]);
+          case "zh-Hans": return "已保存。浏览器 Provider：" + String(args["error"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.saved_restart_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved. Restart required.";
+          case "zh-Hans": return "已保存，需要重启。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.saving":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saving…";
+          case "zh-Hans": return "正在保存…";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.security":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Security";
+          case "zh-Hans": return "安全";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.the_gateway_still_reports_a_different_value":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway still reports a different value.";
+          case "zh-Hans": return "Gateway 仍报告不同的值。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.the_save_outcome_is_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The save outcome is unknown.";
+          case "zh-Hans": return "无法确认保存结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.these_profiles_override_headless_mode_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "These profiles override headless mode: " + String(args["value1"]);
+          case "zh-Hans": return "以下配置覆盖无头模式：" + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.this_viewer_link_is_invalid_or_expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This viewer link is invalid or expired.";
+          case "zh-Hans": return "查看器链接无效或已过期。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.value1_seconds":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["value1"]) + " (seconds)";
+          case "zh-Hans": return String(args["value1"]) + "（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.viewer_closed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Viewer closed.";
+          case "zh-Hans": return "查看器已关闭。";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.waiting_for_a_frame":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for a frame…";
+          case "zh-Hans": return "正在等待画面…";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.waiting_for_the_gateway_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for the Gateway connection…";
+          case "zh-Hans": return "正在等待 Gateway 连接…";
+        }
+        throw new RangeError("Unknown locale");
+      case "browser.panel.your_chrome":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Your Chrome";
+          case "zh-Hans": return "你的 Chrome";
         }
         throw new RangeError("Unknown locale");
       case "capabilities.panel.a_recovery_command_is_always_available_and_cannot":

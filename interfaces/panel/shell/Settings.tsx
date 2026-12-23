@@ -145,7 +145,7 @@ export function Settings(props: FontStatusProps & {
           <LaunchAtLogin t={props.t} />
         </If>
         <If when={sdk && shows("browser")}>
-          {() => sdk && <GatewayBrowser sdk={sdk} chinese={props.chinese} openRuntimes={props.openRuntimes} />}
+          {() => sdk && <GatewayBrowser sdk={sdk} t={props.t} openRuntimes={props.openRuntimes} />}
         </If>
         <If when={capabilities && shows("browser")}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} t={props.t} />}

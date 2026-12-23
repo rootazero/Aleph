@@ -1426,7 +1426,7 @@ function ModuleSlot(props: {
     const path = `/panel/${tab.key.replace(":", "/")}`;
     return <View class="gap-3 p-4">
       <Text class="text-lg font-semibold">{tab.label}</Text>
-      <BrowserPanelButton sdk={sdk} path={path} label={props.t("startup.open_community")} />
+      <BrowserPanelButton t={props.t} sdk={sdk} path={path} label={props.t("startup.open_community")} />
     </View>;
   }
   const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
