@@ -2046,6 +2046,189 @@ export type Args = {
   "extensions.panel.warning_item": { "item": string };
   "extensions.panel.working": undefined;
   "extensions.panel.workspace": undefined;
+  "gateway.panel.acp_is_currently_stopped_restart_the_gateway_to_enable_it": undefined;
+  "gateway.panel.acp_is_still_running_restart_the_gateway_to_disable_it": undefined;
+  "gateway.panel.active": undefined;
+  "gateway.panel.add_argument": undefined;
+  "gateway.panel.add_custom_cli": undefined;
+  "gateway.panel.add_environment_variable": undefined;
+  "gateway.panel.advanced_settings": undefined;
+  "gateway.panel.archive_workspace": undefined;
+  "gateway.panel.archived": undefined;
+  "gateway.panel.archived_suffix": undefined;
+  "gateway.panel.argument_value1": { "value1": string };
+  "gateway.panel.arguments": undefined;
+  "gateway.panel.availability_not_checked": undefined;
+  "gateway.panel.available": undefined;
+  "gateway.panel.back_to_workspaces": undefined;
+  "gateway.panel.cancel_archive": undefined;
+  "gateway.panel.cancel_removal": undefined;
+  "gateway.panel.check_availability": undefined;
+  "gateway.panel.check_the_system_clipboard_prompt": undefined;
+  "gateway.panel.checking": undefined;
+  "gateway.panel.choose_an_adapter_from_the_directory": undefined;
+  "gateway.panel.close_editor": undefined;
+  "gateway.panel.cluster_center_address": undefined;
+  "gateway.panel.cluster_nodes": undefined;
+  "gateway.panel.command_format": undefined;
+  "gateway.panel.commands": undefined;
+  "gateway.panel.complete_reply": undefined;
+  "gateway.panel.configure_reply_delivery": undefined;
+  "gateway.panel.confirm_archive": undefined;
+  "gateway.panel.confirm_archive_name": { "name": string };
+  "gateway.panel.confirm_deregister_name": { "name": string };
+  "gateway.panel.confirm_deregistration": undefined;
+  "gateway.panel.confirm_removal": undefined;
+  "gateway.panel.confirm_remove_id": { "id": string };
+  "gateway.panel.connection_connected": undefined;
+  "gateway.panel.connection_connecting": undefined;
+  "gateway.panel.connection_disconnected": undefined;
+  "gateway.panel.connection_type_unavailable": undefined;
+  "gateway.panel.connection_unavailable": undefined;
+  "gateway.panel.copied": undefined;
+  "gateway.panel.copy_join_command": undefined;
+  "gateway.panel.could_not_prepare_workspace_settings": undefined;
+  "gateway.panel.count_hr": { "count": string };
+  "gateway.panel.count_min": { "count": string };
+  "gateway.panel.count_sec": { "count": string };
+  "gateway.panel.create_workspace": undefined;
+  "gateway.panel.created": undefined;
+  "gateway.panel.current_mode_complete_reply": undefined;
+  "gateway.panel.current_mode_progressive": undefined;
+  "gateway.panel.current_value": undefined;
+  "gateway.panel.custom_cli": undefined;
+  "gateway.panel.default_timeout_in_seconds_60_604800": undefined;
+  "gateway.panel.deregister_name": { "name": string };
+  "gateway.panel.disabled": undefined;
+  "gateway.panel.discard_draft_and_load_current_configuration": undefined;
+  "gateway.panel.display_name": undefined;
+  "gateway.panel.duration_days": { "count": number };
+  "gateway.panel.e_g_design_team": undefined;
+  "gateway.panel.empty": undefined;
+  "gateway.panel.enable_acp": undefined;
+  "gateway.panel.enable_harness": undefined;
+  "gateway.panel.enabled": undefined;
+  "gateway.panel.enroll_node": undefined;
+  "gateway.panel.enter_a_positive_timeout_in_seconds": undefined;
+  "gateway.panel.enter_a_valid_unique_name_for_each_environment_variable": undefined;
+  "gateway.panel.enter_a_whole_number_from_5_to_10000": undefined;
+  "gateway.panel.enter_a_whole_number_from_60_to_604800_seconds": undefined;
+  "gateway.panel.enter_a_ws_or_wss_address_without_credentials_a_query": undefined;
+  "gateway.panel.enter_an_executable": undefined;
+  "gateway.panel.enter_the_json_result_field": undefined;
+  "gateway.panel.enter_the_ws_or_wss_center_address_reachable_from_the": undefined;
+  "gateway.panel.environment_variables": undefined;
+  "gateway.panel.executable": undefined;
+  "gateway.panel.execution_limits": undefined;
+  "gateway.panel.execution_limits_require_administrator_permission": undefined;
+  "gateway.panel.execution_limits_saved": undefined;
+  "gateway.panel.execution_limits_saved_the_gateway_requires_a_restart": undefined;
+  "gateway.panel.execution_mode": undefined;
+  "gateway.panel.existing_registration_reused": undefined;
+  "gateway.panel.gateway_connection_value1": { "value1": string };
+  "gateway.panel.gateway_reply_delivery": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_acp_configuration": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_acp_harness": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_acp_harness_list": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_enrollment_result": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_node_list": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_preset_directory": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_save_result": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_workspace": undefined;
+  "gateway.panel.gateway_returned_an_unreadable_workspace_list": undefined;
+  "gateway.panel.harness_available": undefined;
+  "gateway.panel.harness_id": undefined;
+  "gateway.panel.harness_removed": undefined;
+  "gateway.panel.harness_saved": undefined;
+  "gateway.panel.harness_unavailable": undefined;
+  "gateway.panel.hide_archived_workspaces": undefined;
+  "gateway.panel.join_command": undefined;
+  "gateway.panel.json_result_field": undefined;
+  "gateway.panel.keep_draft_for_label": { "label": string };
+  "gateway.panel.last_active": undefined;
+  "gateway.panel.last_seen": undefined;
+  "gateway.panel.last_seen_just_now": undefined;
+  "gateway.panel.loading_acp_settings": undefined;
+  "gateway.panel.loading_cluster_nodes": undefined;
+  "gateway.panel.loading_execution_limits": undefined;
+  "gateway.panel.loading_harness": undefined;
+  "gateway.panel.loading_workspaces": undefined;
+  "gateway.panel.local_desktop_ipc": undefined;
+  "gateway.panel.local_network": undefined;
+  "gateway.panel.maximum_iterations": undefined;
+  "gateway.panel.maximum_iterations_5_10000": undefined;
+  "gateway.panel.my_cli": undefined;
+  "gateway.panel.native_acp": undefined;
+  "gateway.panel.never_connected": undefined;
+  "gateway.panel.new_workspace": undefined;
+  "gateway.panel.no_cluster_nodes": undefined;
+  "gateway.panel.no_saved_workspace_was_found_for_the_interrupted_create_you": undefined;
+  "gateway.panel.no_workspaces": undefined;
+  "gateway.panel.node_enrolled": undefined;
+  "gateway.panel.node_name": undefined;
+  "gateway.panel.offline": undefined;
+  "gateway.panel.oneshot": undefined;
+  "gateway.panel.online": undefined;
+  "gateway.panel.open_workspace_id": { "id": string };
+  "gateway.panel.posix_shell": undefined;
+  "gateway.panel.powershell": undefined;
+  "gateway.panel.preset_cli": undefined;
+  "gateway.panel.profile": undefined;
+  "gateway.panel.progressive": undefined;
+  "gateway.panel.read_result_from_json_output": undefined;
+  "gateway.panel.reconnect_to_aleph": undefined;
+  "gateway.panel.refresh_acp_settings": undefined;
+  "gateway.panel.refresh_nodes": undefined;
+  "gateway.panel.refresh_reply_delivery": undefined;
+  "gateway.panel.refresh_workspaces": undefined;
+  "gateway.panel.reload_execution_limits": undefined;
+  "gateway.panel.remote_network": undefined;
+  "gateway.panel.remove_acp_harness": undefined;
+  "gateway.panel.remove_argument": undefined;
+  "gateway.panel.remove_variable": undefined;
+  "gateway.panel.reply_delivery_is_unavailable": undefined;
+  "gateway.panel.reply_delivery_requires_administrator_permission": undefined;
+  "gateway.panel.reply_delivery_saved": undefined;
+  "gateway.panel.restore_workspace": undefined;
+  "gateway.panel.save_acp_harness": undefined;
+  "gateway.panel.save_execution_limits": undefined;
+  "gateway.panel.save_workspace": undefined;
+  "gateway.panel.select_an_acp_harness": undefined;
+  "gateway.panel.service_connection": undefined;
+  "gateway.panel.show_archived_workspaces": undefined;
+  "gateway.panel.start_acp_to_manage_this_harness": undefined;
+  "gateway.panel.tags": undefined;
+  "gateway.panel.the_gateway_acknowledged_the_change_reload_to_confirm_the_execution": undefined;
+  "gateway.panel.the_gateway_did_not_confirm_the_change": undefined;
+  "gateway.panel.the_gateway_did_not_confirm_the_execution_limits": undefined;
+  "gateway.panel.the_gateway_rejected_these_limits_check_the_timeout_and_iteration": undefined;
+  "gateway.panel.the_gateway_reports_a_different_reply_delivery_mode": undefined;
+  "gateway.panel.the_gateway_reports_different_execution_limits": undefined;
+  "gateway.panel.the_outcome_is_unknown_refresh_nodes_before_making_another_change": undefined;
+  "gateway.panel.the_saved_configuration_is_unavailable": undefined;
+  "gateway.panel.the_write_outcome_is_unknown_refresh_acp_settings_before_writing": undefined;
+  "gateway.panel.this_disconnects_the_node_and_revokes_its_registration": undefined;
+  "gateway.panel.this_harness_changed_in_gateway_review_the_current_configuration_before": undefined;
+  "gateway.panel.this_workspace_id_is_already_in_use_choose_another_id": undefined;
+  "gateway.panel.timeout_in_seconds": undefined;
+  "gateway.panel.unable_to_copy": undefined;
+  "gateway.panel.unavailable": undefined;
+  "gateway.panel.use_current_value_for_label": { "label": string };
+  "gateway.panel.use_lowercase_letters_numbers_and_hyphens_in_the_harness_id": undefined;
+  "gateway.panel.use_tags_on_the_worker_to_advertise_node_tags": undefined;
+  "gateway.panel.variable_name_index": { "index": string };
+  "gateway.panel.variable_value_index": { "index": string };
+  "gateway.panel.version": undefined;
+  "gateway.panel.working_directory": undefined;
+  "gateway.panel.workspace_change_may_have_reached_the_gateway_refresh_to_check": undefined;
+  "gateway.panel.workspace_description": undefined;
+  "gateway.panel.workspace_details": undefined;
+  "gateway.panel.workspace_icon": undefined;
+  "gateway.panel.workspace_id": { "id": string };
+  "gateway.panel.workspace_identifier": undefined;
+  "gateway.panel.workspace_name": undefined;
+  "gateway.panel.workspace_reloaded_after_an_interrupted_change": undefined;
+  "gateway.panel.workspace_roster": undefined;
   "memory.panel.all_notes": undefined;
   "memory.panel.available": undefined;
   "memory.panel.back": undefined;
@@ -18193,6 +18376,1287 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Workspace";
           case "zh-Hans": return "工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.acp_is_currently_stopped_restart_the_gateway_to_enable_it":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ACP is currently stopped. Restart the Gateway to enable it.";
+          case "zh-Hans": return "ACP 当前已停用。重启 Gateway 后启用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.acp_is_still_running_restart_the_gateway_to_disable_it":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ACP is still running. Restart the Gateway to disable it.";
+          case "zh-Hans": return "ACP 仍在运行。重启 Gateway 后停用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.active":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Active";
+          case "zh-Hans": return "使用中";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.add_argument":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add argument";
+          case "zh-Hans": return "添加参数";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.add_custom_cli":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add Custom CLI";
+          case "zh-Hans": return "添加自定义 CLI";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.add_environment_variable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add environment variable";
+          case "zh-Hans": return "添加环境变量";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.advanced_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Advanced settings";
+          case "zh-Hans": return "高级设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.archive_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archive workspace";
+          case "zh-Hans": return "归档工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.archived":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archived";
+          case "zh-Hans": return "已归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.archived_suffix":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return " · Archived";
+          case "zh-Hans": return " · 已归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.argument_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Argument " + String(args["value1"]);
+          case "zh-Hans": return "参数 " + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.arguments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Arguments";
+          case "zh-Hans": return "命令参数";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.availability_not_checked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Availability not checked";
+          case "zh-Hans": return "未检查可用性";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Available";
+          case "zh-Hans": return "可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.back_to_workspaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to workspaces";
+          case "zh-Hans": return "返回工作区列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.cancel_archive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel archive";
+          case "zh-Hans": return "取消归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.cancel_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel removal";
+          case "zh-Hans": return "取消删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.check_availability":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check Availability";
+          case "zh-Hans": return "检查可用性";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.check_the_system_clipboard_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check the system clipboard prompt.";
+          case "zh-Hans": return "请查看系统剪贴板提示。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.checking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking…";
+          case "zh-Hans": return "正在检查…";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.choose_an_adapter_from_the_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose an adapter from the directory.";
+          case "zh-Hans": return "从目录中选择一个适配器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.close_editor":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close editor";
+          case "zh-Hans": return "关闭编辑器";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.cluster_center_address":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cluster center address";
+          case "zh-Hans": return "集群中心地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.cluster_nodes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cluster nodes";
+          case "zh-Hans": return "集群节点";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.command_format":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Command format";
+          case "zh-Hans": return "命令格式";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.commands":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Commands:";
+          case "zh-Hans": return "命令：";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.complete_reply":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Complete reply";
+          case "zh-Hans": return "一次显示";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.configure_reply_delivery":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure reply delivery";
+          case "zh-Hans": return "设置回复方式";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.confirm_archive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm archive";
+          case "zh-Hans": return "确认归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.confirm_archive_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archive " + String(args["name"]) + "?";
+          case "zh-Hans": return "归档 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.confirm_deregister_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deregister " + String(args["name"]) + "?";
+          case "zh-Hans": return "注销 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.confirm_deregistration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm deregistration";
+          case "zh-Hans": return "确认注销";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.confirm_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm removal";
+          case "zh-Hans": return "确认删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.confirm_remove_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["id"]) + "?";
+          case "zh-Hans": return "删除 " + String(args["id"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.connection_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "connected";
+          case "zh-Hans": return "已连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.connection_connecting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "connecting";
+          case "zh-Hans": return "正在连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.connection_disconnected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "disconnected";
+          case "zh-Hans": return "已断开";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.connection_type_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection type unavailable";
+          case "zh-Hans": return "无法识别连接类型";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.connection_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unavailable";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.copied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copied.";
+          case "zh-Hans": return "已复制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.copy_join_command":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Copy join command";
+          case "zh-Hans": return "复制接入命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.could_not_prepare_workspace_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not prepare workspace settings.";
+          case "zh-Hans": return "无法构造工作区设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.count_hr":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " hr";
+          case "zh-Hans": return String(args["count"]) + " 小时";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.count_min":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " min";
+          case "zh-Hans": return String(args["count"]) + " 分钟";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.count_sec":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " sec";
+          case "zh-Hans": return String(args["count"]) + " 秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.create_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create workspace";
+          case "zh-Hans": return "创建工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.created":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Created";
+          case "zh-Hans": return "创建于";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.current_mode_complete_reply":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Current mode: Complete reply";
+          case "zh-Hans": return "当前方式：一次显示";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.current_mode_progressive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Current mode: Progressive";
+          case "zh-Hans": return "当前方式：逐步显示";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.current_value":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Current value:";
+          case "zh-Hans": return "当前值：";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.custom_cli":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Custom CLI";
+          case "zh-Hans": return "自定义 CLI";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.default_timeout_in_seconds_60_604800":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default timeout in seconds (60–604800)";
+          case "zh-Hans": return "默认超时（秒）（60–604800）";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.deregister_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deregister " + String(args["name"]);
+          case "zh-Hans": return "注销 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disabled";
+          case "zh-Hans": return "已停用";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.discard_draft_and_load_current_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discard draft and load current configuration";
+          case "zh-Hans": return "放弃草稿并加载当前配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.display_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Display name";
+          case "zh-Hans": return "显示名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.duration_days":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " day" : String(args["count"]) + " days";
+          case "zh-Hans": return String(args["count"]) + " 天";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.e_g_design_team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "e.g. design-team";
+          case "zh-Hans": return "例如 design-team";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.empty":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Empty";
+          case "zh-Hans": return "空";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enable_acp":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable ACP";
+          case "zh-Hans": return "启用 ACP";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enable_harness":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable harness";
+          case "zh-Hans": return "启用适配器";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enabled";
+          case "zh-Hans": return "已启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enroll_node":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enroll node";
+          case "zh-Hans": return "登记节点";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enter_a_positive_timeout_in_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a positive timeout in seconds.";
+          case "zh-Hans": return "请输入正整数秒数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enter_a_valid_unique_name_for_each_environment_variable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a valid, unique name for each environment variable.";
+          case "zh-Hans": return "请为每个环境变量输入有效且唯一的名称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enter_a_whole_number_from_5_to_10000":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a whole number from 5 to 10000.";
+          case "zh-Hans": return "请输入 5 至 10000 之间的整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enter_a_whole_number_from_60_to_604800_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a whole number from 60 to 604800 seconds.";
+          case "zh-Hans": return "请输入 60 至 604800 之间的整数秒数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enter_a_ws_or_wss_address_without_credentials_a_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a ws or wss address without credentials, a query, or a fragment.";
+          case "zh-Hans": return "请输入不带凭据、查询参数或片段的 ws 或 wss 地址。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enter_an_executable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter an executable.";
+          case "zh-Hans": return "请输入可执行文件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enter_the_json_result_field":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter the JSON result field.";
+          case "zh-Hans": return "请输入 JSON 结果字段。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.enter_the_ws_or_wss_center_address_reachable_from_the":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter the ws or wss center address reachable from the worker.";
+          case "zh-Hans": return "输入工作节点可访问的 ws 或 wss 中心地址。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.environment_variables":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Environment variables";
+          case "zh-Hans": return "环境变量";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.executable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Executable";
+          case "zh-Hans": return "可执行文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.execution_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution limits";
+          case "zh-Hans": return "执行限制";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.execution_limits_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution limits require administrator permission.";
+          case "zh-Hans": return "执行限制需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.execution_limits_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution limits saved.";
+          case "zh-Hans": return "执行限制已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.execution_limits_saved_the_gateway_requires_a_restart":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution limits saved. The Gateway requires a restart.";
+          case "zh-Hans": return "执行限制已保存。网关需要重启。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.execution_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution mode";
+          case "zh-Hans": return "执行模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.existing_registration_reused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Existing registration reused";
+          case "zh-Hans": return "已复用现有登记";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_connection_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway connection: " + String(args["value1"]);
+          case "zh-Hans": return "网关连接：" + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_reply_delivery":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway reply delivery";
+          case "zh-Hans": return "Gateway 回复方式";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_acp_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable ACP configuration.";
+          case "zh-Hans": return "Gateway 返回了无法读取的 ACP 配置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_acp_harness":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable ACP harness.";
+          case "zh-Hans": return "Gateway 返回了无法读取的适配器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_acp_harness_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable ACP harness list.";
+          case "zh-Hans": return "Gateway 返回了无法读取的适配器列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_enrollment_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable enrollment result.";
+          case "zh-Hans": return "网关返回了无法读取的登记结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_node_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable node list.";
+          case "zh-Hans": return "网关返回了无法读取的节点列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_preset_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable preset directory.";
+          case "zh-Hans": return "Gateway 返回了无法读取的预设目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_save_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable save result.";
+          case "zh-Hans": return "Gateway 返回了无法读取的保存结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable workspace.";
+          case "zh-Hans": return "网关返回了无法读取的工作区。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.gateway_returned_an_unreadable_workspace_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable workspace list.";
+          case "zh-Hans": return "网关返回了无法读取的工作区列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.harness_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Harness available";
+          case "zh-Hans": return "适配器可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.harness_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Harness ID";
+          case "zh-Hans": return "适配器标识";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.harness_removed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Harness removed.";
+          case "zh-Hans": return "已删除适配器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.harness_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Harness saved.";
+          case "zh-Hans": return "已保存适配器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.harness_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Harness unavailable";
+          case "zh-Hans": return "适配器不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.hide_archived_workspaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide archived workspaces";
+          case "zh-Hans": return "隐藏已归档工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.join_command":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Join command";
+          case "zh-Hans": return "接入命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.json_result_field":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "JSON result field";
+          case "zh-Hans": return "JSON 结果字段";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.keep_draft_for_label":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Keep draft for " + String(args["label"]);
+          case "zh-Hans": return "确认覆盖：" + String(args["label"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.last_active":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last active";
+          case "zh-Hans": return "最近活动";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.last_seen":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last seen";
+          case "zh-Hans": return "最近在线";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.last_seen_just_now":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last seen just now";
+          case "zh-Hans": return "最近在线：刚刚";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.loading_acp_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading ACP settings…";
+          case "zh-Hans": return "正在加载 ACP 设置…";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.loading_cluster_nodes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading cluster nodes…";
+          case "zh-Hans": return "正在加载集群节点…";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.loading_execution_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading execution limits…";
+          case "zh-Hans": return "正在读取执行限制…";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.loading_harness":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading harness…";
+          case "zh-Hans": return "正在加载适配器…";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.loading_workspaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading workspaces…";
+          case "zh-Hans": return "正在加载工作区…";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.local_desktop_ipc":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Local · Desktop IPC";
+          case "zh-Hans": return "本地 · 桌面 IPC";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.local_network":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Local network";
+          case "zh-Hans": return "本地网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.maximum_iterations":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum iterations";
+          case "zh-Hans": return "最大迭代次数";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.maximum_iterations_5_10000":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum iterations (5–10000)";
+          case "zh-Hans": return "最大迭代次数（5–10000）";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.my_cli":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "my-cli";
+          case "zh-Hans": return "my-cli";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.native_acp":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Native ACP";
+          case "zh-Hans": return "原生 ACP";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.never_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Never connected";
+          case "zh-Hans": return "从未连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.new_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New workspace";
+          case "zh-Hans": return "新建工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.no_cluster_nodes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No cluster nodes";
+          case "zh-Hans": return "暂无集群节点";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.no_saved_workspace_was_found_for_the_interrupted_create_you":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No saved workspace was found for the interrupted create. You can save the draft.";
+          case "zh-Hans": return "创建中断后未查到已保存的工作区。可以保存草稿。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.no_workspaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No workspaces.";
+          case "zh-Hans": return "暂无工作区。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.node_enrolled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Node enrolled";
+          case "zh-Hans": return "节点已登记";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.node_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Node name";
+          case "zh-Hans": return "节点名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.offline":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "offline";
+          case "zh-Hans": return "离线";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.oneshot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Oneshot";
+          case "zh-Hans": return "单次执行";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.online":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "online";
+          case "zh-Hans": return "在线";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.open_workspace_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open workspace " + String(args["id"]);
+          case "zh-Hans": return "打开工作区 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.posix_shell":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "POSIX shell";
+          case "zh-Hans": return "POSIX Shell";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.powershell":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "PowerShell";
+          case "zh-Hans": return "PowerShell";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.preset_cli":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preset CLI";
+          case "zh-Hans": return "预设 CLI";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.profile":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Profile";
+          case "zh-Hans": return "配置档案";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.progressive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Progressive";
+          case "zh-Hans": return "逐步显示";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.read_result_from_json_output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read result from JSON output";
+          case "zh-Hans": return "从 JSON 输出读取结果";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.reconnect_to_aleph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reconnect to Aleph";
+          case "zh-Hans": return "重新连接 Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.refresh_acp_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh ACP settings";
+          case "zh-Hans": return "刷新 ACP 设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.refresh_nodes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh nodes";
+          case "zh-Hans": return "刷新节点";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.refresh_reply_delivery":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh reply delivery";
+          case "zh-Hans": return "刷新回复方式";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.refresh_workspaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh workspaces";
+          case "zh-Hans": return "刷新工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.reload_execution_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload execution limits";
+          case "zh-Hans": return "重新读取执行限制";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.remote_network":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remote network";
+          case "zh-Hans": return "远程网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.remove_acp_harness":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove ACP harness";
+          case "zh-Hans": return "删除 ACP 适配器";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.remove_argument":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove argument";
+          case "zh-Hans": return "删除参数";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.remove_variable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove variable";
+          case "zh-Hans": return "删除变量";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.reply_delivery_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply delivery is unavailable.";
+          case "zh-Hans": return "无法读取回复方式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.reply_delivery_requires_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply delivery requires administrator permission.";
+          case "zh-Hans": return "设置回复方式需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.reply_delivery_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply delivery saved.";
+          case "zh-Hans": return "回复方式已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.restore_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restore workspace";
+          case "zh-Hans": return "恢复工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.save_acp_harness":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save ACP harness";
+          case "zh-Hans": return "保存 ACP 适配器";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.save_execution_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save execution limits";
+          case "zh-Hans": return "保存执行限制";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.save_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save workspace";
+          case "zh-Hans": return "保存工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.select_an_acp_harness":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select an ACP harness";
+          case "zh-Hans": return "选择 ACP 适配器";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.service_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Service Connection";
+          case "zh-Hans": return "服务连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.show_archived_workspaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show archived workspaces";
+          case "zh-Hans": return "显示已归档工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.start_acp_to_manage_this_harness":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start ACP to manage this harness.";
+          case "zh-Hans": return "启用 ACP 后可管理此适配器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.tags":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tags:";
+          case "zh-Hans": return "标签：";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_gateway_acknowledged_the_change_reload_to_confirm_the_execution":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway acknowledged the change. Reload to confirm the execution limits.";
+          case "zh-Hans": return "网关已接受变更。请重新读取以确认执行限制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_gateway_did_not_confirm_the_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm the change.";
+          case "zh-Hans": return "Gateway 未确认更改。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_gateway_did_not_confirm_the_execution_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm the execution limits.";
+          case "zh-Hans": return "网关尚未确认执行限制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_gateway_rejected_these_limits_check_the_timeout_and_iteration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway rejected these limits. Check the timeout and iteration ranges.";
+          case "zh-Hans": return "网关拒绝了执行限制。请检查超时和迭代次数范围。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_gateway_reports_a_different_reply_delivery_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway reports a different reply delivery mode.";
+          case "zh-Hans": return "Gateway 返回的回复方式与所选值不同。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_gateway_reports_different_execution_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway reports different execution limits.";
+          case "zh-Hans": return "网关返回的执行限制与提交值不同。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_outcome_is_unknown_refresh_nodes_before_making_another_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The outcome is unknown. Refresh nodes before making another change.";
+          case "zh-Hans": return "操作结果未知，请刷新节点后再进行修改。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_saved_configuration_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The saved configuration is unavailable.";
+          case "zh-Hans": return "无法读取已保存的配置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.the_write_outcome_is_unknown_refresh_acp_settings_before_writing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The write outcome is unknown. Refresh ACP settings before writing again.";
+          case "zh-Hans": return "写入结果未知。请刷新 ACP 设置后再写入。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.this_disconnects_the_node_and_revokes_its_registration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This disconnects the node and revokes its registration.";
+          case "zh-Hans": return "节点将断开连接，登记也会撤销。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.this_harness_changed_in_gateway_review_the_current_configuration_before":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This harness changed in Gateway. Review the current configuration before saving.";
+          case "zh-Hans": return "Gateway 中的适配器配置已变更。请查看当前配置后再保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.this_workspace_id_is_already_in_use_choose_another_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This workspace ID is already in use. Choose another ID to save this draft.";
+          case "zh-Hans": return "此工作区 ID 已被使用。请换一个 ID 保存草稿。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.timeout_in_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Timeout in seconds";
+          case "zh-Hans": return "超时（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.unable_to_copy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to copy.";
+          case "zh-Hans": return "无法复制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unavailable";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.use_current_value_for_label":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use current value for " + String(args["label"]);
+          case "zh-Hans": return "采用当前值：" + String(args["label"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.use_lowercase_letters_numbers_and_hyphens_in_the_harness_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use lowercase letters, numbers and hyphens in the harness ID.";
+          case "zh-Hans": return "适配器标识只能使用小写字母、数字和连字符，且不能以连字符开头。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.use_tags_on_the_worker_to_advertise_node_tags":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use --tags on the worker to advertise node tags.";
+          case "zh-Hans": return "在工作节点使用 --tags 声明节点标签。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.variable_name_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Variable name " + String(args["index"]);
+          case "zh-Hans": return "变量名 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.variable_value_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Variable value " + String(args["index"]);
+          case "zh-Hans": return "变量值 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.version":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Version";
+          case "zh-Hans": return "版本";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.working_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Working directory";
+          case "zh-Hans": return "工作目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_change_may_have_reached_the_gateway_refresh_to_check":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace change may have reached the Gateway. Refresh to check the saved state.";
+          case "zh-Hans": return "工作区改动可能已到达网关，请刷新检查保存结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_description":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace description";
+          case "zh-Hans": return "工作区描述";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace details";
+          case "zh-Hans": return "工作区详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_icon":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace icon";
+          case "zh-Hans": return "工作区图标";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace " + String(args["id"]);
+          case "zh-Hans": return "工作区 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_identifier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace ID";
+          case "zh-Hans": return "工作区 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace name";
+          case "zh-Hans": return "工作区名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_reloaded_after_an_interrupted_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace reloaded after an interrupted change.";
+          case "zh-Hans": return "工作区改动中断后已重新读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "gateway.panel.workspace_roster":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace roster";
+          case "zh-Hans": return "工作区列表";
         }
         throw new RangeError("Unknown locale");
       case "memory.panel.all_notes":

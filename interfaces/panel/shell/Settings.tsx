@@ -109,7 +109,7 @@ export function Settings(props: FontStatusProps & {
         <BackToSettings class="ml-6 mt-3" t={props.t} onPress={() => props.openSection("all")} />
       </If>
       {section === "search" ? <GatewaySearch {...presentation} />
-        : section === "acp" ? <GatewayAcp {...presentation} chinese={props.chinese} capabilitySettings={capabilities} />
+        : section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
         : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} recovery={props.generationRecovery} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
@@ -160,16 +160,16 @@ export function Settings(props: FontStatusProps & {
           {() => capabilities && <CapabilityGroupsSettings model={capabilities} t={props.t} />}
         </If>
         <If when={shows("network")}>
-          {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} chinese={props.chinese} />}
+          {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} t={props.t} />}
         </If>
         <If when={capabilities && shows("network")}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["resource"]} filter={(item) => item.id === "gateway:network"} t={props.t} />}
         </If>
         <If when={sdk && shows("network")}>
-          {() => sdk && <GatewayNetwork sdk={sdk} chinese={props.chinese} networkAvailable={() => capabilities?.items().find((item) => item.id === "gateway:network")?.effective_enabled !== false} />}
+          {() => sdk && <GatewayNetwork sdk={sdk} t={props.t} networkAvailable={() => capabilities?.items().find((item) => item.id === "gateway:network")?.effective_enabled !== false} />}
         </If>
         <If when={sdk && shows("workspaces")}>
-          {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} chinese={props.chinese} density={() => props.prefs().density} />}
+          {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} t={props.t} density={() => props.prefs().density} />}
         </If>
         <If when={sdk && shows("mcp")}>
           {() => sdk && <GatewayMcp t={props.t} sdk={sdk} capabilities={capabilities} />}
@@ -207,7 +207,7 @@ export function Settings(props: FontStatusProps & {
         <If when={shows("behavior")}>
           <If when={sdk} else={<Text class="text-muted-foreground">
             {props.t("settings.panel.settings_connect_to_aleph_to_configure_gateway_reply_delivery")}
-          </Text>}>{() => sdk && <GatewayBehavior sdk={sdk} chinese={props.chinese} />}</If>
+          </Text>}>{() => sdk && <GatewayBehavior sdk={sdk} t={props.t} />}</If>
           <PanelSection title={props.t("settings.panel.settings_typing_speed")} gap={gap()}>
             <Text class="text-xs text-muted-foreground">
               {props.t("settings.panel.settings_control_how_fast_progressive_replies_appear_in_chat")}
@@ -217,7 +217,7 @@ export function Settings(props: FontStatusProps & {
               format={(speed) => props.t("settings.panel.typing_rate", { speed: String(speed) })} />
           </PanelSection>
         </If>
-        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} chinese={props.chinese} />}</If>
+        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} t={props.t} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} t={props.t} />}</If>
         <If when={sdk && shows("plugins")}>

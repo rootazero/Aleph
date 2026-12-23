@@ -6849,7 +6849,7 @@ test("Network settings show saved intent and keep enrollment gated by the actual
   ]);
 });
 
-test("Workspace settings safely reconcile live changes to an open draft", async () => {
+test("i18n_gateway_switch Workspace settings safely reconcile live changes to an open draft", async () => {
   const timestamp = "2026-12-06T00:00:00Z";
   let workspace = { id: "design", name: "Design", description: "Original", icon: null as string | null,
     profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
@@ -6878,6 +6878,11 @@ test("Workspace settings safely reconcile live changes to an open draft", async 
   workspace = { ...workspace, name: "Remote name" };
   await changed();
   await app.waitFor("Current value: Remote name");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:确认覆盖：工作区名称");
+  expect(app.value("label:工作区名称")).toBe("Design draft");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Keep draft for Workspace name");
   expect(app.enabled("label:Save workspace")).toBe(false);
   await app.press("label:Keep draft for Workspace name");
   await app.press("label:Save workspace");

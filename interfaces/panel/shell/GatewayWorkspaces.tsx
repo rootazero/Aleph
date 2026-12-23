@@ -1,3 +1,4 @@
+import { type Translator, MessageError, messageSignal } from "../i18n";
 import { batch, cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
@@ -21,9 +22,9 @@ const draftOf = (detail: Detail | null): Draft => ({
   icon: detail?.icon ?? "",
 });
 const fieldLabels = {
-  name: ["Workspace name", "工作区名称"],
-  description: ["Workspace description", "工作区描述"],
-  icon: ["Workspace icon", "工作区图标"],
+  name: (t: Translator) => t("gateway.panel.workspace_name"),
+  description: (t: Translator) => t("gateway.panel.workspace_description"),
+  icon: (t: Translator) => t("gateway.panel.workspace_icon"),
 } as const;
 
 export function createWorkspaceEditor() {
@@ -37,7 +38,7 @@ export function createWorkspaceEditor() {
 }
 
 export function GatewayWorkspaces(props: {
-  sdk: PanelSdk; chinese: () => boolean; density: () => Density;
+  sdk: PanelSdk; t: Translator; density: () => Density;
   editor: ReturnType<typeof createWorkspaceEditor>;
 }) {
   const { sdk, editor: { draft, base, detail, pendingWrite, occupiedId } } = props;
@@ -46,7 +47,7 @@ export function GatewayWorkspaces(props: {
   const width = signal(0);
   const wide = () => horizontalSizeClass() !== "compact" && width() >= 610;
   const busy = signal(false);
-  const error = signal<string | null>(null);
+  const error = messageSignal(props.t);
   const recovered = signal<"workspace" | "available" | null>(null);
   const confirmArchive = signal(false);
   const needsRefresh = () => pendingWrite() !== null;
@@ -58,9 +59,9 @@ export function GatewayWorkspaces(props: {
   let recoveryPending = false;
   let openingId: string | null = null;
 
-  const tr = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const { t } = props;
   const live = () => !disposed && sdk.active();
-  const formatTime = (value: string) => new Date(value).toLocaleString(tr("en-US", "zh-CN"));
+  const formatTime = (value: string) => new Date(value).toLocaleString(t.locale());
   const conflict = (field: Field) => {
     const current = detail();
     const original = base();
@@ -75,14 +76,14 @@ export function GatewayWorkspaces(props: {
     const archived = includeArchived();
     const params = PanelModel.workspaceListParams(archived) as Record<string, unknown>;
     const roster = PanelModel.workspaceRows(await sdk.invoke("workspace.list", params)) as Row[] | null;
-    if (!roster) throw new Error(tr("Gateway returned an unreadable workspace list.", "网关返回了无法读取的工作区列表。"));
+    if (!roster) throw new MessageError(t, { key: "gateway.panel.gateway_returned_an_unreadable_workspace_list", args: undefined });
     if (live() && archived === includeArchived()) rows.set(roster);
   }
 
   async function fetchDetail(id: string) {
     const params = PanelModel.workspaceRef(id) as Record<string, unknown>;
     const result = PanelModel.workspaceDetail(await sdk.invoke("workspace.get", params)) as Detail | null;
-    if (!result || result.id !== id) throw new Error(tr("Gateway returned an unreadable workspace.", "网关返回了无法读取的工作区。"));
+    if (!result || result.id !== id) throw new MessageError(t, { key: "gateway.panel.gateway_returned_an_unreadable_workspace", args: undefined });
     return result;
   }
 
@@ -123,11 +124,11 @@ export function GatewayWorkspaces(props: {
   async function run(operation: () => Promise<void>) {
     if (busy() || !live()) return;
     busy.set(true);
-    error.set(null);
+    error.set("");
     try {
       await operation();
     } catch (failure) {
-      if (live()) error.set(failure instanceof Error ? failure.message : String(failure));
+      if (live()) error.set(failure instanceof MessageError ? failure.ref : failure instanceof Error ? failure.message : String(failure));
     } finally {
       if (live()) {
         busy.set(false);
@@ -224,7 +225,7 @@ export function GatewayWorkspaces(props: {
   }
 
   async function write(method: string, id: string, params: unknown, changed: readonly Field[] = []) {
-    if (!params || typeof params !== "object") throw new Error(tr("Could not prepare workspace settings.", "无法构造工作区设置。"));
+    if (!params || typeof params !== "object") throw new MessageError(t, { key: "gateway.panel.could_not_prepare_workspace_settings", args: undefined });
     recovered.set(null);
     pendingWrite.set({ id, unconfirmedCreate: method === "workspace.create", acknowledged: [] });
     try {
@@ -232,7 +233,7 @@ export function GatewayWorkspaces(props: {
     } catch (failure) {
       if (live()) {
         if (!(failure instanceof RpcError) || failure.code === HOST_UNAVAILABLE) {
-          throw new Error(tr("Workspace change may have reached the Gateway. Refresh to check the saved state.", "工作区改动可能已到达网关，请刷新检查保存结果。"));
+          throw new MessageError(t, { key: "gateway.panel.workspace_change_may_have_reached_the_gateway_refresh_to_check", args: undefined });
         }
         pendingWrite.set(null);
       }
@@ -278,30 +279,30 @@ export function GatewayWorkspaces(props: {
   refresh(true, true);
   return <View class="gap-3" onLayout={({ bounds }) => width.set(bounds.size.width)}>
     <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
-    <If when={recovered() === "workspace"}><PanelStatus message={tr("Workspace reloaded after an interrupted change.", "工作区改动中断后已重新读取。")} /></If>
-    <If when={recovered() === "available"}><PanelStatus message={tr("No saved workspace was found for the interrupted create. You can save the draft.", "创建中断后未查到已保存的工作区。可以保存草稿。")} /></If>
+    <If when={recovered() === "workspace"}><PanelStatus message={t("gateway.panel.workspace_reloaded_after_an_interrupted_change")} /></If>
+    <If when={recovered() === "available"}><PanelStatus message={t("gateway.panel.no_saved_workspace_was_found_for_the_interrupted_create_you")} /></If>
     <View class={`${wide() ? "flex-row" : ""} items-start gap-3`}>
       <If when={wide() || !draft()}>
-        <PaneFrame role="page" label={tr("Workspace roster", "工作区列表")} testID="workspace-roster"
+        <PaneFrame role="page" label={t("gateway.panel.workspace_roster")} testID="workspace-roster"
           class={wide() ? "w-64 flex-none" : "w-full"}>
-          <PanelSection title={tr("Workspace roster", "工作区列表")}>
+          <PanelSection title={t("gateway.panel.workspace_roster")}>
             <PanelRow>
-              <PanelAction label={tr("Refresh workspaces", "刷新工作区")} onPress={() => refresh(true, true)} disabled={busy()} />
-              <PanelAction label={includeArchived() ? tr("Hide archived workspaces", "隐藏已归档工作区") : tr("Show archived workspaces", "显示已归档工作区")}
+              <PanelAction label={t("gateway.panel.refresh_workspaces")} onPress={() => refresh(true, true)} disabled={busy()} />
+              <PanelAction label={includeArchived() ? t("gateway.panel.hide_archived_workspaces") : t("gateway.panel.show_archived_workspaces")}
                 disabled={busy() || needsRefresh()} onPress={() => { includeArchived.set(!includeArchived()); rows.set(null); refresh(false); }} />
-              <PanelAction label={tr("New workspace", "新建工作区")} tone="primary" disabled={busy() || blocked() || rows() === null}
+              <PanelAction label={t("gateway.panel.new_workspace")} tone="primary" disabled={busy() || blocked() || rows() === null}
                 onPress={() => { resetEditor(); draft.set(draftOf(null)); }} />
             </PanelRow>
-            <If when={busy() && rows() === null}><PanelStatus message={tr("Loading workspaces…", "正在加载工作区…")} /></If>
-            <If when={rows()?.length === 0 && !busy()}><PanelEmpty text={tr("No workspaces.", "暂无工作区。")} /></If>
+            <If when={busy() && rows() === null}><PanelStatus message={t("gateway.panel.loading_workspaces")} /></If>
+            <If when={rows()?.length === 0 && !busy()}><PanelEmpty text={t("gateway.panel.no_workspaces")} /></If>
             <Each of={rows() ?? []} key={(row) => row.id}>
-              {(row) => <NavigationRow label={tr(`Open workspace ${row().id}`, `打开工作区 ${row().id}`)}
+              {(row) => <NavigationRow label={t("gateway.panel.open_workspace_id", { id: String(row().id) })}
                 density={props.density()} selected={detail()?.id === row().id} disabled={busy() || needsRefresh()}
                 onPress={() => { if (detail()?.id !== row().id) open(row().id); }}>
                 <View class="min-w-0 flex-1 gap-1">
-                  <Text class="text-sm text-foreground">{row().name} ({row().id}){row().is_archived ? tr(" · Archived", " · 已归档") : ""}</Text>
+                  <Text class="text-sm text-foreground">{row().name} ({row().id}){row().is_archived ? t("gateway.panel.archived_suffix") : ""}</Text>
                   <If when={row().description}>{(description) => <Text class="text-sm text-muted-foreground">{description()}</Text>}</If>
-                  <Text class="text-xs text-muted-foreground">{tr("Created", "创建于")} {formatTime(row().created_at)}</Text>
+                  <Text class="text-xs text-muted-foreground">{t("gateway.panel.created")} {formatTime(row().created_at)}</Text>
                 </View>
               </NavigationRow>}
             </Each>
@@ -309,55 +310,55 @@ export function GatewayWorkspaces(props: {
         </PaneFrame>
       </If>
       <If when={draft()}>{(local) =>
-        <PaneFrame role="page" testID="workspace-detail" label={tr("Workspace details", "工作区详情")} class={wide() ? "flex-1" : "w-full"}>
-          <PanelSection title={detail() ? tr(`Workspace ${local().id}`, `工作区 ${local().id}`) : tr("Create workspace", "创建工作区")}>
+        <PaneFrame role="page" testID="workspace-detail" label={t("gateway.panel.workspace_details")} class={wide() ? "flex-1" : "w-full"}>
+          <PanelSection title={detail() ? t("gateway.panel.workspace_id", { id: String(local().id) }) : t("gateway.panel.create_workspace")}>
             <If when={!wide()}>
-              <PanelAction label={tr("Back to workspaces", "返回工作区列表")} class="self-start" onPress={resetEditor} disabled={busy() || needsRefresh()} />
-              <If when={blocked()}><PanelAction label={tr("Refresh workspaces", "刷新工作区")} class="self-start" onPress={() => refresh(true, true)} disabled={busy()} /></If>
+              <PanelAction label={t("gateway.panel.back_to_workspaces")} class="self-start" onPress={resetEditor} disabled={busy() || needsRefresh()} />
+              <If when={blocked()}><PanelAction label={t("gateway.panel.refresh_workspaces")} class="self-start" onPress={() => refresh(true, true)} disabled={busy()} /></If>
             </If>
             <If when={!detail()}>
-              <PanelField label={tr("Workspace ID", "工作区 ID")} error={creationIdOccupied()
-                ? tr("This workspace ID is already in use. Choose another ID to save this draft.", "此工作区 ID 已被使用。请换一个 ID 保存草稿。") : null}>
-                <PanelInput accessibilityLabel={tr("Workspace ID", "工作区 ID")} value={local().id} disabled={busy() || blocked()}
-                  placeholder="e.g. design-team" onChange={({ value }) => update("id", value)} />
+              <PanelField label={t("gateway.panel.workspace_identifier")} error={creationIdOccupied()
+                ? t("gateway.panel.this_workspace_id_is_already_in_use_choose_another_id") : null}>
+                <PanelInput accessibilityLabel={t("gateway.panel.workspace_identifier")} value={local().id} disabled={busy() || blocked()}
+                  placeholder={t("gateway.panel.e_g_design_team")} onChange={({ value }) => update("id", value)} />
               </PanelField>
             </If>
             <Each of={fields} key={(field) => field}>{(field) => {
-              const label = () => tr(fieldLabels[field()][0], fieldLabels[field()][1]);
+              const label = () => fieldLabels[field()](t);
               return <PanelField label={label()}>
                 <PanelInput accessibilityLabel={label()} value={local()[field()]}
                   disabled={busy() || blocked() || detail()?.is_archived === true} onChange={({ value }) => update(field(), value)} />
                 <If when={conflict(field())}>
-                  <Text class="text-sm text-muted-foreground">{tr("Current value:", "当前值：")} {draftOf(detail())[field()] || tr("Empty", "空")}</Text>
+                  <Text class="text-sm text-muted-foreground">{t("gateway.panel.current_value")} {draftOf(detail())[field()] || t("gateway.panel.empty")}</Text>
                   <PanelRow>
-                    <PanelAction label={tr(`Use current value for ${label()}`, `采用当前值：${label()}`)} disabled={busy() || blocked()} onPress={() => resolve(field(), false)} />
-                    <PanelAction label={tr(`Keep draft for ${label()}`, `确认覆盖：${label()}`)} disabled={busy() || blocked()} onPress={() => resolve(field(), true)} />
+                    <PanelAction label={t("gateway.panel.use_current_value_for_label", { label: String(label()) })} disabled={busy() || blocked()} onPress={() => resolve(field(), false)} />
+                    <PanelAction label={t("gateway.panel.keep_draft_for_label", { label: String(label()) })} disabled={busy() || blocked()} onPress={() => resolve(field(), true)} />
                   </PanelRow>
                 </If>
               </PanelField>;
             }}</Each>
             <If when={detail()}>{(row) => <>
-              <Text class="text-sm text-foreground">{row().is_archived ? tr("Archived", "已归档") : tr("Active", "使用中")} · {tr("Profile", "配置档案")} {row().profile}</Text>
-              <Text class="text-sm text-muted-foreground">{tr("Created", "创建于")} {formatTime(row().created_at)}</Text>
-              <Text class="text-sm text-muted-foreground">{tr("Last active", "最近活动")} {formatTime(row().last_active_at)}</Text>
+              <Text class="text-sm text-foreground">{row().is_archived ? t("gateway.panel.archived") : t("gateway.panel.active")} · {t("gateway.panel.profile")} {row().profile}</Text>
+              <Text class="text-sm text-muted-foreground">{t("gateway.panel.created")} {formatTime(row().created_at)}</Text>
+              <Text class="text-sm text-muted-foreground">{t("gateway.panel.last_active")} {formatTime(row().last_active_at)}</Text>
             </>}</If>
             <PanelRow>
               <If when={!detail()?.is_archived}>
-                <PanelAction label={tr("Save workspace", "保存工作区")} tone="primary" onPress={save}
+                <PanelAction label={t("gateway.panel.save_workspace")} tone="primary" onPress={save}
                   disabled={busy() || blocked() || creationIdOccupied() || !local().id.trim() || fields.some(conflict)} />
               </If>
               <If when={detail()?.is_archived ? detail() : null}>{(row) =>
-                <PanelAction label={tr("Restore workspace", "恢复工作区")} disabled={busy() || blocked()} onPress={() => changeArchiveState(row())} />
+                <PanelAction label={t("gateway.panel.restore_workspace")} disabled={busy() || blocked()} onPress={() => changeArchiveState(row())} />
               }</If>
               <If when={detail() && !detail()?.is_archived}>
-                <PanelAction label={tr("Archive workspace", "归档工作区")} tone="danger" disabled={busy() || blocked()} onPress={() => confirmArchive.set(true)} />
+                <PanelAction label={t("gateway.panel.archive_workspace")} tone="danger" disabled={busy() || blocked()} onPress={() => confirmArchive.set(true)} />
               </If>
-              <If when={wide()}><PanelAction label={tr("Close editor", "关闭编辑器")} disabled={busy() || needsRefresh()} onPress={resetEditor} /></If>
+              <If when={wide()}><PanelAction label={t("gateway.panel.close_editor")} disabled={busy() || needsRefresh()} onPress={resetEditor} /></If>
             </PanelRow>
             <If when={confirmArchive() ? detail() : null}>{(row) =>
-              <PanelDialog title={tr(`Archive ${row().name}?`, `归档 ${row().name}？`)}
-                cancel={{ label: tr("Cancel archive", "取消归档"), run: () => { if (!busy()) confirmArchive.set(false); } }}
-                confirm={{ label: tr("Confirm archive", "确认归档"), tone: "danger", disabled: busy() || blocked(),
+              <PanelDialog title={t("gateway.panel.confirm_archive_name", { name: String(row().name) })}
+                cancel={{ label: t("gateway.panel.cancel_archive"), run: () => { if (!busy()) confirmArchive.set(false); } }}
+                confirm={{ label: t("gateway.panel.confirm_archive"), tone: "danger", disabled: busy() || blocked(),
                   run: () => changeArchiveState(row()) }} />
             }</If>
           </PanelSection>
