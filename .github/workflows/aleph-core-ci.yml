@@ -5,6 +5,8 @@ on:
   push:
     paths:
       - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux/**'
+      - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac/**'
+      - 'qa/nsh_s3_chat/p16_mac.*'
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
@@ -70,6 +72,8 @@ on:
   pull_request:
     paths:
       - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux/**'
+      - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac/**'
+      - 'qa/nsh_s3_chat/p16_mac.*'
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'

@@ -15,6 +15,26 @@ from PIL import Image
 from desktop_light import SCENE
 
 
+class MacWindowReplay(unittest.TestCase):
+    def test_stable_state_after_reverse(self):
+        from p16_mac import check_cycles, validate
+        root = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac'
+        for theme in ('light', 'dark'):
+            out = root / theme
+            states = json.loads((out / 'states.json').read_text(encoding='utf-8'))
+            cycles = check_cycles(states)
+            self.assertEqual(cycles, json.loads((out / 'cycles.json').read_text()))
+            validate(out, states, cycles)
+            for side in ('left', 'right'):
+                key = f'{side}-reversed'
+                with self.subTest(theme=theme, side=side), patch.dict(states[key], {side: [0, 0, 28, 28] if side == 'right' else None}):
+                    with self.assertRaisesRegex(RuntimeError, side):
+                        validate(out, states, cycles)
+                with patch.dict(states, {f'{side}-recovered': states['restored']}):
+                    with self.assertRaisesRegex(RuntimeError, side):
+                        validate(out, states, cycles)
+
+
 HERE = Path(__file__).resolve().parent
 
 

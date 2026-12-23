@@ -1,0 +1,9 @@
+{
+  "commit": "5d5e230feff0987c9c76f477208b1939466f04ad",
+  "offset": 30730282,
+  "bytes": 2622566,
+  "embedded_sha256": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+  "/Volumes/TBU4/Workspace/Aleph/.worktrees/mac-p16/interfaces/panel/out-bundle/bundle.js": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+  "/Volumes/TBU4/Workspace/Aleph/.worktrees/mac-p16/target/release/aleph-nsh-shell": "091b8d82aaa2cdace41ddd9c7eb5d08b6edbd4fd4c19181fd51cb7e99767e879",
+  "/Volumes/TBU4/Workspace/Aleph/.worktrees/mac-p16/target/release/aleph-server": "5518cb7246bacb8b336174ce15bc7503d7d9e7d2e046329bc520797e6d56bec6"
+}
