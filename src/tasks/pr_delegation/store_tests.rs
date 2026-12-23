@@ -663,6 +663,88 @@ fn read_settlement_before_dispatch_time_pauses_without_replacing_a_fact() {
     noop(&store, Change::ClaimSend(after.due()), 60_011);
 }
 
+fn resume_after_rate_limit_during_rollback(store: &Store, user_paused: bool, retry_at: i64) -> Row {
+    let row = create(store, 12);
+    let first = dispatch(store, Change::ClaimRead(row.due()), 0);
+    let before = project(store, settle(&first, observed(&row, "other")), 1);
+    let read = dispatch(store, Change::ClaimRead(before.due()), 60_010);
+    let reason = if user_paused {
+        project(
+            store,
+            control(&before, "pause", Command::Pause(Reason::Paused)),
+            60_011,
+        );
+        Reason::Paused
+    } else {
+        Reason::ClockRollback
+    };
+    let paused = project(
+        store,
+        settle(
+            &read,
+            Settlement::Retry {
+                reason: Reason::RateLimited,
+                retry_at: Some(retry_at),
+            },
+        ),
+        60_009,
+    );
+    assert_eq!(
+        (paused.phase(), paused.reason()),
+        (Phase::Paused, Some(reason))
+    );
+    assert_eq!(paused.progress.gap.as_ref().unwrap().reason, reason);
+    assert_eq!(paused.progress.observation, before.progress.observation);
+    project(
+        store,
+        control(&paused, "resume", Command::Resume(binding("alice", 2))),
+        60_100,
+    )
+}
+
+#[test]
+fn rollback_preserves_retry_after_and_counts_consecutive_limits() {
+    let (_dir, store) = database();
+    let active = resume_after_rate_limit_during_rollback(&store, false, 300_000);
+    noop(&store, Change::ClaimRead(active.due()), 299_999);
+    let read = dispatch(&store, Change::ClaimRead(active.due()), 300_000);
+    let limited = project(
+        &store,
+        settle(
+            &read,
+            Settlement::Retry {
+                reason: Reason::RateLimited,
+                retry_at: Some(310_000),
+            },
+        ),
+        300_001,
+    );
+    noop(&store, Change::ClaimRead(limited.due()), 539_999);
+    claim(&store, Change::ClaimRead(limited.due()), 540_000);
+}
+
+#[test]
+fn user_pause_during_rollback_preserves_retry_after() {
+    let (_dir, store) = database();
+    let active = resume_after_rate_limit_during_rollback(&store, true, 300_000);
+    noop(&store, Change::ClaimRead(active.due()), 299_999);
+    claim(&store, Change::ClaimRead(active.due()), 300_000);
+}
+
+#[test]
+fn rollback_with_retry_after_beyond_deadline_only_allows_expiry() {
+    for user_paused in [false, true] {
+        let (_dir, store) = database();
+        let active = resume_after_rate_limit_during_rollback(&store, user_paused, END + 1);
+        assert_eq!(active.progress.next_read, None);
+        assert!(store.due(END - 1, 1).unwrap().is_empty());
+        noop(&store, Change::ClaimRead(active.due()), END - 1);
+        assert_eq!(store.due(END, 1).unwrap(), [active.due()]);
+        let retired = project(&store, Change::Retire(active.due()), END);
+        assert_eq!(retired.phase(), Phase::Expired);
+    }
+}
+
 #[test]
 fn timed_out_read_cannot_supersede_the_next_read() {
     let (_dir, store) = database();

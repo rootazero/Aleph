@@ -392,6 +392,12 @@ impl Row {
         }
         let current =
             attempt.control_version == self.control_version && self.progress.mode == Mode::Waiting;
+        if let (AttemptKind::Read, Settlement::Retry { retry_at, .. }) = (attempt.kind, &result) {
+            if current || matches!(self.progress.mode, Mode::Paused(_)) {
+                self.progress.errors = self.progress.errors.saturating_add(1);
+                self.schedule(attempt.admitted_at, *retry_at);
+            }
+        }
         attempt.state = match (attempt.kind, result) {
             (_, Settlement::NotDispatched(reason)) if attempt.state == AttemptState::Admitted => {
                 if current && attempt.kind == AttemptKind::Read {
@@ -430,13 +436,9 @@ impl Row {
                 }
                 AttemptState::Observed
             }
-            (AttemptKind::Read, Settlement::Retry { reason, retry_at }) => {
-                if current || matches!(self.progress.mode, Mode::Paused(_)) {
-                    self.progress.errors = self.progress.errors.saturating_add(1);
-                    self.schedule(attempt.admitted_at, retry_at);
-                    if current {
-                        self.gap(attempt.admitted_at, reason);
-                    }
+            (AttemptKind::Read, Settlement::Retry { reason, .. }) => {
+                if current {
+                    self.gap(attempt.admitted_at, reason);
                 }
                 AttemptState::Failed(reason)
             }
