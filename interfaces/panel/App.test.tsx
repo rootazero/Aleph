@@ -2775,16 +2775,29 @@ test("i18n_settings_isolation", async () => {
   const held = deferredReply<void>();
   let reads = 0;
   const newSubject = "new-subject";
+  const base = gateway({
+    "search_config.get": () => ({ supports_patch_v1: true, enabled: true, default_provider: "", max_results: 5, timeout_seconds: 10, backends: [] }),
+    "fetch_config.get": () => ({ supports_patch_v1: true, backends: [] }),
+    "general_config.get": async () => {
+      if (++reads !== 1) return { language: "zh" };
+      await held.wait();
+      return { language: "en" };
+    },
+  });
+  const returned = new Set<string>();
+  let ready!: () => void;
+  const loaded = new Promise<void>(resolve => { ready = resolve; });
   const handlers = {
-    ...gateway({
-      "search_config.get": () => ({ supports_patch_v1: true, enabled: true, default_provider: "", max_results: 5, timeout_seconds: 10, backends: [] }),
-      "fetch_config.get": () => ({ supports_patch_v1: true, backends: [] }),
-      "general_config.get": async () => {
-        if (++reads !== 1) return { language: "zh" };
-        await held.wait();
-        return { language: "en" };
-      },
-    }),
+    ...base,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      const reply = await base["aleph.rpc"](call);
+      if (call.method === "search_config.get" || call.method === "fetch_config.get") {
+        if (!reply.result) throw new Error(call.method);
+        returned.add(call.method);
+        if (returned.size === 2) ready();
+      }
+      return reply;
+    },
     "aleph.updateStatus": () => desktopOffer,
     "aleph.connection": () => ({ ...CONNECTED, state: "disconnected", subject: null }),
   };
@@ -2808,7 +2821,20 @@ test("i18n_settings_isolation", async () => {
     await press("label:设置页：常规", "简体中文 ✓");
     expect(app.shows("界面语言")).toBe(true);
     expect(app.shows("模型回复语言")).toBe(true);
-    await press("label:设置页：搜索", "label:添加自定义搜索服务");
+    // The first connection's RPC is still pending. Observe both replacement replies
+    // before starting the normal view deadline, without driving a second UI step.
+    steps.push(app.press("label:设置页：搜索"));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([loaded, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Settings replies: ${[...returned].join(", ")}`)), 20000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+    expect(rpcCalls(app, "search_config.get")).toBe(1);
+    expect(rpcCalls(app, "fetch_config.get")).toBe(1);
+    await waitForView("label:添加自定义搜索服务", () => app.shows("label:添加自定义搜索服务"));
     await press("label:添加自定义搜索服务", "id:Provider type searxng");
     await press("id:Provider type searxng", "label:服务名称");
     steps.push(app.type("label:服务名称", "office"));
