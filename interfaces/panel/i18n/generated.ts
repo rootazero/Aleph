@@ -31339,7 +31339,7 @@ export function createTranslator(current: () => Locale): Translator {
       case "shell.panel.tab_overview":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Overview";
+          case "en": return "Dashboard";
           case "zh-Hans": return "仪表盘";
         }
         throw new RangeError("Unknown locale");
