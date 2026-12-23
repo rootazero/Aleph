@@ -16,7 +16,7 @@ const sections = memorySections.map((section) => ({
 
 export function GatewayMemory(props: {
   sdk: PanelSdk;
-  t: Translator; chinese: () => boolean;
+  t: Translator;
   fontFactor: () => number;
   capabilityModel: CapabilitySettingsModel | null;
 }) {
@@ -160,7 +160,7 @@ export function GatewayMemory(props: {
       <PanelSection title={props.t("memory.panel.gateway_basic_settings")} gap="gap-3">
         <If when={props.capabilityModel}>
           {(model) => <>
-            <CapabilityActivation model={model()} kinds={["memory"]} chinese={props.chinese} />
+            <CapabilityActivation model={model()} kinds={["memory"]} t={props.t} />
             <Text class="text-muted-foreground">{props.t("memory.panel.gateway_this_is_the_default_for_conversations_that")}</Text>
           </>}
         </If>

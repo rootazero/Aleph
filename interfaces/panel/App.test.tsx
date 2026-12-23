@@ -7200,7 +7200,7 @@ test("model settings narrow detail preserves its route and dirty input", async (
   expect(app.shows("label:fixture · Default · Verified")).toBe(false);
 });
 
-test("Web built-in commands show metadata and save a revision-bound switch", async () => {
+test("i18n_capabilities_switch Web built-in commands show metadata and save a revision-bound switch", async () => {
   const cron = {
     id: "builtin:cron_manage", kind: "builtin", category: "built-in commands", label: "Scheduled jobs",
     origin: "Aleph", aliases: ["/cron"], configured_enabled: true, effective_enabled: true,
@@ -7241,6 +7241,13 @@ test("Web built-in commands show metadata and save a revision-bound switch", asy
   await app.waitFor("Saved. Restart the Gateway to apply this change.");
   expect(app.shows("Restart required")).toBe(true);
   expect(app.shows("2 commands · 1 disabled")).toBe(true);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:搜索内置命令");
+  await app.waitFor("已保存。重启网关后生效。");
+  expect(app.value("label:搜索内置命令")).toBe("/cron");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Saved. Restart the Gateway to apply this change.");
+  expect(app.value("label:Search built-in commands")).toBe("/cron");
   const [write] = rpcParams(app, "capabilities.settings.set");
   expect(write.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
   const { id, enabled, revision } = write;

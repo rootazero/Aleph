@@ -53,7 +53,7 @@ function errorMessage(error: unknown) {
 export function GatewayMcp(props: {
   sdk: PanelSdk;
   capabilities: CapabilitySettingsModel | null;
-  t: Translator; chinese: () => boolean;
+  t: Translator;
 }) {
   const servers = signal<McpServer[] | null>(null);
   const draft = signal(newDraft());
@@ -218,7 +218,7 @@ export function GatewayMcp(props: {
       <If when={servers()?.length === 0 && !readError()}>
         <PanelEmpty text={props.t("extensions.panel.no_mcp_servers")} />
       </If>
-      <If when={props.capabilities}>{model => <CapabilityStatus model={model()} chinese={props.chinese()} />}</If>
+      <If when={props.capabilities}>{model => <CapabilityStatus model={model()} t={props.t} />}</If>
       <Each of={servers() ?? []} key={server => server.id}>
         {server => (
           <PanelSection title={server().name}>
@@ -229,7 +229,7 @@ export function GatewayMcp(props: {
             </PanelRow>
             <If when={props.capabilities}>{model => (
               <If when={availability().get(`mcp:${server().id}`)}>{item => (
-                <CapabilityToggle model={model()} item={item()} label={availableLabel(item().label)} chinese={props.chinese()} />
+                <CapabilityToggle model={model()} item={item()} label={availableLabel(item().label)} t={props.t} />
               )}</If>
             )}</If>
             <PanelRow>
@@ -245,7 +245,7 @@ export function GatewayMcp(props: {
         <If when={extra().length > 0}>
           <PanelSection title={props.t("extensions.panel.other_mcp_servers")}>
             <Each of={extra()} key={item => item.id}>
-              {item => <CapabilityToggle model={model()} item={item()} chinese={props.chinese()} />}
+              {item => <CapabilityToggle model={model()} item={item()} t={props.t} />}
             </Each>
           </PanelSection>
         </If>

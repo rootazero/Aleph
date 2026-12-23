@@ -148,22 +148,22 @@ export function Settings(props: FontStatusProps & {
           {() => sdk && <GatewayBrowser sdk={sdk} chinese={props.chinese} openRuntimes={props.openRuntimes} />}
         </If>
         <If when={capabilities && shows("browser")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} chinese={props.chinese} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} t={props.t} />}
         </If>
         <If when={capabilities && shows("execution")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title={props.t("settings.panel.settings_execution_capabilities")} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} t={props.t} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title={props.t("settings.panel.settings_execution_capabilities")} />}
         </If>
         <If when={capabilities && shows("commands")}>
-          {() => capabilities && <BuiltinCommandsSettings model={capabilities} chinese={props.chinese} />}
+          {() => capabilities && <BuiltinCommandsSettings model={capabilities} t={props.t} />}
         </If>
         <If when={capabilities && shows("capability-groups")}>
-          {() => capabilities && <CapabilityGroupsSettings model={capabilities} chinese={props.chinese} />}
+          {() => capabilities && <CapabilityGroupsSettings model={capabilities} t={props.t} />}
         </If>
         <If when={shows("network")}>
           {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} chinese={props.chinese} />}
         </If>
         <If when={capabilities && shows("network")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["resource"]} filter={(item) => item.id === "gateway:network"} chinese={props.chinese} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["resource"]} filter={(item) => item.id === "gateway:network"} t={props.t} />}
         </If>
         <If when={sdk && shows("network")}>
           {() => sdk && <GatewayNetwork sdk={sdk} chinese={props.chinese} networkAvailable={() => capabilities?.items().find((item) => item.id === "gateway:network")?.effective_enabled !== false} />}
@@ -172,7 +172,7 @@ export function Settings(props: FontStatusProps & {
           {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} chinese={props.chinese} density={() => props.prefs().density} />}
         </If>
         <If when={sdk && shows("mcp")}>
-          {() => sdk && <GatewayMcp t={props.t} sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
+          {() => sdk && <GatewayMcp t={props.t} sdk={sdk} capabilities={capabilities} />}
         </If>
         <If when={sdk && shows("policies")}>
           {() => sdk && <GatewayPolicies sdk={sdk} t={props.t} />}
@@ -181,7 +181,7 @@ export function Settings(props: FontStatusProps & {
           {() => sdk && <GatewaySecurity sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={sdk && showsChannels()}>
-          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
+          {() => sdk && <GatewayChannels t={props.t} sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
         </If>
         <If when={shows("appearance")}>
           {() => <SettingsAppearance prefs={props.prefs} t={props.t}
@@ -221,10 +221,10 @@ export function Settings(props: FontStatusProps & {
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} t={props.t} />}</If>
         <If when={sdk && shows("plugins")}>
-          {() => sdk && capabilities && <GatewayPlugins t={props.t} sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
+          {() => sdk && capabilities && <GatewayPlugins t={props.t} sdk={sdk} capabilitySettings={capabilities} />}
         </If>
         <If when={sdk && shows("memory")}>
-          {() => sdk && <GatewayMemory t={props.t} sdk={sdk} chinese={props.chinese} fontFactor={() => props.prefs().fontFactor ?? 1}
+          {() => sdk && <GatewayMemory t={props.t} sdk={sdk} fontFactor={() => props.prefs().fontFactor ?? 1}
             capabilityModel={capabilities || null} />}
         </If>
       </View>

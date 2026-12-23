@@ -241,6 +241,72 @@ export type Args = {
   "agents.panel.trace_trace_task_id": undefined;
   "agents.panel.trace_trace_task_task_id_status_event": { "event_count": number, "status": string, "task_id": string };
   "agents.panel.trace_waiting_for_agent_trace_events": undefined;
+  "capabilities.panel.a_recovery_command_is_always_available_and_cannot": undefined;
+  "capabilities.panel.already_saved": undefined;
+  "capabilities.panel.applied": undefined;
+  "capabilities.panel.blocked": undefined;
+  "capabilities.panel.choose_which_built_in_commands_are_available": undefined;
+  "capabilities.panel.command_summary": { "disabled": string, "total": number };
+  "capabilities.panel.currently_disabled": undefined;
+  "capabilities.panel.currently_enabled": undefined;
+  "capabilities.panel.disabled": undefined;
+  "capabilities.panel.effective_off": undefined;
+  "capabilities.panel.effective_on": undefined;
+  "capabilities.panel.enabled": undefined;
+  "capabilities.panel.failed": undefined;
+  "capabilities.panel.gateway_network_access": undefined;
+  "capabilities.panel.loading_capability_settings": undefined;
+  "capabilities.panel.member_off": undefined;
+  "capabilities.panel.member_on": undefined;
+  "capabilities.panel.member_status_cold": undefined;
+  "capabilities.panel.member_status_discovered": undefined;
+  "capabilities.panel.member_status_draining": undefined;
+  "capabilities.panel.member_status_off": undefined;
+  "capabilities.panel.member_status_ready": undefined;
+  "capabilities.panel.member_status_running": undefined;
+  "capabilities.panel.member_status_starting": undefined;
+  "capabilities.panel.member_status_stopped": undefined;
+  "capabilities.panel.member_status_stopping": undefined;
+  "capabilities.panel.memory": undefined;
+  "capabilities.panel.memory_and_nebula": undefined;
+  "capabilities.panel.memory_provider": undefined;
+  "capabilities.panel.no_built_in_commands_are_available": undefined;
+  "capabilities.panel.no_capability_groups_have_been_configured": undefined;
+  "capabilities.panel.no_commands_match_your_search": undefined;
+  "capabilities.panel.no_member_details_were_reported": undefined;
+  "capabilities.panel.no_provider_observed": undefined;
+  "capabilities.panel.other": undefined;
+  "capabilities.panel.restart_required": undefined;
+  "capabilities.panel.retry_capability_settings": undefined;
+  "capabilities.panel.retry_network_access": undefined;
+  "capabilities.panel.runtime_available": undefined;
+  "capabilities.panel.runtime_cold": undefined;
+  "capabilities.panel.runtime_connected": undefined;
+  "capabilities.panel.runtime_connecting": undefined;
+  "capabilities.panel.runtime_disabled": undefined;
+  "capabilities.panel.runtime_disconnected": undefined;
+  "capabilities.panel.runtime_failed": undefined;
+  "capabilities.panel.runtime_pending": undefined;
+  "capabilities.panel.runtime_ready": undefined;
+  "capabilities.panel.runtime_restart_required": undefined;
+  "capabilities.panel.runtime_retryable_error": undefined;
+  "capabilities.panel.runtime_starting": undefined;
+  "capabilities.panel.runtime_stopping": undefined;
+  "capabilities.panel.runtime_unavailable": undefined;
+  "capabilities.panel.saved": undefined;
+  "capabilities.panel.saved_member_transitions_are_in_progress": undefined;
+  "capabilities.panel.saved_restart_the_gateway_to_apply_this_change": undefined;
+  "capabilities.panel.saved_the_gateway_could_not_apply_this_change": undefined;
+  "capabilities.panel.search_built_in_commands": undefined;
+  "capabilities.panel.search_by_name_alias_or_description": undefined;
+  "capabilities.panel.switch_a_capability_group_on_or_off_and": undefined;
+  "capabilities.panel.switching": undefined;
+  "capabilities.panel.terminal": undefined;
+  "capabilities.panel.terminal_provider": undefined;
+  "capabilities.panel.this_gateway_does_not_expose_capability_settings": undefined;
+  "capabilities.panel.this_gateway_does_not_support_capability_settings": undefined;
+  "capabilities.panel.this_setting_changed_review_its_current_value_and": undefined;
+  "capabilities.panel.unknown": undefined;
   "chat.message_count": { "count": number };
   "chat.panel.activity": undefined;
   "chat.panel.agent_cancelled": undefined;
@@ -4418,6 +4484,468 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Waiting for agent trace events…";
           case "zh-Hans": return "正在等待 Agent 追踪事件…";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.a_recovery_command_is_always_available_and_cannot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A recovery command is always available and cannot be switched off.";
+          case "zh-Hans": return "恢复命令始终可用，无法停用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.already_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Already saved.";
+          case "zh-Hans": return "已是当前设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.applied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Applied";
+          case "zh-Hans": return "已生效";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.blocked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Blocked";
+          case "zh-Hans": return "被阻止";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.choose_which_built_in_commands_are_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose which built-in commands are available.";
+          case "zh-Hans": return "选择可以使用的内置命令。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.command_summary":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "disabled") || typeof args["disabled"] !== "string" || !Object.hasOwn(args, "total") || typeof args["total"] !== "number" || !Number.isSafeInteger(args["total"]) || args["total"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["total"] === 1) ? String(args["total"]) + " command · " + String(args["disabled"]) + " disabled" : String(args["total"]) + " commands · " + String(args["disabled"]) + " disabled";
+          case "zh-Hans": return "共 " + String(args["total"]) + " 条 · " + String(args["disabled"]) + " 条已停用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.currently_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Currently disabled";
+          case "zh-Hans": return "当前已停用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.currently_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Currently enabled";
+          case "zh-Hans": return "当前已启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disabled";
+          case "zh-Hans": return "已停用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.effective_off":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Effective: off";
+          case "zh-Hans": return "生效状态：关";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.effective_on":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Effective: on";
+          case "zh-Hans": return "生效状态：开";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enabled";
+          case "zh-Hans": return "已启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed";
+          case "zh-Hans": return "应用失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.gateway_network_access":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway network access";
+          case "zh-Hans": return "Gateway 网络接入";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.loading_capability_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading capability settings…";
+          case "zh-Hans": return "正在加载能力设置…";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_off":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Member off";
+          case "zh-Hans": return "成员已停用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_on":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Member on";
+          case "zh-Hans": return "成员已启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_cold":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "cold";
+          case "zh-Hans": return "未启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_discovered":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "discovered";
+          case "zh-Hans": return "已发现";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_draining":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "draining";
+          case "zh-Hans": return "结束处理中";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_off":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "off";
+          case "zh-Hans": return "已关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ready";
+          case "zh-Hans": return "就绪";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_starting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "starting";
+          case "zh-Hans": return "启动中";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_stopped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "stopped";
+          case "zh-Hans": return "已停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.member_status_stopping":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "stopping";
+          case "zh-Hans": return "停止中";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.memory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory";
+          case "zh-Hans": return "记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.memory_and_nebula":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory and Nebula";
+          case "zh-Hans": return "记忆与 Nebula";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.memory_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "memory";
+          case "zh-Hans": return "记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.no_built_in_commands_are_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No built-in commands are available.";
+          case "zh-Hans": return "没有可用的内置命令。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.no_capability_groups_have_been_configured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No capability groups have been configured.";
+          case "zh-Hans": return "尚未配置能力组。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.no_commands_match_your_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No commands match your search.";
+          case "zh-Hans": return "没有匹配的命令。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.no_member_details_were_reported":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No member details were reported.";
+          case "zh-Hans": return "Gateway 未返回成员明细。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.no_provider_observed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No provider observed";
+          case "zh-Hans": return "未观测到提供方";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.other":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Other";
+          case "zh-Hans": return "其他";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.restart_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart required";
+          case "zh-Hans": return "需重启";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.retry_capability_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry capability settings";
+          case "zh-Hans": return "重试能力设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.retry_network_access":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry network access";
+          case "zh-Hans": return "重试网络接入";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "available";
+          case "zh-Hans": return "可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_cold":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "cold";
+          case "zh-Hans": return "未连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "connected";
+          case "zh-Hans": return "已连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_connecting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "connecting";
+          case "zh-Hans": return "正在连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "disabled";
+          case "zh-Hans": return "已停用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_disconnected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "disconnected";
+          case "zh-Hans": return "未连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "pending";
+          case "zh-Hans": return "待处理";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ready";
+          case "zh-Hans": return "已就绪";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_restart_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "restart required";
+          case "zh-Hans": return "需要重启";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_retryable_error":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "retryable error";
+          case "zh-Hans": return "可重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_starting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "starting";
+          case "zh-Hans": return "正在启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_stopping":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "stopping";
+          case "zh-Hans": return "正在停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.runtime_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unavailable";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved.";
+          case "zh-Hans": return "已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.saved_member_transitions_are_in_progress":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved; member transitions are in progress";
+          case "zh-Hans": return "已保存。成员正在切换。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.saved_restart_the_gateway_to_apply_this_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved. Restart the Gateway to apply this change.";
+          case "zh-Hans": return "已保存。重启网关后生效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.saved_the_gateway_could_not_apply_this_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved. The Gateway could not apply this change.";
+          case "zh-Hans": return "已保存。网关暂时无法应用此变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.search_built_in_commands":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search built-in commands";
+          case "zh-Hans": return "搜索内置命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.search_by_name_alias_or_description":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search by name, alias, or description";
+          case "zh-Hans": return "按名称、别名或描述搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.switch_a_capability_group_on_or_off_and":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Switch a capability group on or off and inspect how its members are running.";
+          case "zh-Hans": return "启用或停用能力组，并查看组内成员的运行状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.switching":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Switching";
+          case "zh-Hans": return "切换中";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.terminal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal";
+          case "zh-Hans": return "终端";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.terminal_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "terminal";
+          case "zh-Hans": return "终端";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.this_gateway_does_not_expose_capability_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This Gateway does not expose capability settings.";
+          case "zh-Hans": return "此网关未提供能力设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.this_gateway_does_not_support_capability_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This Gateway does not support capability settings.";
+          case "zh-Hans": return "此 Gateway 尚不支持能力设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.this_setting_changed_review_its_current_value_and":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This setting changed. Review its current value and try again.";
+          case "zh-Hans": return "此设置已变更。请核对当前值后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "capabilities.panel.unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unknown";
+          case "zh-Hans": return "未知";
         }
         throw new RangeError("Unknown locale");
       case "chat.message_count":

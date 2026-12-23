@@ -1,3 +1,4 @@
+import type { MessageRef } from "../i18n";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { RpcError, type PanelSdk } from "./sdk";
 
@@ -80,15 +81,15 @@ export function capabilityRevisionConflict(error: unknown): boolean {
   return "kind" in error.data && error.data.kind === "revision_conflict";
 }
 
-export function capabilityReceiptMessage(receipt: CapabilitySettingReceipt, chinese = false): string {
-  if (chinese && receipt.outcome === "applied" && receipt.message === "Saved; member transitions are in progress") {
-    return "已保存。成员正在切换。";
+export function capabilityReceiptMessage(receipt: CapabilitySettingReceipt): string | MessageRef {
+  if (receipt.outcome === "applied" && receipt.item.members?.some(member => member.outcome === "pending")) {
+    return { key: "capabilities.panel.saved_member_transitions_are_in_progress", args: undefined };
   }
   if (receipt.message) return receipt.message;
   switch (receipt.outcome) {
-    case "applied": return chinese ? "已保存。" : "Saved.";
-    case "unchanged": return chinese ? "已是当前设置。" : "Already saved.";
-    case "restart_required": return chinese ? "已保存。重启网关后生效。" : "Saved. Restart the Gateway to apply this change.";
-    case "apply_failed": return chinese ? "已保存。网关暂时无法应用此变更。" : "Saved. The Gateway could not apply this change.";
+    case "applied": return { key: "capabilities.panel.saved", args: undefined };
+    case "unchanged": return { key: "capabilities.panel.already_saved", args: undefined };
+    case "restart_required": return { key: "capabilities.panel.saved_restart_the_gateway_to_apply_this_change", args: undefined };
+    case "apply_failed": return { key: "capabilities.panel.saved_the_gateway_could_not_apply_this_change", args: undefined };
   }
 }

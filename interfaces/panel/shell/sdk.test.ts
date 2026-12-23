@@ -1,3 +1,4 @@
+import { createTranslator, resolveMessage } from "../i18n";
 // The SDK's generation and dispose rules, against a stand-in shell.
 import { projectPanelView } from "./view";
 import { expect, test } from "nsh/test";
@@ -183,7 +184,7 @@ test("capability settings preserve distinct source rows and use the observed rev
   fake.answer({ item: saved, outcome: "restart_required" });
   const receipt = await writing;
   expect(receipt.item).toEqual(saved);
-  expect(capabilityReceiptMessage(receipt)).toContain("Restart");
+  expect(resolveMessage(createTranslator(() => "en"), capabilityReceiptMessage(receipt))).toContain("Restart");
   expect(capabilityRevisionConflict(new Error("revision_conflict"))).toBe(false);
 });
 

@@ -23,7 +23,7 @@ const RUNTIME_STATUS: Record<string, Copy> = {
 };
 const MARKET_TYPE: Record<string, Copy> = { local: ({ key: "extensions.panel.local", args: undefined } as const), bundled: ({ key: "extensions.panel.built_in", args: undefined } as const) };
 
-export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: CapabilitySettingsModel; t: Translator; chinese: () => boolean }) {
+export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: CapabilitySettingsModel; t: Translator }) {
   const settings = createGatewayPluginSettings(props.sdk, async () =>
     await props.capabilitySettings.refresh() || props.capabilitySettings.unsupported());
   const capabilityById = computed(() => new Map(props.capabilitySettings.items().map((item) => [item.id, item])));
@@ -183,7 +183,7 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
                 change={(checked) => activate(current(), checked)} />
               <If when={current().blocked_reason}>{reason => <Text class={MUTED}>{reason()}</Text>}</If>
               <If when={props.capabilitySettings.notice()?.id === current().id}>
-                <Text accessibilityLiveRegion="polite" class={MUTED}>{props.capabilitySettings.notice()?.text(props.chinese())}</Text>
+                <Text accessibilityLiveRegion="polite" class={MUTED}>{props.capabilitySettings.notice()?.text(props.t)}</Text>
               </If>
             </View>}</If>
             <If when={plugin().origin !== "claude_cache"}>

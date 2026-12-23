@@ -43,6 +43,7 @@ function PlatformIcon(props: { platform: Platform }) {
 }
 
 export function GatewayChannels(props: {
+  t: import("../i18n").Translator;
   sdk: PanelSdk;
   initialPlatform: string | null;
   chinese: () => boolean;
@@ -283,7 +284,7 @@ export function GatewayChannels(props: {
             <Text class="text-sm text-muted-foreground">{channelStatus(row().status, props.chinese())}</Text>
             <If when={row().error}>{error => <PanelStatus error message={error()} />}</If>
             <If when={props.capabilities}>{model => <CapabilityActivation model={model()} kinds={["channel"]}
-              filter={item => item.id === `channel:${row().id}`} chinese={props.chinese}
+              filter={item => item.id === `channel:${row().id}`} t={props.t}
               disabled={() => busy() || uncertain()} onApplied={() => { if (active) void reload(); }} />}</If>
             <ChannelAgentBinding sdk={props.sdk} channelId={row().id} chinese={props.chinese} />
             <View class="flex-row flex-wrap gap-2">
