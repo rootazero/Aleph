@@ -181,7 +181,7 @@ export function Settings(props: FontStatusProps & {
           {() => sdk && <GatewaySecurity sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={sdk && showsChannels()}>
-          {() => sdk && <GatewayChannels t={props.t} sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
+          {() => sdk && <GatewayChannels t={props.t} sdk={sdk} initialPlatform={channelPlatform()} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
         </If>
         <If when={shows("appearance")}>
           {() => <SettingsAppearance prefs={props.prefs} t={props.t}

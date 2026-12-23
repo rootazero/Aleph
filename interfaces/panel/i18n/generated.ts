@@ -307,6 +307,389 @@ export type Args = {
   "capabilities.panel.this_gateway_does_not_support_capability_settings": undefined;
   "capabilities.panel.this_setting_changed_review_its_current_value_and": undefined;
   "capabilities.panel.unknown": undefined;
+  "channels.panel.editor_add_instance": undefined;
+  "channels.panel.editor_aleph_user_id_optional": undefined;
+  "channels.panel.editor_allowed_discord_channels": undefined;
+  "channels.panel.editor_approve_a_request_to_allow_a_sender_to_use_this_channel": undefined;
+  "channels.panel.editor_approve_pairing": undefined;
+  "channels.panel.editor_approved_senders": undefined;
+  "channels.panel.editor_audit_discord_permissions": undefined;
+  "channels.panel.editor_back_to_channels": undefined;
+  "channels.panel.editor_channel_agent": undefined;
+  "channels.panel.editor_channel_agent_confirmed": undefined;
+  "channels.panel.editor_channel_change_read_back_from_core": undefined;
+  "channels.panel.editor_channel_created_configure_and_enable_it_to_start": undefined;
+  "channels.panel.editor_channel_deleted": undefined;
+  "channels.panel.editor_channel_id": undefined;
+  "channels.panel.editor_channel_platform_unavailable": undefined;
+  "channels.panel.editor_channel_saved_but_startup_failed_value1": { "value1": string };
+  "channels.panel.editor_channel_started": undefined;
+  "channels.panel.editor_channel_stopped": undefined;
+  "channels.panel.editor_channels": undefined;
+  "channels.panel.editor_choose_a_discord_server": undefined;
+  "channels.panel.editor_configuration": undefined;
+  "channels.panel.editor_connect_aleph_to_a_messaging_platform_and_manage_its_confi": undefined;
+  "channels.panel.editor_core_did_not_verify_the_discord_bot": undefined;
+  "channels.panel.editor_core_refused_the_change": undefined;
+  "channels.panel.editor_core_returned_an_invalid_channel_roster": undefined;
+  "channels.panel.editor_core_returned_invalid_channel_settings": undefined;
+  "channels.panel.editor_could_not_open_discord_developer_portal": undefined;
+  "channels.panel.editor_could_not_open_the_setup_guide": undefined;
+  "channels.panel.editor_create_channel": undefined;
+  "channels.panel.editor_credential_stored_leave_blank_to_keep_it": undefined;
+  "channels.panel.editor_delete": undefined;
+  "channels.panel.editor_delete_channel": undefined;
+  "channels.panel.editor_discord_bot": undefined;
+  "channels.panel.editor_discord_permission_audit": undefined;
+  "channels.panel.editor_discord_server": undefined;
+  "channels.panel.editor_enter_a_channel_id_using_letters_digits_hyphens_or_undersc": undefined;
+  "channels.panel.editor_granted": undefined;
+  "channels.panel.editor_instances": undefined;
+  "channels.panel.editor_invalid_agent_bindings_from_core": undefined;
+  "channels.panel.editor_invalid_agent_roster_from_core": undefined;
+  "channels.panel.editor_invalid_approved_senders_from_core": undefined;
+  "channels.panel.editor_invalid_discord_channel_list_from_core": undefined;
+  "channels.panel.editor_invalid_discord_server_list_from_core": undefined;
+  "channels.panel.editor_invalid_pending_requests_from_core": undefined;
+  "channels.panel.editor_invalid_permission_audit_from_core": undefined;
+  "channels.panel.editor_label_must_be_an_integer_min_max": { "label": string, "max": string, "min": string };
+  "channels.panel.editor_length_configured_online_online": { "length": string, "online": string };
+  "channels.panel.editor_load_channel_agents": undefined;
+  "channels.panel.editor_load_discord_servers": undefined;
+  "channels.panel.editor_loading_channels": undefined;
+  "channels.panel.editor_no_approved_senders": undefined;
+  "channels.panel.editor_no_configured_instances": undefined;
+  "channels.panel.editor_no_discord_channels": undefined;
+  "channels.panel.editor_no_pending_requests": undefined;
+  "channels.panel.editor_open_discord_developer_portal": undefined;
+  "channels.panel.editor_open_setup_guide": undefined;
+  "channels.panel.editor_optional": undefined;
+  "channels.panel.editor_pairing": undefined;
+  "channels.panel.editor_pairing_change_confirmed": undefined;
+  "channels.panel.editor_pairing_code": undefined;
+  "channels.panel.editor_pending_requests": undefined;
+  "channels.panel.editor_recommended": undefined;
+  "channels.panel.editor_refresh_channels": undefined;
+  "channels.panel.editor_refresh_channels_to_confirm_the_outcome_error": { "error": string };
+  "channels.panel.editor_refresh_pairing": undefined;
+  "channels.panel.editor_reject": undefined;
+  "channels.panel.editor_reload_discord_channels": undefined;
+  "channels.panel.editor_remove_id_and_its_channel_configuration": { "id": string };
+  "channels.panel.editor_remove_pairing_approval_for_sender_id": { "sender_id": string };
+  "channels.panel.editor_required": undefined;
+  "channels.panel.editor_revoke": undefined;
+  "channels.panel.editor_revoke_sender": undefined;
+  "channels.panel.editor_save_channel_settings": undefined;
+  "channels.panel.editor_save_channel_settings_to_apply_this_list_an_empty_list_all": undefined;
+  "channels.panel.editor_separate_values_with_commas": undefined;
+  "channels.panel.editor_start_channel": undefined;
+  "channels.panel.editor_stop_channel": undefined;
+  "channels.panel.editor_the_bot_has_no_discord_servers": undefined;
+  "channels.panel.editor_there_are_no_channel_changes_to_save": undefined;
+  "channels.panel.editor_use_default_agent": undefined;
+  "channels.panel.editor_use_pairing_code": undefined;
+  "channels.panel.editor_use_the_oauth2_url_generator_to_update_the_bot_s_invite_pe": undefined;
+  "channels.panel.editor_validate_discord_bot": undefined;
+  "channels.panel.editor_verified_bot_bot_name": { "bot_name": string };
+  "channels.panel.field_discord_allowed_guilds": undefined;
+  "channels.panel.field_email_allowed_senders": undefined;
+  "channels.panel.field_email_folders": undefined;
+  "channels.panel.field_email_from_address": undefined;
+  "channels.panel.field_email_imap_host": undefined;
+  "channels.panel.field_email_imap_port": undefined;
+  "channels.panel.field_email_password": undefined;
+  "channels.panel.field_email_poll_interval_secs": undefined;
+  "channels.panel.field_email_smtp_host": undefined;
+  "channels.panel.field_email_smtp_port": undefined;
+  "channels.panel.field_email_use_tls": undefined;
+  "channels.panel.field_email_username": undefined;
+  "channels.panel.field_feishu_app_id": undefined;
+  "channels.panel.field_feishu_app_secret": undefined;
+  "channels.panel.field_feishu_dm_allowed": undefined;
+  "channels.panel.field_feishu_domain": undefined;
+  "channels.panel.field_feishu_groups_allowed": undefined;
+  "channels.panel.field_feishu_render_mode": undefined;
+  "channels.panel.field_feishu_require_mention": undefined;
+  "channels.panel.field_feishu_streaming": undefined;
+  "channels.panel.field_feishu_typing_indicator": undefined;
+  "channels.panel.field_imessage_allow_from": undefined;
+  "channels.panel.field_imessage_bot_name": undefined;
+  "channels.panel.field_imessage_db_path": undefined;
+  "channels.panel.field_imessage_enabled": undefined;
+  "channels.panel.field_imessage_group_allow_from": undefined;
+  "channels.panel.field_imessage_include_attachments": undefined;
+  "channels.panel.field_imessage_poll_interval_ms": undefined;
+  "channels.panel.field_imessage_require_mention": undefined;
+  "channels.panel.field_irc_channels": undefined;
+  "channels.panel.field_irc_nick": undefined;
+  "channels.panel.field_irc_port": undefined;
+  "channels.panel.field_irc_realname": undefined;
+  "channels.panel.field_irc_server": undefined;
+  "channels.panel.field_line_channel_access_token": undefined;
+  "channels.panel.field_line_channel_secret": undefined;
+  "channels.panel.field_line_dm_policy": undefined;
+  "channels.panel.field_line_group_policy": undefined;
+  "channels.panel.field_line_webhook_host": undefined;
+  "channels.panel.field_line_webhook_port": undefined;
+  "channels.panel.field_matrix_access_token": undefined;
+  "channels.panel.field_matrix_allowed_rooms": undefined;
+  "channels.panel.field_matrix_display_name": undefined;
+  "channels.panel.field_matrix_homeserver_url": undefined;
+  "channels.panel.field_mattermost_server_url": undefined;
+  "channels.panel.field_nostr_allowed_pubkeys": undefined;
+  "channels.panel.field_nostr_private_key": undefined;
+  "channels.panel.field_nostr_relays": undefined;
+  "channels.panel.field_qq_client_secret": undefined;
+  "channels.panel.field_signal_api_url": undefined;
+  "channels.panel.field_slack_allowed_channels": undefined;
+  "channels.panel.field_slack_app_token": undefined;
+  "channels.panel.field_sms_binding_ref": undefined;
+  "channels.panel.field_sms_command_ttl_secs": undefined;
+  "channels.panel.field_sms_inbound_enabled": undefined;
+  "channels.panel.field_sms_max_segments": undefined;
+  "channels.panel.field_sms_outbound_enabled": undefined;
+  "channels.panel.field_sms_region": undefined;
+  "channels.panel.field_sms_service_address": undefined;
+  "channels.panel.field_telegram_allowed_groups": undefined;
+  "channels.panel.field_telegram_allowed_users": undefined;
+  "channels.panel.field_telegram_bot_token": undefined;
+  "channels.panel.field_telegram_bot_username": undefined;
+  "channels.panel.field_telegram_dm_allowed": undefined;
+  "channels.panel.field_telegram_groups_allowed": undefined;
+  "channels.panel.field_telegram_send_typing": undefined;
+  "channels.panel.field_webhook_callback_url": undefined;
+  "channels.panel.field_webhook_path": undefined;
+  "channels.panel.field_webhook_secret": undefined;
+  "channels.panel.field_wechat_account_id": undefined;
+  "channels.panel.field_wechat_base_url": undefined;
+  "channels.panel.field_wechat_cdn_base_url": undefined;
+  "channels.panel.field_wechat_send_chunk_retries": undefined;
+  "channels.panel.field_wechat_split_multiline_messages": undefined;
+  "channels.panel.field_wechat_token": undefined;
+  "channels.panel.field_whatsapp_allowed_chats": undefined;
+  "channels.panel.field_whatsapp_bridge_binary": undefined;
+  "channels.panel.field_whatsapp_mark_read": undefined;
+  "channels.panel.field_whatsapp_max_restarts": undefined;
+  "channels.panel.field_whatsapp_phone_number": undefined;
+  "channels.panel.field_xmpp_jid": undefined;
+  "channels.panel.field_xmpp_muc_rooms": undefined;
+  "channels.panel.help_discord_allowed_guilds": undefined;
+  "channels.panel.help_discord_bot_token": undefined;
+  "channels.panel.help_email_allowed_senders": undefined;
+  "channels.panel.help_email_folders": undefined;
+  "channels.panel.help_email_from_address": undefined;
+  "channels.panel.help_email_imap_host": undefined;
+  "channels.panel.help_email_imap_port": undefined;
+  "channels.panel.help_email_password": undefined;
+  "channels.panel.help_email_poll_interval_secs": undefined;
+  "channels.panel.help_email_smtp_host": undefined;
+  "channels.panel.help_email_smtp_port": undefined;
+  "channels.panel.help_email_use_tls": undefined;
+  "channels.panel.help_email_username": undefined;
+  "channels.panel.help_feishu_app_id": undefined;
+  "channels.panel.help_feishu_bot_name": undefined;
+  "channels.panel.help_feishu_dm_allowed": undefined;
+  "channels.panel.help_feishu_domain": undefined;
+  "channels.panel.help_feishu_render_mode": undefined;
+  "channels.panel.help_feishu_require_mention": undefined;
+  "channels.panel.help_feishu_streaming": undefined;
+  "channels.panel.help_feishu_typing_indicator": undefined;
+  "channels.panel.help_imessage_allow_from": undefined;
+  "channels.panel.help_imessage_bot_name": undefined;
+  "channels.panel.help_imessage_db_path": undefined;
+  "channels.panel.help_imessage_enabled": undefined;
+  "channels.panel.help_imessage_group_allow_from": undefined;
+  "channels.panel.help_imessage_include_attachments": undefined;
+  "channels.panel.help_imessage_poll_interval_ms": undefined;
+  "channels.panel.help_imessage_require_mention": undefined;
+  "channels.panel.help_irc_allowed_users": undefined;
+  "channels.panel.help_irc_channels": undefined;
+  "channels.panel.help_irc_nick": undefined;
+  "channels.panel.help_irc_password": undefined;
+  "channels.panel.help_irc_port": undefined;
+  "channels.panel.help_irc_realname": undefined;
+  "channels.panel.help_irc_require_mention": undefined;
+  "channels.panel.help_irc_server": undefined;
+  "channels.panel.help_line_allowed_groups": undefined;
+  "channels.panel.help_line_allowed_users": undefined;
+  "channels.panel.help_line_channel_access_token": undefined;
+  "channels.panel.help_line_channel_secret": undefined;
+  "channels.panel.help_line_dm_policy": undefined;
+  "channels.panel.help_line_group_policy": undefined;
+  "channels.panel.help_line_webhook_host": undefined;
+  "channels.panel.help_line_webhook_path": undefined;
+  "channels.panel.help_line_webhook_port": undefined;
+  "channels.panel.help_matrix_access_token": undefined;
+  "channels.panel.help_matrix_allowed_rooms": undefined;
+  "channels.panel.help_matrix_display_name": undefined;
+  "channels.panel.help_matrix_homeserver_url": undefined;
+  "channels.panel.help_mattermost_bot_token": undefined;
+  "channels.panel.help_mattermost_server_url": undefined;
+  "channels.panel.help_nostr_allowed_pubkeys": undefined;
+  "channels.panel.help_nostr_private_key": undefined;
+  "channels.panel.help_nostr_relays": undefined;
+  "channels.panel.help_qq_allowed_groups": undefined;
+  "channels.panel.help_qq_allowed_users": undefined;
+  "channels.panel.help_qq_app_id": undefined;
+  "channels.panel.help_qq_enabled": undefined;
+  "channels.panel.help_signal_allowed_users": undefined;
+  "channels.panel.help_signal_api_url": undefined;
+  "channels.panel.help_signal_phone_number": undefined;
+  "channels.panel.help_slack_allowed_channels": undefined;
+  "channels.panel.help_slack_app_token": undefined;
+  "channels.panel.help_slack_bot_token": undefined;
+  "channels.panel.help_sms_binding_ref": undefined;
+  "channels.panel.help_sms_command_ttl_secs": undefined;
+  "channels.panel.help_sms_inbound_enabled": undefined;
+  "channels.panel.help_sms_max_segments": undefined;
+  "channels.panel.help_sms_outbound_enabled": undefined;
+  "channels.panel.help_sms_region": undefined;
+  "channels.panel.help_sms_service_address": undefined;
+  "channels.panel.help_telegram_allowed_groups": undefined;
+  "channels.panel.help_telegram_allowed_users": undefined;
+  "channels.panel.help_telegram_bot_token": undefined;
+  "channels.panel.help_telegram_bot_username": undefined;
+  "channels.panel.help_telegram_dm_allowed": undefined;
+  "channels.panel.help_telegram_groups_allowed": undefined;
+  "channels.panel.help_telegram_send_typing": undefined;
+  "channels.panel.help_voice_call_region": undefined;
+  "channels.panel.help_voice_call_service_address": undefined;
+  "channels.panel.help_webhook_allowed_senders": undefined;
+  "channels.panel.help_webhook_callback_url": undefined;
+  "channels.panel.help_webhook_path": undefined;
+  "channels.panel.help_webhook_secret": undefined;
+  "channels.panel.help_wechat_account_id": undefined;
+  "channels.panel.help_wechat_allow_from": undefined;
+  "channels.panel.help_wechat_base_url": undefined;
+  "channels.panel.help_wechat_cdn_base_url": undefined;
+  "channels.panel.help_wechat_dm_policy": undefined;
+  "channels.panel.help_wechat_group_allow_from": undefined;
+  "channels.panel.help_wechat_send_chunk_retries": undefined;
+  "channels.panel.help_wechat_split_multiline_messages": undefined;
+  "channels.panel.help_wechat_token": undefined;
+  "channels.panel.help_whatsapp_allowed_chats": undefined;
+  "channels.panel.help_whatsapp_bridge_binary": undefined;
+  "channels.panel.help_whatsapp_mark_read": undefined;
+  "channels.panel.help_whatsapp_max_restarts": undefined;
+  "channels.panel.help_whatsapp_phone_number": undefined;
+  "channels.panel.help_xmpp_jid": undefined;
+  "channels.panel.help_xmpp_muc_rooms": undefined;
+  "channels.panel.help_xmpp_nick": undefined;
+  "channels.panel.help_xmpp_password": undefined;
+  "channels.panel.help_xmpp_port": undefined;
+  "channels.panel.help_xmpp_server": undefined;
+  "channels.panel.help_xmpp_use_tls": undefined;
+  "channels.panel.option_line_dm_policy_allowlist": undefined;
+  "channels.panel.option_line_dm_policy_disabled": undefined;
+  "channels.panel.option_line_dm_policy_open": undefined;
+  "channels.panel.option_line_dm_policy_pairing": undefined;
+  "channels.panel.option_line_group_policy_disabled": undefined;
+  "channels.panel.option_line_group_policy_open": undefined;
+  "channels.panel.option_qq_group_policy_mention_only": undefined;
+  "channels.panel.placeholder_discord_allowed_guilds": undefined;
+  "channels.panel.placeholder_discord_bot_token": undefined;
+  "channels.panel.placeholder_email_allowed_senders": undefined;
+  "channels.panel.placeholder_email_folders": undefined;
+  "channels.panel.placeholder_email_from_address": undefined;
+  "channels.panel.placeholder_email_imap_host": undefined;
+  "channels.panel.placeholder_email_imap_port": undefined;
+  "channels.panel.placeholder_email_poll_interval_secs": undefined;
+  "channels.panel.placeholder_email_smtp_host": undefined;
+  "channels.panel.placeholder_email_smtp_port": undefined;
+  "channels.panel.placeholder_email_username": undefined;
+  "channels.panel.placeholder_feishu_app_id": undefined;
+  "channels.panel.placeholder_feishu_app_secret": undefined;
+  "channels.panel.placeholder_feishu_domain": undefined;
+  "channels.panel.placeholder_feishu_render_mode": undefined;
+  "channels.panel.placeholder_imessage_allow_from": undefined;
+  "channels.panel.placeholder_imessage_bot_name": undefined;
+  "channels.panel.placeholder_imessage_db_path": undefined;
+  "channels.panel.placeholder_imessage_group_allow_from": undefined;
+  "channels.panel.placeholder_imessage_poll_interval_ms": undefined;
+  "channels.panel.placeholder_irc_allowed_users": undefined;
+  "channels.panel.placeholder_irc_channels": undefined;
+  "channels.panel.placeholder_irc_nick": undefined;
+  "channels.panel.placeholder_irc_port": undefined;
+  "channels.panel.placeholder_irc_realname": undefined;
+  "channels.panel.placeholder_irc_server": undefined;
+  "channels.panel.placeholder_line_allowed_groups": undefined;
+  "channels.panel.placeholder_line_allowed_users": undefined;
+  "channels.panel.placeholder_line_channel_access_token": undefined;
+  "channels.panel.placeholder_line_channel_secret": undefined;
+  "channels.panel.placeholder_line_webhook_host": undefined;
+  "channels.panel.placeholder_line_webhook_path": undefined;
+  "channels.panel.placeholder_line_webhook_port": undefined;
+  "channels.panel.placeholder_matrix_allowed_rooms": undefined;
+  "channels.panel.placeholder_matrix_display_name": undefined;
+  "channels.panel.placeholder_matrix_homeserver_url": undefined;
+  "channels.panel.placeholder_mattermost_server_url": undefined;
+  "channels.panel.placeholder_nostr_allowed_pubkeys": undefined;
+  "channels.panel.placeholder_nostr_private_key": undefined;
+  "channels.panel.placeholder_nostr_relays": undefined;
+  "channels.panel.placeholder_qq_allowed_groups": undefined;
+  "channels.panel.placeholder_qq_allowed_users": undefined;
+  "channels.panel.placeholder_qq_app_id": undefined;
+  "channels.panel.placeholder_qq_client_secret": undefined;
+  "channels.panel.placeholder_signal_allowed_users": undefined;
+  "channels.panel.placeholder_signal_api_url": undefined;
+  "channels.panel.placeholder_slack_allowed_channels": undefined;
+  "channels.panel.placeholder_slack_app_token": undefined;
+  "channels.panel.placeholder_slack_bot_token": undefined;
+  "channels.panel.placeholder_sms_binding_ref": undefined;
+  "channels.panel.placeholder_sms_command_ttl_secs": undefined;
+  "channels.panel.placeholder_sms_max_segments": undefined;
+  "channels.panel.placeholder_sms_region": undefined;
+  "channels.panel.placeholder_sms_service_address": undefined;
+  "channels.panel.placeholder_telegram_allowed_groups": undefined;
+  "channels.panel.placeholder_telegram_allowed_users": undefined;
+  "channels.panel.placeholder_telegram_bot_token": undefined;
+  "channels.panel.placeholder_telegram_bot_username": undefined;
+  "channels.panel.placeholder_webhook_allowed_senders": undefined;
+  "channels.panel.placeholder_webhook_callback_url": undefined;
+  "channels.panel.placeholder_webhook_path": undefined;
+  "channels.panel.placeholder_wechat_account_id": undefined;
+  "channels.panel.placeholder_wechat_base_url": undefined;
+  "channels.panel.placeholder_wechat_cdn_base_url": undefined;
+  "channels.panel.placeholder_wechat_send_chunk_retries": undefined;
+  "channels.panel.placeholder_wechat_token": undefined;
+  "channels.panel.placeholder_whatsapp_allowed_chats": undefined;
+  "channels.panel.placeholder_whatsapp_bridge_binary": undefined;
+  "channels.panel.placeholder_whatsapp_max_restarts": undefined;
+  "channels.panel.placeholder_whatsapp_phone_number": undefined;
+  "channels.panel.placeholder_xmpp_jid": undefined;
+  "channels.panel.placeholder_xmpp_muc_rooms": undefined;
+  "channels.panel.placeholder_xmpp_port": undefined;
+  "channels.panel.placeholder_xmpp_server": undefined;
+  "channels.panel.platform_discord": undefined;
+  "channels.panel.platform_email": undefined;
+  "channels.panel.platform_feishu": undefined;
+  "channels.panel.platform_imessage": undefined;
+  "channels.panel.platform_irc": undefined;
+  "channels.panel.platform_line": undefined;
+  "channels.panel.platform_matrix": undefined;
+  "channels.panel.platform_mattermost": undefined;
+  "channels.panel.platform_nostr": undefined;
+  "channels.panel.platform_qq": undefined;
+  "channels.panel.platform_signal": undefined;
+  "channels.panel.platform_slack": undefined;
+  "channels.panel.platform_sms": undefined;
+  "channels.panel.platform_telegram": undefined;
+  "channels.panel.platform_voice_call": undefined;
+  "channels.panel.platform_webhook": undefined;
+  "channels.panel.platform_wechat": undefined;
+  "channels.panel.platform_whatsapp": undefined;
+  "channels.panel.platform_xmpp": undefined;
+  "channels.panel.status_connected": undefined;
+  "channels.panel.status_connecting": undefined;
+  "channels.panel.status_disabled": undefined;
+  "channels.panel.status_disconnected": undefined;
+  "channels.panel.status_error": undefined;
+  "channels.panel.status_pending_config": undefined;
+  "channels.panel.status_reconnecting": undefined;
+  "channels.panel.status_running": undefined;
+  "channels.panel.status_starting": undefined;
+  "channels.panel.status_stopped": undefined;
+  "channels.panel.status_stopping": undefined;
   "chat.message_count": { "count": number };
   "chat.panel.activity": undefined;
   "chat.panel.agent_cancelled": undefined;
@@ -4946,6 +5329,2687 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "unknown";
           case "zh-Hans": return "未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_add_instance":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add instance";
+          case "zh-Hans": return "添加实例";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_aleph_user_id_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph user ID (optional)";
+          case "zh-Hans": return "Aleph 用户 ID（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_allowed_discord_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Discord channels";
+          case "zh-Hans": return "允许的 Discord 频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_approve_a_request_to_allow_a_sender_to_use_this_channel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve a request to allow a sender to use this channel.";
+          case "zh-Hans": return "批准配对请求后，发送者即可使用此频道。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_approve_pairing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve pairing";
+          case "zh-Hans": return "批准配对";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_approved_senders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approved senders";
+          case "zh-Hans": return "已授权的发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_audit_discord_permissions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Audit Discord permissions";
+          case "zh-Hans": return "检查 Discord 权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_back_to_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to channels";
+          case "zh-Hans": return "返回频道管理";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel agent";
+          case "zh-Hans": return "频道代理";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_agent_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel agent confirmed.";
+          case "zh-Hans": return "频道代理已确认。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_change_read_back_from_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel change read back from Core.";
+          case "zh-Hans": return "已从 Core 读回频道变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_created_configure_and_enable_it_to_start":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel created. Configure and enable it to start.";
+          case "zh-Hans": return "频道已创建。完成配置并启用后即可启动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_deleted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel deleted.";
+          case "zh-Hans": return "频道已删除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel ID";
+          case "zh-Hans": return "频道 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_platform_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel platform unavailable";
+          case "zh-Hans": return "频道平台不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_saved_but_startup_failed_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel saved, but startup failed: " + String(args["value1"]);
+          case "zh-Hans": return "频道已保存，但启动失败：" + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_started":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel started.";
+          case "zh-Hans": return "频道已启动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channel_stopped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel stopped.";
+          case "zh-Hans": return "频道已停止。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channels";
+          case "zh-Hans": return "频道管理";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_choose_a_discord_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a Discord server";
+          case "zh-Hans": return "选择 Discord 服务器";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configuration";
+          case "zh-Hans": return "配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_connect_aleph_to_a_messaging_platform_and_manage_its_confi":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect Aleph to a messaging platform and manage its configured instances.";
+          case "zh-Hans": return "连接消息平台并管理已配置的频道实例。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_core_did_not_verify_the_discord_bot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core did not verify the Discord bot.";
+          case "zh-Hans": return "Core 未能验证 Discord 机器人。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_core_refused_the_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core refused the change.";
+          case "zh-Hans": return "Core 拒绝了变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_core_returned_an_invalid_channel_roster":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core returned an invalid channel roster.";
+          case "zh-Hans": return "Core 返回的频道列表无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_core_returned_invalid_channel_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core returned invalid channel settings.";
+          case "zh-Hans": return "Core 返回的频道配置无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_could_not_open_discord_developer_portal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not open Discord Developer Portal.";
+          case "zh-Hans": return "无法打开 Discord 开发者门户。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_could_not_open_the_setup_guide":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not open the setup guide.";
+          case "zh-Hans": return "无法打开配置指南。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_create_channel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create channel";
+          case "zh-Hans": return "创建频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_credential_stored_leave_blank_to_keep_it":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Credential stored. Leave blank to keep it.";
+          case "zh-Hans": return "凭据已保存。留空可保留现有凭据。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_delete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete";
+          case "zh-Hans": return "删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_delete_channel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete channel";
+          case "zh-Hans": return "删除频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_discord_bot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discord bot";
+          case "zh-Hans": return "Discord 机器人";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_discord_permission_audit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discord permission audit";
+          case "zh-Hans": return "Discord 权限检查";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_discord_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discord server";
+          case "zh-Hans": return "Discord 服务器";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_enter_a_channel_id_using_letters_digits_hyphens_or_undersc":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a channel ID using letters, digits, hyphens or underscores.";
+          case "zh-Hans": return "频道 ID 只能包含字母、数字、连字符或下划线。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_granted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Granted";
+          case "zh-Hans": return "已授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_instances":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Instances";
+          case "zh-Hans": return "实例";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_invalid_agent_bindings_from_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid agent bindings from Core.";
+          case "zh-Hans": return "Core 返回的代理绑定无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_invalid_agent_roster_from_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid agent roster from Core.";
+          case "zh-Hans": return "Core 返回的代理列表无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_invalid_approved_senders_from_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid approved senders from Core.";
+          case "zh-Hans": return "Core 返回的已授权发送者列表无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_invalid_discord_channel_list_from_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid Discord channel list from Core.";
+          case "zh-Hans": return "Core 返回的 Discord 频道列表无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_invalid_discord_server_list_from_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid Discord server list from Core.";
+          case "zh-Hans": return "Core 返回的 Discord 服务器列表无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_invalid_pending_requests_from_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid pending requests from Core.";
+          case "zh-Hans": return "Core 返回的待配对列表无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_invalid_permission_audit_from_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid permission audit from Core.";
+          case "zh-Hans": return "Core 返回的权限检查结果无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_label_must_be_an_integer_min_max":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string" || !Object.hasOwn(args, "max") || typeof args["max"] !== "string" || !Object.hasOwn(args, "min") || typeof args["min"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " must be an integer (" + String(args["min"]) + "–" + String(args["max"]) + ").";
+          case "zh-Hans": return String(args["label"]) + "必须是整数（" + String(args["min"]) + "–" + String(args["max"]) + "）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_length_configured_online_online":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "length") || typeof args["length"] !== "string" || !Object.hasOwn(args, "online") || typeof args["online"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["length"]) + " configured · " + String(args["online"]) + " online";
+          case "zh-Hans": return "已配置 " + String(args["length"]) + " 个 · " + String(args["online"]) + " 个在线";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_load_channel_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load channel agents";
+          case "zh-Hans": return "加载频道代理";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_load_discord_servers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load Discord servers";
+          case "zh-Hans": return "加载 Discord 服务器";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_loading_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading channels…";
+          case "zh-Hans": return "正在加载频道…";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_no_approved_senders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No approved senders.";
+          case "zh-Hans": return "没有已授权的发送者。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_no_configured_instances":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No configured instances.";
+          case "zh-Hans": return "暂无已配置的实例。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_no_discord_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No Discord channels.";
+          case "zh-Hans": return "没有 Discord 频道。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_no_pending_requests":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No pending requests.";
+          case "zh-Hans": return "没有待批准的请求。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_open_discord_developer_portal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open Discord Developer Portal";
+          case "zh-Hans": return "打开 Discord 开发者门户";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_open_setup_guide":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open setup guide";
+          case "zh-Hans": return "打开配置指南";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Optional";
+          case "zh-Hans": return "可选";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_pairing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pairing";
+          case "zh-Hans": return "配对";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_pairing_change_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pairing change confirmed.";
+          case "zh-Hans": return "配对变更已确认。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_pairing_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pairing code";
+          case "zh-Hans": return "配对码";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_pending_requests":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pending requests";
+          case "zh-Hans": return "待批准的请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_recommended":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recommended";
+          case "zh-Hans": return "建议";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_refresh_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh channels";
+          case "zh-Hans": return "刷新频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_refresh_channels_to_confirm_the_outcome_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "error") || typeof args["error"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh channels to confirm the outcome. " + String(args["error"]);
+          case "zh-Hans": return "请刷新频道以确认操作结果。" + String(args["error"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_refresh_pairing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh pairing";
+          case "zh-Hans": return "刷新配对";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_reject":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reject";
+          case "zh-Hans": return "拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_reload_discord_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload Discord channels";
+          case "zh-Hans": return "重新加载 Discord 频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_remove_id_and_its_channel_configuration":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["id"]) + " and its channel configuration?";
+          case "zh-Hans": return "删除 " + String(args["id"]) + " 及其频道配置？";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_remove_pairing_approval_for_sender_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "sender_id") || typeof args["sender_id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove pairing approval for " + String(args["sender_id"]) + "?";
+          case "zh-Hans": return "撤销 " + String(args["sender_id"]) + " 的配对授权？";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Required";
+          case "zh-Hans": return "必须";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_revoke":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoke";
+          case "zh-Hans": return "撤销";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_revoke_sender":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoke sender";
+          case "zh-Hans": return "撤销发送者授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_save_channel_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save channel settings";
+          case "zh-Hans": return "保存频道配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_save_channel_settings_to_apply_this_list_an_empty_list_all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save channel settings to apply this list. An empty list allows every channel.";
+          case "zh-Hans": return "保存频道设置后应用此列表。列表为空时允许所有频道。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_separate_values_with_commas":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Separate values with commas.";
+          case "zh-Hans": return "请用逗号分隔多个值。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_start_channel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start channel";
+          case "zh-Hans": return "启动频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_stop_channel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop channel";
+          case "zh-Hans": return "停止频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_the_bot_has_no_discord_servers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The bot has no Discord servers.";
+          case "zh-Hans": return "机器人尚未加入 Discord 服务器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_there_are_no_channel_changes_to_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "There are no channel changes to save.";
+          case "zh-Hans": return "没有待保存的频道变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_use_default_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use default agent";
+          case "zh-Hans": return "使用默认代理";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_use_pairing_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use pairing code";
+          case "zh-Hans": return "使用此配对码";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_use_the_oauth2_url_generator_to_update_the_bot_s_invite_pe":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use the OAuth2 URL Generator to update the bot’s invite permissions.";
+          case "zh-Hans": return "可使用 OAuth2 URL Generator 更新机器人邀请权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_validate_discord_bot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Validate Discord bot";
+          case "zh-Hans": return "验证 Discord 机器人";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.editor_verified_bot_bot_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "bot_name") || typeof args["bot_name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Verified bot: " + String(args["bot_name"]);
+          case "zh-Hans": return "已验证机器人：" + String(args["bot_name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_discord_allowed_guilds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Servers";
+          case "zh-Hans": return "允许的服务器";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_allowed_senders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Senders";
+          case "zh-Hans": return "允许的发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_folders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Folders";
+          case "zh-Hans": return "文件夹";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_from_address":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "From Address";
+          case "zh-Hans": return "发件地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_imap_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IMAP Host";
+          case "zh-Hans": return "IMAP 主机";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_imap_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IMAP Port";
+          case "zh-Hans": return "IMAP 端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_password":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Password";
+          case "zh-Hans": return "密码";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_poll_interval_secs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Poll Interval (seconds)";
+          case "zh-Hans": return "轮询间隔（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_smtp_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "SMTP Host";
+          case "zh-Hans": return "SMTP 主机";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_smtp_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "SMTP Port";
+          case "zh-Hans": return "SMTP 端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_use_tls":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use TLS";
+          case "zh-Hans": return "使用 TLS";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_email_username":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Username";
+          case "zh-Hans": return "用户名";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_app_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "App ID";
+          case "zh-Hans": return "应用 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_app_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "App Secret";
+          case "zh-Hans": return "应用密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_dm_allowed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow Direct Messages";
+          case "zh-Hans": return "允许私信";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_domain":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Domain";
+          case "zh-Hans": return "域名";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_groups_allowed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow Group Chats";
+          case "zh-Hans": return "允许群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_render_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Render Mode";
+          case "zh-Hans": return "渲染模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_require_mention":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Require @Mention in Groups";
+          case "zh-Hans": return "在群聊中要求 @ 机器人";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_streaming":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Streaming Output";
+          case "zh-Hans": return "流式输出";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_feishu_typing_indicator":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Typing Indicator";
+          case "zh-Hans": return "输入状态提示";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_imessage_allow_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow From";
+          case "zh-Hans": return "允许的发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_imessage_bot_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Bot Name";
+          case "zh-Hans": return "机器人名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_imessage_db_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Database Path";
+          case "zh-Hans": return "数据库路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_imessage_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enabled";
+          case "zh-Hans": return "启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_imessage_group_allow_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group Allow From";
+          case "zh-Hans": return "群聊允许的发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_imessage_include_attachments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Include Attachments";
+          case "zh-Hans": return "包含附件";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_imessage_poll_interval_ms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Poll Interval (ms)";
+          case "zh-Hans": return "轮询间隔（毫秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_imessage_require_mention":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Require Mention";
+          case "zh-Hans": return "要求提及机器人";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_irc_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channels";
+          case "zh-Hans": return "频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_irc_nick":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Nickname";
+          case "zh-Hans": return "昵称";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_irc_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Port";
+          case "zh-Hans": return "端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_irc_realname":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Real Name";
+          case "zh-Hans": return "实名";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_irc_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Server";
+          case "zh-Hans": return "服务器";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_line_channel_access_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel Access Token";
+          case "zh-Hans": return "频道访问令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_line_channel_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel Secret";
+          case "zh-Hans": return "频道密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_line_dm_policy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Direct Message Policy";
+          case "zh-Hans": return "私信策略";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_line_group_policy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group Policy";
+          case "zh-Hans": return "群聊策略";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_line_webhook_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Webhook Host";
+          case "zh-Hans": return "Webhook 主机";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_line_webhook_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Webhook Port";
+          case "zh-Hans": return "Webhook 端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_matrix_access_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Access Token";
+          case "zh-Hans": return "访问令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_matrix_allowed_rooms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Rooms";
+          case "zh-Hans": return "允许的房间";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_matrix_display_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Display Name";
+          case "zh-Hans": return "显示名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_matrix_homeserver_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Homeserver URL";
+          case "zh-Hans": return "主服务器网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_mattermost_server_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Server URL";
+          case "zh-Hans": return "服务器网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_nostr_allowed_pubkeys":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Public Keys";
+          case "zh-Hans": return "允许的公钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_nostr_private_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Private Key";
+          case "zh-Hans": return "私钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_nostr_relays":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Relays";
+          case "zh-Hans": return "中继";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_qq_client_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Client Secret";
+          case "zh-Hans": return "客户端密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_signal_api_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "API URL";
+          case "zh-Hans": return "API 网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_slack_allowed_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Channels";
+          case "zh-Hans": return "允许的频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_slack_app_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "App Token";
+          case "zh-Hans": return "应用令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_sms_binding_ref":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Relay Binding";
+          case "zh-Hans": return "中继绑定";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_sms_command_ttl_secs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Command TTL (seconds)";
+          case "zh-Hans": return "命令有效期（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_sms_inbound_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Receive SMS";
+          case "zh-Hans": return "接收短信";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_sms_max_segments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Max Segments";
+          case "zh-Hans": return "最大短信分段数";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_sms_outbound_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Send SMS";
+          case "zh-Hans": return "发送短信";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_sms_region":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Region";
+          case "zh-Hans": return "地区";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_sms_service_address":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Service Number";
+          case "zh-Hans": return "服务号码";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_telegram_allowed_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Groups";
+          case "zh-Hans": return "允许的群组";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_telegram_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Users";
+          case "zh-Hans": return "允许的用户";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_telegram_bot_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Bot Token";
+          case "zh-Hans": return "机器人令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_telegram_bot_username":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Bot Username";
+          case "zh-Hans": return "机器人用户名";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_telegram_dm_allowed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow DMs";
+          case "zh-Hans": return "允许私信";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_telegram_groups_allowed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow Groups";
+          case "zh-Hans": return "允许群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_telegram_send_typing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Send Typing Indicator";
+          case "zh-Hans": return "显示正在输入";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_webhook_callback_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Callback URL";
+          case "zh-Hans": return "回调网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_webhook_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Webhook Path";
+          case "zh-Hans": return "Webhook 路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_webhook_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Secret";
+          case "zh-Hans": return "密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_wechat_account_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Account ID";
+          case "zh-Hans": return "账号 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_wechat_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "iLink API Base URL";
+          case "zh-Hans": return "iLink API 基础网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_wechat_cdn_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Media CDN Base URL";
+          case "zh-Hans": return "媒体 CDN 基础网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_wechat_send_chunk_retries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chunk Send Retries";
+          case "zh-Hans": return "分段发送重试次数";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_wechat_split_multiline_messages":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Split Long Messages";
+          case "zh-Hans": return "拆分长消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_wechat_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "iLink Bot Token";
+          case "zh-Hans": return "iLink 机器人令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_whatsapp_allowed_chats":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed Chats";
+          case "zh-Hans": return "允许的会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_whatsapp_bridge_binary":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Bridge Binary";
+          case "zh-Hans": return "桥接程序路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_whatsapp_mark_read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mark as Read";
+          case "zh-Hans": return "标记为已读";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_whatsapp_max_restarts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Max Restarts";
+          case "zh-Hans": return "最大重启次数";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_whatsapp_phone_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Phone Number";
+          case "zh-Hans": return "电话号码";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_xmpp_jid":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "JID";
+          case "zh-Hans": return "JID";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.field_xmpp_muc_rooms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "MUC Rooms";
+          case "zh-Hans": return "多人聊天室";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_discord_allowed_guilds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discord server IDs allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的 Discord 服务器 ID。留空允许所有服务器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_discord_bot_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Obtain from the Discord Developer Portal";
+          case "zh-Hans": return "从 Discord 开发者门户获取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_allowed_senders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sender addresses allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的发件人地址。留空允许所有地址。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_folders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IMAP folders to monitor (empty = INBOX)";
+          case "zh-Hans": return "要监控的 IMAP 文件夹。留空时监控 INBOX。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_from_address":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Email address used as the sender";
+          case "zh-Hans": return "发送邮件时使用的发件人地址。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_imap_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IMAP server hostname";
+          case "zh-Hans": return "IMAP 服务器的主机名。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_imap_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IMAP server port";
+          case "zh-Hans": return "IMAP 服务器端口。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_password":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Email account password or app password";
+          case "zh-Hans": return "电子邮件账户密码或应用专用密码。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_poll_interval_secs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "How often to check for new emails";
+          case "zh-Hans": return "检查新邮件的时间间隔。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_smtp_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "SMTP server hostname";
+          case "zh-Hans": return "SMTP 服务器的主机名。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_smtp_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "SMTP server port";
+          case "zh-Hans": return "SMTP 服务器端口。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_use_tls":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable TLS encryption for connections";
+          case "zh-Hans": return "对连接启用 TLS 加密。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_email_username":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Email account username";
+          case "zh-Hans": return "电子邮件账户的用户名。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_feishu_app_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "From Feishu/Lark Open Platform → App Credentials";
+          case "zh-Hans": return "在飞书或 Lark 开放平台的应用凭证页面获取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_feishu_bot_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Bot display name for group chat @mention detection";
+          case "zh-Hans": return "群聊中识别 @ 提及时使用的机器人显示名称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_feishu_dm_allowed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Accept private (p2p) messages";
+          case "zh-Hans": return "接受一对一私信。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_feishu_domain":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "\\";
+          case "zh-Hans": return "中国版使用 feishu，国际版使用 lark，也可指定自定义 URL。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_feishu_render_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "\\";
+          case "zh-Hans": return "自动模式为富文本使用卡片。也可始终使用卡片或纯文本。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_feishu_require_mention":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only respond when @mentioned in group chats";
+          case "zh-Hans": return "在群聊中仅被 @ 时回复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_feishu_streaming":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stream responses in real-time via Feishu cards";
+          case "zh-Hans": return "通过飞书卡片实时呈现流式回复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_feishu_typing_indicator":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show typing emoji on user message while processing";
+          case "zh-Hans": return "处理消息时在用户消息上显示输入状态表情。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_imessage_allow_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Contacts allowed for DMs (empty = all)";
+          case "zh-Hans": return "允许发送私信的联系人。留空允许所有联系人。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_imessage_bot_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Name used for mention detection";
+          case "zh-Hans": return "检测消息提及时使用的名称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_imessage_db_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Path to the iMessage SQLite database";
+          case "zh-Hans": return "iMessage 的 SQLite 数据库文件路径。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_imessage_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable iMessage integration";
+          case "zh-Hans": return "启用 iMessage 集成。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_imessage_group_allow_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group chats allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的群聊。留空允许所有群聊。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_imessage_include_attachments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Process message attachments";
+          case "zh-Hans": return "处理消息中的附件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_imessage_poll_interval_ms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Polling interval in milliseconds";
+          case "zh-Hans": return "轮询间隔，单位为毫秒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_imessage_require_mention":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only respond when explicitly mentioned";
+          case "zh-Hans": return "仅在被明确提及时回复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_irc_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IRC nicks allowed to talk to the bot (empty = all)";
+          case "zh-Hans": return "可与机器人对话的 IRC 昵称。留空允许所有昵称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_irc_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IRC channels to join";
+          case "zh-Hans": return "要加入的 IRC 频道。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_irc_nick":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IRC nickname";
+          case "zh-Hans": return "IRC 昵称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_irc_password":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Server or NickServ password (optional)";
+          case "zh-Hans": return "服务器或 NickServ 密码，可选。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_irc_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IRC server port";
+          case "zh-Hans": return "IRC 服务器端口。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_irc_realname":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IRC real name / GECOS field";
+          case "zh-Hans": return "IRC 真实姓名，即 GECOS 字段。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_irc_require_mention":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only accept channel messages that address the bot by nick";
+          case "zh-Hans": return "仅接受按昵称称呼机器人的频道消息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_irc_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IRC server hostname";
+          case "zh-Hans": return "IRC 服务器的主机名。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_allowed_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "LINE group IDs allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的 LINE 群组 ID。留空允许所有群组。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "LINE user IDs allowed to DM (empty = all)";
+          case "zh-Hans": return "允许发送私信的 LINE 用户 ID。留空允许所有用户。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_channel_access_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Long-lived token from LINE Developers Console → Messaging API";
+          case "zh-Hans": return "从 LINE Developers Console 的 Messaging API 页面获取长期令牌。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_channel_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Used to verify the X-Line-Signature on every webhook delivery";
+          case "zh-Hans": return "用于验证每个 Webhook 请求的 X-Line-Signature。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_dm_policy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "How direct messages from strangers are handled";
+          case "zh-Hans": return "处理陌生人私信的方式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_group_policy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "How group messages are handled";
+          case "zh-Hans": return "处理群聊消息的方式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_webhook_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interface the LINE webhook server binds to";
+          case "zh-Hans": return "LINE Webhook 服务绑定的网络接口。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_webhook_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Path component of the webhook URL registered with LINE";
+          case "zh-Hans": return "在 LINE 注册的 Webhook URL 的路径部分。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_line_webhook_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Port the LINE webhook server listens on";
+          case "zh-Hans": return "LINE Webhook 服务监听的端口。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_matrix_access_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Matrix access token for authentication";
+          case "zh-Hans": return "用于身份验证的 Matrix 访问令牌。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_matrix_allowed_rooms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Room IDs allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的房间 ID。留空允许所有房间。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_matrix_display_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Bot display name in Matrix rooms";
+          case "zh-Hans": return "机器人在 Matrix 房间中显示的名称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_matrix_homeserver_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Matrix homeserver URL";
+          case "zh-Hans": return "Matrix 主服务器的 URL。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_mattermost_bot_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mattermost bot access token";
+          case "zh-Hans": return "Mattermost 机器人访问令牌。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_mattermost_server_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mattermost server URL";
+          case "zh-Hans": return "Mattermost 服务器的 URL。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_nostr_allowed_pubkeys":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Public keys allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的公钥。留空允许所有公钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_nostr_private_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Nostr private key (nsec or hex)";
+          case "zh-Hans": return "填写 nsec 或十六进制格式的 Nostr 私钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_nostr_relays":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Nostr relay URLs to connect to";
+          case "zh-Hans": return "要连接的 Nostr 中继 URL。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_qq_allowed_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group openids allowed when the group policy is Allowlist";
+          case "zh-Hans": return "群聊策略设为允许列表时，可交互的群组 OpenID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_qq_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "User openids allowed to DM when the DM policy is Allowlist";
+          case "zh-Hans": return "私信策略设为允许列表时，可发送私信的用户 OpenID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_qq_app_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "From QQ Open Platform → Bot → Development settings";
+          case "zh-Hans": return "在 QQ 开放平台的机器人开发设置中获取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_qq_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A disabled account refuses to start rather than connecting idle";
+          case "zh-Hans": return "已禁用的账户会拒绝启动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_signal_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Phone numbers allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的手机号码。留空允许所有号码。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_signal_api_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Signal CLI REST API endpoint";
+          case "zh-Hans": return "Signal CLI REST API 的端点。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_signal_phone_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Registered Signal phone number";
+          case "zh-Hans": return "已注册的 Signal 手机号码。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_slack_allowed_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel IDs allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的频道 ID。留空允许所有频道。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_slack_app_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Slack app-level token for Socket Mode";
+          case "zh-Hans": return "用于 Socket Mode 的 Slack 应用级令牌。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_slack_bot_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Slack bot user OAuth token";
+          case "zh-Hans": return "Slack 机器人用户的 OAuth 令牌。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_sms_binding_ref":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reference to the telecom Relay binding that carries this number. Provider credentials are never entered here";
+          case "zh-Hans": return "承载此号码的电信 Relay 绑定引用。运营商凭据在 Relay 中配置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_sms_command_ttl_secs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "How long an outbound SMS command remains valid before it expires";
+          case "zh-Hans": return "出站短信指令过期前的有效时间。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_sms_inbound_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Turn received SMS into agent messages";
+          case "zh-Hans": return "将收到的短信转交给代理。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_sms_max_segments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Longest outbound message, in SMS segments (long messages are billed per segment)";
+          case "zh-Hans": return "限制一条出站短信的最大段数。长短信按段计费。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_sms_outbound_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow the agent to request outbound SMS. Sending authorization is enforced by Core upstream of this channel and is not yet available in production";
+          case "zh-Hans": return "允许代理请求发送短信。发送授权由 Core 在上游执行，目前尚未在生产环境提供。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_sms_region":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ISO 3166-1 alpha-2 region of the service number. Always explicit: Aleph never infers it from a phone number prefix";
+          case "zh-Hans": return "明确填写服务号码所属地区的 ISO 3166-1 两字母代码。Aleph 不根据号码前缀推断地区。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_sms_service_address":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Your SMS service number in strict E.164 form (leading +, 8-15 digits)";
+          case "zh-Hans": return "按 E.164 格式填写短信服务号码，以 + 开头，后接 8 至 15 位数字。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_telegram_allowed_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Telegram group IDs allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的 Telegram 群组 ID。留空允许所有群组。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_telegram_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Telegram user IDs allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的 Telegram 用户 ID。留空允许所有用户。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_telegram_bot_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Obtain from @BotFather on Telegram";
+          case "zh-Hans": return "在 Telegram 中向 @BotFather 获取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_telegram_bot_username":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Username without the leading @";
+          case "zh-Hans": return "填写用户名，省略开头的 @。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_telegram_dm_allowed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Accept direct messages from users";
+          case "zh-Hans": return "接受用户发来的私信。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_telegram_groups_allowed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Accept messages from group chats";
+          case "zh-Hans": return "接受群聊消息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_telegram_send_typing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show typing indicator while processing";
+          case "zh-Hans": return "处理消息期间显示输入状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_voice_call_region":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ISO 3166-1 alpha-2 region of the service number. Aleph never infers it from the phone number";
+          case "zh-Hans": return "填写服务号码所属地区的 ISO 3166-1 两字母代码。Aleph 不根据号码推断地区。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_voice_call_service_address":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Your PSTN service number in strict E.164 form (leading +, 8-15 digits)";
+          case "zh-Hans": return "按 E.164 格式填写 PSTN 服务号码，以 + 开头，后接 8 至 15 位数字。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_webhook_allowed_senders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sender identifiers allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的发件人标识符。留空允许所有标识符。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_webhook_callback_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "URL to send outgoing messages to";
+          case "zh-Hans": return "接收出站消息的 URL。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_webhook_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Path where incoming webhooks are received";
+          case "zh-Hans": return "接收传入 Webhook 请求的路径。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_webhook_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shared secret for request signature verification";
+          case "zh-Hans": return "用于验证请求签名的共享密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_account_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Identifier for this WeChat instance";
+          case "zh-Hans": return "此微信实例的标识符。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_allow_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "User IDs allowed to DM when the DM policy is Allowlist";
+          case "zh-Hans": return "私信策略设为允许列表时，可发送私信的用户 ID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Override only for a private iLink deployment";
+          case "zh-Hans": return "仅在使用私有 iLink 部署时覆盖。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_cdn_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Where inbound media attachments are downloaded from";
+          case "zh-Hans": return "下载收到的媒体附件时使用的地址。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_dm_policy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "How direct messages are handled";
+          case "zh-Hans": return "处理私信的方式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_group_allow_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group IDs allowed when the group policy is Allowlist";
+          case "zh-Hans": return "群聊策略设为允许列表时，可交互的群组 ID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_send_chunk_retries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retries for an individual chunk that fails to send";
+          case "zh-Hans": return "单段消息发送失败后的重试次数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_split_multiline_messages":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Send multi-paragraph replies as separate messages";
+          case "zh-Hans": return "将多段回复拆成多条消息发送。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_wechat_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Bot token issued by the iLink platform";
+          case "zh-Hans": return "由 iLink 平台签发的机器人令牌。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_whatsapp_allowed_chats":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat IDs allowed to interact (empty = all)";
+          case "zh-Hans": return "可与机器人交互的聊天 ID。留空允许所有聊天。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_whatsapp_bridge_binary":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Path to the WhatsApp bridge binary";
+          case "zh-Hans": return "WhatsApp 桥接程序的可执行文件路径。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_whatsapp_mark_read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Automatically mark incoming messages as read";
+          case "zh-Hans": return "将收到的消息自动标记为已读。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_whatsapp_max_restarts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum number of bridge restart attempts";
+          case "zh-Hans": return "桥接程序最多可尝试重启的次数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_whatsapp_phone_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "WhatsApp phone number with country code";
+          case "zh-Hans": return "填写包含国家或地区代码的 WhatsApp 手机号码。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_xmpp_jid":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "XMPP Jabber ID (user@domain)";
+          case "zh-Hans": return "XMPP Jabber ID，格式为 user@domain。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_xmpp_muc_rooms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Multi-user chat rooms to join";
+          case "zh-Hans": return "要加入的多人聊天室。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_xmpp_nick":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Nickname for multi-user chat rooms";
+          case "zh-Hans": return "在多人聊天室中使用的昵称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_xmpp_password":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "XMPP account password";
+          case "zh-Hans": return "XMPP 账户密码。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_xmpp_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "XMPP server port";
+          case "zh-Hans": return "XMPP 服务器端口。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_xmpp_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "XMPP server (overrides domain in JID if set)";
+          case "zh-Hans": return "XMPP 服务器。填写后覆盖 JID 中的域名。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.help_xmpp_use_tls":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable TLS encryption (STARTTLS)";
+          case "zh-Hans": return "使用 STARTTLS 启用加密。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.option_line_dm_policy_allowlist":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowlist only";
+          case "zh-Hans": return "仅允许列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.option_line_dm_policy_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reject all DMs";
+          case "zh-Hans": return "拒绝所有私信";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.option_line_dm_policy_open":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open to anyone";
+          case "zh-Hans": return "允许所有发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.option_line_dm_policy_pairing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Require pairing code";
+          case "zh-Hans": return "需要配对码";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.option_line_group_policy_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reject all groups";
+          case "zh-Hans": return "拒绝所有群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.option_line_group_policy_open":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open to any group";
+          case "zh-Hans": return "允许所有群组";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.option_qq_group_policy_mention_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only when @mentioned";
+          case "zh-Hans": return "仅在被 @ 时";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_discord_allowed_guilds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discord server IDs";
+          case "zh-Hans": return "允许的服务器";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_discord_bot_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter bot token...";
+          case "zh-Hans": return "机器人令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_allowed_senders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add email address...";
+          case "zh-Hans": return "允许的发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_folders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add folder name...";
+          case "zh-Hans": return "文件夹";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_from_address":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "aleph@example.com";
+          case "zh-Hans": return "发件地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_imap_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "imap.gmail.com";
+          case "zh-Hans": return "IMAP 主机";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_imap_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "993";
+          case "zh-Hans": return "IMAP 端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_poll_interval_secs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "30";
+          case "zh-Hans": return "轮询间隔（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_smtp_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "smtp.gmail.com";
+          case "zh-Hans": return "SMTP 主机";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_smtp_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "587";
+          case "zh-Hans": return "SMTP 端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_email_username":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "user@example.com";
+          case "zh-Hans": return "用户名";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_feishu_app_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "cli_xxxxxxxxxx";
+          case "zh-Hans": return "应用 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_feishu_app_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter app secret...";
+          case "zh-Hans": return "应用密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_feishu_domain":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "feishu";
+          case "zh-Hans": return "域名";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_feishu_render_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "auto";
+          case "zh-Hans": return "渲染模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_imessage_allow_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add phone or email...";
+          case "zh-Hans": return "允许的发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_imessage_bot_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph";
+          case "zh-Hans": return "机器人名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_imessage_db_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "~/Library/Messages/chat.db";
+          case "zh-Hans": return "数据库路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_imessage_group_allow_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add group chat name...";
+          case "zh-Hans": return "群聊允许的发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_imessage_poll_interval_ms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "1000";
+          case "zh-Hans": return "轮询间隔（毫秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_irc_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add IRC nick...";
+          case "zh-Hans": return "允许的用户";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_irc_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add channel (e.g. #general)...";
+          case "zh-Hans": return "频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_irc_nick":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "aleph";
+          case "zh-Hans": return "昵称";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_irc_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "6667";
+          case "zh-Hans": return "端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_irc_realname":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph Bot";
+          case "zh-Hans": return "实名";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_irc_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "irc.libera.chat";
+          case "zh-Hans": return "服务器";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_line_allowed_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add LINE group ID...";
+          case "zh-Hans": return "允许的群组";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_line_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add LINE user ID...";
+          case "zh-Hans": return "允许的用户";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_line_channel_access_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter channel access token...";
+          case "zh-Hans": return "频道访问令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_line_channel_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter channel secret...";
+          case "zh-Hans": return "频道密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_line_webhook_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "0.0.0.0";
+          case "zh-Hans": return "Webhook 主机";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_line_webhook_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "line/webhook";
+          case "zh-Hans": return "Webhook 路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_line_webhook_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "8080";
+          case "zh-Hans": return "Webhook 端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_matrix_allowed_rooms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add room ID...";
+          case "zh-Hans": return "允许的房间";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_matrix_display_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph";
+          case "zh-Hans": return "显示名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_matrix_homeserver_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "https://matrix.org";
+          case "zh-Hans": return "主服务器网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_mattermost_server_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "https://mattermost.example.com";
+          case "zh-Hans": return "服务器网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_nostr_allowed_pubkeys":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add npub or hex pubkey...";
+          case "zh-Hans": return "允许的公钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_nostr_private_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "nsec1...";
+          case "zh-Hans": return "私钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_nostr_relays":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add relay URL (wss://...)...";
+          case "zh-Hans": return "中继";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_qq_allowed_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add QQ group openid...";
+          case "zh-Hans": return "允许的群组";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_qq_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add QQ user openid...";
+          case "zh-Hans": return "允许的用户";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_qq_app_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "102XXXXXX";
+          case "zh-Hans": return "应用 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_qq_client_secret":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter client secret...";
+          case "zh-Hans": return "客户端密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_signal_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add phone number...";
+          case "zh-Hans": return "允许的用户";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_signal_api_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "http://localhost:8080";
+          case "zh-Hans": return "API 网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_slack_allowed_channels":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add channel ID...";
+          case "zh-Hans": return "允许的频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_slack_app_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "xapp-1-...";
+          case "zh-Hans": return "应用令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_slack_bot_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "xoxb-...";
+          case "zh-Hans": return "机器人令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_sms_binding_ref":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "core-binding-1";
+          case "zh-Hans": return "中继绑定";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_sms_command_ttl_secs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "300";
+          case "zh-Hans": return "命令有效期（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_sms_max_segments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "3";
+          case "zh-Hans": return "最大短信分段数";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_sms_region":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "CN";
+          case "zh-Hans": return "地区";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_sms_service_address":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "+8613800000000";
+          case "zh-Hans": return "服务号码";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_telegram_allowed_groups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add group ID...";
+          case "zh-Hans": return "允许的群组";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_telegram_allowed_users":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add user ID...";
+          case "zh-Hans": return "允许的用户";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_telegram_bot_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "123456:ABC-DEF1234...";
+          case "zh-Hans": return "机器人令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_telegram_bot_username":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "my_aleph_bot";
+          case "zh-Hans": return "机器人用户名";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_webhook_allowed_senders":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add sender ID...";
+          case "zh-Hans": return "允许的发送者";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_webhook_callback_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "https://example.com/callback";
+          case "zh-Hans": return "回调网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_webhook_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "/webhook/generic";
+          case "zh-Hans": return "Webhook 路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_wechat_account_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "my-wechat-bot";
+          case "zh-Hans": return "账号 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_wechat_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "https://ilinkai.weixin.qq.com";
+          case "zh-Hans": return "iLink API 基础网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_wechat_cdn_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "https://novac2c.cdn.weixin.qq.com/c2c";
+          case "zh-Hans": return "媒体 CDN 基础网址";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_wechat_send_chunk_retries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "2";
+          case "zh-Hans": return "分段发送重试次数";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_wechat_token":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter iLink bot token...";
+          case "zh-Hans": return "iLink 机器人令牌";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_whatsapp_allowed_chats":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add chat ID...";
+          case "zh-Hans": return "允许的会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_whatsapp_bridge_binary":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "/usr/local/bin/whatsapp-bridge";
+          case "zh-Hans": return "桥接程序路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_whatsapp_max_restarts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "5";
+          case "zh-Hans": return "最大重启次数";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_whatsapp_phone_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "+1234567890";
+          case "zh-Hans": return "电话号码";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_xmpp_jid":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "aleph@jabber.org";
+          case "zh-Hans": return "JID";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_xmpp_muc_rooms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add room JID...";
+          case "zh-Hans": return "多人聊天室";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_xmpp_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "5222";
+          case "zh-Hans": return "端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.placeholder_xmpp_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "jabber.org";
+          case "zh-Hans": return "服务器";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_discord":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Discord via Gateway with slash commands";
+          case "zh-Hans": return "通过 Discord Gateway 接入，支持斜杠命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_email":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "IMAP/SMTP email integration";
+          case "zh-Hans": return "使用 IMAP 收信，使用 SMTP 发信";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_feishu":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Feishu/Lark via WebSocket event subscription";
+          case "zh-Hans": return "通过 WebSocket 订阅飞书或 Lark 的事件";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_imessage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Native macOS iMessage integration via chat.db";
+          case "zh-Hans": return "通过 chat.db 接入 macOS 原生 iMessage";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_irc":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Classic IRC protocol with TLS support";
+          case "zh-Hans": return "接入经典 IRC，支持 TLS";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_line":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to LINE via the Messaging API webhook";
+          case "zh-Hans": return "通过 Messaging API Webhook 接入 LINE";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_matrix":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Matrix via Client-Server API";
+          case "zh-Hans": return "通过 Client-Server API 接入 Matrix";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_mattermost":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Mattermost via Bot API";
+          case "zh-Hans": return "通过 Bot API 接入 Mattermost";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_nostr":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Nostr decentralized network via relays";
+          case "zh-Hans": return "通过中继接入去中心化 Nostr 网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_qq":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to QQ via the official bot gateway";
+          case "zh-Hans": return "通过官方机器人网关接入 QQ";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_signal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Signal via signal-cli REST API";
+          case "zh-Hans": return "通过 signal-cli REST API 接入 Signal";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_slack":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Slack via Socket Mode";
+          case "zh-Hans": return "通过 Socket Mode 接入 Slack";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_sms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Text messages through a thin telecom Relay (experimental; needs a Relay binding, no region or line is guaranteed to work)";
+          case "zh-Hans": return "通过电信中继收发短信。实验功能，需要绑定中继，覆盖范围取决于运营商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_telegram":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to Telegram via Bot API with polling";
+          case "zh-Hans": return "通过 Bot API 轮询接入 Telegram";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_voice_call":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice calls through a thin telecom Relay (experimental; requires an authenticated Relay binding)";
+          case "zh-Hans": return "通过电信中继接打电话。实验功能，需要绑定已认证的中继。";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_webhook":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generic HTTP webhook for custom integrations";
+          case "zh-Hans": return "通过通用 HTTP Webhook 接入自定义服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_wechat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to WeChat through an iLink bot account";
+          case "zh-Hans": return "通过 iLink 机器人账号接入微信";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_whatsapp":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect to WhatsApp via bridge binary";
+          case "zh-Hans": return "通过桥接程序接入 WhatsApp";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.platform_xmpp":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connect via XMPP/Jabber protocol with MUC support";
+          case "zh-Hans": return "接入 XMPP/Jabber，支持多人聊天室";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connected";
+          case "zh-Hans": return "已连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_connecting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connecting";
+          case "zh-Hans": return "连接中";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disabled";
+          case "zh-Hans": return "未启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_disconnected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disconnected";
+          case "zh-Hans": return "已断开";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_error":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Error";
+          case "zh-Hans": return "错误";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_pending_config":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Awaiting configuration";
+          case "zh-Hans": return "等待配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_reconnecting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reconnecting";
+          case "zh-Hans": return "重连中";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_starting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Starting";
+          case "zh-Hans": return "启动中";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_stopped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stopped";
+          case "zh-Hans": return "已停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "channels.panel.status_stopping":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stopping";
+          case "zh-Hans": return "停止中";
         }
         throw new RangeError("Unknown locale");
       case "chat.message_count":

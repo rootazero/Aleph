@@ -5344,7 +5344,7 @@ test("Channels routes and catalog show the right platform", async () => {
   await unknown.waitFor("label:Discord");
 });
 
-test("Channels editor keeps secret and selection scope", async () => {
+test("i18n_channels_switch Channels editor keeps secret and selection scope", async () => {
   const fixture = { "team.alpha": { has_bot_token: true, groups_allowed: true }, team: { bot_username: "sibling_bot" } };
   const app = await openPanel({ host: { handlers: gateway({
     "channels.list": () => ({ channels: [
@@ -5368,6 +5368,13 @@ test("Channels editor keeps secret and selection scope", async () => {
   await app.waitFor("Credential stored. Leave blank to keep it.");
   await app.waitFor("text:Error: Pairing unavailable");
   await app.type("label:Bot Username", "legacy_bot");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:机器人用户名");
+  expect(app.value("label:机器人用户名")).toBe("legacy_bot");
+  await app.waitFor("凭据已保存。留空可保留现有凭据。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Bot Username");
+  expect(app.value("label:Bot Username")).toBe("legacy_bot");
   await app.press("role:switch[Allow Groups]");
   await app.press("label:team · Stopped");
   await app.waitFor("Sibling");
