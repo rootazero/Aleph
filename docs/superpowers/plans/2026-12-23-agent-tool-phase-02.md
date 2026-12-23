@@ -53,11 +53,11 @@
 
 **接口**　消费任务 1。以 `CronConfig::expand_db_path()` 解析路径，存储可由独立 SQLite 连接共享，测试使用独立目录。提供 `Store::open(path: &Path) -> Result<Store>`、`Store::apply(&self, change: Change, now: i64) -> Result<Outcome>`、`Store::due(&self, now: i64, limit: usize) -> Result<Vec<Due>>`、`Store::get(&self, id: &DelegationId) -> Result<Row>`、`Store::list(&self, principal: &str) -> Result<Vec<Row>>`、`Store::lookup(&self, principal: &str, op: &OperationId) -> Result<Option<DelegationId>>`。`Due` 仅含 ID 和版本。`Row` 保存 `Grant`、`Binding`、控制版本、观测序号及独立通知结果。`Change` 区分确认、暂停、撤销、领取读或发、结算、恢复未结尝试、退役和清理。`Outcome` 区分投影、唯一 `Attempt` 和无操作。
 
-- [ ] 写 `one_claim_two_connections`、`progress_does_not_cancel_revoke`、`last_read_can_send`、`cron_and_loop_survive`。断言 `assert_eq!(winners, 1)`、`assert_eq!(after_read.control_version, before.control_version)`、`assert_eq!((remaining_reads, remaining_sends), (0, 1))`。再验最后一读未命中、重复确认、同 ID 不同内容、两个账户、过期恢复、重复结算和旧队列。
-- [ ] 跑 `"${C[@]}" tasks::pr_delegation::store_tests`，确认缺失事务行为。用真实 `CronStore::persist` 和 `LoopRegistry` 复现共存要求。
-- [ ] 以独立版本表保存委托、尝试和操作去重记录。用到期索引、条件事务和唯一约束防重复。在一个事务中检查控制版本、观测版本、状态、时间和预算，预扣后持久化唯一在途项。控制只改变控制版本，后台进度只改变观测序号。读归零仍允许有效候选发送。区分明确未派发、已派发、成功、拒绝和未知。迟到结算只更新原尝试。保留最近有效事实、缺口、累计数和必要证据，终态详情按历史留存期清理，默认 30 天。未结项和防重放标识不能提前清理。
-- [ ] 重跑测试。双连接竞争至少 50 轮，真实关库重开两次。断言旧暂停恢复失败、停止后新领取为零、过期清理不复活、未知库版本拒绝、无关 Cron 和循环原样保留。
-- [ ] 提交 `feat: 在任务库原子裁决委托和尝试`。
+- [x] 写 `one_claim_two_connections`、`progress_does_not_cancel_revoke`、`last_read_can_send`、`cron_and_loop_survive`。断言 `assert_eq!(winners, 1)`、`assert_eq!(after_read.control_version, before.control_version)`、`assert_eq!((remaining_reads, remaining_sends), (0, 1))`。再验最后一读未命中、重复确认、同 ID 不同内容、两个账户、过期恢复、重复结算和旧队列。
+- [x] 跑 `"${C[@]}" tasks::pr_delegation::store_tests`，确认缺失事务行为。用真实 `CronStore::persist` 和 `LoopRegistry` 复现共存要求。
+- [x] 以独立版本表保存委托、尝试和操作去重记录。用到期索引、条件事务和唯一约束防重复。在一个事务中检查控制版本、观测版本、状态、时间和预算，预扣后持久化唯一在途项。控制只改变控制版本，后台进度只改变观测序号。读归零仍允许有效候选发送。区分明确未派发、已派发、成功、拒绝和未知。迟到结算只更新原尝试。保留最近有效事实、缺口、累计数和必要证据，终态详情按历史留存期清理，默认 30 天。未结项和防重放标识不能提前清理。
+- [x] 重跑测试。双连接竞争至少 50 轮，真实关库重开两次。断言旧暂停恢复失败、停止后新领取为零、过期清理不复活、未知库版本拒绝、无关 Cron 和循环原样保留。
+- [x] 提交 `feat: 在任务库原子裁决委托和尝试`。
 
 ### 任务 3　绑定受信来源、接收位置和会话版本
 
