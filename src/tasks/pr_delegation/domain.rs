@@ -15,21 +15,71 @@ pub enum DelegationError {
     InvalidSnapshot,
     #[error("PR check snapshot is outside the granted scope")]
     ScopeMismatch,
+    #[error("PR delegation version or operation conflict")]
+    Conflict,
+    #[error("PR delegation not found")]
+    NotFound,
+    #[error("unsupported PR delegation schema version")]
+    UnsupportedVersion,
+    #[error("PR delegation storage error: {0}")]
+    Storage(String),
 }
 
 pub type Result<T> = std::result::Result<T, DelegationError>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Binding {
-    principal: String,
-    scope: ScopeId,
-    session: String,
-    handoff: RunHandoff,
-    source_instance: String,
-    source_version: u64,
-    recipient: String,
-    destination_instance: String,
-    destination_version: u64,
+#[serde(transparent)]
+pub struct Binding(BindingRecord);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BindingRecord {
+    pub(super) principal: String,
+    pub(super) scope: ScopeId,
+    pub(super) session: String,
+    pub(super) handoff: RunHandoff,
+    pub(super) source_instance: String,
+    pub(super) source_version: u64,
+    pub(super) recipient: String,
+    pub(super) destination_instance: String,
+    pub(super) destination_version: u64,
+}
+
+impl Binding {
+    pub(super) fn restore(record: BindingRecord) -> Result<Self> {
+        if record.principal != record.handoff.owner_user_id
+            || [
+                &record.principal,
+                &record.session,
+                &record.handoff.agent_id,
+                &record.source_instance,
+                &record.recipient,
+                &record.destination_instance,
+            ]
+            .iter()
+            .any(|value| !valid_identifier(value))
+        {
+            return Err(DelegationError::ScopeMismatch);
+        }
+        Ok(Self(record))
+    }
+
+    pub(super) fn record(&self) -> &BindingRecord {
+        &self.0
+    }
+
+    pub(super) fn can_resume_with(&self, other: &Self) -> bool {
+        let old = &self.0.handoff;
+        let new = &other.0.handoff;
+        if new.revision < old.revision
+            || (new.revision == old.revision && new.agent_id != old.agent_id)
+        {
+            return false;
+        }
+        let mut expected = self.0.clone();
+        expected.handoff = other.0.handoff.clone();
+        expected == other.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -122,7 +172,7 @@ impl Snapshot {
         Ok(snapshot)
     }
 
-    fn in_scope(&self, draft: &Draft) -> bool {
+    pub(super) fn in_scope(&self, draft: &Draft) -> bool {
         self.source == draft.source
             && self.report.account == draft.account
             && self.report.repository == draft.repository
