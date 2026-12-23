@@ -90,8 +90,20 @@ impl ReceiptCode {
 pub struct ReceiptDisplay {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_optional_args",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub message_args: Option<ReceiptArgs>,
+}
+
+// Unsupported display metadata must not discard the terminal event or its text.
+fn read_optional_args<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ReceiptArgs>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// Spend receipts never carry the source error, tool arguments, or identities.
@@ -200,6 +212,43 @@ mod i18n_delivery {
             message_args: None,
         };
         assert_eq!(future.render(Some("TIMEOUT"), Locale::En), None);
+    }
+
+    #[test]
+    fn unsupported_display_arguments_leave_the_run_error_readable() {
+        for (id, args) in [
+            ("future.detail", serde_json::json!({"detail": "future"})),
+            ("errors.receipt_total", serde_json::json!({})),
+            ("errors.receipt_total", serde_json::json!({"reset": 42})),
+            (
+                "errors.receipt_per_user",
+                serde_json::json!({"reset":"now", "limit":false}),
+            ),
+            ("errors.receipt_total", serde_json::json!([1])),
+        ] {
+            let wire = serde_json::json!({"type":"run_error", "run_id":"r", "seq":7,
+                "error":"legacy {raw}", "error_code":"SPEND_EXHAUSTED", "message_id":id, "message_args":args});
+            let StreamEvent::RunError {
+                run_id,
+                seq,
+                error,
+                error_code,
+                receipt,
+            } = serde_json::from_value(wire).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (run_id.as_str(), seq, error_code.as_deref()),
+                ("r", 7, Some("SPEND_EXHAUSTED"))
+            );
+            assert_eq!(
+                receipt
+                    .render(error_code.as_deref(), Locale::En)
+                    .unwrap_or(error),
+                "legacy {raw}"
+            );
+        }
     }
 
     #[test]

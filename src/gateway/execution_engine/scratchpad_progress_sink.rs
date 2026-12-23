@@ -32,6 +32,7 @@ use tokio::sync::mpsc;
 
 use crate::gateway::channel::{ChannelId, OutboundMessage};
 use crate::gateway::channel_registry::ChannelRegistry;
+use crate::gateway::i18n::Locale;
 use crate::harness::trace::LoopTraceEvent;
 use crate::harness::TraceSink;
 
@@ -40,7 +41,7 @@ use crate::harness::TraceSink;
 ///
 /// Pure (no I/O) so it is trivially unit-testable — mirrors the `translate`
 /// pattern in [`crate::agents::forwarding_trace_sink`].
-pub(crate) fn scratchpad_progress_line(event: &LoopTraceEvent) -> Option<String> {
+pub(crate) fn scratchpad_progress_line(event: &LoopTraceEvent, locale: Locale) -> Option<String> {
     use crate::orchestrator::dispatch::TerminateReason;
     use crate::tools::runtime::ToolResult;
 
@@ -74,10 +75,7 @@ pub(crate) fn scratchpad_progress_line(event: &LoopTraceEvent) -> Option<String>
             if content.starts_with(crate::memory::scratchpad::COMPLETION_BANNER) {
                 return Some(content.to_string());
             }
-            Some(aleph_i18n::notifications::progress(
-                crate::gateway::i18n::delivery_locale(),
-                content,
-            ))
+            Some(aleph_i18n::notifications::progress(locale.0, content))
         }
 
         // Watchdog boundary — surface the circuit-breaker so the user can intervene
@@ -88,18 +86,12 @@ pub(crate) fn scratchpad_progress_line(event: &LoopTraceEvent) -> Option<String>
             terminate_reason: Some(reason),
             ..
         } => match reason {
-            TerminateReason::VerifierVeto { vetos } => {
-                Some(aleph_i18n::notifications::progress_veto(
-                    crate::gateway::i18n::delivery_locale(),
-                    &vetos.to_string(),
-                ))
-            }
-            TerminateReason::ConsecutiveFailureCap { consecutive } => {
-                Some(aleph_i18n::notifications::progress_failures(
-                    crate::gateway::i18n::delivery_locale(),
-                    &consecutive.to_string(),
-                ))
-            }
+            TerminateReason::VerifierVeto { vetos } => Some(
+                aleph_i18n::notifications::progress_veto(locale.0, &vetos.to_string()),
+            ),
+            TerminateReason::ConsecutiveFailureCap { consecutive } => Some(
+                aleph_i18n::notifications::progress_failures(locale.0, &consecutive.to_string()),
+            ),
             _ => None,
         },
 
@@ -113,6 +105,7 @@ pub(crate) fn scratchpad_progress_line(event: &LoopTraceEvent) -> Option<String>
 pub struct ScratchpadProgressSink {
     inner: Arc<dyn TraceSink>,
     tx: mpsc::Sender<String>,
+    locale: Locale,
 }
 
 impl ScratchpadProgressSink {
@@ -124,6 +117,7 @@ impl ScratchpadProgressSink {
         registry: Arc<ChannelRegistry>,
         channel_id: String,
         chat_id: String,
+        locale: Locale,
     ) -> Self {
         // Bounded queue: a chatty agent loop must not grow memory without
         // bound behind a network-bound consumer. Overflow drops the progress
@@ -138,7 +132,7 @@ impl ScratchpadProgressSink {
                 }
             }
         });
-        Self { inner, tx }
+        Self { inner, tx, locale }
     }
 
     /// A second sink over `inner` that pushes into THIS sink's queue, drained
@@ -151,13 +145,14 @@ impl ScratchpadProgressSink {
         Self {
             inner,
             tx: self.tx.clone(),
+            locale: self.locale,
         }
     }
 }
 
 impl TraceSink for ScratchpadProgressSink {
     fn on_trace(&self, event: &LoopTraceEvent) {
-        if let Some(line) = scratchpad_progress_line(event) {
+        if let Some(line) = scratchpad_progress_line(event, self.locale) {
             // Non-blocking; drop when the queue is full (slow consumer) or the
             // receiver is closed (drain task gone) — progress is best-effort.
             let _ = self.tx.try_send(line);
@@ -198,7 +193,7 @@ mod tests {
     #[test]
     fn complete_item_with_content_surfaces_progress() {
         let ev = scratchpad_completed("complete_item", Some("[x] A\n[~] B\n[ ] C"));
-        let line = scratchpad_progress_line(&ev).expect("should surface");
+        let line = scratchpad_progress_line(&ev, Locale::Zh).expect("should surface");
         assert!(line.contains("任务进度"));
         assert!(line.contains("[~] B"));
     }
@@ -211,7 +206,7 @@ mod tests {
             crate::memory::scratchpad::COMPLETION_BANNER
         );
         let ev = scratchpad_completed("complete_item", Some(&content));
-        let line = scratchpad_progress_line(&ev).expect("completion should surface");
+        let line = scratchpad_progress_line(&ev, Locale::Zh).expect("completion should surface");
         // Surfaced verbatim — NOT wrapped with the in-progress "Task progress" header.
         assert!(line.starts_with(crate::memory::scratchpad::COMPLETION_BANNER));
         assert!(!line.contains("任务进度"));
@@ -239,7 +234,7 @@ mod tests {
                 }),
             },
         };
-        assert!(scratchpad_progress_line(&ev).is_none());
+        assert!(scratchpad_progress_line(&ev, Locale::Zh).is_none());
     }
 
     /// The real contract this replaced a whitelist with: whether a line is
@@ -248,14 +243,14 @@ mod tests {
     #[test]
     fn an_unregistered_action_name_still_surfaces_when_it_carries_progress() {
         let ev = scratchpad_completed("some_future_mutation", Some("[x] A\n[ ] B"));
-        let line = scratchpad_progress_line(&ev).expect("shape decides, not the name");
+        let line = scratchpad_progress_line(&ev, Locale::Zh).expect("shape decides, not the name");
         assert!(line.contains("任务进度"));
     }
 
     #[test]
     fn mutation_without_progress_is_skipped() {
         let ev = scratchpad_completed("set_plan", None);
-        assert!(scratchpad_progress_line(&ev).is_none());
+        assert!(scratchpad_progress_line(&ev, Locale::Zh).is_none());
     }
 
     #[test]
@@ -273,7 +268,7 @@ mod tests {
                 output: serde_json::json!({ "progress": "x" }),
             },
         };
-        assert!(scratchpad_progress_line(&ev).is_none());
+        assert!(scratchpad_progress_line(&ev, Locale::Zh).is_none());
     }
 
     fn session_with_reason(reason: Option<TerminateReason>) -> LoopTraceEvent {
@@ -294,7 +289,7 @@ mod tests {
     #[test]
     fn verifier_veto_boundary_surfaces() {
         let ev = session_with_reason(Some(TerminateReason::VerifierVeto { vetos: 10 }));
-        let line = scratchpad_progress_line(&ev).expect("veto should surface");
+        let line = scratchpad_progress_line(&ev, Locale::Zh).expect("veto should surface");
         assert!(line.contains("10"));
         assert!(line.contains("目标未达成"));
     }
@@ -304,7 +299,7 @@ mod tests {
         let ev = session_with_reason(Some(TerminateReason::ConsecutiveFailureCap {
             consecutive: 5,
         }));
-        let line = scratchpad_progress_line(&ev).expect("failure cap should surface");
+        let line = scratchpad_progress_line(&ev, Locale::Zh).expect("failure cap should surface");
         assert!(line.contains("5"));
         assert!(line.contains("熔断"));
     }
@@ -319,6 +314,31 @@ mod tests {
         fn flush(&self) {}
     }
 
+    #[test]
+    fn progress_and_pause_notices_follow_the_run_snapshot_in_parent_and_child() {
+        use crate::gateway::i18n::delivery_locale;
+        let metadata = [("locale".into(), "en".into())].into_iter().collect();
+        let locale = Locale::from_run_metadata(&metadata);
+        assert_ne!(locale.0, delivery_locale());
+        let (tx, mut rx) = mpsc::channel::<String>(3);
+        let parent = ScratchpadProgressSink {
+            inner: Arc::new(crate::harness::NoopTraceSink),
+            tx,
+            locale,
+        };
+        let child = parent.sharing_queue(Arc::new(crate::harness::NoopTraceSink));
+        parent.on_trace(&scratchpad_completed("complete_item", Some("[x] 原文")));
+        child.on_trace(&session_with_reason(Some(TerminateReason::VerifierVeto {
+            vetos: 3,
+        })));
+        child.on_trace(&session_with_reason(Some(
+            TerminateReason::ConsecutiveFailureCap { consecutive: 5 },
+        )));
+        assert_eq!(rx.try_recv().unwrap(), "📋 Task progress\n[x] 原文");
+        assert!(rx.try_recv().unwrap().contains("Goal not reached"));
+        assert!(rx.try_recv().unwrap().contains("Task blocked after 5"));
+    }
+
     /// A sharer pushes into the SAME queue as the sink it was made from, so a
     /// parent's line and a child's line keep the order they were emitted in,
     /// and it forwards every event to its OWN inner. Red if `sharing_queue`
@@ -330,6 +350,7 @@ mod tests {
         let parent = ScratchpadProgressSink {
             inner: Arc::new(crate::harness::NoopTraceSink),
             tx,
+            locale: Locale::Zh,
         };
         let child_inner = Arc::new(CountingSink(std::sync::atomic::AtomicUsize::new(0)));
         let child = parent.sharing_queue(child_inner.clone());
@@ -352,8 +373,8 @@ mod tests {
     #[test]
     fn clean_completion_is_silent() {
         let ev = session_with_reason(Some(TerminateReason::Completed));
-        assert!(scratchpad_progress_line(&ev).is_none());
+        assert!(scratchpad_progress_line(&ev, Locale::Zh).is_none());
         // No terminate_reason at all → also silent.
-        assert!(scratchpad_progress_line(&session_with_reason(None)).is_none());
+        assert!(scratchpad_progress_line(&session_with_reason(None), Locale::Zh).is_none());
     }
 }

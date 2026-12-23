@@ -1518,6 +1518,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             // mirror to that channel (Telegram / Panel / …). Pure I/O bypass;
             // absent when the channel registry isn't up yet or no channel is
             // bound.
+            let locale = crate::gateway::i18n::Locale::from_run_metadata(&request.metadata);
             let scratchpad_target =
                 if self.config.scratchpad_progress_push && !turn_context.channel_id.is_empty() {
                     self.channel_registry.get().map(|registry| {
@@ -1525,6 +1526,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                             registry: registry.clone(),
                             channel_id: turn_context.channel_id.clone(),
                             chat_id: turn_context.conversation_id.clone(),
+                            locale,
                         }
                     })
                 } else {
@@ -1843,10 +1845,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     ));
                 }
             };
-
-            let locale = crate::gateway::i18n::Locale::from_config(
-                request.metadata.get("locale").map(|s| s.as_str()),
-            );
 
             let emitter_dyn: Arc<dyn crate::gateway::event_emitter::EventEmitter> =
                 Arc::clone(&emitter);

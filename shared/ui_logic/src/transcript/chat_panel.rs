@@ -1344,6 +1344,29 @@ mod i18n_delivery {
     use super::*;
 
     #[test]
+    fn unsupported_receipt_arguments_do_not_drop_the_terminal_event() {
+        for (id, args) in [
+            ("future.detail", serde_json::json!({"detail": "future"})),
+            ("errors.receipt_total", serde_json::json!({})),
+            ("errors.receipt_total", serde_json::json!({"reset": false})),
+            ("errors.receipt_total", serde_json::json!("invalid")),
+        ] {
+            let mut state = ChatState::default();
+            state.begin_send("question".into(), 1);
+            state.resolve_send("session".into(), Some("r".into()), 2);
+            let patch = state.accept(serde_json::json!({"topic":"stream.run_error", "data":{
+                "run_id":"r", "seq":1, "error":"legacy {raw}", "error_code":"SPEND_EXHAUSTED",
+                "message_id":id, "message_args":args
+            }}));
+            assert_eq!(patch["terminalRun"], "r");
+            assert!(patch["activeRun"].is_null());
+            assert_eq!(patch["error"], "legacy {raw}");
+            assert_eq!(patch["error_code"], "SPEND_EXHAUSTED");
+            assert!(patch["message_args"].is_null());
+        }
+    }
+
+    #[test]
     fn early_terminal_patch_preserves_optional_receipt_fields() {
         let mut state = ChatState::default();
         state.begin_send("question".into(), 1);
