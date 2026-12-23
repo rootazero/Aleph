@@ -7327,7 +7327,7 @@ test("MCP settings retain each successful source when the other read fails", asy
   await app.waitFor("编辑 Fixture MCP");
 });
 
-test("MCP settings keep rejected edits and reconcile an uncertain save", async () => {
+test("i18n_mcp_error_switch MCP settings keep rejected edits and reconcile an uncertain save", async () => {
   let server = { id: "fixture", name: "Fixture MCP", command: "fixture", args: ["a b", ""], enabled: false };
   let completeStaleRead: (value: { servers: Array<typeof server> }) => void = () => {};
   const staleRead = new Promise<{ servers: Array<typeof server> }>(resolve => { completeStaleRead = resolve; });
@@ -7361,6 +7361,11 @@ test("MCP settings keep rejected edits and reconcile an uncertain save", async (
   expect(app.shows("Edit Fixture MCP")).toBe(true);
   await app.press("Save MCP server");
   await app.waitFor("The MCP change may have reached the Gateway. Refresh to check the saved state.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("Gateway 可能已收到 MCP 变更。请刷新以确认保存状态。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("The MCP change may have reached the Gateway. Refresh to check the saved state.");
+  expect(rpcCalls(app, "mcp_config.update")).toBe(2);
   const nextCapabilityRefresh = () => new Promise<void>(resolve => { observeCapabilityRefresh = resolve; });
   const staleReadStarted = new Promise<void>(resolve => { holdNextRead = resolve; });
   const staleEventDelivered = Promise.all([staleReadStarted, nextCapabilityRefresh()]);
@@ -20200,3 +20205,25 @@ test("i18n_extensions_switch keeps MCP validation and the edited command", async
   expect(app.value("label:Command")).toBe("fixture-edited");
   expect(rpcCalls(app, "mcp_config.update")).toBe(0);
 });
+
+for (const invalidList of [true, false]) {
+  test(`i18n_mcp_error_switch preserves an invalid ${invalidList ? "list" : "detail"} notice`, async () => {
+    const server = { id: "fixture", name: "Fixture MCP", command: "fixture", enabled: false };
+    const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+      ...gateway({
+        "mcp_config.list": () => invalidList ? {} : { servers: [server] },
+        "mcp_config.get": () => ({ server: { ...server, id: "different" } }),
+      }),
+      "aleph.initialRoute": () => ({ settings: "mcp" }),
+    } } });
+    if (!invalidList) await app.press("label:Open MCP server fixture");
+    const english = invalidList ? "Gateway returned an unreadable MCP server list." : "Gateway returned an unreadable MCP server.";
+    await app.waitFor(english);
+    await app.setLocaleSettings({ languages: ["zh-CN"] });
+    await app.waitFor(invalidList ? "Gateway 返回了无法读取的 MCP 服务列表。" : "Gateway 返回了无法读取的 MCP 服务。");
+    await app.setLocaleSettings({ languages: ["en-US"] });
+    await app.waitFor(english);
+    expect(rpcCalls(app, "mcp_config.list")).toBe(1);
+    expect(rpcCalls(app, "mcp_config.get")).toBe(invalidList ? 0 : 1);
+  });
+}

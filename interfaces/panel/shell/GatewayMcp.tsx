@@ -1,4 +1,4 @@
-import { type Translator, messageSignal } from "../i18n";
+import { type Translator, MessageError, messageSignal } from "../i18n";
 import { cleanup, computed, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { CapabilityStatus, CapabilityToggle, type CapabilitySettingsModel } from "./CapabilityActivation";
@@ -47,7 +47,7 @@ function unknownOutcome(error: unknown) {
 }
 
 function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  return error instanceof MessageError ? error.ref : error instanceof Error ? error.message : String(error);
 }
 
 export function GatewayMcp(props: {
@@ -62,7 +62,7 @@ export function GatewayMcp(props: {
   const removing = signal<McpServer | null>(null);
   const busy = signal(false);
   const needsRefresh = signal(false);
-  const readError = signal("");
+  const readError = messageSignal(props.t);
   const actionError = messageSignal(props.t);
   let fieldId = 0;
   let revision = 0;
@@ -100,7 +100,7 @@ export function GatewayMcp(props: {
     void run(async () => {
       try {
         const result = await props.sdk.invoke("mcp_config.list") as { servers?: McpServer[] };
-        if (!Array.isArray(result?.servers)) throw new Error(props.t("extensions.panel.gateway_returned_an_unreadable_mcp_server_list"));
+        if (!Array.isArray(result?.servers)) throw new MessageError(props.t, { key: "extensions.panel.gateway_returned_an_unreadable_mcp_server_list", args: undefined });
         if (disposed || request !== revision) return;
         servers.set(result.servers);
         if (needsRefresh()) close();
@@ -123,7 +123,7 @@ export function GatewayMcp(props: {
     actionError.set("");
     void run(async () => {
       const result = await props.sdk.invoke("mcp_config.get", { id }) as { server?: McpServer };
-      if (result?.server?.id !== id) throw new Error(props.t("extensions.panel.gateway_returned_an_unreadable_mcp_server"));
+      if (result?.server?.id !== id) throw new MessageError(props.t, { key: "extensions.panel.gateway_returned_an_unreadable_mcp_server", args: undefined });
       if (!disposed) edit(result.server);
     });
   }
@@ -144,7 +144,7 @@ export function GatewayMcp(props: {
       } catch (failure) {
         if (!disposed && unknownOutcome(failure)) {
           needsRefresh.set(true);
-          throw new Error(props.t("extensions.panel.the_mcp_change_may_have_reached_the_gateway_refresh"));
+          throw new MessageError(props.t, { key: "extensions.panel.the_mcp_change_may_have_reached_the_gateway_refresh", args: undefined });
         }
         throw failure;
       }

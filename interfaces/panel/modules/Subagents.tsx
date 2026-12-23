@@ -1,4 +1,4 @@
-import type { Translator } from "../i18n";
+import { messageSignal, type MessageRef, type Translator } from "../i18n";
 // Subagent trees (`subagent.tree`), one group per root session, named as the
 // Sessions list names it. A group's session opens in Sessions with that
 // conversation selected.
@@ -27,7 +27,7 @@ type Node = {
 };
 
 type TranscriptRow = { index: number; role: string; content: string };
-type Transcript = { kind: "loading" } | { kind: "ready"; rows: TranscriptRow[] } | { kind: "error"; message: string };
+type Transcript = { kind: "loading" } | { kind: "ready"; rows: TranscriptRow[] } | { kind: "error"; message: MessageRef };
 
 type Branch = { node: Node; children: Branch[]; rollup: { descendant_count: number; max_depth_from_here: number; hotness: number } };
 type Summary = { agents: number; tools: number; active: number; max_depth: number; total_duration_ms: number; depth_counts: number[] };
@@ -143,8 +143,8 @@ function ChildTranscript(props: { sdk: PanelSdk; session: string; currentSession
       transcript.set({ kind: "ready", rows });
     } catch (failure) {
       if (current()) transcript.set({ kind: "error", message: failure instanceof RpcError && failure.code === -32000
-        ? t("agents.panel.subagent_this_account_cannot_read_the_child")
-        : t("agents.panel.subagent_child_transcript_could_not_be_loaded") });
+        ? { key: "agents.panel.subagent_this_account_cannot_read_the_child", args: undefined }
+        : { key: "agents.panel.subagent_child_transcript_could_not_be_loaded", args: undefined } });
     }
   }
   effect(() => { void load(); });
@@ -154,7 +154,7 @@ function ChildTranscript(props: { sdk: PanelSdk; session: string; currentSession
   };
   const error = () => {
     const value = transcript();
-    return value.kind === "error" ? value.message : null;
+    return value.kind === "error" ? t(value.message) : null;
   };
   return <View class="gap-2 border-t border-border pt-2">
     <View class="flex-row flex-wrap items-center gap-2">
@@ -336,7 +336,7 @@ export function Subagents(props: { sdk: PanelSdk; t: Translator; compact?: boole
     return tree ? find(tree.roots) : null;
   });
   effect(() => { if (selected() && !selectedBranch()) selected.set(null); });
-  const error = signal<string | null>(null);
+  const error = messageSignal(t);
   const loading = signal(false);
   const sessionsHidden = signal(false);
   // Session key → its name in `sessions.list`. A session missing there (or a
@@ -366,13 +366,13 @@ export function Subagents(props: { sdk: PanelSdk; t: Translator; compact?: boole
       if (!Array.isArray(result.nodes)) throw new Error("Invalid subagent snapshot");
       nodes.set(result.nodes);
       if (listed?.sessions) sessionNames.set(new Map(listed.sessions.map((row) => [row.key, title(row)])));
-      error.set(null);
+      error.set("");
     } catch (failure) {
       if (disposed || !sdk.active()) return;
       nodes.set(null);
       error.set(failure instanceof RpcError && failure.code === -32000
-        ? t("agents.panel.subagent_subagents_are_unavailable_for_this_account")
-        : t("agents.panel.subagent_subagents_could_not_be_loaded"));
+        ? { key: "agents.panel.subagent_subagents_are_unavailable_for_this_account", args: undefined }
+        : { key: "agents.panel.subagent_subagents_could_not_be_loaded", args: undefined });
     } finally {
       if (!disposed) {
         loading.set(false);
@@ -424,7 +424,7 @@ export function Subagents(props: { sdk: PanelSdk; t: Translator; compact?: boole
         </Each>
       </PanelRadioGroup>
       <If when={loading()}><PanelStatus message={t("agents.panel.subagent_loading_subagents")} /></If>
-      <If when={error() ?? (nodes() !== null && snapshot() === null ? t("agents.panel.subagent_subagents_could_not_be_loaded") : null)}>
+      <If when={error() || (nodes() !== null && snapshot() === null ? t("agents.panel.subagent_subagents_could_not_be_loaded") : null)}>
         {(message) => <PanelStatus message={message()} error />}
       </If>
       <If when={sessionsHidden()}>
