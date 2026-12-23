@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { PanelAction, PanelEmpty, PanelInput, PanelSection, PanelStatus } from "../ui";
 import { archiveDate } from "./SessionArchiveFormat";
@@ -10,13 +11,13 @@ export function SessionArchiveSearch(props: {
   agentId: string;
   onClose: () => void;
   onSelect: (id: string) => void;
-  chinese?: () => boolean;
+  t: Translator;
 }) {
   const query = signal("");
   const matches = signal<Match[] | null>(null);
   const busy = signal(false);
   const error = signal(false);
-  const t = (en: string, zh: string) => props.chinese?.() ? zh : en;
+  const { t } = props;
   let alive = true;
   cleanup(() => { alive = false; });
   cleanup(props.sdk.onInvalidate(() => busy.set(false)));
@@ -43,23 +44,23 @@ export function SessionArchiveSearch(props: {
 
   return (
     <View class="gap-2">
-      <PanelAction tone="quiet" class="self-start" onPress={props.onClose} label={t("Back to session filters", "返回会话筛选")} />
-      <Text class="text-lg text-foreground">{t("Search archived transcripts", "搜索已归档对话")}</Text>
-      <If when={props.agentId}><Text class="text-sm text-muted-foreground">{`${t("Agent", "代理")} · ${props.agentId}`}</Text></If>
-      <PanelInput accessibilityLabel={t("Archive search query", "归档搜索词")} placeholder={t("Search terms", "搜索词")} value={query()}
+      <PanelAction tone="quiet" class="self-start" onPress={props.onClose} label={t("archive.panel.back_to_session_filters")} />
+      <Text class="text-lg text-foreground">{t("archive.panel.search_archived_transcripts")}</Text>
+      <If when={props.agentId}><Text class="text-sm text-muted-foreground">{`${t("archive.panel.agent")} · ${props.agentId}`}</Text></If>
+      <PanelInput accessibilityLabel={t("archive.panel.archive_search_query")} placeholder={t("archive.panel.search_terms")} value={query()}
         onChange={({ value }) => query.set(value)} />
       <PanelAction tone="primary" class="self-start" onPress={() => void search()}
-        disabled={busy() || !query().trim() || [...query().trim()].length > 256} label={t("Search transcripts", "搜索对话记录")} />
-      <If when={busy()}><PanelStatus message={t("Searching archived transcripts…", "正在搜索已归档对话…")} /></If>
-      <If when={error()}><PanelStatus error message={t("Archive search is unavailable.", "无法搜索会话归档。")} /></If>
-      <If when={matches()?.length === 0}><PanelEmpty text={t("No archived transcripts match.", "没有符合条件的已归档对话。")} /></If>
+        disabled={busy() || !query().trim() || [...query().trim()].length > 256} label={t("archive.panel.search_transcripts")} />
+      <If when={busy()}><PanelStatus message={t("archive.panel.searching_archived_transcripts")} /></If>
+      <If when={error()}><PanelStatus error message={t("archive.panel.archive_search_is_unavailable")} /></If>
+      <If when={matches()?.length === 0}><PanelEmpty text={t("archive.panel.no_archived_transcripts_match")} /></If>
       <Each of={matches() ?? []} key={(match) => match.session_id}>
         {(match) => <PanelSection gap="gap-1">
           <Text class="text-sm text-foreground">{match().session_id}</Text>
-          <Text class="text-sm text-muted-foreground">{`${match().agent_id} · ${archiveDate(match().started_at, props.chinese?.() ?? false)}`}</Text>
+          <Text class="text-sm text-muted-foreground">{`${match().agent_id} · ${archiveDate(match().started_at, t)}`}</Text>
           <Text class="text-sm text-muted-foreground">{match().excerpt}</Text>
-          <PanelAction class="self-start" accessibilityLabel={t(`Preview search result ${match().session_id}`, `预览搜索结果 ${match().session_id}`)}
-            onPress={() => props.onSelect(match().session_id)} label={t("Preview transcript", "预览对话记录")} />
+          <PanelAction class="self-start" accessibilityLabel={t("archive.panel.preview_search_result_session_id", { session_id: String(match().session_id) })}
+            onPress={() => props.onSelect(match().session_id)} label={t("archive.panel.preview_transcript")} />
         </PanelSection>}
       </Each>
     </View>

@@ -4955,7 +4955,7 @@ test("Settings execution validates both ranges and can retry failed readback", a
   expect(rpcCalls(app, "execution_config.update")).toBe(2);
 });
 
-test("Session history uses scoped summaries, pages, and submitted filters", async () => {
+test("i18n_archive_switch Session history uses scoped summaries, pages, and submitted filters", async () => {
   const app = await openPanel({ width: 1280, host: { handlers: gateway({
     "memory.sessions.preview": (params) => {
       const { session_id, section } = params as { session_id: string; section?: string };
@@ -4980,6 +4980,13 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   expect(rpcParams(app, "memory.sessions.summary")).toEqual([{ limit: 20, offset: 0 }]);
   await app.press("label:Preview archived session agent:main:archive:first");
   await app.waitFor("Scoped archived transcript contents");
+  await app.waitFor("Showing the first 64 KiB of this transcript.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:预览归档会话 agent:main:archive:first");
+  await app.waitFor("仅显示对话记录的前 64 KiB。");
+  expect(app.shows("Scoped archived transcript contents")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Preview archived session agent:main:archive:first");
   await app.waitFor("Showing the first 64 KiB of this transcript.");
   expect(rpcParams(app, "memory.sessions.preview")).toEqual([{ session_id: "agent:main:archive:first" }]);
   await app.press("Archived attachments");

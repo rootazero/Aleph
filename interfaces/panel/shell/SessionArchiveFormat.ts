@@ -1,5 +1,6 @@
-export function archiveDate(seconds: number, chinese: boolean): string {
-  return new Date(seconds * 1000).toLocaleString(chinese ? "zh-CN" : "en-US");
+import type { Translator } from "../i18n";
+export function archiveDate(seconds: number, t: Translator): string {
+  return new Date(seconds * 1000).toLocaleString(t.locale());
 }
 
 // The Gateway returns bounded Markdown snapshots. Preserve the snapshot verbatim

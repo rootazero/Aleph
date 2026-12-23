@@ -310,6 +310,80 @@ export type Args = {
   "approval.panel.voice": undefined;
   "approval.panel.waiting_for_the_bound_desktop_operator": undefined;
   "approval.panel.waiting_for_the_bound_operator_to_respond_on_the_trusted": undefined;
+  "archive.panel.agent": undefined;
+  "archive.panel.agent_id": undefined;
+  "archive.panel.all": undefined;
+  "archive.panel.archive_details": undefined;
+  "archive.panel.archive_preview_is_unavailable": undefined;
+  "archive.panel.archive_search_is_unavailable": undefined;
+  "archive.panel.archive_search_query": undefined;
+  "archive.panel.archived": undefined;
+  "archive.panel.archived_attachments": undefined;
+  "archive.panel.archived_tool_outputs": undefined;
+  "archive.panel.archived_transcript": undefined;
+  "archive.panel.attachments": undefined;
+  "archive.panel.back_to_session_filters": undefined;
+  "archive.panel.back_to_session_history": undefined;
+  "archive.panel.calendar": undefined;
+  "archive.panel.chat_is_unavailable": undefined;
+  "archive.panel.choose_end_date": undefined;
+  "archive.panel.choose_start_date": undefined;
+  "archive.panel.clear_session_history_filters": undefined;
+  "archive.panel.compressed": undefined;
+  "archive.panel.could_not_download_this_attachment": undefined;
+  "archive.panel.could_not_read_this_archived_image": undefined;
+  "archive.panel.download": undefined;
+  "archive.panel.download_filename": { "filename": string };
+  "archive.panel.ended": undefined;
+  "archive.panel.enter_valid_dates_in_yyyy_mm_dd_order": undefined;
+  "archive.panel.filter_session_history": undefined;
+  "archive.panel.from_yyyy_mm_dd_utc": undefined;
+  "archive.panel.inline_preview_unavailable": undefined;
+  "archive.panel.loading_archive_preview": undefined;
+  "archive.panel.loading_image_preview": undefined;
+  "archive.panel.loading_session_history": undefined;
+  "archive.panel.message_count": { "count": number };
+  "archive.panel.mime_size_b": { "mime": string, "size": string };
+  "archive.panel.next_session_history_page": undefined;
+  "archive.panel.no_archived_transcripts_match": undefined;
+  "archive.panel.no_attachments_were_recorded": undefined;
+  "archive.panel.no_sessions_match_these_filters": undefined;
+  "archive.panel.no_tool_outputs_were_recorded": undefined;
+  "archive.panel.open_in_chat": undefined;
+  "archive.panel.page_value1": { "value1": string };
+  "archive.panel.pending": undefined;
+  "archive.panel.preview_archived_session_session_id": { "session_id": string };
+  "archive.panel.preview_filename": { "filename": string };
+  "archive.panel.preview_image": undefined;
+  "archive.panel.preview_search_result_session_id": { "session_id": string };
+  "archive.panel.preview_transcript": undefined;
+  "archive.panel.previous_session_history_page": undefined;
+  "archive.panel.retry_archive_preview": undefined;
+  "archive.panel.retry_session_history": undefined;
+  "archive.panel.save_as": undefined;
+  "archive.panel.search_archived_transcripts": undefined;
+  "archive.panel.search_session_history": undefined;
+  "archive.panel.search_terms": undefined;
+  "archive.panel.search_transcripts": undefined;
+  "archive.panel.searching_archived_transcripts": undefined;
+  "archive.panel.second_count": { "count": number };
+  "archive.panel.select_a_session_to_view_details": undefined;
+  "archive.panel.session_count": { "count": number };
+  "archive.panel.session_history": undefined;
+  "archive.panel.session_history_agent": undefined;
+  "archive.panel.session_history_end_date": undefined;
+  "archive.panel.session_history_is_unavailable": undefined;
+  "archive.panel.session_history_start_date": undefined;
+  "archive.panel.session_history_workspace": undefined;
+  "archive.panel.session_status": undefined;
+  "archive.panel.showing_the_first_64_kib_of_these_tool_outputs": undefined;
+  "archive.panel.showing_the_first_64_kib_of_this_transcript": undefined;
+  "archive.panel.this_archived_transcript_is_empty": undefined;
+  "archive.panel.through_yyyy_mm_dd_utc": undefined;
+  "archive.panel.tool_call_count": { "count": number };
+  "archive.panel.tool_outputs": undefined;
+  "archive.panel.transcript": undefined;
+  "archive.panel.workspace_identifier": undefined;
   "browser.panel.action_timeout": undefined;
   "browser.panel.aleph_cdp_obscura": undefined;
   "browser.panel.allowed_domains": undefined;
@@ -6224,6 +6298,524 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Waiting for the bound operator to respond on the trusted desktop.";
           case "zh-Hans": return "正在等待已绑定的操作员在受信任的桌面上响应。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent";
+          case "zh-Hans": return "代理";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.agent_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent ID";
+          case "zh-Hans": return "代理 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All";
+          case "zh-Hans": return "全部";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.archive_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archive details";
+          case "zh-Hans": return "归档详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.archive_preview_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archive preview is unavailable.";
+          case "zh-Hans": return "无法读取会话归档预览。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.archive_search_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archive search is unavailable.";
+          case "zh-Hans": return "无法搜索会话归档。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.archive_search_query":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archive search query";
+          case "zh-Hans": return "归档搜索词";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.archived":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archived";
+          case "zh-Hans": return "已归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.archived_attachments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archived attachments";
+          case "zh-Hans": return "归档附件";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.archived_tool_outputs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archived tool outputs";
+          case "zh-Hans": return "归档工具输出";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.archived_transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archived transcript";
+          case "zh-Hans": return "归档对话记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.attachments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Attachments";
+          case "zh-Hans": return "附件";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.back_to_session_filters":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to session filters";
+          case "zh-Hans": return "返回会话筛选";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.back_to_session_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to session history";
+          case "zh-Hans": return "返回会话历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.calendar":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Calendar";
+          case "zh-Hans": return "日历";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.chat_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat is unavailable.";
+          case "zh-Hans": return "无法打开聊天。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.choose_end_date":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose end date";
+          case "zh-Hans": return "选择截止日期";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.choose_start_date":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose start date";
+          case "zh-Hans": return "选择起始日期";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.clear_session_history_filters":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear session history filters";
+          case "zh-Hans": return "清除会话历史筛选条件";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.compressed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compressed";
+          case "zh-Hans": return "已压缩";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.could_not_download_this_attachment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not download this attachment.";
+          case "zh-Hans": return "无法下载此附件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.could_not_read_this_archived_image":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read this archived image.";
+          case "zh-Hans": return "无法读取归档图片。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.download":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Download";
+          case "zh-Hans": return "下载";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.download_filename":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "filename") || typeof args["filename"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Download " + String(args["filename"]);
+          case "zh-Hans": return "下载" + String(args["filename"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.ended":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ended";
+          case "zh-Hans": return "结束于";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.enter_valid_dates_in_yyyy_mm_dd_order":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter valid dates in YYYY-MM-DD order.";
+          case "zh-Hans": return "请输入有效日期（YYYY-MM-DD），起始日期须早于或等于截止日期。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.filter_session_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Filter session history";
+          case "zh-Hans": return "筛选会话历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.from_yyyy_mm_dd_utc":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "From YYYY-MM-DD (UTC)";
+          case "zh-Hans": return "起始日期 YYYY-MM-DD（UTC）";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.inline_preview_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inline preview unavailable.";
+          case "zh-Hans": return "无法在此处预览。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.loading_archive_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading archive preview…";
+          case "zh-Hans": return "正在加载会话归档预览…";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.loading_image_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading image preview…";
+          case "zh-Hans": return "正在加载图片预览…";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.loading_session_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading session history…";
+          case "zh-Hans": return "正在加载会话历史…";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.message_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " message" : String(args["count"]) + " messages";
+          case "zh-Hans": return String(args["count"]) + " 条消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.mime_size_b":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "mime") || typeof args["mime"] !== "string" || !Object.hasOwn(args, "size") || typeof args["size"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["mime"]) + " · " + String(args["size"]) + " B";
+          case "zh-Hans": return String(args["mime"]) + " · " + String(args["size"]) + " 字节";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.next_session_history_page":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next session history page";
+          case "zh-Hans": return "下一页会话历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.no_archived_transcripts_match":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No archived transcripts match.";
+          case "zh-Hans": return "没有符合条件的已归档对话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.no_attachments_were_recorded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No attachments were recorded.";
+          case "zh-Hans": return "没有保存附件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.no_sessions_match_these_filters":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No sessions match these filters.";
+          case "zh-Hans": return "没有符合筛选条件的会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.no_tool_outputs_were_recorded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No tool outputs were recorded.";
+          case "zh-Hans": return "没有保存工具输出。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.open_in_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open in Chat";
+          case "zh-Hans": return "在聊天中打开";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.page_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Page " + String(args["value1"]);
+          case "zh-Hans": return "第 " + String(args["value1"]) + " 页";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pending";
+          case "zh-Hans": return "待压缩";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.preview_archived_session_session_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "session_id") || typeof args["session_id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview archived session " + String(args["session_id"]);
+          case "zh-Hans": return "预览归档会话 " + String(args["session_id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.preview_filename":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "filename") || typeof args["filename"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview " + String(args["filename"]);
+          case "zh-Hans": return "预览" + String(args["filename"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.preview_image":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview image";
+          case "zh-Hans": return "预览图片";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.preview_search_result_session_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "session_id") || typeof args["session_id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview search result " + String(args["session_id"]);
+          case "zh-Hans": return "预览搜索结果 " + String(args["session_id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.preview_transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview transcript";
+          case "zh-Hans": return "预览对话记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.previous_session_history_page":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Previous session history page";
+          case "zh-Hans": return "上一页会话历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.retry_archive_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry archive preview";
+          case "zh-Hans": return "重试读取归档预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.retry_session_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry session history";
+          case "zh-Hans": return "重试读取会话历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.save_as":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save as…";
+          case "zh-Hans": return "另存为…";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.search_archived_transcripts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search archived transcripts";
+          case "zh-Hans": return "搜索已归档对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.search_session_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search session history";
+          case "zh-Hans": return "搜索会话历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.search_terms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search terms";
+          case "zh-Hans": return "搜索词";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.search_transcripts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search transcripts";
+          case "zh-Hans": return "搜索对话记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.searching_archived_transcripts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Searching archived transcripts…";
+          case "zh-Hans": return "正在搜索已归档对话…";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.second_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " second" : String(args["count"]) + " seconds";
+          case "zh-Hans": return String(args["count"]) + " 秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.select_a_session_to_view_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a session to view details";
+          case "zh-Hans": return "选择会话以查看详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.session_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " session" : String(args["count"]) + " sessions";
+          case "zh-Hans": return String(args["count"]) + " 个会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.session_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session history";
+          case "zh-Hans": return "会话历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.session_history_agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session history agent";
+          case "zh-Hans": return "会话历史代理";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.session_history_end_date":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session history end date";
+          case "zh-Hans": return "会话历史截止日期";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.session_history_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session history is unavailable.";
+          case "zh-Hans": return "无法读取会话历史。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.session_history_start_date":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session history start date";
+          case "zh-Hans": return "会话历史起始日期";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.session_history_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session history workspace";
+          case "zh-Hans": return "会话历史工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.session_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session status";
+          case "zh-Hans": return "会话状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.showing_the_first_64_kib_of_these_tool_outputs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Showing the first 64 KiB of these tool outputs.";
+          case "zh-Hans": return "仅显示工具输出的前 64 KiB。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.showing_the_first_64_kib_of_this_transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Showing the first 64 KiB of this transcript.";
+          case "zh-Hans": return "仅显示对话记录的前 64 KiB。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.this_archived_transcript_is_empty":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This archived transcript is empty.";
+          case "zh-Hans": return "此归档对话记录为空。";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.through_yyyy_mm_dd_utc":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Through YYYY-MM-DD (UTC)";
+          case "zh-Hans": return "截止日期 YYYY-MM-DD（UTC）";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.tool_call_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " tool call" : String(args["count"]) + " tool calls";
+          case "zh-Hans": return String(args["count"]) + " 次工具调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.tool_outputs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tool outputs";
+          case "zh-Hans": return "工具输出";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.transcript":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Transcript";
+          case "zh-Hans": return "对话记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "archive.panel.workspace_identifier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace ID";
+          case "zh-Hans": return "工作区 ID";
         }
         throw new RangeError("Unknown locale");
       case "browser.panel.action_timeout":

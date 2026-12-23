@@ -440,6 +440,101 @@
     "approval.panel.voice": {},
     "approval.panel.waiting_for_the_bound_desktop_operator": {},
     "approval.panel.waiting_for_the_bound_operator_to_respond_on_the_trusted": {},
+    "archive.panel.agent": {},
+    "archive.panel.agent_id": {},
+    "archive.panel.all": {},
+    "archive.panel.archive_details": {},
+    "archive.panel.archive_preview_is_unavailable": {},
+    "archive.panel.archive_search_is_unavailable": {},
+    "archive.panel.archive_search_query": {},
+    "archive.panel.archived": {},
+    "archive.panel.archived_attachments": {},
+    "archive.panel.archived_tool_outputs": {},
+    "archive.panel.archived_transcript": {},
+    "archive.panel.attachments": {},
+    "archive.panel.back_to_session_filters": {},
+    "archive.panel.back_to_session_history": {},
+    "archive.panel.calendar": {},
+    "archive.panel.chat_is_unavailable": {},
+    "archive.panel.choose_end_date": {},
+    "archive.panel.choose_start_date": {},
+    "archive.panel.clear_session_history_filters": {},
+    "archive.panel.compressed": {},
+    "archive.panel.could_not_download_this_attachment": {},
+    "archive.panel.could_not_read_this_archived_image": {},
+    "archive.panel.download": {},
+    "archive.panel.download_filename": {
+      "filename": "string"
+    },
+    "archive.panel.ended": {},
+    "archive.panel.enter_valid_dates_in_yyyy_mm_dd_order": {},
+    "archive.panel.filter_session_history": {},
+    "archive.panel.from_yyyy_mm_dd_utc": {},
+    "archive.panel.inline_preview_unavailable": {},
+    "archive.panel.loading_archive_preview": {},
+    "archive.panel.loading_image_preview": {},
+    "archive.panel.loading_session_history": {},
+    "archive.panel.message_count": {
+      "count": "integer"
+    },
+    "archive.panel.mime_size_b": {
+      "mime": "string",
+      "size": "string"
+    },
+    "archive.panel.next_session_history_page": {},
+    "archive.panel.no_archived_transcripts_match": {},
+    "archive.panel.no_attachments_were_recorded": {},
+    "archive.panel.no_sessions_match_these_filters": {},
+    "archive.panel.no_tool_outputs_were_recorded": {},
+    "archive.panel.open_in_chat": {},
+    "archive.panel.page_value1": {
+      "value1": "string"
+    },
+    "archive.panel.pending": {},
+    "archive.panel.preview_archived_session_session_id": {
+      "session_id": "string"
+    },
+    "archive.panel.preview_filename": {
+      "filename": "string"
+    },
+    "archive.panel.preview_image": {},
+    "archive.panel.preview_search_result_session_id": {
+      "session_id": "string"
+    },
+    "archive.panel.preview_transcript": {},
+    "archive.panel.previous_session_history_page": {},
+    "archive.panel.retry_archive_preview": {},
+    "archive.panel.retry_session_history": {},
+    "archive.panel.save_as": {},
+    "archive.panel.search_archived_transcripts": {},
+    "archive.panel.search_session_history": {},
+    "archive.panel.search_terms": {},
+    "archive.panel.search_transcripts": {},
+    "archive.panel.searching_archived_transcripts": {},
+    "archive.panel.second_count": {
+      "count": "integer"
+    },
+    "archive.panel.select_a_session_to_view_details": {},
+    "archive.panel.session_count": {
+      "count": "integer"
+    },
+    "archive.panel.session_history": {},
+    "archive.panel.session_history_agent": {},
+    "archive.panel.session_history_end_date": {},
+    "archive.panel.session_history_is_unavailable": {},
+    "archive.panel.session_history_start_date": {},
+    "archive.panel.session_history_workspace": {},
+    "archive.panel.session_status": {},
+    "archive.panel.showing_the_first_64_kib_of_these_tool_outputs": {},
+    "archive.panel.showing_the_first_64_kib_of_this_transcript": {},
+    "archive.panel.this_archived_transcript_is_empty": {},
+    "archive.panel.through_yyyy_mm_dd_utc": {},
+    "archive.panel.tool_call_count": {
+      "count": "integer"
+    },
+    "archive.panel.tool_outputs": {},
+    "archive.panel.transcript": {},
+    "archive.panel.workspace_identifier": {},
     "browser.panel.action_timeout": {},
     "browser.panel.aleph_cdp_obscura": {},
     "browser.panel.allowed_domains": {},

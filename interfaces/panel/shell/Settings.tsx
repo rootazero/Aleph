@@ -218,7 +218,7 @@ export function Settings(props: FontStatusProps & {
           </PanelSection>
         </If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} t={props.t} />}</If>
-        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
+        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} t={props.t} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} t={props.t} />}</If>
         <If when={sdk && shows("plugins")}>
           {() => sdk && capabilities && <GatewayPlugins t={props.t} sdk={sdk} capabilitySettings={capabilities} />}
