@@ -3542,7 +3542,7 @@ test("Security form edits rule rows, limits, and built-in PII in one save", asyn
   });
 });
 
-test("Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
+test("i18n_security_switch Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
   let outcome = "regex";
   const app = await openSecurity({
     [securityGet]: () => outcome === "committed" ? new FixtureRefusal("Offline during readback")
@@ -3559,6 +3559,11 @@ test("Security invalid, conflicting, and readback failures preserve appropriate 
   await app.clear("label:Maximum redirects");
   await app.type("label:Maximum redirects", "256");
   await app.press("label:Save security settings");
+  await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("最大重定向次数必须是 0 至 255 之间的整数。");
+  expect(app.value("label:最大重定向次数")).toBe("256");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
   expect(rpcCalls(app, securityUpdate)).toBe(0);
   await app.clear("label:Maximum redirects");

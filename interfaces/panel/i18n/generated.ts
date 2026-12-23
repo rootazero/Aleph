@@ -2720,6 +2720,96 @@ export type Args = {
   "providers.panel.search_url_fetch_providers": undefined;
   "providers.panel.search_verify_the_saved_connection_to_make_this_provider": undefined;
   "providers.panel.search_working": undefined;
+  "security.panel.action": undefined;
+  "security.panel.add_action_name": { "action_name": string };
+  "security.panel.admin": undefined;
+  "security.panel.alias": undefined;
+  "security.panel.all_networks": undefined;
+  "security.panel.allow_private_networks": undefined;
+  "security.panel.allowed_hosts": undefined;
+  "security.panel.apply_the_changes_to_gateway_access_or_outbound_protection": undefined;
+  "security.panel.bank_card": undefined;
+  "security.panel.block": undefined;
+  "security.panel.block_private_networks": undefined;
+  "security.panel.blocked_hosts": undefined;
+  "security.panel.blocked_patterns": undefined;
+  "security.panel.blocked_rule": undefined;
+  "security.panel.bucket_max_requests_and_burst_allowance_together_must_be_at": { "bucket": string, "max": string };
+  "security.panel.built_in_pii_detection": undefined;
+  "security.panel.burst_allowance": undefined;
+  "security.panel.cancel_access_changes": undefined;
+  "security.panel.check_the_highlighted_security_fields": undefined;
+  "security.panel.confirm_access_changes": undefined;
+  "security.panel.critical": undefined;
+  "security.panel.custom_pii_rule": undefined;
+  "security.panel.custom_pii_rules": undefined;
+  "security.panel.dangerous": undefined;
+  "security.panel.dangerous_patterns_require_confirmation": undefined;
+  "security.panel.dangerous_rule": undefined;
+  "security.panel.disable_built_in_pii_detection": undefined;
+  "security.panel.disable_custom_shell_rules": undefined;
+  "security.panel.disable_name_detection": { "name": string };
+  "security.panel.disable_outbound_protection": undefined;
+  "security.panel.disable_sandbox_rate_limits": undefined;
+  "security.panel.draft_reset_to_the_last_gateway_snapshot": undefined;
+  "security.panel.email": undefined;
+  "security.panel.enable_built_in_pii_detection": undefined;
+  "security.panel.enable_custom_shell_rules": undefined;
+  "security.panel.enable_name_detection": { "name": string };
+  "security.panel.enable_outbound_protection": undefined;
+  "security.panel.enable_sandbox_rate_limits": undefined;
+  "security.panel.gateway_access": undefined;
+  "security.panel.gateway_binds_to": undefined;
+  "security.panel.high": undefined;
+  "security.panel.identity_number": undefined;
+  "security.panel.label_action": { "label": string };
+  "security.panel.label_alias": { "label": string };
+  "security.panel.label_must_be_a_whole_number_from_0_to_max": { "label": string, "max": string };
+  "security.panel.label_name": { "label": string };
+  "security.panel.label_pattern": { "label": string };
+  "security.panel.label_placeholder": { "label": string };
+  "security.panel.label_reason": { "label": string };
+  "security.panel.label_secret_name": { "label": string };
+  "security.panel.label_severity": { "label": string };
+  "security.panel.leak_pattern": undefined;
+  "security.panel.leak_patterns": undefined;
+  "security.panel.loopback_only": undefined;
+  "security.panel.low": undefined;
+  "security.panel.max_requests": undefined;
+  "security.panel.maximum_redirects": undefined;
+  "security.panel.medium": undefined;
+  "security.panel.name": undefined;
+  "security.panel.off": undefined;
+  "security.panel.outbound_request_protection": undefined;
+  "security.panel.pattern": undefined;
+  "security.panel.phone": undefined;
+  "security.panel.placeholder": undefined;
+  "security.panel.rate_label": { "bucket": string, "field": string };
+  "security.panel.read": undefined;
+  "security.panel.reason_optional": undefined;
+  "security.panel.refresh_security_settings": undefined;
+  "security.panel.reload_security_settings_and_discard_draft": undefined;
+  "security.panel.reload_security_settings_to_check_the_save_result": undefined;
+  "security.panel.remove_action_name_index": { "action_name": string, "index": string };
+  "security.panel.reset_security_draft": undefined;
+  "security.panel.sandbox_rate_limits": undefined;
+  "security.panel.save_security_settings": undefined;
+  "security.panel.secret_name": undefined;
+  "security.panel.secrets_protection": undefined;
+  "security.panel.security": undefined;
+  "security.panel.security_settings_saved": undefined;
+  "security.panel.security_settings_saved_reload_to_read_the_current_settings": undefined;
+  "security.panel.security_settings_saved_restart_the_gateway_to_apply_all_changes": undefined;
+  "security.panel.security_settings_saved_restart_the_gateway_to_apply_all_changes_reload": undefined;
+  "security.panel.severity": undefined;
+  "security.panel.shell_rules": undefined;
+  "security.panel.use_all_networks": undefined;
+  "security.panel.use_loopback_only": undefined;
+  "security.panel.virtual_key": undefined;
+  "security.panel.virtual_keys": undefined;
+  "security.panel.warn": undefined;
+  "security.panel.window_seconds": undefined;
+  "security.panel.write": undefined;
   "settings.automatic": undefined;
   "settings.chinese": undefined;
   "settings.english": undefined;
@@ -22220,6 +22310,636 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Working…";
           case "zh-Hans": return "正在处理…";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.action":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Action";
+          case "zh-Hans": return "处理方式";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.add_action_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "action_name") || typeof args["action_name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add " + String(args["action_name"]);
+          case "zh-Hans": return "添加" + String(args["action_name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.admin":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Admin";
+          case "zh-Hans": return "管理";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.alias":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Alias";
+          case "zh-Hans": return "别名";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.all_networks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "all networks";
+          case "zh-Hans": return "所有网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.allow_private_networks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow private networks";
+          case "zh-Hans": return "允许私有网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.allowed_hosts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allowed hosts";
+          case "zh-Hans": return "允许的主机";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.apply_the_changes_to_gateway_access_or_outbound_protection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Apply the changes to Gateway access or outbound protection?";
+          case "zh-Hans": return "应用对 Gateway 访问或出站保护的更改？";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.bank_card":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "bank card";
+          case "zh-Hans": return "银行卡";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.block":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Block";
+          case "zh-Hans": return "阻止";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.block_private_networks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Block private networks";
+          case "zh-Hans": return "阻止私有网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.blocked_hosts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Blocked hosts";
+          case "zh-Hans": return "阻止的主机";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.blocked_patterns":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Blocked patterns";
+          case "zh-Hans": return "阻止规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.blocked_rule":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Blocked rule";
+          case "zh-Hans": return "阻止规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.bucket_max_requests_and_burst_allowance_together_must_be_at":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "bucket") || typeof args["bucket"] !== "string" || !Object.hasOwn(args, "max") || typeof args["max"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["bucket"]) + " max requests and burst allowance together must be at most " + String(args["max"]) + ".";
+          case "zh-Hans": return String(args["bucket"]) + "请求上限与突发额度之和不得超过 " + String(args["max"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.built_in_pii_detection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Built-in PII detection";
+          case "zh-Hans": return "内置个人信息检测";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.burst_allowance":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "burst allowance";
+          case "zh-Hans": return "突发额度";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.cancel_access_changes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel access changes";
+          case "zh-Hans": return "取消访问更改";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.check_the_highlighted_security_fields":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check the highlighted security fields.";
+          case "zh-Hans": return "请检查标出的安全设置字段。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.confirm_access_changes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm access changes";
+          case "zh-Hans": return "确认访问更改";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.critical":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Critical";
+          case "zh-Hans": return "严重";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.custom_pii_rule":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Custom PII rule";
+          case "zh-Hans": return "自定义个人信息规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.custom_pii_rules":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Custom PII rules";
+          case "zh-Hans": return "自定义个人信息规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.dangerous":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dangerous";
+          case "zh-Hans": return "危险";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.dangerous_patterns_require_confirmation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dangerous patterns (require confirmation)";
+          case "zh-Hans": return "危险规则（需要确认）";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.dangerous_rule":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dangerous rule";
+          case "zh-Hans": return "危险规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.disable_built_in_pii_detection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable built-in PII detection";
+          case "zh-Hans": return "停用内置个人信息检测";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.disable_custom_shell_rules":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable custom shell rules";
+          case "zh-Hans": return "停用自定义 Shell 规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.disable_name_detection":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable " + String(args["name"]) + " detection";
+          case "zh-Hans": return "停用" + String(args["name"]) + "检测";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.disable_outbound_protection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable outbound protection";
+          case "zh-Hans": return "停用出站保护";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.disable_sandbox_rate_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable sandbox rate limits";
+          case "zh-Hans": return "停用沙箱速率限制";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.draft_reset_to_the_last_gateway_snapshot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Draft reset to the last Gateway snapshot.";
+          case "zh-Hans": return "已重置为最近一次 Gateway 快照。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.email":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "email";
+          case "zh-Hans": return "电子邮件";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.enable_built_in_pii_detection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable built-in PII detection";
+          case "zh-Hans": return "启用内置个人信息检测";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.enable_custom_shell_rules":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable custom shell rules";
+          case "zh-Hans": return "启用自定义 Shell 规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.enable_name_detection":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable " + String(args["name"]) + " detection";
+          case "zh-Hans": return "启用" + String(args["name"]) + "检测";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.enable_outbound_protection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable outbound protection";
+          case "zh-Hans": return "启用出站保护";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.enable_sandbox_rate_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable sandbox rate limits";
+          case "zh-Hans": return "启用沙箱速率限制";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.gateway_access":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway access";
+          case "zh-Hans": return "Gateway 访问";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.gateway_binds_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway binds to";
+          case "zh-Hans": return "Gateway 绑定到";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.high":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "High";
+          case "zh-Hans": return "高";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.identity_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "identity number";
+          case "zh-Hans": return "身份证号";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_action":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " action";
+          case "zh-Hans": return String(args["label"]) + " 处理方式";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_alias":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " alias";
+          case "zh-Hans": return String(args["label"]) + " 别名";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_must_be_a_whole_number_from_0_to_max":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string" || !Object.hasOwn(args, "max") || typeof args["max"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " must be a whole number from 0 to " + String(args["max"]) + ".";
+          case "zh-Hans": return String(args["label"]) + "必须是 0 至 " + String(args["max"]) + " 之间的整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " name";
+          case "zh-Hans": return String(args["label"]) + " 名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_pattern":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " pattern";
+          case "zh-Hans": return String(args["label"]) + " 模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_placeholder":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " placeholder";
+          case "zh-Hans": return String(args["label"]) + " 替换文本";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " reason";
+          case "zh-Hans": return String(args["label"]) + " 原因（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_secret_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " secret name";
+          case "zh-Hans": return String(args["label"]) + " 密钥名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.label_severity":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " severity";
+          case "zh-Hans": return String(args["label"]) + " 严重程度";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.leak_pattern":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Leak pattern";
+          case "zh-Hans": return "泄露规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.leak_patterns":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Leak patterns";
+          case "zh-Hans": return "泄露规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.loopback_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "loopback only";
+          case "zh-Hans": return "仅回环地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.low":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Low";
+          case "zh-Hans": return "低";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.max_requests":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "max requests";
+          case "zh-Hans": return "请求上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.maximum_redirects":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum redirects";
+          case "zh-Hans": return "最大重定向次数";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.medium":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Medium";
+          case "zh-Hans": return "中";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Name";
+          case "zh-Hans": return "名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.off":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Off";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.outbound_request_protection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Outbound request protection";
+          case "zh-Hans": return "出站请求保护";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.pattern":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pattern";
+          case "zh-Hans": return "模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.phone":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "phone";
+          case "zh-Hans": return "电话号码";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.placeholder":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Placeholder";
+          case "zh-Hans": return "替换文本";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.rate_label":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "bucket") || typeof args["bucket"] !== "string" || !Object.hasOwn(args, "field") || typeof args["field"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["bucket"]) + " " + String(args["field"]);
+          case "zh-Hans": return String(args["bucket"]) + " " + String(args["field"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read";
+          case "zh-Hans": return "读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.reason_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reason (optional)";
+          case "zh-Hans": return "原因（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.refresh_security_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh security settings";
+          case "zh-Hans": return "刷新安全设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.reload_security_settings_and_discard_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload security settings and discard draft";
+          case "zh-Hans": return "重新载入安全设置并放弃草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.reload_security_settings_to_check_the_save_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload security settings to check the save result.";
+          case "zh-Hans": return "重新加载安全设置以检查保存结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.remove_action_name_index":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "action_name") || typeof args["action_name"] !== "string" || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["action_name"]) + " " + String(args["index"]);
+          case "zh-Hans": return "移除" + String(args["action_name"]) + " " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.reset_security_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reset security draft";
+          case "zh-Hans": return "重置安全设置草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.sandbox_rate_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sandbox rate limits";
+          case "zh-Hans": return "沙箱速率限制";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.save_security_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save security settings";
+          case "zh-Hans": return "保存安全设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.secret_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Secret name";
+          case "zh-Hans": return "密钥名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.secrets_protection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Secrets protection";
+          case "zh-Hans": return "密钥保护";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.security":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Security";
+          case "zh-Hans": return "安全";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.security_settings_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Security settings saved.";
+          case "zh-Hans": return "安全设置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.security_settings_saved_reload_to_read_the_current_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Security settings saved. Reload to read the current settings.";
+          case "zh-Hans": return "安全设置已保存。请重新加载以读取当前设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.security_settings_saved_restart_the_gateway_to_apply_all_changes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Security settings saved. Restart the Gateway to apply all changes.";
+          case "zh-Hans": return "安全设置已保存。重启 Gateway 后全部更改生效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.security_settings_saved_restart_the_gateway_to_apply_all_changes_reload":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Security settings saved. Restart the Gateway to apply all changes. Reload to read the current settings.";
+          case "zh-Hans": return "安全设置已保存。重启 Gateway 后全部更改生效。请重新加载以读取当前设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.severity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Severity";
+          case "zh-Hans": return "严重程度";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.shell_rules":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shell rules";
+          case "zh-Hans": return "Shell 规则";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.use_all_networks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use all networks";
+          case "zh-Hans": return "使用所有网络";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.use_loopback_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use loopback only";
+          case "zh-Hans": return "仅使用回环地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.virtual_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Virtual key";
+          case "zh-Hans": return "虚拟密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.virtual_keys":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Virtual keys";
+          case "zh-Hans": return "虚拟密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.warn":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Warn";
+          case "zh-Hans": return "警告";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.window_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "window seconds";
+          case "zh-Hans": return "窗口秒数";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.write":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Write";
+          case "zh-Hans": return "写入";
         }
         throw new RangeError("Unknown locale");
       case "settings.automatic":

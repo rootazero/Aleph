@@ -3475,6 +3475,130 @@
     "providers.panel.search_url_fetch_providers": {},
     "providers.panel.search_verify_the_saved_connection_to_make_this_provider": {},
     "providers.panel.search_working": {},
+    "security.panel.action": {},
+    "security.panel.add_action_name": {
+      "action_name": "string"
+    },
+    "security.panel.admin": {},
+    "security.panel.alias": {},
+    "security.panel.all_networks": {},
+    "security.panel.allow_private_networks": {},
+    "security.panel.allowed_hosts": {},
+    "security.panel.apply_the_changes_to_gateway_access_or_outbound_protection": {},
+    "security.panel.bank_card": {},
+    "security.panel.block": {},
+    "security.panel.block_private_networks": {},
+    "security.panel.blocked_hosts": {},
+    "security.panel.blocked_patterns": {},
+    "security.panel.blocked_rule": {},
+    "security.panel.bucket_max_requests_and_burst_allowance_together_must_be_at": {
+      "bucket": "string",
+      "max": "string"
+    },
+    "security.panel.built_in_pii_detection": {},
+    "security.panel.burst_allowance": {},
+    "security.panel.cancel_access_changes": {},
+    "security.panel.check_the_highlighted_security_fields": {},
+    "security.panel.confirm_access_changes": {},
+    "security.panel.critical": {},
+    "security.panel.custom_pii_rule": {},
+    "security.panel.custom_pii_rules": {},
+    "security.panel.dangerous": {},
+    "security.panel.dangerous_patterns_require_confirmation": {},
+    "security.panel.dangerous_rule": {},
+    "security.panel.disable_built_in_pii_detection": {},
+    "security.panel.disable_custom_shell_rules": {},
+    "security.panel.disable_name_detection": {
+      "name": "string"
+    },
+    "security.panel.disable_outbound_protection": {},
+    "security.panel.disable_sandbox_rate_limits": {},
+    "security.panel.draft_reset_to_the_last_gateway_snapshot": {},
+    "security.panel.email": {},
+    "security.panel.enable_built_in_pii_detection": {},
+    "security.panel.enable_custom_shell_rules": {},
+    "security.panel.enable_name_detection": {
+      "name": "string"
+    },
+    "security.panel.enable_outbound_protection": {},
+    "security.panel.enable_sandbox_rate_limits": {},
+    "security.panel.gateway_access": {},
+    "security.panel.gateway_binds_to": {},
+    "security.panel.high": {},
+    "security.panel.identity_number": {},
+    "security.panel.label_action": {
+      "label": "string"
+    },
+    "security.panel.label_alias": {
+      "label": "string"
+    },
+    "security.panel.label_must_be_a_whole_number_from_0_to_max": {
+      "label": "string",
+      "max": "string"
+    },
+    "security.panel.label_name": {
+      "label": "string"
+    },
+    "security.panel.label_pattern": {
+      "label": "string"
+    },
+    "security.panel.label_placeholder": {
+      "label": "string"
+    },
+    "security.panel.label_reason": {
+      "label": "string"
+    },
+    "security.panel.label_secret_name": {
+      "label": "string"
+    },
+    "security.panel.label_severity": {
+      "label": "string"
+    },
+    "security.panel.leak_pattern": {},
+    "security.panel.leak_patterns": {},
+    "security.panel.loopback_only": {},
+    "security.panel.low": {},
+    "security.panel.max_requests": {},
+    "security.panel.maximum_redirects": {},
+    "security.panel.medium": {},
+    "security.panel.name": {},
+    "security.panel.off": {},
+    "security.panel.outbound_request_protection": {},
+    "security.panel.pattern": {},
+    "security.panel.phone": {},
+    "security.panel.placeholder": {},
+    "security.panel.rate_label": {
+      "bucket": "string",
+      "field": "string"
+    },
+    "security.panel.read": {},
+    "security.panel.reason_optional": {},
+    "security.panel.refresh_security_settings": {},
+    "security.panel.reload_security_settings_and_discard_draft": {},
+    "security.panel.reload_security_settings_to_check_the_save_result": {},
+    "security.panel.remove_action_name_index": {
+      "action_name": "string",
+      "index": "string"
+    },
+    "security.panel.reset_security_draft": {},
+    "security.panel.sandbox_rate_limits": {},
+    "security.panel.save_security_settings": {},
+    "security.panel.secret_name": {},
+    "security.panel.secrets_protection": {},
+    "security.panel.security": {},
+    "security.panel.security_settings_saved": {},
+    "security.panel.security_settings_saved_reload_to_read_the_current_settings": {},
+    "security.panel.security_settings_saved_restart_the_gateway_to_apply_all_changes": {},
+    "security.panel.security_settings_saved_restart_the_gateway_to_apply_all_changes_reload": {},
+    "security.panel.severity": {},
+    "security.panel.shell_rules": {},
+    "security.panel.use_all_networks": {},
+    "security.panel.use_loopback_only": {},
+    "security.panel.virtual_key": {},
+    "security.panel.virtual_keys": {},
+    "security.panel.warn": {},
+    "security.panel.window_seconds": {},
+    "security.panel.write": {},
     "settings.automatic": {},
     "settings.chinese": {},
     "settings.english": {},
