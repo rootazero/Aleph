@@ -15445,7 +15445,7 @@ test("Chat plan localizes controls without disturbing the subagent disclosure", 
   });
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.press("label:Open chat Release notes");
+  await app.press("label:打开聊天 Release notes");
   await app.waitFor("另外 5 条");
   await app.waitFor(`label:进行中 #6 ${plan.items[5].text}`);
   await app.press("label:显示子智能体");
