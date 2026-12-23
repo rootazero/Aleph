@@ -102,8 +102,7 @@ pub(super) fn prepare(
             .is_some_and(|p| p.get("catalog_submission").is_some());
     let requires_stable_key =
         is_note_mutation || is_roster_creation || is_queue_mutation || catalog;
-    // Desktop settlements, research and workbench commands have Core receipts. Transport
-    // replay would hide settlement or skip the fresh session and lease checks.
+    // Core receipts require fresh ownership and lease checks on every replay.
     let uses_core_receipt = matches!(
         req.method.as_str(),
         DESKTOP_ACT_METHOD
@@ -118,6 +117,7 @@ pub(super) fn prepare(
             | "workbench.import"
             | "workbench.export"
             | "workbench.trade"
+            | "chat.switch_agent"
     );
     let raw_key = req
         .params

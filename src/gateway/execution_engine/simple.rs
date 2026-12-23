@@ -171,6 +171,8 @@ impl SimpleExecutionEngine {
 
         let admission_slot = self.admission.slot(&request.session_key.to_key_string());
         let admission_permit = admission_slot.lock().await;
+        crate::gateway::handoff::check_registered_turn(&request.session_key, &run_id, &agent)
+            .await?;
 
         // Atomically check Idle and transition to Running to close the TOCTOU
         // window between an is_idle() probe and the later set_state(Running).
@@ -210,6 +212,7 @@ impl SimpleExecutionEngine {
                     steps_completed: 0,
                     current_tool: None,
                     cancel_tx: Some(cancel_tx),
+                    wake_cancellation: None,
                     cancel_token: cancel_token.clone(),
                     seq_counter: AtomicU64::new(0),
                     chunk_counter: AtomicU32::new(0),
@@ -378,6 +381,15 @@ impl SimpleExecutionEngine {
                             },
                         )
                         .await;
+                    if crate::gateway::handoff::desktop_key(&request.session_key) {
+                        super::helpers::stamp_run_meta(
+                            Some(svc.as_ref()),
+                            &request.session_key,
+                            &run_id,
+                            None,
+                        )
+                        .await;
+                    }
                 } else {
                     // Sole producer on this path — see the UserMessage branch
                     // above. No handle means this AssistantMessage never

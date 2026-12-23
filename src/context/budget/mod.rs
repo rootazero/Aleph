@@ -465,6 +465,10 @@ impl ContextBudget {
         self.fold_nudge_growth_tokens
     }
 
+    pub(crate) fn reached_warning(&self, pressure: &ContextPressure) -> bool {
+        pressure.ratio >= self.warning_threshold
+    }
+
     /// Fraction of budget at which context is considered critically full.
     #[must_use]
     pub const fn critical_threshold(&self) -> f64 {
@@ -621,7 +625,7 @@ impl ContextBudget {
             return LoopDirective::CompactToFit;
         }
 
-        if pressure.ratio >= self.warning_threshold {
+        if self.reached_warning(&pressure) {
             // Warning — compact, but check circuit breaker
             if self.circuit_breaker.record_compaction() {
                 if self.split_count < self.max_splits {

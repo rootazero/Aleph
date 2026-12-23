@@ -20,6 +20,11 @@ use std::path::Path;
 use tokio::fs;
 use tracing::warn;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static INTERRUPT_BEFORE_RENAME: std::path::PathBuf;
+}
+
 /// Write UTF-8 `content` atomically to `path`. One-line forwarder to
 /// [`atomic_write_bytes`], which holds the actual implementation and its
 /// guarantees — read the doc there.
@@ -115,6 +120,16 @@ pub(crate) async fn publish_staged_file<G: Send + 'static>(
         }
     }
 
+    #[cfg(test)]
+    if INTERRUPT_BEFORE_RENAME
+        .try_with(|target| target == path)
+        .unwrap_or(false)
+    {
+        return Err(AlephError::ConfigError {
+            message: "interrupted before atomic rename".into(),
+            suggestion: None,
+        });
+    }
     let destination = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;

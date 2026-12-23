@@ -1,8 +1,9 @@
+import type { Density } from "../shell/prefs";
 import { cleanup, effect, horizontalSizeClass, Scroll, signal, Text, token, View, type InputRef, type KeyEvent } from "nsh";
 import { TerminalModel } from "aleph/panel";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { RpcError, type PanelSdk } from "../shell/sdk";
-import { PANEL_PAGE_BODY, PanelAction, panelCard, PanelFloat, PanelInput, PanelStatus } from "../ui";
+import { navigationRowHeight, PANEL_PAGE_BODY, PanelAction, panelCard, PanelFloat, PanelInput, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 type Tab = { session_id: string; title: string; closed: boolean };
@@ -57,7 +58,7 @@ function textStyle(run: Run, foregroundDefault: string, backgroundDefault: strin
   };
 }
 
-export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSidebarContent?: SetWorkbenchSidebarContent }) {
+export function Terminal(props: { density?: () => Density; sdk: PanelSdk; chinese: () => boolean; setSidebarContent?: SetWorkbenchSidebarContent }) {
   const sdk = props.sdk;
   const t = (english: string, chinese: string) => props.chinese() ? chinese : english;
   const foreground = () => token("foreground");
@@ -289,9 +290,10 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSide
   }
 
   const sessionRows = (sidebar: boolean) => (
-    <View class={sidebar ? "gap-1" : "flex-row items-center gap-2"}>
+    <View class={sidebar ? "" : "flex-row items-center gap-2"}>
       <Each of={state().tabs} key={(tab) => tab.session_id}>{(tab) => (
-        <View class={`${sidebar ? "min-w-0" : "shrink-0"} flex-row items-center gap-1`}>
+        <View class={`${sidebar ? "min-w-0" : "shrink-0"} flex-row items-center gap-1`}
+          style={sidebar ? { minHeight: navigationRowHeight(props.density?.()) } : undefined}>
           <PanelAction selected={state().selected === tab().session_id}
             accessibilityState={{ selected: state().selected === tab().session_id }}
             onPress={() => {

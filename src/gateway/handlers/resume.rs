@@ -313,9 +313,18 @@ pub async fn resume_named_session(
     // then reports `not_resumed` on its own terms. This is the same arm
     // `agent_admits_user` already takes for an absent list.
     if let Some(registry) = agents {
-        if let Some(allowed) = registry.get_allowed_users(&meta.agent_id).await {
+        // A desktop chat keeps its creation agent in the session row across switches.
+        let agent_id = if crate::gateway::handoff::desktop_key(&session_key) {
+            match session_manager.chat_binding(&session_key).await {
+                Ok(Some(binding)) => binding.agent_id,
+                Ok(None) | Err(_) => return ResumeOutcome::NotFound,
+            }
+        } else {
+            meta.agent_id
+        };
+        if let Some(allowed) = registry.get_allowed_users(&agent_id).await {
             if !crate::gateway::caller_identity::caller_may_act_as_agent(allowed.as_deref()) {
-                return ResumeOutcome::AgentForbidden(meta.agent_id.clone());
+                return ResumeOutcome::AgentForbidden(agent_id);
             }
         }
     }

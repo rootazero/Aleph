@@ -238,6 +238,7 @@ pub(crate) fn is_prompt_bearing(event: &SessionEvent) -> bool {
         | SessionEvent::RunStarted { .. }
         | SessionEvent::ResumeAttempted { .. }
         | SessionEvent::SeedProvenance { .. }
+        | SessionEvent::ScratchpadReconcile { .. }
         | SessionEvent::TurnStarted { .. }
         | SessionEvent::AssistantRunMeta { .. }
         | SessionEvent::ToolCallApproved { .. }

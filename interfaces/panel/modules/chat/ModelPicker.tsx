@@ -2,7 +2,7 @@ import { cleanup, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { defaultKey } from "../../shell/commands";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelStatus } from "../../ui";
-import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay } from "./ComposerPopover";
 
 export type ChatModelChoice = {
   provider: string;
@@ -12,6 +12,7 @@ export type ChatModelChoice = {
 };
 
 export function ModelPicker(props: {
+  toolDisplay?: ComposerToolDisplay;
   sdk: PanelSdk;
   request?: (show: (query: string) => void) => void;
   selected: ChatModelChoice | null;
@@ -25,6 +26,7 @@ export function ModelPicker(props: {
   const failed = signal(false);
   let generation = 0;
   const useAgent = () => props.chinese ? "使用代理模型" : "Use Agent model";
+  const selected = () => props.selected ? `${props.selected.provider_label} · ${props.selected.model_label}` : useAgent();
   cleanup(() => { generation += 1; });
 
   props.request?.(query => { if (!props.disabled) void open(query); });
@@ -67,12 +69,16 @@ export function ModelPicker(props: {
   return (
     <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
       placement={props.compact ? "top" : "bottom"} trigger={
-        <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
-          accessibilityLabel={props.chinese ? "选择对话模型" : "Choose chat model"} disabled={props.disabled}>
-          <Text class={props.compact ? "text-xs text-foreground" : "text-sm text-foreground"}>
-            {props.selected ? `${props.selected.provider_label} · ${props.selected.model_label}` : useAgent()}
-          </Text>
-        </PanelAction>
+        <ComposerTool display={props.toolDisplay} icon="capabilities" label={props.chinese ? "选择对话模型" : "Choose chat model"}
+          value={props.selected ? selected() : props.chinese ? "模型" : "Model"}
+          description={selected()} disabled={props.disabled}>
+          <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
+            accessibilityLabel={props.chinese ? "选择对话模型" : "Choose chat model"} disabled={props.disabled}>
+            <Text class={props.compact ? "text-xs text-foreground" : "text-sm text-foreground"}>
+              {selected()}
+            </Text>
+          </PanelAction>
+        </ComposerTool>
       }>
         <View class="gap-1">
           <ComposerChoice title={useAgent()} onPress={() => pick(null)} disabled={props.disabled}

@@ -52,7 +52,9 @@ use tracing::{info, warn};
 use super::execute::{spawn_continuation_run, ContinuationKind};
 use super::goal_continuation::now_ms;
 use super::{ContinuationDeps, UNATTENDED_KEY};
-use crate::gateway::agent_instance::AgentInstance;
+use crate::gateway::agent_instance::{origin_route_from_store, AgentInstance, AgentRegistry};
+use crate::gateway::handoff::{desktop_key, restore_turn, AdmittedTurn, HandoffError};
+use crate::gateway::session_store::SessionStore;
 use crate::goal::{ContinuationDecision, Goal};
 use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::Arc;
@@ -380,14 +382,7 @@ impl GoalWakeService {
         // snapshot and getting here the goal may have been re-pointed at
         // another task. Releasing THAT barrier would resume the pursuit
         // before the task it now waits for has settled.
-        match crate::goal::global().map(|s| {
-            s.clear_wait_barrier(
-                &goal.session_id,
-                goal.waiting_on_task.as_deref(),
-                goal.waiting_until_ms,
-                now,
-            )
-        }) {
+        match crate::goal::global().map(|s| s.clear_observed_wait(goal, now)) {
             Some(Ok(true)) => {}
             Some(Ok(false)) => {
                 info!(session = %goal.session_id,
@@ -460,12 +455,13 @@ impl GoalWakeService {
             };
         match decision {
             ContinuationDecision::Fire {
+                claimed,
                 delay_ms,
                 wake_ms,
                 prompt,
             } => {
                 self.spawn_wake_run(
-                    goal,
+                    &claimed,
                     override_prompt.unwrap_or(prompt),
                     delay_ms,
                     wake_ms,
@@ -512,27 +508,31 @@ impl GoalWakeService {
             warn!(session = %session, "goal wake: unparseable session key; cannot wake");
             return;
         };
-        let Some(agent) = self.deps.registry.get(key.agent_id()).await else {
-            warn!(session = %session, agent = %key.agent_id(),
-                "goal wake: agent not registered; wake dropped (confirm_fire will lapse via stale grace)");
-            return;
+        // A desktop chat's stable key does not name its executing agent. Resolve
+        // the agent at fire time, after the timer, including on every retry.
+        let session_manager = if desktop_key(&key) {
+            self.session_store.clone()
+        } else {
+            let Some(agent) = self.deps.registry.get(key.agent_id()).await else {
+                warn!(session = %session, agent = %key.agent_id(),
+                    "goal wake: agent not registered; wake dropped (confirm_fire will lapse via stale grace)");
+                return;
+            };
+            Some(agent.session_store())
         };
-        // `origin` is the goal CREATOR's telecom origin, resolved atomically
-        // with the claim (see `claim_and_spawn`), never re-read here.
-        let mut policy_meta = rehydrate_owner_scope(goal, wake_identity(&agent, &key).await);
+        let mut policy_meta =
+            rehydrate_owner_scope(goal, wake_identity(session_manager.as_ref(), &key).await);
         let workspace = match restore_goal_workspace(goal, &mut policy_meta) {
             Ok(workspace) => workspace,
             Err(reason) => {
                 warn!(session = %session, %reason, "goal wake: inconsistent workspace evidence");
+                if desktop_key(&key) {
+                    block_desktop_wake(goal, Some(wake_ms), "The saved workspace no longer matches this goal. Check the directory before resuming.");
+                }
                 return;
             }
         };
-        // `agent` above is still live right now, but the closure sleeps
-        // `delay_ms` before firing — the same agent-deletion race
-        // `spawn_continuation_run` guards against elsewhere. Hand it the
-        // store handle (not the agent) so an out-of-bounds wake that lands
-        // after the agent is gone can still resolve an origin to notify.
-        let session_manager = Some(agent.session_store());
+        let desktop_goal = desktop_key(&key).then(|| Arc::new(goal.clone()));
         spawn_continuation_run(
             self.deps.registry.clone(),
             self.deps.adapter.clone(),
@@ -548,6 +548,7 @@ impl GoalWakeService {
             // Restored from the goal's creator record (separate origin table),
             // never from the goal row JSON and never guessed.
             origin,
+            desktop_goal,
         );
     }
 
@@ -564,7 +565,7 @@ impl GoalWakeService {
         let Some(wake_ms) = goal.pending_continuation_ms else {
             return;
         };
-        let note = match store.confirm_fire(&goal.session_id, wake_ms, now) {
+        let note = match store.confirm_parked_fire(goal, wake_ms, now) {
             Ok(crate::goal::FireDecision::OutOfBounds { note }) => note,
             // Proceed / Superseded: the row moved under us between the sweep's
             // read and this write — leave it to the normal pipeline. `Proceed`
@@ -601,6 +602,60 @@ impl GoalWakeService {
                 "goal wake: parked wake outlived its deadline while down; goal blocked");
         }
     }
+}
+
+pub(super) fn block_desktop_wake(goal: &Goal, marker: Option<u64>, note: &str) {
+    let session = goal.session_id.as_str();
+    warn!(session, note, "goal wake: desktop admission refused");
+    if let Some(store) = crate::goal::global() {
+        if let Err(error) = store.block_if_current(session, note, now_ms(), Some((goal, marker))) {
+            warn!(session, %error, "goal wake: could not persist the refusal");
+        }
+    }
+}
+
+/// A goal supplies new input. A saved human seed or a different personal
+/// scope cannot be replayed, including by a later post-run hook.
+pub(super) async fn restore_desktop_goal(
+    sessions: Option<&Arc<dyn SessionStore>>,
+    registry: &Arc<AgentRegistry>,
+    request: &super::RunRequest,
+    goal: &Goal,
+) -> Result<(AdmittedTurn, Arc<AgentInstance>), HandoffError> {
+    if goal.session_id != request.session_key.to_key_string()
+        || goal
+            .handoff
+            .as_ref()
+            .is_some_and(|proof| proof.seed_turn_id.is_some())
+    {
+        return Err(HandoffError::Conflict);
+    }
+    let (turn, agent) = restore_turn(
+        sessions.ok_or(HandoffError::Unavailable)?,
+        registry,
+        &request.session_key,
+        goal.handoff.as_ref(),
+    )
+    .await?;
+    let mut turn = turn.ok_or(HandoffError::Conflict)?;
+    let owner = turn.owner_user_id.as_str();
+    let personal = crate::scope::ScopeAttribution::personal(owner);
+    let saved_scope = crate::scope::ScopeAttribution::from_persisted(
+        goal.owner_user_id.as_deref(),
+        goal.scope_id.as_deref(),
+    );
+    if saved_scope.as_ref() != Some(&personal)
+        || super::request_scope(request).as_ref() != Some(&personal)
+        || goal.author_user_id.as_deref().is_some_and(|id| id != owner)
+        || request
+            .metadata
+            .get(super::AUTHOR_USER_KEY)
+            .is_some_and(|id| id != owner)
+    {
+        return Err(HandoffError::Forbidden);
+    }
+    turn.goal_run_id = Some(request.run_id.clone());
+    Ok((turn, agent))
 }
 
 /// Rehydrate owner/scope attribution (P1 data isolation) into a wake run's
@@ -669,10 +724,14 @@ fn restore_goal_workspace(
 /// dropped here entirely). With none: `unattended`. Same stance, and now the
 /// exact same derivation, as `ResumeCoordinator::stamp_origin_identity`.
 async fn wake_identity(
-    agent: &Arc<AgentInstance>,
+    sessions: Option<&Arc<dyn SessionStore>>,
     session_key: &SessionKey,
 ) -> HashMap<String, String> {
-    match agent.origin_route(session_key).await {
+    let origin = match sessions {
+        Some(store) => origin_route_from_store(store, session_key).await,
+        None => None,
+    };
+    match origin {
         Some((channel, conversation)) => {
             crate::gateway::channel_policy::system_continuation_identity(&channel, &conversation)
         }
@@ -687,6 +746,593 @@ async fn wake_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::gateway::{
+        agent_instance::{AgentInstanceConfig, AgentState},
+        caller_identity::with_verified_caller_identity,
+        event_emitter::EventEmitter,
+        execution_adapter::ExecutionAdapter,
+        execution_engine::{
+            session_run_registry::SessionRunRegistry,
+            tests::{goal_store_global, GOAL_SWEEP_LOCK},
+            ExecutionError, RunRequest, RunStatus,
+        },
+        handoff::{HandoffFixture, HandoffService},
+        router::DesktopChat,
+        session_store::file_backend::{FileSessionStore, FileSessionStoreConfig},
+    };
+    use crate::tools::{
+        turn_context::{TurnContext, TURN_CONTEXT},
+        AlephTool,
+    };
+    use aleph_protocol::chat_handoff::SwitchAgent;
+    use std::time::Duration;
+
+    type WakeAttempt = (RunRequest, String, Option<AdmittedTurn>, bool);
+
+    enum Registration {
+        Direct,
+        Wait(Arc<tokio::sync::Barrier>),
+        CancelWithDegradedUsers,
+    }
+
+    struct WakeRecorder {
+        attempts: tokio::sync::mpsc::UnboundedSender<WakeAttempt>,
+        registration: Registration,
+    }
+
+    #[async_trait::async_trait]
+    impl ExecutionAdapter for WakeRecorder {
+        async fn execute(
+            &self,
+            request: RunRequest,
+            agent: Arc<AgentInstance>,
+            _emitter: Arc<dyn EventEmitter + Send + Sync>,
+        ) -> Result<(), ExecutionError> {
+            let turn = AdmittedTurn::capture(&request.run_id, &request.session_key);
+            if let Registration::Wait(barrier) = &self.registration {
+                barrier.wait().await;
+                barrier.wait().await;
+            }
+            let registered = SessionRunRegistry::default()
+                .admit_run(
+                    &request.session_key,
+                    None,
+                    &request.run_id,
+                    None,
+                    Some(&agent),
+                    Default::default(),
+                )
+                .await;
+            self.attempts
+                .send((
+                    request,
+                    agent.id().to_owned(),
+                    turn,
+                    matches!(&registered, Ok(true)),
+                ))
+                .unwrap();
+            if matches!(self.registration, Registration::CancelWithDegradedUsers) {
+                use crate::gateway::security::store::{
+                    install_degraded_users_store, SecurityStore,
+                };
+                assert!(registered.unwrap());
+                install_degraded_users_store(
+                    Arc::new(SecurityStore::in_memory().unwrap()),
+                    "users unavailable".into(),
+                );
+                return Err(ExecutionError::Cancelled);
+            }
+            registered.map(|_| ())
+        }
+        async fn cancel(&self, run_id: &str) -> Result<(), ExecutionError> {
+            Err(ExecutionError::RunNotFound(run_id.to_owned()))
+        }
+        async fn get_status(&self, _: &str) -> Option<RunStatus> {
+            None
+        }
+        async fn active_run_count(&self) -> usize {
+            0
+        }
+    }
+
+    fn desktop_goal(turn: &AdmittedTurn) -> Goal {
+        let mut goal = Goal::new(&turn.chat_key.to_key_string(), "resume", 0, now_ms())
+            .with_owner_scope(Some(&crate::scope::ScopeAttribution::personal(
+                &turn.owner_user_id,
+            )))
+            .with_pursuit(crate::goal::PursuitMode::Active { max_iterations: 5 });
+        goal.handoff = Some(turn.run_handoff());
+        goal
+    }
+
+    fn recording_wake(
+        registry: Arc<AgentRegistry>,
+        sessions: Arc<dyn SessionStore>,
+        registration: Registration,
+    ) -> (
+        GoalWakeService,
+        tokio::sync::mpsc::UnboundedReceiver<WakeAttempt>,
+    ) {
+        let (attempts, rx) = tokio::sync::mpsc::unbounded_channel();
+        let wake = GoalWakeService::new(
+            ContinuationDeps {
+                registry,
+                adapter: Arc::new(WakeRecorder {
+                    attempts,
+                    registration,
+                }),
+                gate: None,
+                event_bus: None,
+            },
+            None,
+            Some(sessions),
+        );
+        (wake, rx)
+    }
+
+    async fn assert_blocked(session: &str) {
+        let store = goal_store_global();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let saved = store.get(session).unwrap().unwrap();
+                if saved.status == crate::goal::GoalStatus::Blocked {
+                    assert!(saved.note.is_some_and(|note| !note.is_empty()));
+                    assert!(saved.pending_continuation_ms.is_none());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the denied wake must remain visible and recoverable");
+    }
+
+    #[tokio::test]
+    async fn desktop_goal_revoked_after_restore_cannot_register() {
+        let _guard = GOAL_SWEEP_LOCK.lock().await;
+        let (f, turn) = HandoffFixture::switched().await;
+        let goal = desktop_goal(&turn);
+        let store = goal_store_global();
+        store.put_with_origin(&goal, None).unwrap();
+        let agent = f.agents.get("second").await.unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let (wake, mut rx) = recording_wake(
+            f.agents.clone(),
+            agent.session_store(),
+            Registration::Wait(barrier.clone()),
+        );
+        wake.claim_and_spawn(&goal, None).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            barrier.wait().await;
+            f.agents
+                .register_config(
+                    AgentInstanceConfig {
+                        allowed_users: Some(vec!["bob".into()]),
+                        ..agent.config().clone()
+                    },
+                    agent.session_store(),
+                )
+                .await;
+            barrier.wait().await;
+            let (request, agent_id, admitted, registered) = rx.recv().await.unwrap();
+            assert_eq!(request.session_key, f.key);
+            assert_eq!(agent_id, "second");
+            assert_eq!(admitted, Some(turn));
+            assert!(!registered);
+        })
+        .await
+        .unwrap();
+        assert_blocked(&goal.session_id).await;
+        store.delete(&goal.session_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_goal_retries_a_replaced_instance_with_the_same_owner() {
+        let _guard = GOAL_SWEEP_LOCK.lock().await;
+        let (f, turn) = HandoffFixture::switched().await;
+        let goal = desktop_goal(&turn);
+        let store = goal_store_global();
+        store.put_with_origin(&goal, None).unwrap();
+        let agent = f.agents.get("second").await.unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let (wake, mut rx) = recording_wake(
+            f.agents.clone(),
+            agent.session_store(),
+            Registration::Wait(barrier.clone()),
+        );
+        wake.claim_and_spawn(&goal, None).await;
+        let first_run = tokio::time::timeout(Duration::from_secs(3), async {
+            barrier.wait().await;
+            assert!(
+                f.agents
+                    .set_allowed_users("second", Some(vec!["alice".into()]))
+                    .await
+            );
+            barrier.wait().await;
+            let (first, _, _, registered) = rx.recv().await.unwrap();
+            assert!(!registered);
+            loop {
+                let saved = store.get(&goal.session_id).unwrap().unwrap();
+                assert!(saved.is_active());
+                assert_eq!(saved.continuations_used, 1);
+                if saved.pending_continuation_ms.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            first.run_id
+        })
+        .await
+        .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            barrier.wait().await;
+            barrier.wait().await;
+            let (request, agent_id, admitted, registered) = rx.recv().await.unwrap();
+            assert_eq!(request.session_key, f.key);
+            assert_eq!(agent_id, "second");
+            assert_eq!(admitted, Some(turn));
+            assert_ne!(request.run_id, first_run);
+            assert!(registered);
+        })
+        .await
+        .unwrap();
+        let saved = store.get(&goal.session_id).unwrap().unwrap();
+        assert_eq!(saved.continuations_used, 1);
+        assert!(saved.pending_continuation_ms.is_none());
+        store.delete(&goal.session_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_goal_cancelled_after_registration_stays_stopped_when_users_are_unavailable() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let (f, turn) = HandoffFixture::switched().await;
+        let goal = desktop_goal(&turn);
+        let store = goal_store_global();
+        store.put_with_origin(&goal, None).unwrap();
+        let agent = f.agents.get("second").await.unwrap();
+        let (wake, mut rx) = recording_wake(
+            f.agents.clone(),
+            agent.session_store(),
+            Registration::CancelWithDegradedUsers,
+        );
+        wake.claim_and_spawn(&goal, None).await;
+        drop(wake);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (_, _, _, registered) = rx.recv().await.unwrap();
+            assert!(registered);
+            assert!(rx.recv().await.is_none());
+        })
+        .await
+        .expect("a cancelled goal must release its adapter without scheduling another attempt");
+        assert!(matches!(
+            restore_turn(
+                &agent.session_store(),
+                &f.agents,
+                &f.key,
+                goal.handoff.as_ref()
+            )
+            .await,
+            Err(HandoffError::Unavailable)
+        ));
+        let saved = store.get(&goal.session_id).unwrap().unwrap();
+        assert!(saved.is_active());
+        assert_eq!(saved.continuations_used, 1);
+        assert!(saved.pending_continuation_ms.is_none());
+        store.delete(&goal.session_id).unwrap();
+    }
+
+    async fn unavailable_desktop_goal(
+        max_iterations: u32,
+    ) -> (
+        HandoffFixture,
+        AdmittedTurn,
+        tokio::sync::mpsc::UnboundedReceiver<WakeAttempt>,
+    ) {
+        let (f, turn) = HandoffFixture::switched().await;
+        let goal =
+            desktop_goal(&turn).with_pursuit(crate::goal::PursuitMode::Active { max_iterations });
+        let store = goal_store_global();
+        store.put_with_origin(&goal, None).unwrap();
+        let agent = f.agents.get("second").await.unwrap();
+        let (wake, mut rx) = recording_wake(
+            f.agents.clone(),
+            agent.session_store(),
+            Registration::Direct,
+        );
+        agent
+            .set_state(AgentState::Error {
+                message: "temporarily unavailable".into(),
+            })
+            .await;
+        wake.claim_and_spawn(&goal, None).await;
+        let first_wake = store
+            .get(&goal.session_id)
+            .unwrap()
+            .unwrap()
+            .pending_continuation_ms
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let saved = store.get(&goal.session_id).unwrap().unwrap();
+                assert!(saved.is_active());
+                assert_eq!(saved.continuations_used, 1);
+                if saved
+                    .pending_continuation_ms
+                    .is_some_and(|wake| wake > first_wake)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(rx.try_recv().is_err());
+        agent.set_state(AgentState::Idle).await;
+        (f, turn, rx)
+    }
+
+    async fn assert_desktop_retry(
+        f: HandoffFixture,
+        turn: AdmittedTurn,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<WakeAttempt>,
+    ) {
+        let session = f.key.to_key_string();
+        let store = goal_store_global();
+        tokio::task::yield_now().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::time::resume();
+        let (request, agent_id, admitted, registered) =
+            tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(request.session_key, f.key);
+        assert_eq!(agent_id, "second");
+        assert_eq!(admitted, Some(turn));
+        assert!(registered);
+        let saved = store.get(&session).unwrap().unwrap();
+        assert_eq!(saved.continuations_used, 1);
+        assert!(saved.pending_continuation_ms.is_none());
+        assert!(!saved.has_wait_barrier());
+        store.delete(&session).unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_goal_retries_unavailable_restore_without_another_iteration() {
+        let _guard = GOAL_SWEEP_LOCK.lock().await;
+        let (f, turn, rx) = unavailable_desktop_goal(1).await;
+        assert_desktop_retry(f, turn, rx).await;
+    }
+
+    #[test]
+    fn desktop_goal_restarts_during_unavailable_restore_retry() {
+        let _guard = GOAL_SWEEP_LOCK.blocking_lock();
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let (f, turn, old_rx) = runtime().block_on(async {
+            let (f, turn, rx) = unavailable_desktop_goal(1).await;
+            let store = goal_store_global();
+            let session = f.key.to_key_string();
+            let retry = store.get(&session).unwrap().unwrap();
+            let due = retry.pending_continuation_ms.unwrap();
+            // A completing turn races the due timer before it confirms the fire.
+            assert_eq!(
+                store
+                    .try_claim_continuation(&session, None, due + 1, false, None)
+                    .unwrap(),
+                ContinuationDecision::Idle
+            );
+            (f, turn, rx)
+        });
+        assert!(old_rx.is_closed());
+        runtime().block_on(async {
+            let agent = f.agents.get("second").await.unwrap();
+            let (wake, rx) = recording_wake(
+                f.agents.clone(),
+                agent.session_store(),
+                Registration::Direct,
+            );
+            wake.rearm_parked_goals().await;
+            assert_desktop_retry(f, turn, rx).await;
+        });
+    }
+
+    #[tokio::test]
+    async fn desktop_goal_failure_and_refusal_preserve_a_replacement_or_new_claim() {
+        let _guard = GOAL_SWEEP_LOCK.lock().await;
+        let (_fixture, turn) = HandoffFixture::switched().await;
+        let goal = desktop_goal(&turn);
+        let session = &goal.session_id;
+        let store = goal_store_global();
+        let mut replacement = goal.clone();
+        replacement.created_at_ms += 1;
+        for live in [
+            replacement,
+            goal.clone().with_pending_continuation(Some(42)),
+        ] {
+            store.put_with_origin(&live, None).unwrap();
+            for error in [
+                "provider failed",
+                "Rate limit error: 429 rate limited; retry after 1 seconds",
+            ] {
+                super::super::goal_continuation::block_goal_on_failure(
+                    session,
+                    &ExecutionError::Failed(error.into()),
+                    None,
+                    Some(&goal),
+                )
+                .await;
+                assert_eq!(store.get(session).unwrap().unwrap(), live);
+            }
+            super::super::execute::halt_on_refused_authority(
+                ContinuationKind::Goal { wake_ms: 1 },
+                session,
+                crate::scope::authority::RefusalReason::Gone,
+                "principal gone",
+                None,
+                Some(&goal),
+            )
+            .await;
+            assert_eq!(store.get(session).unwrap().unwrap(), live);
+        }
+        store.delete(session).unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_goal_wakes_as_its_creator_after_the_tool_turn_ends() {
+        let _guard = GOAL_SWEEP_LOCK.lock().await;
+        with_verified_caller_identity(
+            Some("member".into()),
+            Some("alice".into()),
+            true,
+            None,
+            Some("alice".into()),
+            async {
+                let root = tempfile::tempdir().unwrap();
+                let sessions: Arc<dyn SessionStore> = Arc::new(
+                    FileSessionStore::new(FileSessionStoreConfig {
+                        base_dir: root.path().join("sessions"),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                );
+                let key = sessions
+                    .create_desktop_chat(DesktopChat::new("main").unwrap())
+                    .await
+                    .unwrap();
+                let session = key.to_key_string();
+                let agents = Arc::new(AgentRegistry::new());
+                let config = |id: &str| AgentInstanceConfig {
+                    agent_id: id.into(),
+                    workspace: root.path().join(id),
+                    agent_dir: root.path().join("agents").join(id),
+                    ..Default::default()
+                };
+                for id in ["main", "second"] {
+                    agents.register_config(config(id), sessions.clone()).await;
+                }
+                let service =
+                    HandoffService::new(sessions.clone(), agents.clone(), Default::default());
+                let legacy = Goal::new(&session, "old", 0, 0)
+                    .with_owner_scope(crate::scope::current_scope().as_ref());
+                let legacy_request = crate::gateway::execution_engine::continuation_request(
+                    &key, "wake".into(), rehydrate_owner_scope(&legacy, HashMap::new()), None, None,
+                );
+                assert!(restore_desktop_goal(Some(&sessions), &agents, &legacy_request, &legacy)
+                    .await
+                    .is_ok());
+                sessions
+                    .switch_chat_agent(&SwitchAgent {
+                        session_key: session.clone(),
+                        agent_id: "second".into(),
+                        expected_revision: 0,
+                        request_id: "select".into(),
+                    })
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    restore_desktop_goal(Some(&sessions), &agents, &legacy_request, &legacy).await,
+                    Err(HandoffError::Conflict)
+                ));
+                let mut turn = service.admit_turn(&key, Some(1)).await.unwrap();
+                turn.seed_turn_id = Some(uuid::Uuid::new_v4());
+                let context = TurnContext {
+                    session_key: turn.execution_key.clone(),
+                    run_id: "creator".into(),
+                    channel_id: "gui:chat".into(),
+                    conversation_id: session.clone(),
+                    caller_role: Some("member".into()),
+                    channel_tool_permissions: None,
+                    unattended: false,
+                    plan_gate: None,
+                    side_question: false,
+                    telecom_authority: None,
+                };
+                let store = goal_store_global();
+                let tool = crate::builtin_tools::GoalTool::new(store.clone());
+                let args: crate::builtin_tools::GoalArgs = serde_json::from_value(serde_json::json!({
+                    "action": "set", "objective": "resume the analysis", "pursuit_max_iterations": 6,
+                    "handoff": {"agent_id": "main", "revision": 0, "owner_user_id": "mallory"}
+                })).unwrap();
+                let mismatched = AdmittedTurn::scope(
+                    Some(turn.clone()),
+                    "different-run".into(),
+                    TURN_CONTEXT.scope(context.clone(), tool.call(args.clone())),
+                ).await;
+                assert!(mismatched.is_err());
+                AdmittedTurn::scope(
+                    Some(turn),
+                    context.run_id.clone(),
+                    TURN_CONTEXT.scope(context.clone(), async move {
+                        let task = crate::tools::turn_context::carry_tool_invocation(async move {
+                            tool.call(args).await
+                        });
+                        tokio::spawn(task).await.unwrap().unwrap();
+                    }),
+                ).await;
+                let goal = store
+                    .get(&session)
+                    .unwrap()
+                    .expect("the goal belongs to the stable chat");
+                assert!(store
+                    .get(&context.session_key.to_key_string())
+                    .unwrap()
+                    .is_none());
+                let (wake, mut rx) = recording_wake(agents.clone(), sessions.clone(), Registration::Direct);
+                wake.claim_and_spawn(&goal, None).await;
+                let (request, agent, admitted, registered) =
+                    tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(request.session_key, key);
+                assert_ne!(request.run_id, context.run_id);
+                assert_eq!(agent, "second");
+                let admitted = admitted.unwrap();
+                assert_eq!(admitted.binding.revision, 1);
+                assert_eq!(admitted.owner_user_id, "alice");
+                assert_eq!(admitted.seed_turn_id, None);
+                assert_eq!(goal.handoff.as_ref().unwrap().seed_turn_id, None);
+                assert!(registered);
+
+                // A grant revoked while the timer sleeps must stop this goal, even though main is available.
+                let now = now_ms();
+                let parked =
+                    store
+                        .get(&session)
+                        .unwrap()
+                        .unwrap()
+                        .with_wait_until(now + 200, None, now);
+                store.put_with_origin(&parked, None).unwrap();
+                wake.claim_and_spawn(&parked, None).await;
+                agents
+                    .register_config(
+                        AgentInstanceConfig {
+                            allowed_users: Some(vec!["bob".into()]),
+                            ..config("second")
+                        },
+                        sessions.clone(),
+                    )
+                    .await;
+                assert_blocked(&session).await;
+                assert!(rx.try_recv().is_err());
+                store.delete(&session).unwrap();
+            },
+        )
+        .await;
+    }
 
     #[tokio::test]
     async fn directory_goal_timer_reopens_the_claimed_project_and_rechecks_access() {

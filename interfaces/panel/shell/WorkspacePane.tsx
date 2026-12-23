@@ -1,6 +1,8 @@
-import { cleanup, effect, keymap, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { cleanup, computed, effect, keymap, linkedSignal, signal, Text, untracked, View, type JSX, type ViewRef } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { PaneFrame, PanelAction } from "../ui";
+import { claimBandWorkspace, PaneFrame, PanelAction, touchLayout, type BandWorkspace } from "../ui";
+import { PanelWorkspaceTitle } from "../ui/TitleBand";
+import { bandInset, railEdge } from "../ui/titleBandModel";
 import { WorkbenchIcon } from "./WorkbenchIcon";
 
 const MAIN_MIN = 320;
@@ -52,6 +54,8 @@ export function WorkspaceToggle(props: {
 export function WorkspacePane(props: {
   open: boolean;
   hidden?: boolean;
+  windowTop?: boolean;
+  band: Omit<BandWorkspace, "open" | "edge"> | null;
   preferredWidth: number | null;
   onCommitWidth: (width: number | null) => void;
   title: string;
@@ -63,23 +67,41 @@ export function WorkspacePane(props: {
   children: JSX.Element;
 }) {
   const measuredWidth = signal(0);
-  const adjusting = signal(false);
-  let resizer: ViewRef | undefined;
-  let closeButton: ViewRef | undefined;
-  effect(() => {
-    if (!props.open) return;
-    const frame = requestAnimationFrame(() => { if (props.open) closeButton?.focus(); });
-    return () => cancelAnimationFrame(frame);
-  });
+  const inset = () => props.windowTop ? bandInset() : 0;
+  const overlayInsets = signal({ left: 0, right: 0 });
   const compact = () => measuredWidth() < MAIN_MIN + WORKSPACE_MIN + HANDLE_SPACE;
+  const mainVisible = () => !props.open || !compact();
   const maximum = () => Math.max(WORKSPACE_MIN, Math.min(
     Math.floor(measuredWidth() * 0.8), Math.floor(measuredWidth() - MAIN_MIN - HANDLE_SPACE),
   ));
   const clamp = (size: number) => Math.round(Math.min(maximum(), Math.max(WORKSPACE_MIN, size)));
   const width = () => clamp(props.preferredWidth ?? WORKSPACE_DEFAULT);
 
+  const heldWidth = signal<number | null>(null);
+  const resizing = () => heldWidth() !== null;
+  const spring = railEdge(() => compact() || props.hidden ? 0 : width(), () => props.open, { heldWidth });
+  const edge = () => heldWidth() ?? spring();
+  const visible = computed(() => compact() ? props.open : edge() > 0);
+  let closeButton: ViewRef | undefined;
   effect(() => {
-    if (!props.open || compact() || !adjusting()) return;
+    if (!props.open || props.hidden || !visible()) return;
+    const frame = requestAnimationFrame(() => closeButton?.focus());
+    return () => cancelAnimationFrame(frame);
+  });
+  const liveEdge = linkedSignal(() => edge());
+  effect(() => {
+    if (touchLayout() || props.hidden || !props.band) return;
+    const band = props.band;
+    claimBandWorkspace({ ...band, open: () => props.open, edge: liveEdge,
+      mainHandlesWindowDrag: () => mainVisible() && !!band.mainHandlesWindowDrag?.(),
+      onOverlayInsets: (left, right) => overlayInsets.set({ left, right }),
+    });
+  });
+
+  let resizer: ViewRef | undefined;
+  const adjusting = signal(false);
+  effect(() => {
+    if (!props.open || props.hidden || compact() || !adjusting()) return;
     cleanup(keymap.bind({
       arrowleft: () => props.onCommitWidth(clamp(width() + RESIZE_STEP)),
       arrowright: () => props.onCommitWidth(clamp(width() - RESIZE_STEP)),
@@ -89,33 +111,49 @@ export function WorkspacePane(props: {
   });
 
   return (
-    <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"}
+    <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"} style={{ marginTop: -inset() }}
       onLayout={({ bounds }) => measuredWidth.set(bounds.size.width)}>
       <ResizablePanelGroup class="min-h-0 min-w-0 flex-1" axis="horizontal"
+        renderHandle={({ state }) => {
+          // NSH reports onResize only on release. Keep size fixed while its handle owns the split.
+          heldWidth.set(state === "pressed" || state === "dragging" ? untracked(edge) : null);
+          return null;
+        }}
         handleClass="bg-border group-hover:bg-primary" handleThumbClass="h-7 w-1 rounded-full bg-muted-foreground"
         handleAccessibilityLabel={props.chinese ? "调整工作区宽度" : "Resize workspace"}>
-        <ResizablePanel visible={!props.open || !compact()} minSize={props.open ? MAIN_MIN : 0}>
-          {props.main}
+        <ResizablePanel visible={mainVisible()} minSize={props.open ? MAIN_MIN : 0}>
+          <View class="min-h-0 min-w-0 flex-1" style={{ paddingTop: inset() }}>{props.main}</View>
         </ResizablePanel>
-        <ResizablePanel visible={props.open} fixed={!compact()} size={compact() ? null : width()}
-          minSize={compact() ? 0 : WORKSPACE_MIN} maxSize={compact() ? null : maximum()}
+        <ResizablePanel visible={visible()} fixed={!compact()} size={compact() ? null : edge()}
+          minSize={Math.min(WORKSPACE_MIN, edge())} maxSize={compact() ? null : maximum()}
           onResize={({ size }) => {
-            if (!props.open || compact()) return;
+            if (compact() || (!props.open && !resizing())) return;
+            if (resizing()) heldWidth.set(size);
             const snapped = snapWidth(clamp(size), WORKSPACE_DEFAULT);
             props.onCommitWidth(snapped === WORKSPACE_DEFAULT ? null : snapped);
           }}>
           <PaneFrame role="detail" detailEdge="none" class="flex-1" label={props.title}
-            testID="panel-workspace-pane" captureKeys={["escape"]} onKeyDown={({ key }) => {
+            testID="panel-workspace-pane" onLayout={({ bounds }) => {
+              // During the spring, layout reports the previous frame.
+              if (!compact() && (resizing() || (props.open && edge() === width()))) liveEdge.set(bounds.size.width);
+            }}
+            captureKeys={["escape"]} onKeyDown={({ key }) => {
               if (key.toLowerCase() === "escape" && props.open) props.close();
             }}>
             <If when={props.open}>
-              <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-                <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
+              <If when={!touchLayout()}>
+                <PanelWorkspaceTitle title={props.title} windowTop={props.windowTop}
+                  overlayInsets={compact() ? overlayInsets() : undefined} />
+              </If>
+              <View class={touchLayout() ? "shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2"
+                : "shrink-0 flex-row flex-wrap items-center gap-2 px-3 pb-1"}>
+                <If when={touchLayout()}>
+                  <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
+                </If>
                 <If when={!compact()}>
-                  <View focusable ref={node => { resizer = node; }}
-                    accessibilityLabel={props.chinese ? "键盘调整工作区宽度" : "Resize workspace with keyboard"}
-                    onFocus={() => adjusting.set(true)} onBlur={() => adjusting.set(false)}>
-                    <PanelAction tone="quiet" accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
+                  <View onFocusIn={() => adjusting.set(true)} onFocusOut={() => adjusting.set(false)}>
+                    <PanelAction ref={node => { resizer = node; }} tone="quiet"
+                      accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
                       accessibilityHint={props.chinese ? "用左右方向键调宽" : "Use the left and right arrow keys to resize"}
                       onPress={() => { resizer?.focus(); props.onCommitWidth(null); }}>
                       <Text class="text-muted-foreground">{props.chinese ? "重置宽度" : "Reset width"}</Text>

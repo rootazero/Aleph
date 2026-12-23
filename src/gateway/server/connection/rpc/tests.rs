@@ -1068,6 +1068,45 @@ async fn session_wakeup_panel_controls_pass_the_shared_v1_gate() {
 }
 
 #[tokio::test]
+async fn v1_sessions_new_keeps_member_access_and_strict_idempotency() {
+    let caller = peer("chat-member").snapshot().await.unwrap();
+    let method = "sessions.new";
+    let mut params = json!({"session_key": "agent:main:main", "topic": null});
+    let request = JsonRpcRequest::with_id(method, Some(params.clone()), json!(1));
+    assert!(super::super::v1_request_mounted(&request));
+    assert!(!super::super::v1_mounted("sessions.reset"));
+    assert!(!crate::gateway::method_admin::method_requires_admin(method));
+    assert!(prepare(&request, &caller, false).is_ok());
+    let rejection = prepare(&request, &caller, true).err().unwrap();
+    assert_eq!(rejection.error.unwrap().code, IDEMPOTENCY_KEY_REQUIRED);
+
+    params["idempotency_key"] = json!("new-chat-attempt");
+    let keyed = JsonRpcRequest::with_id(method, Some(params), json!(2));
+    assert!(super::super::v1_request_mounted(&keyed));
+    assert!(prepare(&keyed, &caller, true).is_ok());
+}
+
+#[tokio::test]
+async fn strict_mode_accepts_users_me_without_an_idempotency_key() {
+    let caller = peer("identity-reader").snapshot().await.unwrap();
+    let request = JsonRpcRequest::with_id("users.me", Some(json!({})), json!(1));
+    assert!(super::super::v1_request_mounted(&request));
+    let plan = prepare(&request, &caller, true).unwrap();
+    assert_eq!(plan.lane, Lane::Query);
+
+    for method in ["users.create", "users.update"] {
+        let request = JsonRpcRequest::with_id(method, Some(json!({})), json!(2));
+        assert!(!super::super::v1_request_mounted(&request), "{method}");
+        let response = prepare(&request, &caller, true).err().unwrap();
+        assert_eq!(
+            response.error.unwrap().code,
+            IDEMPOTENCY_KEY_REQUIRED,
+            "{method}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn mounted_graph_reads_prepare_without_an_idempotency_key() {
     let peer = peer("graph-reader");
     let caller = peer.snapshot().await.unwrap();
@@ -1718,5 +1757,23 @@ async fn project_select_executes_again_after_intervening_selection() {
             .project_id
             .as_deref(),
         Some(a.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn handoff_admission_switch_uses_the_send_lane_and_own_request_id() {
+    let caller = peer("handoff-panel").snapshot().await.unwrap();
+    let request = JsonRpcRequest::with_id(
+        "chat.switch_agent",
+        Some(json!({
+            "session_key": "agent:main:desktop.31", "agent_id": "second",
+            "expected_revision": 0, "request_id": "switch-1"
+        })),
+        json!(1),
+    );
+    assert!(super::super::v1_request_mounted(&request));
+    assert_eq!(
+        prepare(&request, &caller, true).unwrap().lane,
+        Lane::for_method("chat.send")
     );
 }

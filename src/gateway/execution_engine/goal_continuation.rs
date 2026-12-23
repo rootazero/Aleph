@@ -263,6 +263,7 @@ pub(super) async fn post_run(
             }
         }
         ContinuationDecision::Fire {
+            claimed,
             delay_ms,
             wake_ms,
             prompt,
@@ -280,6 +281,7 @@ pub(super) async fn post_run(
                 Some(delay_ms),
                 ContinuationKind::Goal { wake_ms },
                 telecom_public.cloned(),
+                crate::gateway::handoff::desktop_key(session_key).then(|| Arc::from(claimed)),
             );
             info!(session = %session, "goal pursuit: enqueued autonomous continuation");
         }
@@ -488,7 +490,7 @@ async fn arbitrate_gate(
     // objective failure signal (R9: the evidence goes into the prompt).
     let prompt = crate::goal::pursuit::gate_failure_prompt(goal, &reason);
     match store.claim_after_gate_veto(goal, &reopened, now, telecom_public) {
-        Ok(Some(wake_ms)) => {
+        Ok(Some(claimed)) => {
             info!(session = %session,
                 "goal pursuit: objective gate vetoed completion, re-running with feedback");
             spawn_continuation_run(
@@ -502,8 +504,9 @@ async fn arbitrate_gate(
                 deps.event_bus.clone(),
                 session_manager.clone(),
                 Some(0),
-                ContinuationKind::Goal { wake_ms },
+                ContinuationKind::Goal { wake_ms: now },
                 telecom_public.cloned(),
+                crate::gateway::handoff::desktop_key(session_key).then(|| Arc::new(claimed)),
             );
         }
         Ok(None) => info!(session = %session,
@@ -583,10 +586,12 @@ pub(super) async fn block_goal_on_failure(
     session: &str,
     error: &ExecutionError,
     origin: Option<&OriginRoute>,
+    desktop_goal: Option<&crate::goal::Goal>,
 ) {
     let Some(store) = crate::goal::global() else {
         return;
     };
+    let expected = desktop_goal.map(|goal| (goal, None));
     let raw = format!("{error}");
     let kind = error.receipt_kind();
     let now = now_ms();
@@ -599,7 +604,7 @@ pub(super) async fn block_goal_on_failure(
             TRANSIENT_PARK_MAX_MS,
         );
         let note = crate::goal::pursuit::transient_park_note(kind.code(), delay_ms);
-        match store.park_if_active(session, now.saturating_add(delay_ms), &note, now) {
+        match store.park_if_current(session, now.saturating_add(delay_ms), &note, now, expected) {
             Ok(true) => {
                 // Deliberately NOT clearing the welded strategy: a provider
                 // outage did not invalidate the plan.
@@ -623,7 +628,7 @@ pub(super) async fn block_goal_on_failure(
     // Atomic: only blocks a goal still being pursued — never clobbers one the
     // failed run had already marked complete/blocked, nor one the user
     // cleared while the failure landed.
-    match store.block_if_active(session, &note, now) {
+    match store.block_if_current(session, &note, now, expected) {
         Ok(true) => {
             clear_goal_welded_strategy(session);
             // Notify ONLY when a goal was actually blocked: when the failed
@@ -659,9 +664,10 @@ pub(super) async fn rearm_goal_after_busy(
     origin: Option<&OriginRoute>,
     telecom_public: Option<&crate::gateway::telecom::TelecomPublicContext>,
     cause: &'static str,
+    desktop_goal: Option<&crate::goal::Goal>,
 ) -> Option<(u64, u64)> {
     let store = crate::goal::global()?;
-    match store.rearm_after_busy(session, now_ms(), telecom_public) {
+    match store.rearm_current_after_busy(session, now_ms(), telecom_public, desktop_goal) {
         Ok(RearmDecision::Retry { delay_ms, wake_ms }) => {
             info!(session = %session, delay_ms, cause,
                 "goal pursuit: continuation could not run at fire; re-armed with a retry delay");

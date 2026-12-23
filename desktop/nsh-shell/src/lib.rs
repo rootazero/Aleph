@@ -35,6 +35,13 @@ mod menu;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod panel_bridge;
 #[cfg(any(test, feature = "tsx-panel"))]
+#[cfg_attr(
+    all(test, not(feature = "tsx-panel")),
+    expect(
+        dead_code,
+        reason = "Host unit tests build the bindings without their panel_surface callers"
+    )
+)]
 mod panel_host;
 #[cfg(all(
     feature = "tsx-panel",

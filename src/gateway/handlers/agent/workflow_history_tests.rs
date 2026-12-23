@@ -44,7 +44,7 @@ async fn authenticated<T>(text: &str, invoke: impl std::future::Future<Output = 
         Some("alice".into()),
         async {
             let accepted =
-                accept_message_with(&request, &session, None, || Some([42; 32])).unwrap();
+                accept_message_with(&request, &session, None, None, || Some([42; 32])).unwrap();
             accepted
                 .scope(async {
                     let _live = LiveUserTurn::bind(&request).unwrap();

@@ -189,6 +189,7 @@ impl Rig {
             Some(delay_ms),
             super::super::execute::ContinuationKind::Goal { wake_ms },
             origin,
+            None,
         );
     }
 

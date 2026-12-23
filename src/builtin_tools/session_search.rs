@@ -14,7 +14,7 @@
 //!   (`SessionSearchTool::is_accessible`).
 //! - **Which user** a session belongs to — P1/P2 isolation, through
 //!   [`crate::gateway::visibility::ambient_transcript_visible`]
-//!   (`SessionSearchTool::transcript_visible`). `search_messages` is a global
+//!   (`MemorySources::allows`). `search_messages` is a global
 //!   FTS5 sweep over every session on the install; the A2A policy is blind to
 //!   ownership, so this axis is the only thing standing between the model and
 //!   another person's private transcript.
@@ -166,32 +166,17 @@ impl SessionSearchTool {
             .is_allowed(&self.caller_agent_id, session_agent_id)
     }
 
-    /// Whether this run may read `session_key`'s transcript at all (P1/P2 user
-    /// isolation), memoised per call.
-    ///
-    /// The A2A policy above answers a different question — which AGENT may
-    /// reach which agent — and is blind to WHO the session belongs to, so on a
-    /// multi-user install it let the model quote another person's private
-    /// conversation verbatim through the raw-FTS paths. The rule itself is not
-    /// re-derived here: `visibility::ambient_transcript_visible` is the one
-    /// body, so a room's transcript follows the roster exactly as it does in
-    /// `sessions.list`.
-    async fn transcript_visible(
-        &self,
-        session_key: &str,
-        memo: &mut std::collections::HashMap<String, bool>,
-    ) -> bool {
-        if let Some(known) = memo.get(session_key) {
-            return *known;
+    async fn original_history(&self, session_key: &str) -> bool {
+        match crate::routing::SessionKey::from_key_string(session_key) {
+            Some(key) => {
+                crate::gateway::handoff::guard::original_session(
+                    self.context.session_store().as_ref(),
+                    &key,
+                )
+                .await
+            }
+            None => true,
         }
-        let visible = !crate::research::is_private_session(session_key)
-            && crate::gateway::visibility::ambient_transcript_visible(
-                self.context.session_store().as_ref(),
-                session_key,
-            )
-            .await;
-        memo.insert(session_key.to_string(), visible);
-        visible
     }
 
     async fn call_impl(
@@ -214,18 +199,21 @@ impl SessionSearchTool {
         // Per-call memo for the P1/P2 transcript gate: both the summary path
         // and the raw-FTS fallback ask about the same session keys, and each
         // miss costs a `get_metadata` round trip.
-        let mut visible_memo: std::collections::HashMap<String, bool> =
-            std::collections::HashMap::new();
+        use crate::gateway::handoff::guard::{MemorySources, MEMORY_SESSIONS};
+        let sessions = self.context.session_store().clone();
+        let mut sources = MemorySources::new(Some(sessions.clone()));
 
-        // ① Primary retrieval — summaries only (skipped if assembler not available).
         if let Some(ref assembler) = self.assembler {
-            let envelope = assembler
-                .assemble(
-                    &args.query,
-                    &self.caller_agent_id,
-                    None,
-                    AssemblyBudget { total_tokens: 4000 },
-                    FactSourceFilter::Only(FactSource::SessionCompressed),
+            let envelope = MEMORY_SESSIONS
+                .scope(
+                    sessions,
+                    assembler.assemble(
+                        &args.query,
+                        &self.caller_agent_id,
+                        None,
+                        AssemblyBudget { total_tokens: 4000 },
+                        FactSourceFilter::Only(FactSource::SessionCompressed),
+                    ),
                 )
                 .await
                 .map_err(|e| ToolError::Execution(format!("assembler: {e}")))?;
@@ -280,10 +268,7 @@ impl SessionSearchTool {
                 // P1/P2 isolation. Checked BEFORE the evidence fetch: the
                 // quotes are raw transcript bytes, so a denied session must
                 // cost neither an FTS round trip nor a chance to leak one.
-                if !self
-                    .transcript_visible(&c.session_key, &mut visible_memo)
-                    .await
-                {
+                if !sources.allows(&c.session_key).await {
                     continue;
                 }
                 let evidence = self
@@ -324,10 +309,7 @@ impl SessionSearchTool {
             // every session on the install and the A2A policy above is blind to
             // WHO a session belongs to, so without this the model could quote
             // another person's private conversation verbatim.
-            if !self
-                .transcript_visible(&raw.session_key, &mut visible_memo)
-                .await
-            {
+            if !sources.allows(&raw.session_key).await {
                 continue;
             }
             if hits.len() >= max_results {
@@ -357,6 +339,14 @@ impl SessionSearchTool {
             });
         }
 
+        // A switch can commit while fetching evidence or synthesizing a summary.
+        let mut visible = Vec::with_capacity(hits.len());
+        for hit in hits {
+            if self.original_history(&hit.session_key).await {
+                visible.push(hit);
+            }
+        }
+        let hits = visible;
         let total_hits = hits.len();
 
         debug!(

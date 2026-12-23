@@ -926,6 +926,11 @@ test("report saves prose and two grids in one revision and undoes together", asy
 });
 
 
+async function openChatView(app: Awaited<ReturnType<typeof open>>, view: string) {
+  if (app.shows("label:Open workspace")) await app.press("label:Open workspace");
+  await app.press(`label:Workspace views >> ${view}`);
+}
+
 async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false) {
   let unavailableExport = false;
   const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
@@ -999,7 +1004,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   await app.press("label:Open chat Sheet room");
   await app.waitFor("Sheet ready");
   if (files) {
-    await app.press("label:Open conversation files");
+    await openChatView(app, "Files");
     await app.waitFor("Import to edit");
     await app.press("Import to edit");
   } else {
@@ -1019,7 +1024,7 @@ test("conversation files import a reference and reopen the exported source", asy
   expect(imports.length).toBe(1);
   expect(imports[0]).toEqual({ key: { session: "s", kind: "document", id: imports[0].key.id },
     request_id: imports[0].request_id, session_instance: "one", artifact_id: "source", format: "markdown" });
-  await app.press("label:Open conversation files");
+  await openChatView(app, "Files");
   await app.waitFor("Open source · v1");
   await app.press("Open source · v1");
   await app.waitFor("label:Paragraph");
@@ -1048,9 +1053,9 @@ test("office recovery separates principals, instances, resources and formats", (
 
 test("office recovery checks import after leaving Files without a second original", async () => {
   const { app, imports, checks } = await openReport(undefined, false, true, true);
-  await app.press("Sheets >> nth=0");
+  await openChatView(app, "Sheets");
   await app.waitFor("New sheet");
-  await app.press("label:Open conversation files");
+  await openChatView(app, "Files");
   await app.waitFor("Import to edit");
   expect(imports.length).toBe(1);
   expect(checks.length).toBe(0);
@@ -1402,6 +1407,8 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
     const sends: Record<string, unknown>[] = [];
     let refreshes = 0;
     let aborted: string | undefined;
+    let lookupStarted!: () => void;
+    const started = new Promise<void>(resolve => { lookupStarted = resolve; });
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     const app = await open("../../App.tsx", { platform: "macos", width: 1320, height: 900,
@@ -1425,6 +1432,7 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
                 : [{ role: "user", content: message, run_id: "done", timestamp: "t1" },
                   { role: "assistant", content: "Survey completed", run_id: "done", timestamp: "t2" }];
               return ok({ session_key: params.session_key, messages, total: messages.length,
+                session: { agent_binding: { agent_id: "main", revision: 4 } },
                 active_run: !other && scenario === "active" && sends.length > 0 ? "newer" : null });
             }
             case "workbench.list": return ok({ session_instance: "one", keys: [form] });
@@ -1441,7 +1449,10 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
               sends.push(params);
               if (sends.length === 1) return { error: { code: -32090, message: "Lost acknowledgement" } };
               if (scenario === "lookup failed") return { error: { code: -32602, message: "Receipt unavailable" } };
-              if (scenario === "switched" && sends.length === 2) await held;
+              if (scenario === "switched" && sends.length === 2) {
+                lookupStarted();
+                await held;
+              }
               return ok({ session_key: params.session_key, run_id: sends.length === 2 ? "done" : "next", streaming: true });
             default: return { error: { code: -32601, message: "Unavailable" } };
           }
@@ -1470,7 +1481,11 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
     expect(app.shows("label:Stop")).toBe(scenario === "active");
     const lookup = app.press("查询原请求结果");
     try {
-      await app.waitUntil(() => sends.length === 2);
+      // A driver wait can block on the same RPC that this test must release.
+      if (scenario === "switched") await started;
+      else await app.waitUntil(() => sends.length === 2);
+      expect(sends[0].expected_revision).toBe(4);
+      expect(sends[0].binding).toBe(undefined);
       expect(sends[1]).toEqual({ ...sends[0], message: { catalog_recovery: message } });
       if (scenario === "switched") {
         await app.press("label:Open chat Other room");

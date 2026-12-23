@@ -47,10 +47,10 @@ def paired_web_session(server, root, env, aleph, port, user):
 
 
 @contextmanager
-def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None, features=None):
+def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None, features=None, transport=connect):
     origin, certificate, cookie = paired_web_session(server, root, env, aleph, port, user)
     tls = ssl.create_default_context(cafile=str(certificate))
-    with connect(f'wss://127.0.0.1:{port}/v1/ws', origin=origin, ssl=tls,
+    with transport(f'wss://127.0.0.1:{port}/v1/ws', origin=origin, ssl=tls,
                  subprotocols=['aleph.protocol.v1'], additional_headers={'Cookie': cookie},
                  proxy=None, open_timeout=10) as connection:
         next_id = 0

@@ -28,7 +28,8 @@ import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders, type EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
-import { PanelAction, PanelHeading, PanelScroll, PanelSection, PanelSlider } from "../ui";
+import { PanelAction, PanelHeading, PanelScroll, PanelSection, PanelSlider, touchLayout } from "../ui";
+import { claimBandTitle } from "../ui/titleBandModel";
 import type { ReembedJob } from "./reembedJob";
 import type { ConnectionState, PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
@@ -114,6 +115,8 @@ export function Settings(props: FontStatusProps & {
         : <GatewayEmbeddingProviders {...presentation} recovery={props.embeddingRecovery} reembed={props.reembed} guardNavigation={props.guardNavigation} />}
     </View>;
   }
+  const pageTitle = () => page?.[props.chinese() ? 2 : 1] ?? "";
+  if (page && !(sdk && showsChannels())) claimBandTitle(pageTitle);
   return (
     <PanelScroll restoreKey={`settings:${props.section()}`} belowHeader={props.belowHeader} class="flex-1" testID="settings-page-scroll">
       <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
@@ -127,8 +130,8 @@ export function Settings(props: FontStatusProps & {
         <If when={directPage && !props.sidebarVisible()}>
           <BackToSettings chinese={props.chinese} onPress={() => props.openSection("all")} />
         </If>
-        <If when={page && !(sdk && (showsChannels() || shows("skills")))}>
-          <PanelHeading level={1}>{page?.[props.chinese() ? 2 : 1] ?? ""}</PanelHeading>
+        <If when={touchLayout() && page && !(sdk && (showsChannels() || shows("skills")))}>
+          <PanelHeading level={1}>{pageTitle()}</PanelHeading>
         </If>
         <If when={!sdk && directPage && !["appearance", "shortcuts", "menu", "behavior", "network"].includes(props.section())}>
           <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>

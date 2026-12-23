@@ -204,6 +204,11 @@ pub(super) fn register_common_handlers(
         });
 
         // Register chat handlers (abort, history, clear work for both real and simulated)
+        let rm_switch = rm.clone();
+        server.handlers_mut().register("chat.switch_agent", move |req| {
+            let runs = rm_switch.clone();
+            async move { alephcore::gateway::handlers::chat::handle_switch_agent(req, runs).await }
+        });
         let rm_abort = rm.clone();
         let sm_abort = session_store.clone();
         server.handlers_mut().register("chat.abort", move |req| {
@@ -254,9 +259,11 @@ pub(super) fn register_common_handlers(
         });
 
     let sm_clear = session_store.clone();
+    let rm_clear = run_manager.clone();
     server.handlers_mut().register("chat.clear", move |req| {
         let manager = sm_clear.clone();
-        async move { chat_handlers::handle_clear(req, manager).await }
+        let runs = rm_clear.clone();
+        async move { chat_handlers::handle_clear(req, manager, runs).await }
     });
 
     // `run_manager` rides on this one for the same reason it rides on

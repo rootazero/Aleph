@@ -140,6 +140,155 @@ test("downward dragging can finish near the bottom without a later scroll report
   expect(follow.following()).toBe(false);
 });
 
+test("an upward scroll on a stable layout interrupts following without a drag signal", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(258);
+  follow.layout(1071, 813);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(false);
+});
+
+test("a delayed clamp to a transient bottom keeps following only for that report", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(258);
+  follow.layout(1071, 813);
+  follow.layout(1044, 813);
+  follow.layout(1071, 813);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(true);
+  follow.observe(scroll(258, 258), false);
+  expect(follow.following()).toBe(true);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(false);
+});
+
+test("a delayed clamp survives a partial recovery and is consumed once", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(258);
+  follow.layout(1044, 813);
+  follow.layout(1057, 813);
+  follow.layout(1071, 813);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(true);
+  follow.observe(scroll(258, 258), false);
+  follow.observe(scroll(231, 258), false);
+  expect(follow.following()).toBe(false);
+});
+
+test("opposite anchor corrections after an acknowledged step keep moving to the bottom", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(204);
+  follow.layout(1044, 813);
+  follow.frame(0);
+  const step = Math.fround(writes[0]);
+  follow.observe(scroll(step, 231), false);
+  follow.layout(1044, 813);
+  follow.layout(1071, 813);
+  follow.layout(1044, 813);
+  follow.observe(scroll(step + 27, 231), false);
+  follow.observe(scroll(step, 231), false);
+  expect(follow.following()).toBe(true);
+  for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(231);
+});
+
+function reopenNarrowWorkspace(write: (offset: number) => void = () => {}) {
+  const follow = createTranscriptFollow(write);
+  follow.resume(196);
+  follow.layout(1009, 813);
+  follow.layout(1063, 813);
+  follow.layout(1036, 813);
+  follow.observe(scroll(223, 223), false);
+  return follow;
+}
+
+test("a revised height estimate on workspace reopen preserves the tail through both native corrections", () => {
+  const writes: number[] = [];
+  const follow = reopenNarrowWorkspace(y => writes.push(y));
+  follow.observe(scroll(196, 223), false);
+  expect(follow.following()).toBe(true);
+  for (let now = 0; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(223);
+});
+
+test("a revised height estimate on workspace reopen only excuses one exact return without input", () => {
+  const different = reopenNarrowWorkspace();
+  different.observe(scroll(190, 223), false);
+  expect(different.following()).toBe(false);
+  const repeated = reopenNarrowWorkspace();
+  repeated.observe(scroll(196, 223), false);
+  repeated.observe(scroll(223, 223), false);
+  repeated.observe(scroll(196, 223), false);
+  expect(repeated.following()).toBe(false);
+  const wheel = reopenNarrowWorkspace();
+  wheel.interrupt();
+  wheel.observe(scroll(196, 223), false);
+  expect(wheel.following()).toBe(false);
+});
+
+function afterAnchorShift(shift = 40) {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(100);
+  follow.layout(500, 300);
+  follow.layout(540, 300);
+  follow.layout(500, 300);
+  follow.observe(scroll(100 + shift, 200), false);
+  return follow;
+}
+
+test("both anchor corrections must match the layout change", () => {
+  const differentShift = afterAnchorShift(34);
+  differentShift.observe(scroll(100, 200), false);
+  expect(differentShift.following()).toBe(false);
+  const differentReturn = afterAnchorShift();
+  differentReturn.observe(scroll(94, 200), false);
+  expect(differentReturn.following()).toBe(false);
+});
+
+test("the same upward movement on a stable layout interrupts after the correction", () => {
+  const follow = afterAnchorShift();
+  follow.observe(scroll(100, 200), false);
+  expect(follow.following()).toBe(true);
+  follow.observe(scroll(140, 200), false);
+  follow.observe(scroll(100, 200), false);
+  expect(follow.following()).toBe(false);
+});
+
+test("a wheel or drag interrupts between delayed anchor corrections", () => {
+  for (const drag of [false, true]) {
+    const follow = afterAnchorShift();
+    follow.interrupt();
+    follow.observe(scroll(100, 200), false);
+    if (drag) follow.endDrag(140);
+    expect(follow.following()).toBe(false);
+    expect(follow.frame(16)).toBe(false);
+  }
+});
+
+test("an upward drag to a transient bottom still interrupts following", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(258);
+  follow.layout(1044, 813);
+  follow.layout(1071, 813);
+  follow.interrupt();
+  follow.observe(scroll(231, 258), false);
+  follow.endDrag(258);
+  expect(follow.following()).toBe(false);
+});
+
+test("a reflow ahead of a pending scroll does not turn its reply into an upward gesture", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(142);
+  follow.layout(569, 300);
+  follow.frame(0);
+  follow.observe(scroll(169, 269), false);
+  follow.observe(scroll(writes[0], 269), false);
+  for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(269);
+});
+
 test("a delayed scroll report cannot replace a newer layout target", () => {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));
@@ -149,4 +298,35 @@ test("a delayed scroll report cannot replace a newer layout target", () => {
   follow.observe(scroll(writes[0], 100), false);
   for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
   expect(writes.at(-1)).toBe(300);
+});
+
+test("anchored while dock grows and a tool expands above the reading position", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(400);
+  follow.interrupt();
+  follow.observe(scroll(280, 400), false);
+  // Native key anchoring corrects the offset by 140 for the tool, not for the 36pt footer.
+  expect(follow.layout(876, 300)).toBe(false);
+  follow.observe(scroll(420, 576), true);
+  expect(follow.frame(16)).toBe(false);
+  expect(follow.following()).toBe(false);
+  expect(writes).toEqual([]);
+  follow.layout(780, 300);
+  follow.observe(scroll(430, 490), true);
+  expect(follow.following()).toBe(false);
+  follow.observe(scroll(440, 490), true);
+  expect(follow.following()).toBe(true);
+});
+
+test("a tool remeasurement cannot resume following within the tail distance", () => {
+  const follow = createTranscriptFollow(() => {});
+  follow.resume(300);
+  follow.interrupt();
+  follow.observe(scroll(250, 300), false);
+  follow.layout(630, 300);
+  follow.observe(scroll(280, 330), true);
+  expect(follow.following()).toBe(false);
+  follow.observe(scroll(290, 330), true);
+  expect(follow.following()).toBe(true);
 });

@@ -102,6 +102,11 @@ impl RecallContextTool {
     /// tracked separately; this filter is a surgical fix that at least
     /// guarantees the query participates in retrieval.
     pub async fn call_impl(&self, args: RecallContextArgs) -> anyhow::Result<RecallContextResult> {
+        use crate::gateway::handoff::guard::{restricted_memory_chat, RAW_HISTORY_DENIED};
+        anyhow::ensure!(
+            restricted_memory_chat(&self.session_id).await.is_none(),
+            RAW_HISTORY_DENIED
+        );
         let path_prefix = format!("aleph://session/{}/raw/", self.session_id);
 
         let fetch_limit = args.max_results.saturating_mul(4).max(args.max_results);

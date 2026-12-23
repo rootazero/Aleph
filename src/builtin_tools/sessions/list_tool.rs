@@ -302,37 +302,29 @@ impl AlephTool for SessionsListTool {
         let limit = args.limit.unwrap_or(50) as usize;
         rows.truncate(limit);
 
-        // 6. Optionally fetch messages. Run all the per-session
-        // `get_history` calls concurrently — the previous shape awaited
-        // them in a `for` loop, which serialised N round-trips and
-        // made `message_limit > 0` disproportionately slow for the
-        // model. A single bad session still does not fail the
-        // listing (the per-row error is logged at debug).
+        // Read independent sessions concurrently. A switch during the read also
+        // invalidates titles, previews and checkpoints derived from the old log.
         let message_limit = args.message_limit.unwrap_or(0).min(20) as usize;
-        if message_limit > 0 {
-            let session_store = self.context.session_store();
-            let history_futures = rows.iter().map(|row| {
-                let legacy_key = crate::gateway::router::SessionKey::from_key_string(&row.key);
-                async move {
-                    let key = legacy_key?;
-                    match session_store.get_history(&key, Some(message_limit)).await {
-                        Ok(messages) => Some(messages),
-                        Err(e) => {
-                            debug!(
-                                session_key = %row.key,
-                                error = %e,
-                                "Failed to fetch messages for session"
-                            );
-                            None
-                        }
-                    }
+        let store = self.context.session_store().as_ref();
+        futures::future::join_all(rows.iter_mut().map(|row| async move {
+            use crate::gateway::handoff::guard::original_session;
+            let Some(key) = SessionKey::from_key_string(&row.key) else {
+                return;
+            };
+            if message_limit > 0 && original_session(store, &key).await {
+                match store.get_history(&key, Some(message_limit)).await {
+                    Ok(messages) => row.messages = Some(messages),
+                    Err(e) => debug!(session_key = %row.key, error = %e, "Failed to fetch messages for session"),
                 }
-            });
-            let histories = futures::future::join_all(history_futures).await;
-            for (row, history) in rows.iter_mut().zip(histories) {
-                row.messages = history;
             }
-        }
+            if !original_session(store, &key).await {
+                row.topic = None;
+                row.derived_title = None;
+                row.last_message_preview = None;
+                row.checkpoints.clear();
+                row.messages = None;
+            }
+        })).await;
 
         // Check the final projection after any asynchronous history fetch.
         for row in &mut rows {
@@ -680,6 +672,96 @@ mod tests {
         // Should only see "main" sessions, not "work"
         assert_eq!(result.count, 1);
         assert!(result.sessions[0].key.contains("main"));
+    }
+
+    #[tokio::test]
+    async fn handoff_sessions_list_keeps_the_chat_but_hides_unprojected_text() {
+        use crate::gateway::{
+            router::DesktopChat,
+            session_store::{
+                file_backend::{FileSessionStore, FileSessionStoreConfig},
+                SessionStore,
+            },
+        };
+        use aleph_protocol::chat_handoff::SwitchAgent;
+
+        let temp = tempdir().unwrap();
+        let store = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().join("sessions"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let tool = SessionsListTool::new(
+            Arc::new(GatewayContext::new(
+                store.clone(),
+                Arc::new(AgentRegistry::new()),
+                Arc::new(MockExecutionAdapter),
+                Arc::new(AgentToAgentPolicy::permissive()),
+            )),
+            "main",
+        );
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            async {
+                let key = store
+                    .create_desktop_chat(DesktopChat::new("main").unwrap())
+                    .await
+                    .unwrap();
+                store
+                    .append_message(
+                        &key,
+                        MessageRecord {
+                            id: "1".into(),
+                            role: "user".into(),
+                            content: "ORIGINAL_ONLY".into(),
+                            timestamp: chrono::Utc::now().timestamp(),
+                            metadata: None,
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            tool_call_id: None,
+                            tool_name: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let args = SessionsListArgs {
+                    kinds: None,
+                    limit: None,
+                    active_minutes: None,
+                    message_limit: Some(1),
+                };
+                let before = tool.call(args.clone()).await.unwrap();
+                assert_eq!(
+                    before.sessions[0].messages.as_ref().unwrap()[0].content,
+                    "ORIGINAL_ONLY"
+                );
+                store
+                    .switch_chat_agent(&SwitchAgent {
+                        session_key: key.to_key_string(),
+                        agent_id: "second".into(),
+                        expected_revision: 0,
+                        request_id: "switch".into(),
+                    })
+                    .await
+                    .unwrap();
+                for message_limit in [Some(1), None] {
+                    let after = tool
+                        .call(SessionsListArgs {
+                            message_limit,
+                            ..args.clone()
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(after.sessions[0].key, key.to_key_string());
+                    assert!(!serde_json::to_string(&after)
+                        .unwrap()
+                        .contains("ORIGINAL_ONLY"));
+                }
+            },
+        )
+        .await;
     }
 
     #[tokio::test]

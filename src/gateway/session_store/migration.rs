@@ -4,7 +4,8 @@ use rusqlite::Connection;
 use tracing::{debug, info};
 
 use crate::gateway::session_store::file_backend::FileSessionStore;
-use crate::gateway::session_store::types::{MessageRecord, SessionMetadata};
+use crate::gateway::session_store::types::{ChatBindingRecord, MessageRecord, SessionMetadata};
+use crate::scope::ScopeId;
 
 const MIGRATION_MARKER: &str = ".migrated_from_sqlite";
 
@@ -290,7 +291,10 @@ pub async fn export_legacy_messages_from(
     // -----------------------------------------------------------------------
     let mut stmt = conn
         .prepare(
-            "SELECT key, agent_id, session_type, created_at, last_active_at, message_count, total_tokens, state, metadata, label, input_tokens, output_tokens, model, model_provider, parent_session_key, compaction_count FROM sessions",
+            "SELECT key, agent_id, session_type, created_at, last_active_at, message_count,
+                    total_tokens, state, metadata, label, input_tokens, output_tokens, model,
+                    model_provider, parent_session_key, compaction_count, owner_user_id, scope_id,
+                    chat_binding FROM sessions",
         )
         .map_err(|e| crate::error::AlephError::ConfigError {
             message: format!("Prepare failed: {e}"),
@@ -306,7 +310,7 @@ pub async fn export_legacy_messages_from(
             let metadata_json: Option<String> = row.get(8)?;
             let (topic, status, identity_meta) =
                 SessionMetadata::parse_legacy_metadata_json(metadata_json.as_deref());
-            Ok(SessionMetadata {
+            let meta = SessionMetadata {
                 key: row.get(0)?,
                 agent_id: row.get(1)?,
                 session_type: row.get(2)?,
@@ -332,8 +336,11 @@ pub async fn export_legacy_messages_from(
                 // pre-migration rows. Coerce to 0 so a single legacy row
                 // doesn't abort the entire SQLite → file-based migration.
                 compaction_count: row.get::<_, Option<i64>>(15)?.unwrap_or(0),
+                owner_user_id: row.get(16)?,
+                scope_id: row.get(17)?,
                 ..Default::default()
-            })
+            };
+            Ok((meta, row.get::<_, Option<String>>(18)?))
         })
         .map_err(|e| crate::error::AlephError::ConfigError {
             message: format!("Query failed: {e}"),
@@ -342,18 +349,37 @@ pub async fn export_legacy_messages_from(
 
     let mut migrated_count = 0usize;
     for meta in session_rows {
-        let meta = meta.map_err(|e| crate::error::AlephError::ConfigError {
+        let (meta, binding_json) = meta.map_err(|e| crate::error::AlephError::ConfigError {
             message: format!("Row error: {e}"),
             suggestion: None,
         })?;
         let key_str = meta.key.clone();
+        let binding = binding_json.as_deref()
+            .map(serde_json::from_str::<ChatBindingRecord>)
+            .transpose()
+            .map_err(|e| crate::error::AlephError::ConfigError {
+                message: format!("Invalid chat binding for {key_str}: {e}"),
+                suggestion: None,
+            })?
+            .filter(|record| {
+                record.for_session(&key_str)
+                    && matches!(meta.scope_id.as_deref().and_then(ScopeId::parse),
+                        Some(ScopeId::Personal(owner)) if meta.owner_user_id.as_ref() == Some(&owner))
+            });
         let mut guard = store.lock_metadata(&key_str).await.map_err(|e| {
             crate::error::AlephError::ConfigError {
                 message: format!("Lock metadata failed for {key_str}: {e}"),
                 suggestion: None,
             }
         })?;
-        guard.insert(meta);
+        if !guard.import_sqlite(meta, binding).map_err(|reason| {
+            crate::error::AlephError::ConfigError {
+                message: format!("Session migration conflict for {key_str}: {reason}"),
+                suggestion: None,
+            }
+        })? {
+            continue;
+        }
         guard
             .commit()
             .await
@@ -370,7 +396,9 @@ pub async fn export_legacy_messages_from(
     // -----------------------------------------------------------------------
     let mut msg_stmt = conn
         .prepare(
-            "SELECT session_key, role, content, timestamp, metadata, input_tokens, output_tokens FROM messages ORDER BY id ASC",
+            "SELECT session_key, role, content, timestamp, metadata, input_tokens, output_tokens,
+                    EXISTS (SELECT 1 FROM sessions WHERE sessions.key = messages.session_key COLLATE BINARY)
+             FROM messages ORDER BY id ASC",
         )
         .map_err(|e| crate::error::AlephError::ConfigError {
             message: format!("Prepare messages failed: {e}"),
@@ -380,12 +408,17 @@ pub async fn export_legacy_messages_from(
     let mut current_key: Option<String> = None;
     let mut current_batch: Vec<MessageRecord> = Vec::new();
     let mut total_messages = 0usize;
+    let mut unclaimed = 0usize;
 
     let message_rows = msg_stmt
         .query_map([], |row| {
+            // A matching destination alone cannot prove ownership of a legacy row.
+            if !row.get::<_, bool>(7)? {
+                return Ok(None);
+            }
             let metadata_str: Option<String> = row.get(4)?;
             let metadata = metadata_str.and_then(|s| serde_json::from_str(&s).ok());
-            Ok((
+            Ok(Some((
                 row.get::<usize, String>(0)?,
                 MessageRecord {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -400,7 +433,7 @@ pub async fn export_legacy_messages_from(
                     tool_call_id: None,
                     tool_name: None,
                 },
-            ))
+            )))
         })
         .map_err(|e| crate::error::AlephError::ConfigError {
             message: format!("Query messages failed: {e}"),
@@ -408,10 +441,14 @@ pub async fn export_legacy_messages_from(
         })?;
 
     for row in message_rows {
-        let (key, msg) = row.map_err(|e| crate::error::AlephError::ConfigError {
+        let Some((key, msg)) = row.map_err(|e| crate::error::AlephError::ConfigError {
             message: format!("Message row error: {e}"),
             suggestion: None,
-        })?;
+        })?
+        else {
+            unclaimed += 1;
+            continue;
+        };
 
         if current_key.as_ref() != Some(&key) {
             if let Some(ref k) = current_key {
@@ -433,6 +470,12 @@ pub async fn export_legacy_messages_from(
         }
     }
     drop(msg_stmt);
+    if unclaimed > 0 {
+        tracing::warn!(
+            unclaimed,
+            "Messages without a matching session remain in the legacy SQLite database"
+        );
+    }
 
     // -----------------------------------------------------------------------
     // 3. Post-migration: re-derive titles and previews from transcripts
@@ -494,7 +537,7 @@ pub async fn export_legacy_messages_from(
         migrated_count,
         total_messages
     );
-    tokio::fs::write(&marker, marker_content)
+    crate::utils::atomic_write::atomic_write_file(&marker, &marker_content)
         .await
         .map_err(|e| crate::error::AlephError::ConfigError {
             message: format!("Failed to write migration marker: {e}"),
@@ -555,6 +598,9 @@ fn ensure_sessions_columns(conn: &Connection) -> Result<(), crate::error::AlephE
         ("model", "TEXT"),
         ("model_provider", "TEXT"),
         ("parent_session_key", "TEXT"),
+        ("owner_user_id", "TEXT"),
+        ("scope_id", "TEXT"),
+        ("chat_binding", "TEXT"),
         // DEFAULT 0 here means SQLite backfills existing rows with 0 instead
         // of NULL when this column is added by ALTER TABLE on a legacy DB.
         // Required because session_metadata.compaction_count is i64 (not
@@ -580,6 +626,20 @@ async fn write_batch(
     key: &str,
     messages: &[MessageRecord],
 ) -> Result<(), crate::error::AlephError> {
+    let guard =
+        store
+            .lock_metadata(key)
+            .await
+            .map_err(|e| crate::error::AlephError::ConfigError {
+                message: format!("Lock transcript failed for {key}: {e}"),
+                suggestion: None,
+            })?;
+    if guard.existing().is_none() {
+        return Err(crate::error::AlephError::ConfigError {
+            message: format!("Cannot migrate transcript without session metadata for {key}"),
+            suggestion: None,
+        });
+    }
     for msg in messages {
         store.append_transcript(key, msg).await.map_err(|e| {
             crate::error::AlephError::ConfigError {
@@ -601,10 +661,8 @@ pub struct MetadataRepairReport {
     /// Unparseable `metadata.json` documents rebuilt from their intact
     /// `transcript.jsonl` (the pre-2026-08-12 torn-write damage).
     pub rebuilt_from_transcript: usize,
-    /// Unparseable documents with no usable transcript — renamed to
-    /// `metadata.json.corrupt` so the listing stops warning on every poll.
-    /// The conversation was already invisible; quarantine changes nothing the
-    /// user can see and keeps the evidence on disk.
+    /// Corrupt documents without a transcript, or whole session directories
+    /// preserved under `.recovered` when the original key is unknown.
     pub quarantined: usize,
 }
 
@@ -658,8 +716,34 @@ pub async fn repair_session_metadata(base_dir: &Path) -> MetadataRepairReport {
             None => continue,
         };
 
-        match serde_json::from_str::<SessionMetadata>(&contents) {
-            Ok(mut meta) => {
+        let parsed = serde_json::from_str::<SessionMetadata>(&contents);
+        if dir_name.starts_with("agent_")
+            && !dir_name.contains(':')
+            && parsed.as_ref().map_or(true, |meta| meta.key == dir_name)
+        {
+            let recovery = base_dir
+                .join(".recovered")
+                .join(uuid::Uuid::new_v4().to_string());
+            let destination = recovery.join(&dir_name);
+            let moved = async {
+                tokio::fs::create_dir_all(&recovery).await?;
+                tokio::fs::rename(&dir, &destination).await
+            }
+            .await;
+            match moved {
+                Ok(()) => {
+                    report.quarantined += 1;
+                    info!(path = %destination.display(), "Preserved session with unknown original key");
+                }
+                Err(error) => {
+                    tracing::warn!(path = %dir.display(), %error, "Failed to isolate session with unknown original key")
+                }
+            }
+            continue;
+        }
+
+        match parsed {
+            Ok(meta) => {
                 // Only `last_active_at` was ever assigned a raw millisecond
                 // value (`= msg.timestamp`); `created_at` took `timestamp()`
                 // on the same path. One field, one fix — do not widen this to
@@ -668,8 +752,12 @@ pub async fn repair_session_metadata(base_dir: &Path) -> MetadataRepairReport {
                 if meta.last_active_at.abs()
                     >= crate::gateway::session_store::types::SECONDS_MILLIS_BOUNDARY
                 {
-                    meta.last_active_at /= 1000;
-                    match persist_metadata(&meta_path, &meta).await {
+                    let Ok(mut document) = serde_json::from_str::<serde_json::Value>(&contents)
+                    else {
+                        continue;
+                    };
+                    document["last_active_at"] = (meta.last_active_at / 1000).into();
+                    match persist_metadata(&meta_path, &document).await {
                         Ok(()) => report.timestamps_normalized += 1,
                         Err(e) => info!(
                             path = %meta_path.display(),
@@ -737,7 +825,7 @@ pub async fn repair_session_metadata(base_dir: &Path) -> MetadataRepairReport {
 /// damage it exists to heal.
 async fn persist_metadata(
     path: &Path,
-    meta: &SessionMetadata,
+    meta: &impl serde::Serialize,
 ) -> Result<(), crate::error::AlephError> {
     let contents =
         serde_json::to_string_pretty(meta).map_err(|e| crate::error::AlephError::ConfigError {
@@ -751,11 +839,7 @@ async fn persist_metadata(
 /// `transcript.jsonl`. Returns `Ok(None)` when the transcript is missing or
 /// holds no parseable message — the caller quarantines instead.
 ///
-/// `dir_name` becomes the key: on POSIX the dir name IS the key byte-for-byte
-/// (`sanitize_key_for_dir` only touches `/`, `\\`, NUL), and a Windows dir
-/// name is the key's sanitized form, which round-trips through
-/// `session_dir()` to the same dir — either way the listing and lookups keep
-/// resolving to this directory.
+/// Lossy Windows directory names have already been isolated by the caller.
 async fn rebuild_metadata_from_transcript(
     dir: &Path,
     dir_name: &str,
@@ -774,22 +858,6 @@ async fn rebuild_metadata_from_transcript(
         return Ok(None);
     }
 
-    // Derive what the key encodes; a key that doesn't parse (shouldn't happen
-    // for a dir the store itself created) still yields a listable session,
-    // just with fallback agent/type labels.
-    //
-    // On Windows the directory name is NOT the key: `sanitize_key_for_dir`
-    // maps `:` -> `_`, `:` is the key's own separator, and `_` is legal inside
-    // an agent id — so the projection is many-to-one and this parse fails for
-    // every session the store ever wrote there. The repaired session is listed
-    // under the fallback labels below.
-    //
-    // That is the honest answer, not a gap waiting for a smarter reader. Two
-    // inverses were written here and both removed: `agent:main:main:s1` and
-    // `agent:main_main:s1` are different real keys that produce the same
-    // directory name, so no function of the name alone can tell them apart.
-    // See `file_backend::two_real_keys_collide_on_one_windows_dir_name`.
-    // Fixing it means a reversible forward map plus a rename migration.
     let key = dir_name.to_string();
     let parsed = crate::gateway::router::SessionKey::from_key_string(&key);
     let (agent_id, session_type) = match &parsed {
@@ -1228,6 +1296,7 @@ mod repair_tests {
 
     /// A torn document with an intact transcript gets a rebuilt metadata whose
     /// answers all come from the transcript — and the listing parse succeeds.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn torn_metadata_is_rebuilt_from_transcript() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1258,29 +1327,9 @@ mod repair_tests {
                 .unwrap(),
         )
         .unwrap();
-        // The repaired key is the DIRECTORY NAME, which is the session key on
-        // POSIX and its lossy projection on Windows — `sanitize_key_for_dir`
-        // sends `:` to `_` there and nothing can undo that (see
-        // `file_backend::two_real_keys_collide_on_one_windows_dir_name`). So
-        // the expectation is derived from the forward map that owns the rule,
-        // not restated as a `cfg!(windows)` of its own: a second copy of a
-        // platform rule is how the two come to disagree.
-        let dir_name =
-            crate::gateway::session_store::file_backend::sanitize_key_for_dir("agent:main:main:s1");
-        assert_eq!(repaired.key, dir_name);
-        // Same reason for the labels: they are read off whatever that key
-        // parses as, so where the name survives the projection they are the
-        // real ones, and where it does not they are the documented fallback.
-        // Asked of the parser rather than assumed, so this says the same thing
-        // the production code does.
-        let (want_agent, want_type) =
-            if crate::gateway::router::SessionKey::from_key_string(&dir_name).is_some() {
-                ("main", "main")
-            } else {
-                ("main", "ephemeral")
-            };
-        assert_eq!(repaired.agent_id, want_agent);
-        assert_eq!(repaired.session_type, want_type);
+        assert_eq!(repaired.key, "agent:main:main:s1");
+        assert_eq!(repaired.agent_id, "main");
+        assert_eq!(repaired.session_type, "main");
         assert_eq!(repaired.message_count, 2);
         assert_eq!(
             repaired.derived_title.as_deref(),
@@ -1297,6 +1346,183 @@ mod repair_tests {
         assert_eq!(repaired.total_tokens, 0);
     }
 
+    #[tokio::test]
+    async fn lossy_windows_recovery_preserves_unknown_history_and_frees_the_channel() {
+        use crate::gateway::router::SessionKey;
+        use crate::gateway::session_store::{file_backend::FileSessionStoreConfig, SessionStore};
+        let name = "agent_main_main_s1";
+        let previously_repaired = serde_json::to_string(&SessionMetadata {
+            key: name.into(),
+            agent_id: "main".into(),
+            session_type: "ephemeral".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        for original in ["{torn", &previously_repaired] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = tmp.path();
+            let dir = seed_session(
+                base,
+                name,
+                original,
+                &[msg("old", "user", "older", 1_785_082_000)],
+            )
+            .await;
+            let transcript = std::fs::read(dir.join("transcript.jsonl")).unwrap();
+            let report = repair_session_metadata(base).await;
+            assert_eq!(report.quarantined, 1);
+            assert!(!dir.exists());
+            let archive = std::fs::read_dir(base.join(".recovered"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path()
+                .join(name);
+            assert_eq!(
+                std::fs::read(archive.join("transcript.jsonl")).unwrap(),
+                transcript
+            );
+            assert_eq!(
+                std::fs::read_to_string(archive.join("metadata.json")).unwrap(),
+                original
+            );
+            let store = FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: base.into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let key = SessionKey::main("main").with_epoch(1);
+            let alias = SessionKey::parse("agent:main_main:s1").unwrap();
+            #[cfg(unix)]
+            {
+                // Resolve both real keys to the same physical directory, as on Windows.
+                std::fs::create_dir(&dir).unwrap();
+                for candidate in [&key, &alias] {
+                    std::os::unix::fs::symlink(&dir, base.join(candidate.to_key_string())).unwrap();
+                }
+            }
+            store.get_or_create(&key).await.unwrap();
+            store
+                .append_message(&key, msg("new", "user", "new", 1_785_082_100))
+                .await
+                .unwrap();
+            assert_eq!(
+                repair_session_metadata(base).await,
+                MetadataRepairReport::default()
+            );
+            let history = store.get_history(&key, None).await.unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].content, "new");
+            assert_eq!(store.chat_binding(&key).await.unwrap(), None);
+            assert_eq!(
+                std::fs::read(archive.join("transcript.jsonl")).unwrap(),
+                transcript
+            );
+            assert!(dir.join("metadata.json").exists());
+            assert!(store.get_or_create(&alias).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn lossy_windows_recovery_concurrent_aliases_cannot_share_history() {
+        use crate::gateway::router::SessionKey;
+        use crate::gateway::session_store::{
+            error::SessionStoreError,
+            file_backend::{FileSessionStoreConfig, WINDOWS_SESSION_DIRS},
+            SessionStore,
+        };
+
+        WINDOWS_SESSION_DIRS
+            .scope((), async {
+                for alias in ["agent:main_main:s1", "agent:main_main:S1"] {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let config = FileSessionStoreConfig {
+                        base_dir: tmp.path().to_owned(),
+                        ..Default::default()
+                    };
+                    let dir = seed_session(
+                        tmp.path(),
+                        "agent_main_main_s1",
+                        "{torn",
+                        &[msg("private", "user", "quarantined", 1_785_082_000)],
+                    )
+                    .await;
+                    assert_eq!(repair_session_metadata(tmp.path()).await.quarantined, 1);
+                    assert!(!dir.exists());
+                    let store = FileSessionStore::new(config.clone()).unwrap();
+                    let a = SessionKey::parse("agent:main:main:s1").unwrap();
+                    let b = SessionKey::parse(alias).unwrap();
+                    assert_eq!(b.to_key_string(), alias);
+                    let (left, right) =
+                        tokio::join!(store.get_or_create(&a), store.get_or_create(&b));
+                    assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
+                    let (winner, loser) = if left.is_ok() { (&a, &b) } else { (&b, &a) };
+                    let row = msg("new", "user", "winner only", 1_785_082_100);
+                    store.append_message(winner, row.clone()).await.unwrap();
+                    drop(store);
+
+                    let store = FileSessionStore::new(config).unwrap();
+                    assert_eq!(
+                        store.get_metadata(winner).await.unwrap().unwrap().key,
+                        winner.to_key_string()
+                    );
+                    assert!(matches!(
+                        store.get_metadata(loser).await,
+                        Err(SessionStoreError::NotFound(_)) | Ok(None)
+                    ));
+                    assert!(matches!(
+                        store.get_history(loser, None).await,
+                        Err(SessionStoreError::NotFound(_))
+                    ));
+                    assert!(store.transcript_file(loser).is_none());
+                    assert!(store.append_message(loser, row.clone()).await.is_err());
+                    assert!(write_batch(&store, &loser.to_key_string(), &[row])
+                        .await
+                        .is_err());
+                    assert!(!store
+                        .delete_session(loser)
+                        .await
+                        .is_ok_and(|result| result.deleted));
+                    let history = store.get_history(winner, None).await.unwrap();
+                    assert_eq!(history.len(), 1);
+                    assert_eq!(history[0].content, "winner only");
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn lossy_windows_recovery_append_cannot_leave_unclaimed_history() {
+        use crate::gateway::router::SessionKey;
+        use crate::gateway::session_store::{
+            file_backend::{FileSessionStoreConfig, WINDOWS_SESSION_DIRS},
+            SessionStore,
+        };
+
+        WINDOWS_SESSION_DIRS
+            .scope((), async {
+                let tmp = tempfile::tempdir().unwrap();
+                let store = FileSessionStore::new(FileSessionStoreConfig {
+                    base_dir: tmp.path().to_owned(),
+                    ..Default::default()
+                })
+                .unwrap();
+                let a = SessionKey::main("main").with_epoch(1);
+                let b = SessionKey::parse("agent:main_main:s1").unwrap();
+                let row = msg("private", "user", "first append", 1_785_082_100);
+                assert!(
+                    write_batch(&store, &a.to_key_string(), std::slice::from_ref(&row))
+                        .await
+                        .is_err()
+                );
+                store.append_message(&a, row).await.unwrap();
+                assert!(store.get_or_create(&b).await.is_err());
+                assert_eq!(store.get_history(&a, None).await.unwrap().len(), 1);
+            })
+            .await;
+    }
+
     /// A torn document with no transcript at all cannot be rebuilt — it is
     /// quarantined so `list_sessions` stops warning on every poll, and the
     /// evidence stays on disk.
@@ -1309,6 +1535,14 @@ mod repair_tests {
         let report = repair_session_metadata(base).await;
         assert_eq!(report.quarantined, 1);
         assert!(!dir.join("metadata.json").exists());
+        if cfg!(windows) {
+            assert!(!dir.exists());
+            assert_eq!(
+                repair_session_metadata(base).await,
+                MetadataRepairReport::default()
+            );
+            return;
+        }
         assert_eq!(
             tokio::fs::read_to_string(dir.join("metadata.json.corrupt"))
                 .await

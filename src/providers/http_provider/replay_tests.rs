@@ -378,3 +378,136 @@ fn a_yaml_anthropic_protocol_still_sends_signed_tool_turn_thinking() {
         vec!["old tool plan", "current tool plan"]
     );
 }
+
+#[derive(Clone, Copy)]
+enum Route {
+    Direct,
+    Raw,
+    Chain,
+}
+
+async fn handoff_requests(
+    pause_at: &'static tokio::task::LocalKey<Arc<tokio::sync::Barrier>>,
+    revoke_at: Option<usize>,
+    route: Route,
+) -> Vec<wiremock::Request> {
+    use crate::context::compact::request::{tests::switched_session, RequestHistory};
+    use crate::gateway::handoff::AdmittedTurn;
+    use crate::providers::{failover::FailoverProvider, StaticDefault};
+    use crate::utils::paths::IsolatedAlephHome;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    let _home = IsolatedAlephHome::new();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("invalid_encrypted_content"))
+        .mount(&server)
+        .await;
+    let http = Arc::new(provider(
+        Arc::new(AnthropicProtocol::new(reqwest::Client::new())),
+        Some(&server.uri()),
+        "claude-opus-4-7",
+    ));
+    let (f, turn, service, fabric) = switched_session(1).await;
+    AdmittedTurn::scope(Some(turn), "live".into(), async {
+        let history = RequestHistory::load(&service, Some(&fabric), &f.key)
+            .await
+            .unwrap();
+        let (mut messages, _) = history.render();
+        messages.push(assistant(vec![
+            thinking("plan", Some("sigC"), false),
+            tool("c"),
+        ]));
+        messages.push(result("c"));
+        let call = async {
+            let payload = RequestPayload::new(&messages);
+            match route {
+                Route::Raw => {
+                    assert!(http.stream_raw(payload).await.is_err());
+                }
+                Route::Chain => {
+                    let chain = FailoverProvider::new(
+                        Arc::new(StaticDefault::new(http.clone())),
+                        vec![],
+                        Default::default(),
+                        Default::default(),
+                        Default::default(),
+                    );
+                    assert!(chain.process(payload).await.is_err());
+                }
+                Route::Direct => assert!(http.process(payload).await.is_err()),
+            }
+        };
+        let pause = Arc::new(tokio::sync::Barrier::new(2));
+        let dispatch = pause_at.scope(
+            pause.clone(),
+            history.dispatch_model(&service, &f.key, call),
+        );
+        let revoke = async {
+            for index in 1.. {
+                pause.wait().await;
+                if Some(index) == revoke_at {
+                    assert!(
+                        f.agents
+                            .set_allowed_users("main", Some(vec!["bob".into()]))
+                            .await
+                    );
+                }
+                pause.wait().await;
+            }
+        };
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::select! {
+                output = dispatch => output.unwrap(),
+                () = revoke => unreachable!(),
+            }
+        })
+        .await
+        .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            outcome.is_none(),
+            revoke_at.is_some(),
+            "{} HTTP requests",
+            requests.len()
+        );
+        requests
+    })
+    .await
+}
+
+#[tokio::test]
+async fn handoff_pre_api_revocation_blocks_direct_and_raw_http() {
+    use crate::extension::hooks::PRE_API_PAUSE;
+    for route in [Route::Direct, Route::Raw] {
+        let requests = handoff_requests(&PRE_API_PAUSE, Some(1), route).await;
+        assert!(requests.is_empty());
+    }
+    assert_eq!(
+        handoff_requests(&PRE_API_PAUSE, None, Route::Raw)
+            .await
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn handoff_signature_retry_needs_fresh_access() {
+    use crate::extension::hooks::PRE_API_PAUSE;
+    for revoke in [false, true] {
+        let requests = handoff_requests(&PRE_API_PAUSE, revoke.then_some(2), Route::Chain).await;
+        assert_eq!(requests.len(), if revoke { 1 } else { 2 });
+        for (i, req) in requests.iter().enumerate() {
+            let body = std::str::from_utf8(&req.body).unwrap();
+            assert!(body.contains("answer 0 detail"));
+            assert_eq!(body.contains("sigC"), i == 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn handoff_revocation_while_reading_observation_blocks_http() {
+    use crate::session::store::OBSERVATION_PAUSE;
+    let requests = handoff_requests(&OBSERVATION_PAUSE, Some(1), Route::Chain).await;
+    assert!(requests.is_empty());
+}

@@ -1,0 +1,314 @@
+{
+  "shell": "9abc615f9b3c",
+  "gateway": "25f79e09ea",
+  "gateway_profile": "debug",
+  "scale": 2,
+  "theme": "light",
+  "sha256_full_resolution": "18766a60199d179015a495311a40f07592020a8cb4e685fe904943eb9be52114",
+  "checks": {
+    "image.divider": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.top": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.bottom": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.theme": {
+      "actual": "light",
+      "expected": "light",
+      "passed": true
+    },
+    "image.composer.top": {
+      "actual": 735.0,
+      "expected": 735,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.composer.bottom": {
+      "actual": 790.0,
+      "expected": 791,
+      "delta": -1.0,
+      "passed": true
+    },
+    "image.composer.left": {
+      "actual": 347.0,
+      "expected": 346.805,
+      "delta": 0.195,
+      "passed": true
+    },
+    "image.composer.right": {
+      "actual": 1105.0,
+      "expected": 1105.195,
+      "delta": -0.195,
+      "passed": true
+    },
+    "image.composer.width": {
+      "actual": 758.0,
+      "expected": 758.39,
+      "delta": -0.39,
+      "passed": true
+    },
+    "image.composer.height": {
+      "actual": 55.0,
+      "expected": 56,
+      "delta": -1.0,
+      "passed": true
+    },
+    "trace": {
+      "passed": true,
+      "source": "nsh",
+      "platform": "macos",
+      "executable": "/Volumes/TBU/Workspace/Aleph/.worktrees/chat-light-stage/target/release/aleph-nsh-shell",
+      "shell_pid": 70609,
+      "window": {
+        "height": 815,
+        "id": 136803,
+        "name": "Aleph",
+        "layer": 0,
+        "onscreen": true,
+        "width": 1200
+      },
+      "sha256": "18766a60199d179015a495311a40f07592020a8cb4e685fe904943eb9be52114",
+      "frame": 0,
+      "video_ms": 0.0,
+      "frames": 8
+    },
+    "scene.stable": {
+      "passed": true
+    },
+    "scene.caret_hidden": {
+      "passed": true
+    },
+    "scene.transcript": {
+      "passed": true
+    },
+    "scene.appearance": {
+      "passed": true
+    },
+    "rail.width": {
+      "actual": 252,
+      "expected": 252,
+      "delta": 0,
+      "passed": true
+    },
+    "main.width": {
+      "actual": 948,
+      "expected": 948,
+      "delta": 0,
+      "passed": true
+    },
+    "composer.height": {
+      "actual": 55.0,
+      "expected": 56,
+      "delta": -1.0,
+      "passed": true
+    },
+    "composer.top": {
+      "actual": 735.0,
+      "expected": 735,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.margin": {
+      "actual": 25.0,
+      "expected": 24,
+      "delta": 1.0,
+      "passed": true
+    },
+    "column.alignment": {
+      "actual": 726.0500030517578,
+      "expected": 726.0,
+      "delta": 0.05000305,
+      "passed": true
+    },
+    "last_visible_gap": {
+      "actual": 48,
+      "expected": 48.17,
+      "delta": -0.17,
+      "passed": true
+    },
+    "unclipped": {
+      "passed": true
+    },
+    "button_order": {
+      "passed": true
+    },
+    "rail.left": {
+      "actual": 0,
+      "expected": 0,
+      "delta": 0,
+      "passed": true
+    },
+    "rail.right": {
+      "actual": 252,
+      "expected": 252,
+      "delta": 0,
+      "passed": true
+    },
+    "rail.top": {
+      "actual": 0,
+      "expected": 0,
+      "delta": 0,
+      "passed": true
+    },
+    "rail.bottom": {
+      "actual": 815,
+      "expected": 815,
+      "delta": 0,
+      "passed": true
+    },
+    "main.left": {
+      "actual": 252,
+      "expected": 252,
+      "delta": 0,
+      "passed": true
+    },
+    "main.right": {
+      "actual": 1200,
+      "expected": 1200,
+      "delta": 0,
+      "passed": true
+    },
+    "main.top": {
+      "actual": 0,
+      "expected": 0,
+      "delta": 0,
+      "passed": true
+    },
+    "main.bottom": {
+      "actual": 815,
+      "expected": 815,
+      "delta": 0,
+      "passed": true
+    },
+    "viewport.left": {
+      "actual": 252,
+      "expected": 252,
+      "delta": 0,
+      "passed": true
+    },
+    "viewport.right": {
+      "actual": 1200,
+      "expected": 1200,
+      "delta": 0,
+      "passed": true
+    },
+    "viewport.top": {
+      "actual": 0,
+      "expected": 0,
+      "delta": 0,
+      "passed": true
+    },
+    "viewport.bottom": {
+      "actual": 815,
+      "expected": 815,
+      "delta": 0,
+      "passed": true
+    },
+    "body.center": {
+      "actual": 726.0500030517578,
+      "expected": 726.0,
+      "delta": 0.05000305,
+      "passed": true
+    },
+    "body.width": {
+      "actual": 758.5,
+      "expected": 758.39,
+      "delta": 0.11,
+      "passed": true
+    },
+    "body.left": {
+      "actual": 346.8000030517578,
+      "expected": 346.805,
+      "delta": -0.00499695,
+      "passed": true
+    },
+    "body.right": {
+      "actual": 1105.3000030517578,
+      "expected": 1105.195,
+      "delta": 0.10500305,
+      "passed": true
+    },
+    "composer.center": {
+      "actual": 726.0,
+      "expected": 726.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.width": {
+      "actual": 758.0,
+      "expected": 758.39,
+      "delta": -0.39,
+      "passed": true
+    },
+    "composer.left": {
+      "actual": 347.0,
+      "expected": 346.805,
+      "delta": 0.195,
+      "passed": true
+    },
+    "composer.right": {
+      "actual": 1105.0,
+      "expected": 1105.195,
+      "delta": -0.195,
+      "passed": true
+    },
+    "image.layout.composer.top": {
+      "actual": 735.0,
+      "expected": 735.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.layout.composer.bottom": {
+      "actual": 790.0,
+      "expected": 790.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.layout.composer.left": {
+      "actual": 347.0,
+      "expected": 347.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.layout.composer.right": {
+      "actual": 1105.0,
+      "expected": 1105.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.layout.composer.width": {
+      "actual": 758.0,
+      "expected": 758.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.layout.composer.height": {
+      "actual": 55.0,
+      "expected": 55.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "image.last_action": {
+      "passed": true,
+      "min_stroke_span": 12.0,
+      "end_gap": 7.5
+    },
+    "image.tools": {
+      "passed": true,
+      "min_stroke_span": 10.0,
+      "end_gap": 8.5
+    }
+  }
+}

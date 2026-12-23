@@ -167,23 +167,30 @@ impl AlephTool for CtxSearchTool {
         let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
         let host = Host::current()?;
-        let view = host.read(false).await?;
-        let projected = view.project(&[]).await?;
-        let mut rows = projected.rows;
-        rows.retain(|r| {
-            !projected
-                .gaps
-                .iter()
-                .any(|&(a, b)| a <= r.seq && r.seq <= b)
-        });
-        let (indexed_sections, found) = search_visible(
-            &rows,
-            host.caller.session_id(),
-            args.source.unwrap_or_default(),
-            queries,
-            limit,
-        )?;
-        view.check().await?;
+        let search = |rows: &[SessionEventRecord]| {
+            search_visible(
+                rows,
+                host.caller.session_id(),
+                args.source.unwrap_or_default(),
+                queries,
+                limit,
+            )
+        };
+        let (indexed_sections, found) = if crate::gateway::handoff::guard::original_turn(&host.id) {
+            let view = host.read(false).await?;
+            let mut projected = view.project(&[]).await?;
+            projected.rows.retain(|r| {
+                !projected
+                    .gaps
+                    .iter()
+                    .any(|&(a, b)| a <= r.seq && r.seq <= b)
+            });
+            let result = search(&projected.rows)?;
+            view.check().await?;
+            result
+        } else {
+            host.handoff_search(search).await?
+        };
 
         let output = fit_to_budget(
             indexed_sections,

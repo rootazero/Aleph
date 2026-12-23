@@ -69,10 +69,10 @@ async function pair(page, ticket, ready) {
   await ready();
 }
 
-/** Open a conversation through the Web v1 history route. */
+/** Open a conversation from the history list in the Chat sidebar. */
 async function openSession(page, labelToOpen) {
   const history = new URL(page.url());
-  history.hash = '/chat/history';
+  history.hash = '/chat';
   await page.goto(history.href);
   const row = labelToOpen
     ? page.getByLabel(labelToOpen, { exact: true })
@@ -257,7 +257,9 @@ async function run(fixturePath) {
       await page.screenshot({ path: shot('before-prepend') });
       const beforePrepend = frames.length;
       await pager.click();
-      await page.getByText('No earlier messages', { exact: true }).waitFor({ timeout: 15000 });
+      // The page result lives in the scrolling header, above the preserved row.
+      const pageEnd = viewport.getByText('No earlier messages', { exact: true });
+      await pageEnd.waitFor({ state: 'attached', timeout: 15000 });
       const request = historyRequests(beforePrepend)[0];
       assert.equal(request?.session_key, originalKey);
       assert.ok(request?.scrollback?.before, 'no older request crossed the actual Web bridge');
@@ -270,6 +272,7 @@ async function run(fixturePath) {
         await page.waitForTimeout(250);
       }
       assert.ok(await rowInViewport(oldest, viewport), 'oldest fixture row was not rendered inside the viewport');
+      assert.ok(await rowInViewport(pageEnd, viewport), 'page end was not visible at the top of the transcript');
       await page.screenshot({ path: shot('oldest-marker') });
       step('web_prepend_preserves_anchor', { session_key: originalKey, anchor: fixture.first_tail_marker, before_y: bounds.y, after_y: after.y });
       await jump.click();
@@ -317,7 +320,8 @@ async function run(fixturePath) {
         (document.activeElement !== document.body && document.activeElement?.contains(el)),
       launcherElement, { timeout: 1500 }).then(() => true, () => false);
       await page.getByLabel(`Collapse Edit · ${fixture.file}`, { exact: true }).click();
-      await page.getByText('Context', { exact: true }).click();
+      await page.getByLabel('Open workspace', { exact: true }).click();
+      await page.getByLabel('Workspace views', { exact: true }).getByText('Context', { exact: true }).click();
       const tokens = fixture.desktop_turn_tokens;
       const lastTurnUsage = new RegExp(`^(Last completed turn · ${tokens} tokens|最近完成的回合累计 · ${tokens} 个 token)$`);
       await page.getByText(lastTurnUsage).waitFor();
@@ -382,7 +386,7 @@ async function run(fixturePath) {
     await cdp.send('Input.insertText', { text: '你好' });
     await page.waitForTimeout(300);
     const committed = await composer.inputValue();
-    assert.ok(committed.includes('你好'), `composer holds ${JSON.stringify(committed)}`);
+    assert.equal(committed.trim(), '你好', `composer holds ${JSON.stringify(committed)}`);
     step('ime_return_does_not_send', { committed });
 
     // 4. Return sends; the reply streams in as live frames and lands in history.
@@ -391,7 +395,8 @@ async function run(fixturePath) {
     await waitFor(() => sentMethods(frames, beforeSend).includes('chat.send'), 10000, 'chat.send');
     const sendFrame = frames.slice(beforeSend).find((f) => f.dir === 'sent' && f.frame?.method === 'chat.send').frame;
     assert.equal(typeof sendFrame.params.idempotency_key, 'string');
-    assert.equal(sendFrame.params.message, committed.trim());
+    // Plain chat preserves the entire draft, including any newline left by CDP.
+    assert.equal(sendFrame.params.message, committed);
     if (fixture.live_tool) {
       const live = fixture.live_tool;
       const proseBefore = page.getByText(live.before, { exact: true });
@@ -405,7 +410,7 @@ async function run(fixturePath) {
       assert.ok(first && tool && last && first.y < tool.y && tool.y < last.y,
         `unexpected live layout: ${JSON.stringify({ first, tool, last })}`);
       assert.match(await card.innerText(), /Done/);
-      assert.ok(await page.getByText('Stop', { exact: true }).isVisible());
+      assert.ok(await page.getByRole('button', { name: 'Stop', exact: true }).isVisible());
       const liveTopics = count(pushedTopics(frames, beforeSend));
       assert.ok(liveTopics['stream.chat_tool'] >= 2, 'missing live tool start or finish');
       assert.ok(!liveTopics['stream.run_complete']);
@@ -415,14 +420,14 @@ async function run(fixturePath) {
     }
     await waitFor(() => pushedTopics(frames, beforeSend).includes('stream.run_complete'), 30000, 'run_complete');
     await (fixture.live_tool ? page.getByText(fixture.live_tool.after).first() : reply()).waitFor({ timeout: 15000 });
-    await page.getByText('Stop', { exact: true }).waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'hidden' });
     const topics = count(pushedTopics(frames, beforeSend));
     assert.ok(topics['stream.response_chunk'] >= 1, `no chunks: ${JSON.stringify(topics)}`);
     assert.ok(topics['stream.run_accepted'] >= 1, `no run_accepted: ${JSON.stringify(topics)}`);
     // Only the narrowed v1 topics reach the browser.
     const allowed = new Set(['stream.run_accepted', 'stream.response_chunk', 'stream.run_complete',
       'stream.run_error', 'stream.chat_tool', 'stream.session_updated', 'stream.context_gauge',
-      'stream.agent_trace', 'connection.warning']);
+      'stream.agent_trace', 'stream.running_set_changed', 'stream.session_receipt_changed', 'connection.warning']);
     const stray = Object.keys(topics).filter((topic) => !allowed.has(topic));
     assert.deepEqual(stray, []);
     await page.screenshot({ path: shot('streamed') });
@@ -432,14 +437,14 @@ async function run(fixturePath) {
       idempotency_key_present: true,
     });
 
-    // 5. Stop: the simulated engine finishes in well under a second, so this
+    // 5. Stop: the scripted provider can finish in under a second, so this
     // records whether Stop could be pressed in time; it is not asserted.
     const beforeStop = frames.length;
     await composer.fill('Stop probe');
     await composer.press('Enter');
     let stopOutcome = 'run_finished_before_stop';
     try {
-      await page.getByText('Stop', { exact: true }).click({ timeout: 1500 });
+      await page.getByRole('button', { name: 'Stop', exact: true }).click({ timeout: 1500 });
       stopOutcome = 'stop_pressed';
     } catch {
       // Already finished.
@@ -465,7 +470,7 @@ async function run(fixturePath) {
     await page.getByText('Disconnected from Aleph').waitFor({ timeout: 60000 });
     await page.screenshot({ path: shot('disconnected') });
     const beforeReconnect = frames.length;
-    await page.getByText('Reconnect', { exact: true }).click();
+    await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
     // The layout kept Chat active: the composer shows once connected.
     await pair(page, next.value.trim(), () => composer.waitFor({ timeout: 30000 }));
     let selectedKey = null;

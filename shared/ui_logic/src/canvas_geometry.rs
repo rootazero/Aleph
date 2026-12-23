@@ -5,8 +5,7 @@ pub fn path_extent(d: &str) -> Option<(f64, f64, f64, f64)> {
     let commands = parse_path_d(d).ok()?;
     let mut extent: Option<(f64, f64, f64, f64)> = None;
     for command in commands {
-        for pair in command.coords().chunks_exact(2) {
-            let (x, y) = (pair[0], pair[1]);
+        for &[x, y] in command.coords().as_chunks::<2>().0 {
             extent = Some(match extent {
                 None => (x, y, x, y),
                 Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),

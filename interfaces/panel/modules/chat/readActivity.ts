@@ -44,9 +44,28 @@ export async function readActivity(
     const combined = aggregate && !id;
     const params = { ...(room ? {} : { session }), ...(id ? { team_id: id } : {}),
       ...(combined ? { include_teams: true } : {}) };
+    type Snapshot = { includes_teams?: boolean; pending?: Activity[]; runs?: Activity[] };
+    // Share one list read per kind only after an authoritative empty directory.
+    // Older servers omit pending. A failed list must not hide pending approvals.
+    const personal = new Map<Kind, Promise<Snapshot>>();
+    if (!room && !failed && !teams.length) {
+      for (const kind of kinds) {
+        personal.set(kind, invoke(`${kind}.list_runs`, { ...params, include_pending: true }) as Promise<Snapshot>);
+      }
+    }
+    const snapshotFor = async (kind: Kind, op: string): Promise<Snapshot> => {
+      const shared = personal.get(kind);
+      if (shared) {
+        if (op === "list_runs") return shared;
+        const result = await shared.catch(() => null);
+        if (Array.isArray(result?.pending)) return result;
+        if (!current()) return { pending: [] };
+      }
+      return await invoke(`${kind}.${op}`, params) as Snapshot;
+    };
     const snapshots = await Promise.all(requests.map(async ({ kind, op }) => {
       try {
-        const result = await invoke(`${kind}.${op}`, params) as { includes_teams?: boolean; pending?: Activity[]; runs?: Activity[] };
+        const result = await snapshotFor(kind, op);
         const items = op === "pending" ? result.pending : result.runs;
         if (!Array.isArray(items)) throw new Error("Missing activity snapshot");
         const all = combined && result.includes_teams === true;

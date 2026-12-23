@@ -53,6 +53,11 @@ async fn review_a2a_gate_precedes_actual_evidence_reads() {
                 "id": "summary", "title": "An actual session", "content": "A retained summary",
                 "source": {"kind": "summary", "layer": "d2", "session_id": key.to_key_string()},
                 "relevance": 1.0, "tokens": 1, "updated_at": 0
+            }, {
+                "id": "unverified", "title": "Desktop chat", "content": "An unverified summary",
+                "source": {"kind": "summary", "layer": "d2", "session_id":
+                    SessionKey::desktop_chat("private-agent", "unverified").to_key_string()},
+                "relevance": 0.9, "tokens": 1, "updated_at": 0
             }]
         }],
         "meta": {"strategy": "fixture", "candidates_considered": 1, "used_fallback": false,

@@ -57,6 +57,7 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   detailEdge?: "top" | "left" | "none";
   /** A structural column of the Shell (sidebar, main): painted as a pane. */
   column?: boolean;
+  flush?: boolean;
   children: JSX.Element;
 }) {
   const main = props.role === "main";
@@ -64,12 +65,11 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   const role = props.role === "navigation" ? "navigation" : main || (detail && props.label) ? "region" : "group";
   const webMain = main && platform.os === "web";
   const edge = () => !detail || props.detailEdge === "none" ? "" : props.detailEdge === "top" ? "border-t" : "border-l";
-  // A navigation column on the ground needs no divider: the floating main
-  // pane's own edge and shadow separate the two.
   const frame = () => props.column && props.role === "navigation" ? "shrink-0 min-h-0" : FRAME_CLASSES[props.role];
   const navigation = props.role === "navigation";
   const surface = () => {
     if (!props.column) return "";
+    if (main && props.flush) return "overflow-hidden bg-(--pane)";
     if (touchLayout()) return "bg-(--pane)";
     // The sidebar lies flat on the ground, flush with the window: its text is
     // legible there by construction (`theme_tokens` veils the ground), and
@@ -89,6 +89,11 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   </View>;
 }
 
+// Adjacent navigation rows share one pitch. Let large fonts and summaries grow.
+export function navigationRowHeight(density: Density = "compact") {
+  return touchLayout() ? 44 : DENSITY_CLASSES[density].navigationHeight;
+}
+
 export function NavigationRow(props: {
   label: string;
   selected?: boolean;
@@ -106,7 +111,8 @@ export function NavigationRow(props: {
     selected={props.selected} disabled={props.disabled}
     onPress={props.onPress} ref={props.buttonRef} onLayout={props.onLayout}
     accessibilityState={{ selected: props.selected, expanded: props.expanded }}
-    class={`relative w-full flex-row items-center justify-start gap-2 ${rowSurface(props.selected)} ${touchLayout() ? "min-h-11" : ""} ${DENSITY_CLASSES[props.density ?? "cozy"].row} ${props.class ?? ""}`}>
+    style={{ minHeight: navigationRowHeight(props.density) }}
+    class={`relative w-full flex-row items-center justify-start gap-2 ${rowSurface(props.selected)} ${DENSITY_CLASSES[props.density ?? "compact"].row} ${props.class ?? ""}`}>
     {props.children ?? <Text class="text-sm text-sidebar-foreground">{props.label}</Text>}
     <If when={props.selected}>
       {/* The leading bar: where the eye lands first in a left-to-right list. */}

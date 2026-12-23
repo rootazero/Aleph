@@ -182,6 +182,7 @@ async fn live_child_history_inherits_acl_and_queued_rows_do_not_duplicate_on_bot
         projector.on_appended(&child, &task);
         projector.flush(Duration::from_secs(5)).await.unwrap();
         assert!(history(&store, &child, "u-alice").await.result.is_none());
+        assert!(store.get_metadata(&child).await.unwrap().is_none());
         let relation = append(
             &log,
             &parent,
@@ -257,6 +258,7 @@ async fn boot_recovers_old_markerless_children_and_orphan_transcripts_on_both_ba
                                 events: None,
                                 present: &|_| false,
                                 run_start: 0,
+                                run_author: None,
                                 bus: None,
                             },
                         )
@@ -421,8 +423,7 @@ async fn child_identity_creation_and_live_append_share_one_atomic_boundary() {
             tool_call_id: None,
             tool_name: None,
         };
-        // File permits the historical orphan state; SQLite may reject it until
-        // the parent row exists. Both schedules converge after retry.
+        // An append that loses the race to publish the child must be retryable.
         let (created, appended) = tokio::join!(
             store.ensure_child_session(&relation),
             store.append_message(&child, row.clone())
@@ -515,10 +516,13 @@ async fn legacy_subagent_history_recovers_without_adding_internal_sidebar_rows()
             store.get_or_create(&standalone).await.unwrap();
         })
         .await;
-        append(&log, &parent, 1, spawn(&child, None)).await;
-        append(&log, &child, 1, user()).await;
-        append(&log, &child, 2, assistant()).await;
         let projector = MessageProjector::with_event_store(store.clone(), None, Some(log.clone()));
+        let task = append(&log, &child, 1, user()).await;
+        projector.on_appended(&child, &task);
+        projector.flush(Duration::from_secs(5)).await.unwrap();
+        assert!(store.get_metadata(&child).await.unwrap().is_none());
+        append(&log, &parent, 1, spawn(&child, None)).await;
+        append(&log, &child, 2, assistant()).await;
         assert!(!projector.request_repair(&parent).await.errored);
         assert_history(&store, &child).await;
         let listed = CALLER_USER

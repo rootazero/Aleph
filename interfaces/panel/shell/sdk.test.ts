@@ -32,17 +32,41 @@ test("Plugin Settings catalog discards older queries and invalidated connections
   expect(host.calls.length).toBe(3);
 });
 
+test("Chat refresh skips superseded reads but retains a shared plan reader and later invalidations", async () => {
+  const host = standIn();
+  const sdk = createSdk("aleph:chat", 1, host.shell);
+  const calls: string[] = [];
+  host.shell.rpc = async method => { calls.push(method); return calls.length; };
+  const params = { session_key: "s", limit: 1 };
+  let needed = true;
+  const options = sdk.refreshSession("chat.history", params, () => needed);
+  const plan = sdk.refreshSession("chat.history", params);
+  const thinking = sdk.refreshSession("thinking.get", { session_key: "s" }, () => needed);
+  needed = false;
+  expect(await thinking.result).toBe(null);
+  expect(await options.result).toBe(1);
+  expect(await plan.result).toBe(1);
+  expect(options.queued).toBe(false);
+  expect(calls.join(",")).toBe("chat.history");
+  const next = sdk.refreshSession("chat.history", params, () => false);
+  const joined = sdk.refreshSession("chat.history", params, () => true);
+  expect(await next.result).toBe(2);
+  expect(await joined.result).toBe(2);
+  expect(calls.join(",")).toBe("chat.history,chat.history");
+});
+
+const queueFull = new RpcError(-32090, "the ordinary RPC queue is full");
+
 test("Chat admission retries only refused reads within the same connection", async () => {
-  const busy = new RpcError(HOST_UNAVAILABLE, "the ordinary RPC queue is full");
   for (const method of ["chat.history", "clarification.pending", "sessions.list", "chat.send", "chat.abort"]) {
     const host = standIn();
     let calls = 0;
     host.shell.rpc = async () => {
-      if (++calls === 1) throw busy;
+      if (++calls === 1) throw queueFull;
       return "restored";
     };
     const result = await createSdk("aleph:chat", 1, host.shell).invoke(method).catch(error => error);
-    expect(result).toBe(["chat.send", "chat.abort"].includes(method) ? busy : "restored");
+    expect(result).toBe(["chat.send", "chat.abort"].includes(method) ? queueFull : "restored");
   }
   for (const end of ["generation", "dispose", "persistent", "unavailable"]) {
     const host = standIn();
@@ -52,11 +76,99 @@ test("Chat admission retries only refused reads within the same connection", asy
       ++calls;
       if (end === "generation") host.reconnect();
       if (end === "dispose") sdk.dispose();
-      throw end === "unavailable" ? new RpcError(HOST_UNAVAILABLE, "connection lost") : busy;
+      throw end === "unavailable" ? new RpcError(HOST_UNAVAILABLE, "connection lost") : queueFull;
     };
     const result = await sdk.invoke("chat.history").catch(error => error);
     expect(result instanceof Error).toBe(true);
     expect(calls).toBe(end === "persistent" ? 3 : 1);
+  }
+});
+
+for (const [key, method, params] of [
+  ["aleph:chat", "exec.approvals.pending", {}],
+  ["aleph:chat", "artifacts.summary", { session_key: "s" }],
+  ["aleph:chat", "sessions.directory", { session_key: "s", action: "inspect" }],
+  ["shell:identity", "users.me", {}],
+] as const) {
+  test(`Panel admission restores ${method} after two refusals`, async () => {
+    const { shell } = standIn();
+    const requests: PanelRpcEnvelope[] = [];
+    shell.rpc = createPanelRpc(async (_, envelope) => {
+      requests.push(envelope);
+      return requests.length < 3 ? { error: queueFull } : { result: "restored" };
+    });
+    const sdk = createSdk(key, 1, shell);
+    expect(await sdk.invoke(method, params)).toBe("restored");
+    expect(requests).toEqual(Array(3).fill({ method, params }));
+  });
+}
+
+test("Panel admission never retries directory writes, voice or reads outside their scope", async () => {
+  const { shell } = standIn();
+  let calls = 0;
+  shell.rpc = async () => { calls++; throw queueFull; };
+  const chat = createSdk("aleph:chat", 1, shell);
+  const identity = createSdk("shell:identity", 1, shell);
+  const requests = [
+    ...["switch", "reset", "create", "check_create", "unknown"].map(action => chat.invoke("sessions.directory", { action })),
+    chat.invoke("sessions.directory"),
+    chat.invoke("exec.approval.resolve"),
+    chat.invokeVoice("voice.turn.capture", { capture_id: "clip" }),
+    chat.invoke("users.me"),
+    identity.invoke("chat.history"),
+    identity.invoke("exec.approvals.pending"),
+    identity.invoke("artifacts.summary"),
+    identity.invoke("sessions.directory", { action: "inspect" }),
+    createSdk("settings", 1, shell).invoke("users.me"),
+  ];
+  await Promise.all(requests.map(request => expect(request).rejects.toThrow(queueFull)));
+  expect(calls).toBe(requests.length);
+});
+
+test("Panel admission keeps directory retries on the original inspect request", async () => {
+  const { shell } = standIn();
+  const actions: unknown[] = [];
+  shell.rpc = async (_, params) => {
+    actions.push(params.action);
+    if (actions.length === 1) throw queueFull;
+  };
+  const params = { session_key: "s", action: "inspect" };
+  const read = createSdk("aleph:chat", 1, shell).invoke("sessions.directory", params);
+  await Promise.resolve();
+  params.action = "reset";
+  await read;
+  expect(actions).toEqual(["inspect", "inspect"]);
+});
+
+test("Panel admission stops account retries on disposal or reconnection during backoff", async () => {
+  for (const end of ["dispose", "reconnect"]) {
+    const host = standIn();
+    const sdk = createSdk("shell:identity", 1, host.shell);
+    let calls = 0;
+    host.shell.rpc = async () => { calls++; throw queueFull; };
+    const read = sdk.invoke("users.me");
+    await Promise.resolve();
+    if (end === "dispose") sdk.dispose();
+    else host.reconnect();
+    await expect(read).rejects.toThrow("disposed");
+    expect(calls).toBe(1);
+  }
+});
+
+test("Panel admission propagates persistent refusals and unrelated failures", async () => {
+  for (const failure of [
+    queueFull,
+    new RpcError(-32601, queueFull.message),
+    new RpcError(HOST_UNAVAILABLE, "ordinary RPC exceeds its wire budget"),
+    new RpcError(HOST_UNAVAILABLE, queueFull.message + "."),
+    { code: HOST_UNAVAILABLE, message: queueFull.message },
+  ]) {
+    const { shell } = standIn();
+    let calls = 0;
+    shell.rpc = async () => { calls++; throw failure; };
+    const result = await createSdk("shell:identity", 1, shell).invoke("users.me").catch(error => error);
+    expect(result).toBe(failure);
+    expect(calls).toBe(failure === queueFull ? 3 : 1);
   }
 });
 
@@ -721,7 +833,6 @@ test("a host rejection while Shell still sees the old socket never retries or gr
     { topic: "aleph.rpc", envelope: { method: "chat.send", params: { message: "voice", run_only: true }, voice_binding: BINDING } },
   ]);
 });
-
 test("workspace room binding follows the authorized claim without changing global selection", () => {
   const fake = standIn();
   const selection = { project_id: "global-a", generation: 47 };
@@ -806,4 +917,65 @@ test("catalog recovery settles only its original chat attempt after reconnect", 
   expect(sends.chatSendUnknown(current)).toBe(true);
   sends.dismissChatSendUnknown(current, "second");
   expect(sends.chatSendUnknown(current)).toBe(false);
+});
+
+const change = { session_key: "s", agent_id: "work", expected_revision: 2, request_id: "request" };
+
+test("chat.switch_agent preserves the wire request, blocks competing sends and rejects late replies", async () => {
+  const host = standIn();
+  const sdk = createSdk("aleph:chat", 1, host.shell);
+  const switching = sdk.switchChatAgent(change);
+  expect(host.calls[0].envelope).toMatchObject({ method: "chat.switch_agent", params: change });
+  expect(sdk.chatSendPending("s")).toBe(true);
+  host.answer({ agent_id: "work", revision: Number.MAX_SAFE_INTEGER, blocked: null });
+  expect(await switching).toMatchObject({ agent_id: "work", revision: Number.MAX_SAFE_INTEGER });
+  expect(sdk.chatSendPending("s")).toBe(false);
+  const pending = sdk.switchChatAgent(change).catch(error => error);
+  host.reconnect();
+  host.answer({ agent_id: "work", revision: 3 });
+  expect(await pending instanceof Error).toBe(true);
+});
+
+test("chat.switch_agent rejects malformed bindings, wrong targets and unsafe revisions", async () => {
+  for (const value of [null, {}, { agent_id: "else", revision: 4 }, { agent_id: "work", revision: 2 },
+    { agent_id: "work", revision: 3, blocked: "bad" }, { agent_id: "work", revision: 3, blocked: 1 },
+    ...[-1, 3.5, "4", 2 ** 53].map(revision => ({ agent_id: "work", revision }))]) {
+    const host = standIn();
+    const sdk = createSdk("aleph:chat", 1, host.shell);
+    const pending = sdk.switchChatAgent(change).catch(error => error);
+    host.answer(value);
+    expect(await pending instanceof Error).toBe(true);
+    expect(host.calls.length).toBe(1);
+  }
+});
+
+test("chat.send checks optional bindings on voice and typed receipts", async () => {
+  for (const voice of [false, true]) for (const revision of [0, -1]) {
+    const host = standIn();
+    const sdk = createSdk("aleph:chat", 1, host.shell);
+    const params = { independent_chat: true, agent_id: "work" };
+    const pending = (voice ? sdk.sendOwnedChat(params).receipt : sdk.sendChat(params)).catch(error => error);
+    const agent_binding = { agent_id: "work", revision, blocked: "running" };
+    host.answer({ session_key: "s", run_id: "r", agent_binding });
+    if (revision === 0) expect(await pending).toMatchObject({ agent_binding });
+    else expect(await pending instanceof Error).toBe(true);
+  }
+});
+
+for (const voice of [false, true]) test(`chat.send validates the local ${voice ? "voice" : "text"} target without adding wire fields`, async () => {
+  const expected = { agent_id: "work", revision: 7 };
+  for (const agent_binding of [undefined, expected, { agent_id: "main", revision: 7 }, { agent_id: "work", revision: 8 }]) {
+    const host = standIn();
+    const sdk = createSdk("aleph:chat", 1, host.shell);
+    const params = { session_key: "s", expected_revision: 7 };
+    const result = (voice ? sdk.sendOwnedChat(params, undefined, expected).receipt : sdk.sendChat(params, undefined, expected))
+      .catch(error => error);
+    expect(host.calls[0].envelope.params).toEqual(voice ? { ...params, run_only: true } : params);
+    expect(sdk.chatSendPending("s")).toBe(true);
+    host.answer({ session_key: "s", run_id: "r", agent_binding });
+    const mismatch = agent_binding !== undefined && agent_binding !== expected;
+    expect(await result instanceof Error).toBe(mismatch);
+    expect(sdk.chatSendPending("s")).toBe(false);
+    expect(sdk.chatSendUnknown("s")).toBe(mismatch);
+  }
 });

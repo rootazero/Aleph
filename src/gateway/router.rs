@@ -15,11 +15,64 @@ use crate::sync_primitives::Arc;
 use tokio::sync::RwLock;
 use tracing::warn;
 
-use super::session_store::SessionStore;
+use super::session_store::{error::SessionStoreError, types::SessionMetadata, SessionStore};
+use crate::scope::{current_scope, ScopeAttribution, ScopeId};
 
 // Re-export unified SessionKey from routing module.
 pub use crate::routing::SessionKey;
 pub use crate::routing::{DmScope, PeerKind};
+
+/// Core-only first-send allocation. Parsed keys and channel labels cannot mint one.
+pub struct DesktopChat {
+    key: SessionKey,
+    metadata: SessionMetadata,
+}
+
+impl DesktopChat {
+    pub(crate) fn new(agent_id: &str) -> Result<Self, SessionStoreError> {
+        let owner = current_scope().ok_or(SessionStoreError::Unsupported)?;
+        if !matches!(&owner.scope, ScopeId::Personal(id) if !id.is_empty() && id == &owner.owner_user_id)
+            || crate::routing::session_key::normalize_agent_id(agent_id) != agent_id
+        {
+            return Err(SessionStoreError::Unsupported);
+        }
+        let key = SessionKey::desktop_chat(agent_id, &uuid::Uuid::new_v4().simple().to_string());
+        let metadata = SessionMetadata {
+            key: key.to_key_string(),
+            agent_id: agent_id.to_owned(),
+            session_type: "main".into(),
+            owner_user_id: Some(owner.owner_user_id),
+            scope_id: Some(owner.scope.render()),
+            ..Default::default()
+        };
+        Ok(Self { key, metadata })
+    }
+
+    pub(super) fn key(&self) -> &SessionKey {
+        &self.key
+    }
+
+    pub(super) fn metadata(&self) -> &SessionMetadata {
+        &self.metadata
+    }
+
+    pub(super) fn set_initial_directory(
+        &mut self,
+        binding: &crate::projects::DirectoryBinding,
+    ) -> Result<(), SessionStoreError> {
+        let identity = self
+            .metadata
+            .identity_meta
+            .get_or_insert_with(Default::default);
+        binding
+            .write_custom(&mut identity.custom)
+            .map_err(SessionStoreError::DatabaseError)
+    }
+
+    pub(super) fn into_parts(self) -> (SessionKey, SessionMetadata) {
+        (self.key, self.metadata)
+    }
+}
 
 /// Agent router for directing requests to appropriate agents
 ///

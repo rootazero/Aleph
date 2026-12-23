@@ -13,8 +13,8 @@ use std::collections::HashSet;
 
 use crate::providers::message::{ContentBlock, UnifiedMessage};
 use crate::providers::reasoning_replay::ThinkingOrigin;
-use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord};
-use crate::session::projection::{model_tool_reply, resolve_tool_name};
+use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord, TurnId};
+use crate::session::projection::{model_tool_reply, resolve_tool_name, PendingReconciliations};
 use crate::thinker::nudges::{orphan_tool_result_note, user_turn_text, INTERRUPTION_NOTE};
 
 /// Pair provider tool blocks with replies, dropping orphans rejected by strict
@@ -42,7 +42,7 @@ pub(crate) fn build_projected_prompt(
     events: &[SessionEventRecord],
     tail_start: usize,
     live: &[SessionEventRecord],
-    current_turn: Option<crate::session::events::TurnId>,
+    current_turn: Option<TurnId>,
 ) -> (Vec<UnifiedMessage>, usize) {
     let mut messages = Vec::new();
     // Whether an assistant turn has already been emitted. Drives the G2
@@ -55,6 +55,7 @@ pub(crate) fn build_projected_prompt(
     // after their assistant message in the assistant's original call order.
     let mut consumed_replies = HashSet::new();
     let child_calls = child_calls(events);
+    let mut reconciliations = PendingReconciliations::from_live(live);
 
     // A tool-only continuation may have no new user message. Walk all selected
     // rows, including the pinned goal. The tail boundary scopes reminders only.
@@ -83,6 +84,7 @@ pub(crate) fn build_projected_prompt(
                 }
             }
             SessionEvent::UserMessage {
+                turn_id,
                 content,
                 synthetic,
                 author_user_id,
@@ -95,6 +97,7 @@ pub(crate) fn build_projected_prompt(
                     author_user_id.as_deref(),
                 );
                 messages.push(UnifiedMessage::user_with_attachments(text, &content.blocks));
+                messages.extend(reconciliations.take_for(turn_id, *synthetic));
             }
             SessionEvent::SystemMessage { content, .. } => {
                 messages.push(UnifiedMessage::user(content.clone()));

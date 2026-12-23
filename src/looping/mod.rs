@@ -325,6 +325,7 @@ impl LoopRegistry {
                     next.deferred_wake = live.deferred_wake.clone();
                     next.last_wake = live.last_wake.clone();
                     next.owner_user_id = owner_user_id;
+                    next.agent_binding.clone_from(&live.agent_binding);
                     next.scope_id = scope_id;
                     next.telecom_origin = telecom_origin;
                     next.inherited_mode = live.inherited_mode;

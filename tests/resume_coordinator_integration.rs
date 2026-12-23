@@ -415,6 +415,7 @@ async fn a_resume_replays_the_crashed_runs_envelope_on_carriers_that_cannot_rais
             exec_tier: Some(ExecTier::Ask.id().to_string()),
             session_mode: Some(SessionMode::Code.id().to_string()),
             mode_route_reason: Some("model".into()),
+            handoff: None,
             human_turn_id: None,
             memory_partition: None,
             think_level: Some(ThinkLevel::High.id().to_string()),
@@ -2256,6 +2257,7 @@ async fn seed_unanswered_with_carrier(
     }];
     if let Some((bound, telecom_provenance)) = carrier {
         events.push(SessionEvent::SeedProvenance {
+            handoff: None,
             turn_id: bound.unwrap_or(tid),
             source_run_id: None,
             telecom_provenance,
@@ -2404,6 +2406,7 @@ async fn a_carrier_is_not_inherited_by_a_later_carrierless_message() {
             at,
         },
         SessionEvent::SeedProvenance {
+            handoff: None,
             turn_id: tid,
             source_run_id: None,
             telecom_provenance: PersistedTelecomMarker::Ordinary,

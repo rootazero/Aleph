@@ -174,6 +174,19 @@ where
             .map(Some)
     }
 
+    async fn lock_session_for_clear(
+        &self,
+        session_key: &str,
+    ) -> Result<
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+        crate::gateway::execution_adapter::SessionBusy,
+    > {
+        self.session_run_registry
+            .lock_session_for_clear(session_key)
+            .await
+            .map(Some)
+    }
+
     fn active_run_for_session(&self, session_key: &str) -> Option<String> {
         Self::active_run_for_session(self, session_key)
     }

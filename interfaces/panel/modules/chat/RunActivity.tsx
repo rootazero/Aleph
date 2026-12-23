@@ -6,11 +6,11 @@ import { taskStatusLabel } from "../teamTasks";
 
 import { readActivity, type Activity, type Question, type Target } from "./readActivity";
 
-type AnswerPayload = { message: string; request_id: string; reply_choice_index?: number };
+type AnswerPayload = { message: string; request_id: string; reply_choice_index?: number; expected_revision?: number };
 
 export function RunActivity(props: {
   sdk: PanelSdk; session: string; team?: Target; receipt?: string; chinese: () => boolean; revision: number;
-  projectId?: string | null; onAnswered(): void;
+  projectId?: string | null; agentRevision?(): number | undefined; onAnswered(): void;
   onOpenTask(runId: string, taskId: string, team?: Target, trigger?: ViewRef): void;
 }) {
   const { sdk } = props;
@@ -96,13 +96,18 @@ export function RunActivity(props: {
       void refresh();
     }
   });
+  let terminalRefresh: ReturnType<typeof setTimeout> | undefined;
   const stream = sdk.on("stream.", ({ topic }) => {
-    if (!props.team && (topic === "stream.run_complete" || topic === "stream.run_error")) void refresh();
+    if (props.team || (topic !== "stream.run_complete" && topic !== "stream.run_error") || terminalRefresh !== undefined) return;
+    terminalRefresh = setTimeout(() => {
+      terminalRefresh = undefined;
+      void refresh();
+    }, 1000);
   });
   const connection = sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();
   });
-  cleanup(() => { disposed = true; off(); stream(); connection(); });
+  cleanup(() => { disposed = true; clearTimeout(terminalRefresh); off(); stream(); connection(); });
 
   function answerForm(question: () => Question, row: Activity, task: string) {
     const run = row.run_id!;
@@ -125,8 +130,10 @@ export function RunActivity(props: {
     const current = () => mounted && !disposed && generation === epoch && sdk.active() && sdk.connectionScope() === scope;
     async function submit(text: string, choice?: number) {
       if (!current() || sending() || answered() || composing() || !text.trim()) return;
+      const revision = props.team || props.projectId ? undefined : props.agentRevision?.();
       const payload = retry() ?? {
         request_id: newIdempotencyKey(),
+        ...(revision === undefined ? {} : { expected_revision: revision }),
         ...(choice === undefined ? { message: text.trim() } : { message: text, reply_choice_index: choice }),
       };
       retries.set(key, { team: row.team_id ?? undefined, payload });

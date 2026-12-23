@@ -1,7 +1,8 @@
 import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { type InputProps } from "nsh/base";
 import { ListFilter } from "./ListFilter";
-import { NavigationRow, PaneFrame, PanelAction, PanelHeading, PanelInput, PanelVerifiedMark } from "../ui";
+import { NavigationRow, PaneFrame, PanelAction, PanelHeading, PanelInput, PanelVerifiedMark, touchLayout } from "../ui";
+import { claimBandTitle } from "../ui/titleBandModel";
 
 export type ModelSettingsPresentation = {
   chinese: () => boolean;
@@ -33,6 +34,7 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   const backLabel = () => props.backLabel?.() ?? localized(["Back to list", "返回列表"]);
   let listOffset = 0;
   const [title, description] = headings[props.page];
+  claimBandTitle(() => localized(title));
   const paneStyle = (weight: number) => ({ flexBasis: props.wide() ? 0 : undefined, flexGrow: props.wide() ? weight : 1 });
   const back = () => <If when={!props.wide()}>
     <PanelAction class="self-start" label={backLabel()} disabled={props.backDisabled?.()} onPress={props.onBack} />
@@ -41,7 +43,7 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
     <If when={props.wide() || !props.detailOpen()}>
       {() => <PaneFrame role="navigation" class={props.wide() ? "min-w-0" : "min-w-0 border-r-0"} style={paneStyle(5)}>
         <View class="gap-1 border-b border-sidebar-border px-6 pb-4 pt-6">
-          <PanelHeading level={1}>{localized(title)}</PanelHeading>
+          <If when={touchLayout()}><PanelHeading level={1}>{localized(title)}</PanelHeading></If>
           <Text class="text-sm text-muted-foreground">{localized(description)}</Text>
         </View>
         <Scroll class="min-h-0 flex-1" scrollbar contentOffset={props.page === "search" ? { y: listOffset } : undefined}
