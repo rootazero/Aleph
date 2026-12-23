@@ -184,7 +184,7 @@ export function Settings(props: FontStatusProps & {
           {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
         </If>
         <If when={shows("appearance")}>
-          {() => <SettingsAppearance prefs={props.prefs} chinese={props.chinese}
+          {() => <SettingsAppearance prefs={props.prefs} t={props.t}
             fontScaleSupported={props.fontScaleSupported} fontFamilyStatus={props.fontFamilyStatus}
             fontSizeStatus={props.fontSizeStatus} change={props.onAppearance}
             reset={props.resetAppearance} changeDiff={props.onDiffViewMode} />}

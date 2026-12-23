@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { computed, effect, signal, Text, View } from "nsh";
 import { PanelAction, PanelInput, PanelSegmented, type SegmentChoice } from "../ui";
 import type { FontScale } from "./prefs";
@@ -15,21 +16,21 @@ export type FontStatusProps = {
   fontSizeStatus?: () => "applied" | "unverified" | "unsupported";
 };
 
-const SIZES: readonly SegmentChoice[] = [
-  { value: "system", label: "System", chinese: "跟随系统" },
-  { value: "compact", label: "Small", chinese: "小" },
-  { value: "default", label: "Default", chinese: "默认" },
-  { value: "cozy", label: "Medium", chinese: "中" },
-  { value: "large", label: "Large", chinese: "大" },
-  { value: "largest", label: "Largest", chinese: "特大" },
+const SIZES = (t: Translator) => [
+  { value: "system", label: t("settings.panel.appearance_system") },
+  { value: "compact", label: t("settings.panel.appearance_small") },
+  { value: "default", label: t("settings.panel.appearance_default") },
+  { value: "cozy", label: t("settings.panel.appearance_medium") },
+  { value: "large", label: t("settings.panel.appearance_large") },
+  { value: "largest", label: t("settings.panel.appearance_largest") },
 ];
 
 export function SettingsFonts(props: FontStatusProps & {
   appearance: () => FontPreferences;
-  chinese: () => boolean;
+  t: Translator;
   change: (axis: string, value: string) => void;
 }) {
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const { t } = props;
   const family = computed(() => props.appearance().fontFamily ?? "");
   const size = computed(() => {
     const { fontSize, fontScale, fontScaleExplicit } = props.appearance();
@@ -69,43 +70,43 @@ export function SettingsFonts(props: FontStatusProps & {
   };
   const familyNotice = () => {
     const status = props.fontFamilyStatus?.();
-    if (status === "unsupported") return t("This platform cannot change the font.", "此平台不支持更改字体");
+    if (status === "unsupported") return t("settings.panel.appearance_this_platform_cannot_change_the_font");
     if (!family() || status === "applied") return "";
-    return status === "missing" ? t("Font unavailable. Using the system font.", "找不到该字体，已回退到系统字体")
-      : t("Font availability could not be verified.", "无法确认字体是否可用");
+    return status === "missing" ? t("settings.panel.appearance_font_unavailable_using_the_system_font")
+      : t("settings.panel.appearance_font_availability_could_not_be_verified");
   };
   const sizeNotice = () => {
     const status = props.fontSizeStatus?.() ?? (props.fontScaleSupported() ? "applied" : "unsupported");
-    if (status === "unsupported") return t("Not supported here", "此平台不支持调整字号");
-    return status === "unverified" ? t("Could not verify the text size.", "无法确认字号是否生效") : "";
+    if (status === "unsupported") return t("settings.panel.appearance_not_supported_here");
+    return status === "unverified" ? t("settings.panel.appearance_could_not_verify_the_text_size") : "";
   };
   return <View class="min-w-0 gap-3">
     <View class="gap-1.5">
-      <Text class="text-sm font-medium text-foreground">{t("Font family", "界面字体")}</Text>
-      <PanelInput accessibilityLabel={t("Font family", "界面字体")} placeholder={t("System font", "系统字体")} value={name()}
+      <Text class="text-sm font-medium text-foreground">{t("settings.panel.appearance_font_family")}</Text>
+      <PanelInput accessibilityLabel={t("settings.panel.appearance_font_family")} placeholder={t("settings.panel.appearance_system_font")} value={name()}
         onChange={({ value }) => { name.set(value); invalidFamily.set(false); }} onSubmit={applyFamily} />
       <View class="flex-row flex-wrap gap-1.5">
-        <PanelAction label={t("Apply font", "应用字体")} accessibilityLabel={t("Apply font family", "应用字体")} onPress={applyFamily} />
-        <PanelAction label={family() ? t("Use system font", "使用系统字体") : t("System font ✓", "系统字体 ✓")}
-          accessibilityLabel={t("Use system font", "使用系统字体")} selected={!family()} onPress={useSystemFont} />
+        <PanelAction label={t("settings.panel.appearance_apply_font")} accessibilityLabel={t("settings.panel.appearance_apply_font_family")} onPress={applyFamily} />
+        <PanelAction label={family() ? t("settings.panel.appearance_use_system_font") : t("settings.panel.appearance_system_font_selected")}
+          accessibilityLabel={t("settings.panel.appearance_use_system_font")} selected={!family()} onPress={useSystemFont} />
       </View>
       <If when={invalidFamily()}><Text accessibilityLiveRegion="polite" class="text-xs text-destructive">
-        {t("Enter one font family (up to 128 characters).", "请输入单个字体名称，最多 128 个字符。")}
+        {t("settings.panel.appearance_enter_one_font_family_up_to_128_characters")}
       </Text></If>
       <If when={familyNotice()}><Text class="text-xs text-muted-foreground">{familyNotice()}</Text></If>
     </View>
     <View class="gap-1.5">
-      <Text class="text-sm font-medium text-foreground">{t("Text size", "文字大小")}</Text>
-      <PanelSegmented label="Text size" chineseLabel="文字大小" chinese={props.chinese()} choices={SIZES} selected={String(size())}
+      <Text class="text-sm font-medium text-foreground">{t("settings.panel.appearance_text_size")}</Text>
+      <PanelSegmented testIDPrefix="Text size" label={t("settings.panel.appearance_text_size")} choices={SIZES(t)} selected={String(size())}
         change={(value) => props.change(value === "system" ? "fontSize" : "fontScale", value)} />
       <View class="flex-row flex-wrap items-center gap-1.5">
-        <PanelInput class="w-24" accessibilityLabel={t("Font size (pt)", "字号（磅）")} placeholder={t("6–72 pt", "6–72 磅")} value={points()}
+        <PanelInput class="w-24" accessibilityLabel={t("settings.panel.appearance_font_size_pt")} placeholder={t("settings.panel.appearance_6_72_pt")} value={points()}
           onChange={({ value }) => { points.set(value); invalidSize.set(false); }} onSubmit={applySize} />
-        <PanelAction accessibilityLabel={t("Apply font size", "应用字号")} label={t("Apply size", "应用字号")} onPress={applySize} />
-        <If when={typeof size() === "number"}><Text class="text-sm font-medium text-foreground">{`${size()} ${t("pt", "磅")} ✓`}</Text></If>
+        <PanelAction accessibilityLabel={t("settings.panel.appearance_apply_font_size")} label={t("settings.panel.appearance_apply_size")} onPress={applySize} />
+        <If when={typeof size() === "number"}><Text class="text-sm font-medium text-foreground">{`${size()} ${t("settings.panel.appearance_pt")} ✓`}</Text></If>
       </View>
-      <If when={invalidSize()} else={<Text class="text-xs text-muted-foreground">{t("Points set the size of body text.", "固定字号以正文为基准。")}</Text>}>
-        <Text accessibilityLiveRegion="polite" class="text-xs text-destructive">{t("Enter a whole number from 6 to 72.", "请输入 6 到 72 之间的整数。")}</Text>
+      <If when={invalidSize()} else={<Text class="text-xs text-muted-foreground">{t("settings.panel.appearance_points_set_the_size_of_body_text")}</Text>}>
+        <Text accessibilityLiveRegion="polite" class="text-xs text-destructive">{t("settings.panel.appearance_enter_a_whole_number_from_6_to_72")}</Text>
       </If>
       <If when={sizeNotice()}><Text class="text-xs text-muted-foreground">{sizeNotice()}</Text></If>
     </View>

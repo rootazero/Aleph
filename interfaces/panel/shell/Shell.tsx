@@ -770,7 +770,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
 
   const themePicker = {
     scheme: () => prefs()?.appearance.scheme ?? "system" as const,
-    chinese,
+    t: i18n.t,
     select: (scheme: Prefs["appearance"]["scheme"]) => changeAppearance("scheme", scheme),
   };
 

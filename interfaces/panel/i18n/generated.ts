@@ -1462,6 +1462,81 @@ export type Args = {
   "settings.english": undefined;
   "settings.failed": { "names": string };
   "settings.language": undefined;
+  "settings.panel.altitude_andromeda": undefined;
+  "settings.panel.altitude_cloud_line": undefined;
+  "settings.panel.altitude_cruising": undefined;
+  "settings.panel.altitude_edge_of_light": undefined;
+  "settings.panel.altitude_karman_line": undefined;
+  "settings.panel.altitude_low_orbit": undefined;
+  "settings.panel.altitude_orion_nebula": undefined;
+  "settings.panel.altitude_pleiades": undefined;
+  "settings.panel.altitude_stratosphere": undefined;
+  "settings.panel.altitude_sunrise": undefined;
+  "settings.panel.appearance_6_72_pt": undefined;
+  "settings.panel.appearance_apply_font": undefined;
+  "settings.panel.appearance_apply_font_family": undefined;
+  "settings.panel.appearance_apply_font_size": undefined;
+  "settings.panel.appearance_apply_size": undefined;
+  "settings.panel.appearance_auto": undefined;
+  "settings.panel.appearance_chat_diff_layout": undefined;
+  "settings.panel.appearance_clear": undefined;
+  "settings.panel.appearance_compact": undefined;
+  "settings.panel.appearance_corners": undefined;
+  "settings.panel.appearance_could_not_verify_the_text_size": undefined;
+  "settings.panel.appearance_cozy": undefined;
+  "settings.panel.appearance_dark": undefined;
+  "settings.panel.appearance_dark_theme": undefined;
+  "settings.panel.appearance_default": undefined;
+  "settings.panel.appearance_density": undefined;
+  "settings.panel.appearance_enter_a_whole_number_from_6_to_72": undefined;
+  "settings.panel.appearance_enter_one_font_family_up_to_128_characters": undefined;
+  "settings.panel.appearance_extra_round": undefined;
+  "settings.panel.appearance_font_availability_could_not_be_verified": undefined;
+  "settings.panel.appearance_font_family": undefined;
+  "settings.panel.appearance_font_size_pt": undefined;
+  "settings.panel.appearance_font_unavailable_using_the_system_font": undefined;
+  "settings.panel.appearance_frosted": undefined;
+  "settings.panel.appearance_hide": undefined;
+  "settings.panel.appearance_interface": undefined;
+  "settings.panel.appearance_large": undefined;
+  "settings.panel.appearance_largest": undefined;
+  "settings.panel.appearance_light": undefined;
+  "settings.panel.appearance_light_theme": undefined;
+  "settings.panel.appearance_live_preview": undefined;
+  "settings.panel.appearance_medium": undefined;
+  "settings.panel.appearance_not_supported_here": undefined;
+  "settings.panel.appearance_panel_theme": undefined;
+  "settings.panel.appearance_pixel_companion": undefined;
+  "settings.panel.appearance_points_set_the_size_of_body_text": undefined;
+  "settings.panel.appearance_pt": undefined;
+  "settings.panel.appearance_reset_appearance": undefined;
+  "settings.panel.appearance_round": undefined;
+  "settings.panel.appearance_sample_card": undefined;
+  "settings.panel.appearance_sample_input": undefined;
+  "settings.panel.appearance_sample_primary_action": undefined;
+  "settings.panel.appearance_sample_saved": undefined;
+  "settings.panel.appearance_sample_secondary_action": undefined;
+  "settings.panel.appearance_sample_tag": undefined;
+  "settings.panel.appearance_save": undefined;
+  "settings.panel.appearance_scheme": undefined;
+  "settings.panel.appearance_sharp": undefined;
+  "settings.panel.appearance_show": undefined;
+  "settings.panel.appearance_slight": undefined;
+  "settings.panel.appearance_small": undefined;
+  "settings.panel.appearance_solid": undefined;
+  "settings.panel.appearance_spacious": undefined;
+  "settings.panel.appearance_split": undefined;
+  "settings.panel.appearance_system": undefined;
+  "settings.panel.appearance_system_font": undefined;
+  "settings.panel.appearance_system_font_selected": undefined;
+  "settings.panel.appearance_text_size": undefined;
+  "settings.panel.appearance_theme": undefined;
+  "settings.panel.appearance_this_platform_cannot_change_the_font": undefined;
+  "settings.panel.appearance_translucency": undefined;
+  "settings.panel.appearance_transparent": undefined;
+  "settings.panel.appearance_typography": undefined;
+  "settings.panel.appearance_unified": undefined;
+  "settings.panel.appearance_use_system_font": undefined;
   "settings.panel.launch_at_login_approve_aleph_in_system_settings_to_launch_at_login": undefined;
   "settings.panel.launch_at_login_could_not_confirm_the_launch_at_login_setting": undefined;
   "settings.panel.launch_at_login_launch_at_login": undefined;
@@ -12076,6 +12151,531 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Interface language";
           case "zh-Hans": return "界面语言";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_andromeda":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Andromeda";
+          case "zh-Hans": return "仙女座";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_cloud_line":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cloud Line";
+          case "zh-Hans": return "云线";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_cruising":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cruising";
+          case "zh-Hans": return "巡航高度";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_edge_of_light":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edge of Light";
+          case "zh-Hans": return "光之边缘";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_karman_line":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Kármán Line";
+          case "zh-Hans": return "卡门线";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_low_orbit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Low Orbit";
+          case "zh-Hans": return "近地轨道";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_orion_nebula":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Orion Nebula";
+          case "zh-Hans": return "猎户座星云";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_pleiades":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pleiades";
+          case "zh-Hans": return "昴星团";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_stratosphere":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stratosphere";
+          case "zh-Hans": return "平流层";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.altitude_sunrise":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sunrise";
+          case "zh-Hans": return "日出";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_6_72_pt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "6–72 pt";
+          case "zh-Hans": return "6–72 磅";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_apply_font":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Apply font";
+          case "zh-Hans": return "应用字体";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_apply_font_family":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Apply font family";
+          case "zh-Hans": return "应用字体";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_apply_font_size":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Apply font size";
+          case "zh-Hans": return "应用字号";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_apply_size":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Apply size";
+          case "zh-Hans": return "应用字号";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_auto":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Auto";
+          case "zh-Hans": return "自动";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_chat_diff_layout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat diff layout";
+          case "zh-Hans": return "聊天差异布局";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_clear":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear";
+          case "zh-Hans": return "清空";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_compact":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Compact";
+          case "zh-Hans": return "紧凑";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_corners":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Corners";
+          case "zh-Hans": return "圆角";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_could_not_verify_the_text_size":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not verify the text size.";
+          case "zh-Hans": return "无法确认字号是否生效";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_cozy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cozy";
+          case "zh-Hans": return "舒适";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_dark":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dark";
+          case "zh-Hans": return "深色";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_dark_theme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dark theme";
+          case "zh-Hans": return "深色主题";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default";
+          case "zh-Hans": return "默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_density":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Density";
+          case "zh-Hans": return "界面密度";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_enter_a_whole_number_from_6_to_72":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a whole number from 6 to 72.";
+          case "zh-Hans": return "请输入 6 到 72 之间的整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_enter_one_font_family_up_to_128_characters":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter one font family (up to 128 characters).";
+          case "zh-Hans": return "请输入单个字体名称，最多 128 个字符。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_extra_round":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Extra round";
+          case "zh-Hans": return "更圆";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_font_availability_could_not_be_verified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Font availability could not be verified.";
+          case "zh-Hans": return "无法确认字体是否可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_font_family":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Font family";
+          case "zh-Hans": return "界面字体";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_font_size_pt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Font size (pt)";
+          case "zh-Hans": return "字号（磅）";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_font_unavailable_using_the_system_font":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Font unavailable. Using the system font.";
+          case "zh-Hans": return "找不到该字体，已回退到系统字体";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_frosted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Frosted";
+          case "zh-Hans": return "磨砂";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_hide":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide";
+          case "zh-Hans": return "隐藏";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_interface":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interface";
+          case "zh-Hans": return "界面";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_large":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Large";
+          case "zh-Hans": return "大";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_largest":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Largest";
+          case "zh-Hans": return "特大";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_light":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Light";
+          case "zh-Hans": return "浅色";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_light_theme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Light theme";
+          case "zh-Hans": return "浅色主题";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_live_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Live preview";
+          case "zh-Hans": return "实时预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_medium":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Medium";
+          case "zh-Hans": return "中";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_not_supported_here":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not supported here";
+          case "zh-Hans": return "此平台不支持调整字号";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_panel_theme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Panel theme";
+          case "zh-Hans": return "Panel 主题";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_pixel_companion":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pixel companion";
+          case "zh-Hans": return "像素伙伴";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_points_set_the_size_of_body_text":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Points set the size of body text.";
+          case "zh-Hans": return "固定字号以正文为基准。";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_pt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "pt";
+          case "zh-Hans": return "磅";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_reset_appearance":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reset appearance";
+          case "zh-Hans": return "重置外观";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_round":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Round";
+          case "zh-Hans": return "圆润";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_sample_card":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sample card";
+          case "zh-Hans": return "样例卡片";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_sample_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sample input";
+          case "zh-Hans": return "样例输入";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_sample_primary_action":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sample primary action";
+          case "zh-Hans": return "样例主按钮";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_sample_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sample saved";
+          case "zh-Hans": return "样例已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_sample_secondary_action":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sample secondary action";
+          case "zh-Hans": return "样例次按钮";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_sample_tag":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sample tag";
+          case "zh-Hans": return "样例标签";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save";
+          case "zh-Hans": return "保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_scheme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Scheme";
+          case "zh-Hans": return "深浅";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_sharp":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sharp";
+          case "zh-Hans": return "直角";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_show":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show";
+          case "zh-Hans": return "显示";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_slight":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Slight";
+          case "zh-Hans": return "微圆";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_small":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Small";
+          case "zh-Hans": return "小";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_solid":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Solid";
+          case "zh-Hans": return "实色";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_spacious":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Spacious";
+          case "zh-Hans": return "宽松";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_split":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Split";
+          case "zh-Hans": return "并排";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_system":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "System";
+          case "zh-Hans": return "跟随系统";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_system_font":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "System font";
+          case "zh-Hans": return "系统字体";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_system_font_selected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "System font ✓";
+          case "zh-Hans": return "系统字体 ✓";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_text_size":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Text size";
+          case "zh-Hans": return "文字大小";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_theme":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Theme";
+          case "zh-Hans": return "主题";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_this_platform_cannot_change_the_font":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This platform cannot change the font.";
+          case "zh-Hans": return "此平台不支持更改字体";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_translucency":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Translucency";
+          case "zh-Hans": return "透明度";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_transparent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear";
+          case "zh-Hans": return "通透";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_typography":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Typography";
+          case "zh-Hans": return "字体与字号";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_unified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unified";
+          case "zh-Hans": return "统一";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_use_system_font":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use system font";
+          case "zh-Hans": return "使用系统字体";
         }
         throw new RangeError("Unknown locale");
       case "settings.panel.launch_at_login_approve_aleph_in_system_settings_to_launch_at_login":

@@ -1,3 +1,4 @@
+import { createTranslator } from "../i18n";
 import { mount, signal, Text, View } from "nsh";
 import { PanelAction } from "../ui";
 import { SettingsFonts, type FontPreferences } from "./SettingsFonts";
@@ -16,11 +17,12 @@ function FontsFixture() {
     }
   };
   return <View class="flex-1 gap-2">
-    <SettingsFonts appearance={prefs} chinese={chinese} change={change} fontScaleSupported={() => true}
+    <SettingsFonts appearance={prefs} t={createTranslator(() => chinese() ? "zh-Hans" : "en")} change={change} fontScaleSupported={() => true}
       fontFamilyStatus={() => chinese() ? "unverified" : "missing"}
       fontSizeStatus={() => chinese() ? "unsupported" : "applied"} />
     <Text>{last()}</Text>
     <PanelAction label="中文" onPress={() => chinese.set(true)} />
+    <PanelAction label="English" onPress={() => chinese.set(false)} />
     <PanelAction label="Legacy scale" onPress={() => prefs.set({ fontScale: "large" })} />
   </View>;
 }

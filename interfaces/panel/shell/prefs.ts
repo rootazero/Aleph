@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 // Personal preferences: read and write them, and apply appearance to the
 // running app. The rules (defaults, repair, the theme tokens) live in Rust
 // (`PanelModel.prefs`, `shared_ui_logic::prefs`); this file only wires them.
@@ -13,16 +14,16 @@ export type DarkAltitude =
   | "stratosphere" | "karmanLine" | "lowOrbit" | "pleiades" | "orionNebula" | "andromeda" | "edgeOfLight";
 export type Translucency = "solid" | "frosted" | "clear";
 
-export const SCHEMES = [
-  { value: "system", label: "System", chinese: "跟随系统" },
-  { value: "light", label: "Light", chinese: "浅色" },
-  { value: "dark", label: "Dark", chinese: "深色" },
+export const SCHEMES = (t: Translator) => [
+  { value: "system", label: t("settings.panel.appearance_system") },
+  { value: "light", label: t("settings.panel.appearance_light") },
+  { value: "dark", label: t("settings.panel.appearance_dark") },
 ] as const;
 
-export const TRANSLUCENCIES = [
-  { value: "solid", label: "Solid", chinese: "实色" },
-  { value: "frosted", label: "Frosted", chinese: "磨砂" },
-  { value: "clear", label: "Clear", chinese: "通透" },
+export const TRANSLUCENCIES = (t: Translator) => [
+  { value: "solid", label: t("settings.panel.appearance_solid") },
+  { value: "frosted", label: t("settings.panel.appearance_frosted") },
+  { value: "clear", label: t("settings.panel.appearance_transparent") },
 ] as const;
 
 /** One entry of `PanelModel.altitudes()`: a gradient the Panel can stand on. */
@@ -34,18 +35,17 @@ export type Altitude = {
   stops: [string, string, string, string];
 };
 
-// Chinese names; the English name and height come from the Rust table.
-export const ALTITUDE_CHINESE: Record<LightAltitude | DarkAltitude, string> = {
-  sunrise: "日出",
-  cloudLine: "云线",
-  cruising: "巡航高度",
-  stratosphere: "平流层",
-  karmanLine: "卡门线",
-  lowOrbit: "近地轨道",
-  pleiades: "昴星团",
-  orionNebula: "猎户座星云",
-  andromeda: "仙女座",
-  edgeOfLight: "光之边缘",
+export const ALTITUDE_LABELS: Record<LightAltitude | DarkAltitude, (t: Translator) => string> = {
+  sunrise: t => t("settings.panel.altitude_sunrise"),
+  cloudLine: t => t("settings.panel.altitude_cloud_line"),
+  cruising: t => t("settings.panel.altitude_cruising"),
+  stratosphere: t => t("settings.panel.altitude_stratosphere"),
+  karmanLine: t => t("settings.panel.altitude_karman_line"),
+  lowOrbit: t => t("settings.panel.altitude_low_orbit"),
+  pleiades: t => t("settings.panel.altitude_pleiades"),
+  orionNebula: t => t("settings.panel.altitude_orion_nebula"),
+  andromeda: t => t("settings.panel.altitude_andromeda"),
+  edgeOfLight: t => t("settings.panel.altitude_edge_of_light"),
 };
 
 /**
