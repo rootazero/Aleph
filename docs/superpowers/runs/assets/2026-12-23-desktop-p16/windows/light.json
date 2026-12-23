@@ -1,0 +1,126 @@
+{
+  "exit": 1,
+  "window": {
+    "id": 328826,
+    "width": 1200.0,
+    "height": 743.0,
+    "outer": [
+      32,
+      0,
+      1216,
+      752
+    ],
+    "client": [
+      40,
+      1,
+      1200,
+      743
+    ],
+    "dpi": 96,
+    "right_inset": 145.0
+  },
+  "caption": [
+    1095,
+    0,
+    146,
+    30
+  ],
+  "prompt": [
+    {
+      "role": "Button",
+      "name": "跳到原消息 · 这周末想在杭州走走，最好早上出发，午饭前结束。",
+      "automation_id": "chat-pinned-prompt",
+      "bounds": [
+        728,
+        5,
+        302,
+        32
+      ]
+    }
+  ],
+  "layout": {
+    "rail": [
+      0.0,
+      0.0,
+      252.0,
+      743.0
+    ],
+    "main": [
+      252.0,
+      0.0,
+      948.0,
+      743.0
+    ],
+    "viewport": [
+      252.0,
+      0.0,
+      948.0,
+      743.0
+    ],
+    "body": [
+      346.0,
+      196.0,
+      758.0,
+      26.0
+    ],
+    "field": [
+      368.0,
+      680.0,
+      554.0,
+      22.0
+    ],
+    "send": [
+      1058.0,
+      673.0,
+      36.0,
+      36.0
+    ],
+    "notification": [
+      998.0,
+      6.0,
+      28.0,
+      28.0
+    ],
+    "toggle": [
+      1026.0,
+      6.0,
+      28.0,
+      28.0
+    ],
+    "last_action": [
+      346.0,
+      546.0,
+      58.0,
+      28.0
+    ],
+    "tools": [
+      347.0,
+      622.0,
+      442.0,
+      32.0
+    ],
+    "composer": [
+      347.0,
+      663.0,
+      758.0,
+      55.0
+    ]
+  },
+  "frame": "frame-2.png",
+  "report": {
+    "mode": "capture",
+    "native_passed": false,
+    "passed": false,
+    "checks": {},
+    "error": "Expected a full window at the declared scale",
+    "missing": [],
+    "scope": "steady-state geometry",
+    "unverified": [
+      "map artwork (route text only)",
+      "font rasterization and visual details",
+      "scroll offset",
+      "dynamic interactions",
+      "release build provenance"
+    ]
+  }
+}

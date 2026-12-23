@@ -1,0 +1,497 @@
+{
+  "exit": 1,
+  "window": {
+    "id": 590874,
+    "width": 1200.0,
+    "height": 560.0,
+    "outer": [
+      32,
+      91,
+      1216,
+      569
+    ],
+    "client": [
+      40,
+      92,
+      1200,
+      560
+    ],
+    "dpi": 96,
+    "right_inset": 145.0
+  },
+  "caption": [
+    1095,
+    91,
+    146,
+    30
+  ],
+  "prompt": [
+    {
+      "role": "Button",
+      "name": "跳到原消息 · 沿湖吧。想拍几张清晨的西湖，也想找个安静的地方喝茶。",
+      "automation_id": "chat-pinned-prompt",
+      "bounds": [
+        692,
+        96,
+        338,
+        32
+      ]
+    }
+  ],
+  "layout": {
+    "rail": [
+      0.0,
+      0.0,
+      252.0,
+      560.0
+    ],
+    "main": [
+      252.0,
+      0.0,
+      948.0,
+      560.0
+    ],
+    "viewport": [
+      252.0,
+      0.0,
+      948.0,
+      560.0
+    ],
+    "body": [
+      346.0,
+      13.0,
+      758.0,
+      26.0
+    ],
+    "field": [
+      368.0,
+      497.0,
+      554.0,
+      22.0
+    ],
+    "send": [
+      1058.0,
+      490.0,
+      36.0,
+      36.0
+    ],
+    "notification": [
+      998.0,
+      6.0,
+      28.0,
+      28.0
+    ],
+    "toggle": [
+      1026.0,
+      6.0,
+      28.0,
+      28.0
+    ],
+    "last_action": [
+      346.0,
+      363.0,
+      58.0,
+      28.0
+    ],
+    "tools": [
+      347.0,
+      439.0,
+      442.0,
+      32.0
+    ],
+    "composer": [
+      347.0,
+      480.0,
+      758.0,
+      56.0
+    ]
+  },
+  "frame": "frame-2.png",
+  "report": {
+    "rail.width": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.width": {
+      "actual": 948.0,
+      "expected": 948,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.height": {
+      "actual": 56.0,
+      "expected": 56,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.top": {
+      "actual": 480.0,
+      "expected": 480,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.margin": {
+      "actual": 24.0,
+      "expected": 24,
+      "delta": 0.0,
+      "passed": true
+    },
+    "column.alignment": {
+      "actual": 725.0,
+      "expected": 726.0,
+      "delta": -1.0,
+      "passed": true
+    },
+    "last_visible_gap": {
+      "actual": 48.0,
+      "expected": 48.17,
+      "delta": -0.17,
+      "passed": true
+    },
+    "unclipped": {
+      "passed": true
+    },
+    "button_order": {
+      "passed": true
+    },
+    "rail.left": {
+      "actual": 0.0,
+      "expected": 0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "rail.right": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "rail.top": {
+      "actual": 0.0,
+      "expected": 0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "rail.bottom": {
+      "actual": 560.0,
+      "expected": 560,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.left": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.right": {
+      "actual": 1200.0,
+      "expected": 1200,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.top": {
+      "actual": 0.0,
+      "expected": 0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.bottom": {
+      "actual": 560.0,
+      "expected": 560,
+      "delta": 0.0,
+      "passed": true
+    },
+    "viewport.left": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "viewport.right": {
+      "actual": 1200.0,
+      "expected": 1200,
+      "delta": 0.0,
+      "passed": true
+    },
+    "viewport.top": {
+      "actual": 0.0,
+      "expected": 0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "viewport.bottom": {
+      "actual": 560.0,
+      "expected": 560,
+      "delta": 0.0,
+      "passed": true
+    },
+    "body.center": {
+      "actual": 725.0,
+      "expected": 726.0,
+      "delta": -1.0,
+      "passed": true
+    },
+    "body.width": {
+      "actual": 758.0,
+      "expected": 758.39,
+      "delta": -0.39,
+      "passed": true
+    },
+    "body.left": {
+      "actual": 346.0,
+      "expected": 346.805,
+      "delta": -0.805,
+      "passed": true
+    },
+    "body.right": {
+      "actual": 1104.0,
+      "expected": 1105.195,
+      "delta": -1.195,
+      "passed": true
+    },
+    "composer.center": {
+      "actual": 726.0,
+      "expected": 726.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.width": {
+      "actual": 758.0,
+      "expected": 758.39,
+      "delta": -0.39,
+      "passed": true
+    },
+    "composer.left": {
+      "actual": 347.0,
+      "expected": 346.805,
+      "delta": 0.195,
+      "passed": true
+    },
+    "composer.right": {
+      "actual": 1105.0,
+      "expected": 1105.195,
+      "delta": -0.195,
+      "passed": true
+    },
+    "stable": {
+      "passed": true
+    },
+    "caret_hidden": {
+      "passed": true
+    },
+    "transcript": {
+      "passed": true
+    },
+    "appearance": {
+      "passed": true
+    },
+    "size": {
+      "passed": true
+    },
+    "34": {
+      "span": 26,
+      "passed": false
+    },
+    "35": {
+      "span": 27,
+      "passed": false
+    }
+  },
+  "bands": [
+    [
+      "frame-0.png",
+      34,
+      660,
+      981,
+      322,
+      26
+    ],
+    [
+      "frame-0.png",
+      35,
+      662,
+      979,
+      318,
+      27
+    ],
+    [
+      "frame-0.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-1.png",
+      34,
+      660,
+      981,
+      322,
+      26
+    ],
+    [
+      "frame-1.png",
+      35,
+      662,
+      979,
+      318,
+      27
+    ],
+    [
+      "frame-1.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-2.png",
+      34,
+      660,
+      981,
+      322,
+      26
+    ],
+    [
+      "frame-2.png",
+      35,
+      662,
+      979,
+      318,
+      27
+    ],
+    [
+      "frame-2.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-3.png",
+      34,
+      660,
+      981,
+      322,
+      26
+    ],
+    [
+      "frame-3.png",
+      35,
+      662,
+      979,
+      318,
+      27
+    ],
+    [
+      "frame-3.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-4.png",
+      34,
+      660,
+      981,
+      322,
+      26
+    ],
+    [
+      "frame-4.png",
+      35,
+      662,
+      979,
+      318,
+      27
+    ],
+    [
+      "frame-4.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-5.png",
+      34,
+      660,
+      981,
+      322,
+      26
+    ],
+    [
+      "frame-5.png",
+      35,
+      662,
+      979,
+      318,
+      27
+    ],
+    [
+      "frame-5.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-6.png",
+      34,
+      660,
+      981,
+      322,
+      26
+    ],
+    [
+      "frame-6.png",
+      35,
+      662,
+      979,
+      318,
+      27
+    ],
+    [
+      "frame-6.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-7.png",
+      34,
+      660,
+      981,
+      322,
+      26
+    ],
+    [
+      "frame-7.png",
+      35,
+      662,
+      979,
+      318,
+      27
+    ],
+    [
+      "frame-7.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ]
+  ]
+}
