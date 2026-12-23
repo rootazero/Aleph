@@ -166,7 +166,7 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
           const runtime = () => RUNTIME_STATUS[plugin().status];
           const metadata = () => [
             scope(), plugin().origin === "claude_cache" ? "Claude Code" : undefined,
-            plugin().usage?.calls != null ? props.t("extensions.panel.calls_calls", { calls: String(plugin().usage?.calls) }) : undefined,
+            plugin().usage?.calls != null ? props.t("extensions.panel.calls", { count: plugin().usage!.calls! }) : undefined,
             plugin().usage?.last_used_at ? props.t("extensions.panel.last_used_last_used_at", { last_used_at: String(plugin().usage?.last_used_at) }) : undefined,
           ].filter(Boolean).join(" · ");
           return <PanelSection title={[plugin().name, plugin().version].filter(Boolean).join(" ")}>

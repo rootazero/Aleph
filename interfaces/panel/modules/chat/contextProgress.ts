@@ -155,14 +155,14 @@ export function contextDetail(p: ContextProgress | null | undefined, t: Translat
   if (p.reason && p.reason !== p.phase) parts.push(reasons[p.reason](t));
   if (p.phase === "committed") {
     if (p.before_tokens !== null && p.after_tokens !== null) {
-      const args = { before: p.before_tokens.toLocaleString(t.locale()), after: p.after_tokens.toLocaleString(t.locale()) };
+      const args = { count: p.after_tokens, before: p.before_tokens.toLocaleString(t.locale()), after: p.after_tokens.toLocaleString(t.locale()) };
       parts.push(p.estimated ? t("chat.panel.context_estimated_fragment", args)
         : t("chat.panel.context_fragment", args));
     }
     if (p.saved_tokens !== null) {
       const saved = p.saved_tokens.toLocaleString(t.locale());
-      parts.push(p.estimated ? t("chat.panel.context_estimated_savings", { saved })
-        : t("chat.panel.context_savings", { saved }));
+      parts.push(p.estimated ? t("chat.panel.context_estimated_savings", { saved, count: p.saved_tokens })
+        : t("chat.panel.context_savings", { saved, count: p.saved_tokens }));
     }
     parts.push(p.continued ? t("chat.panel.context_resumed") : t("chat.panel.context_unconfirmed"));
   }

@@ -225,9 +225,12 @@
       "one": "{state} · {count} tool call",
       "other": "{state} · {count} tool calls"
     },
-    "subagent_value1_tokens": "{value1} tokens",
     "subagent_branch_activity_value1_tool_calls_s": "Branch activity · {value1} tool calls/s",
-    "subagent_descendant_count_agents_in_branch": "{descendant_count} agents in branch",
+    "subagent_descendant_count_agents_in_branch": {
+      "$plural": "descendant_count",
+      "one": "{descendant_count} agent in branch",
+      "other": "{descendant_count} agents in branch"
+    },
     "subagent_model_model": "Model · {model}",
     "subagent_tool_count_tool_calls": {
       "$plural": "tool_count",
@@ -235,7 +238,6 @@
       "other": "{tool_count} tool calls"
     },
     "subagent_elapsed_value1": "Elapsed · {value1}",
-    "subagent_branch_descendant_count_agents_max_depth": "Branch · {descendant_count} agents · {max_depth_from_here} levels below",
     "subagent_no_child_session_was_recorded": "No child session was recorded.",
     "subagent_open_transcript": "Open transcript",
     "subagent_subagents_are_unavailable_for_this_account": "Subagents are unavailable for this account.",
@@ -262,6 +264,22 @@
     "state_completed": "completed",
     "state_failed": "failed",
     "state_cancelled": "cancelled",
-    "state_timed_out": "timed out"
+    "state_timed_out": "timed out",
+    "subagent_branch": "Branch · {agents} · {levels}",
+    "branch_agents": {
+      "$plural": "count",
+      "one": "{count} agent",
+      "other": "{count} agents"
+    },
+    "branch_levels": {
+      "$plural": "count",
+      "one": "{count} level below",
+      "other": "{count} levels below"
+    },
+    "subagent_tokens": {
+      "$plural": "count",
+      "one": "{formatted} token",
+      "other": "{formatted} tokens"
+    }
   }
 }

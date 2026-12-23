@@ -121,7 +121,7 @@ export function ProjectBoard(props: { sdk: PanelSdk; projectId: string; t: Trans
             <If when={taskError()}><PanelStatus error message={props.t("projects.panel.could_not_load_this_teams_tasks")} /></If>
             <If when={tasks()}>{(result) => <View class="gap-2">
               <If when={result().tasks.length === 0}><PanelEmpty text={props.t("projects.panel.no_team_tasks")} /></If>
-              <If when={result().truncated}><PanelStatus message={props.t("projects.panel.showing_the_first_length_tasks", { length: String(result().tasks.length) })} /></If>
+              <If when={result().truncated}><PanelStatus message={props.t("projects.panel.showing_the_first_length_tasks", { length: result().tasks.length })} /></If>
               <Each of={result().tasks} key={(task) => task.id}>{(row) => <View class="gap-1 border-b border-border py-2">
                 <Text class="text-sm text-foreground">{row().subject}</Text>
                 <Text class="text-xs text-muted-foreground">{row().status.replaceAll("_", " ")}</Text>

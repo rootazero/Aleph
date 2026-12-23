@@ -153,7 +153,11 @@
     "context_sheet_dynamic": "dynamic",
     "context_sheet_refresh_context": "Refresh Context",
     "context_sheet_close_context": "Close Context",
-    "context_sheet_last_completed_turn_turn_tokens_tokens": "Last completed turn · {turn_tokens} tokens",
+    "context_sheet_last_completed_turn_turn_tokens_tokens": {
+      "$plural": "turn_tokens",
+      "one": "Last completed turn · {turn_tokens} token",
+      "other": "Last completed turn · {turn_tokens} tokens"
+    },
     "context_sheet_loading_context": "Loading Context…",
     "context_sheet_no_request_measured_yet": "No request measured yet.",
     "context_sheet_context_is_unavailable": "Context is unavailable.",
@@ -165,7 +169,11 @@
     "context_sheet_tool_results": "Tool results",
     "context_sheet_tool_result_tokens_estimated_tokens": "{tool_result_tokens} estimated tokens",
     "context_sheet_provider_input": "Provider input",
-    "context_sheet_provider_total_tokens": "{provider_total} tokens",
+    "context_sheet_provider_total_tokens": {
+      "$plural": "provider_total",
+      "one": "{provider_total} token",
+      "other": "{provider_total} tokens"
+    },
     "context_sheet_tool_schema_measurements": "Tool schema measurements",
     "context_sheet_schema_bytes_schema_bytes_description_bytes": "{schema_bytes} schema bytes · {description_bytes} description bytes",
     "context_sheet_system_prompt_layers_before_trimming": "System Prompt layers before trimming",
@@ -394,10 +402,26 @@
     "context_reasons_cancelled": "Compaction cancelled",
     "context_continued": "Continued",
     "context_compaction": "Context compaction · {phase}",
-    "context_estimated_fragment": "Estimated fragment {before} → {after} tokens",
-    "context_fragment": "fragment {before} → {after} tokens",
-    "context_estimated_savings": "Estimated savings {saved} tokens",
-    "context_savings": "savings {saved} tokens",
+    "context_estimated_fragment": {
+      "$plural": "count",
+      "one": "Estimated fragment {before} → {after} token",
+      "other": "Estimated fragment {before} → {after} tokens"
+    },
+    "context_fragment": {
+      "$plural": "count",
+      "one": "fragment {before} → {after} token",
+      "other": "fragment {before} → {after} tokens"
+    },
+    "context_estimated_savings": {
+      "$plural": "count",
+      "one": "Estimated savings {saved} token",
+      "other": "Estimated savings {saved} tokens"
+    },
+    "context_savings": {
+      "$plural": "count",
+      "one": "savings {saved} token",
+      "other": "savings {saved} tokens"
+    },
     "context_resumed": "Same run continued",
     "context_unconfirmed": "Continuation unconfirmed",
     "context_separator": ", ",

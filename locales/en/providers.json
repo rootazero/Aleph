@@ -351,7 +351,11 @@
     "search_read_the_current_gateway_settings_to_confirm_whether": "Read the current Gateway settings to confirm whether the write was applied.",
     "search_disabled": "Disabled",
     "search_no_default": "No default",
-    "search_max_results_results": "{max_results} results",
+    "search_max_results_results": {
+      "$plural": "max_results",
+      "one": "{max_results} result",
+      "other": "{max_results} results"
+    },
     "search_maximum_search_results": "Maximum search results",
     "search_search_timeout": "Search timeout",
     "search_search_settings_saved": "Search settings saved.",

@@ -5956,9 +5956,9 @@ test("Gateway skills confirm each administrator change from the current status",
   expect(rpcParams(app, "skills.status")).toHaveLength(1);
 });
 
-test("Gateway plugins keep inventory after install and uninstall refusals", async () => {
+test("i18n_numeric_review Gateway plugins keep inventory after install and uninstall refusals", async () => {
   const plugin = { name: "fixture-plugin", selector: "fixture/fixture-plugin", version: "1.0.0", enabled: true,
-    origin: "marketplace", status: "ready" };
+    origin: "marketplace", status: "ready", usage: { calls: 1 } };
   const installed = { ...plugin, name: "direct-plugin", selector: "global/direct-plugin" };
   let inventory = [plugin];
   const app = await openPanel({ host: { handlers: gateway({
@@ -5978,6 +5978,7 @@ test("Gateway plugins keep inventory after install and uninstall refusals", asyn
   await app.press("label:Settings");
   await app.press("label:Settings page: Plugins");
   await app.waitFor("fixture-plugin 1.0.0");
+  await app.waitFor("1 call");
   await app.press("Install Plugin");
   await app.press("Search marketplaces");
   await app.press("label:Install plugin fixture-plugin from fixture");
@@ -20279,12 +20280,12 @@ test("i18n_agents_switch preserves the agent draft and translates the current fa
   expect(rpcCalls(app, "agents.create")).toBe(1);
 });
 
-test("i18n_teams_switch keeps the directory error and updates the open template dialog", async () => {
+test("i18n_numeric_review i18n_teams_switch keeps the directory error and updates the open template dialog", async () => {
   const app = await openPanel({ width: 390, locale: "en-US", host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => new FixtureRefusal("denied"),
     "teams.list_templates": () => ({ templates: [{ name: "Release review", description: "Check the release",
-      default_goal: "Publish approved notes", leader_id: "reviewer", member_count: 2, task_count: 3 }] }),
+      default_goal: "Publish approved notes", leader_id: "reviewer", member_count: 1, task_count: 1 }] }),
   }) } });
   await openModuleTab(app, "Teams");
   await app.waitFor("Unable to read teams.");
@@ -20294,6 +20295,7 @@ test("i18n_teams_switch keeps the directory error and updates the open template 
   await app.press("Create from template");
   await app.press("label:Team template");
   await app.press("role:option[Release review]");
+  await app.waitFor("Template roster · Lead reviewer · 1 member · 1 task");
   await app.type("label:New team name", "Draft {name}");
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.waitFor("label:新团队名称");

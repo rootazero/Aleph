@@ -132,7 +132,6 @@
     "retry_capability_settings": "重试加载能力设置",
     "project": "项目",
     "global": "全局",
-    "calls_calls": "调用 {calls} 次",
     "last_used_last_used_at": "上次使用 {last_used_at}",
     "runtime": "运行状态",
     "enabled": "已启用",

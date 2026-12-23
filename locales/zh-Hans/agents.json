@@ -220,16 +220,17 @@
       "$plural": "count",
       "other": "{state} · {count} 次工具调用"
     },
-    "subagent_value1_tokens": "{value1} 个 Token",
     "subagent_branch_activity_value1_tool_calls_s": "分支活跃度 · {value1} 次工具调用/秒",
-    "subagent_descendant_count_agents_in_branch": "分支共 {descendant_count} 个 Agent",
+    "subagent_descendant_count_agents_in_branch": {
+      "$plural": "descendant_count",
+      "other": "分支共 {descendant_count} 个 Agent"
+    },
     "subagent_model_model": "模型 · {model}",
     "subagent_tool_count_tool_calls": {
       "$plural": "tool_count",
       "other": "{tool_count} 次工具调用"
     },
     "subagent_elapsed_value1": "耗时 · {value1}",
-    "subagent_branch_descendant_count_agents_max_depth": "分支 · {descendant_count} 个 Agent · 向下 {max_depth_from_here} 层",
     "subagent_no_child_session_was_recorded": "没有子会话记录。",
     "subagent_open_transcript": "打开会话记录",
     "subagent_subagents_are_unavailable_for_this_account": "当前账号无权查看子 Agent。",
@@ -256,6 +257,19 @@
     "state_completed": "已完成",
     "state_failed": "失败",
     "state_cancelled": "已取消",
-    "state_timed_out": "已超时"
+    "state_timed_out": "已超时",
+    "subagent_branch": "分支 · {agents} · {levels}",
+    "branch_agents": {
+      "$plural": "count",
+      "other": "{count} 个 Agent"
+    },
+    "branch_levels": {
+      "$plural": "count",
+      "other": "向下 {count} 层"
+    },
+    "subagent_tokens": {
+      "$plural": "count",
+      "other": "{formatted} 个 Token"
+    }
   }
 }

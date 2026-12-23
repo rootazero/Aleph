@@ -3,6 +3,8 @@ export type Locale = "en" | "zh-Hans";
 export const localeOptions = [{"tag":"en","configValue":"en","nativeName":"English","aliases":[]},{"tag":"zh-Hans","configValue":"zh","nativeName":"简体中文","aliases":["zh","zh-CN"]}];
 export type Args = {
   "agents.panel.add_new_agent": undefined;
+  "agents.panel.branch_agents": { "count": number };
+  "agents.panel.branch_levels": { "count": number };
   "agents.panel.category_all": undefined;
   "agents.panel.category_channel": undefined;
   "agents.panel.category_standalone": undefined;
@@ -153,15 +155,15 @@ export type Args = {
   "agents.panel.subagent_all": undefined;
   "agents.panel.subagent_all_visible_sessions": undefined;
   "agents.panel.subagent_back_to_subagents": undefined;
+  "agents.panel.subagent_branch": { "agents": string, "levels": string };
   "agents.panel.subagent_branch_activity_value1_tool_calls_s": { "value1": string };
-  "agents.panel.subagent_branch_descendant_count_agents_max_depth": { "descendant_count": string, "max_depth_from_here": string };
   "agents.panel.subagent_child_transcript": undefined;
   "agents.panel.subagent_child_transcript_could_not_be_loaded": undefined;
   "agents.panel.subagent_combined_elapsed_time_value1": { "value1": string };
   "agents.panel.subagent_counts_cover_all_visible_agents_in": undefined;
   "agents.panel.subagent_depth": undefined;
   "agents.panel.subagent_depth_depth_count": { "count": string, "depth": string };
-  "agents.panel.subagent_descendant_count_agents_in_branch": { "descendant_count": string };
+  "agents.panel.subagent_descendant_count_agents_in_branch": { "descendant_count": number };
   "agents.panel.subagent_elapsed_value1": { "value1": string };
   "agents.panel.subagent_failed": undefined;
   "agents.panel.subagent_filter_subagents": undefined;
@@ -190,9 +192,9 @@ export type Args = {
   "agents.panel.subagent_the_dashboard_session_directory_is_unavailable": undefined;
   "agents.panel.subagent_thinking": undefined;
   "agents.panel.subagent_this_account_cannot_read_the_child": undefined;
+  "agents.panel.subagent_tokens": { "count": number, "formatted": string };
   "agents.panel.subagent_tool_count_tool_calls": { "tool_count": number };
   "agents.panel.subagent_tools": undefined;
-  "agents.panel.subagent_value1_tokens": { "value1": string };
   "agents.panel.team_members": { "count": number, "leader": string };
   "agents.panel.template_assistant": undefined;
   "agents.panel.template_companion": undefined;
@@ -1112,9 +1114,9 @@ export type Args = {
   "chat.panel.context_capacity": { "window": string };
   "chat.panel.context_compaction": { "phase": string };
   "chat.panel.context_continued": undefined;
-  "chat.panel.context_estimated_fragment": { "after": string, "before": string };
-  "chat.panel.context_estimated_savings": { "saved": string };
-  "chat.panel.context_fragment": { "after": string, "before": string };
+  "chat.panel.context_estimated_fragment": { "after": string, "before": string, "count": number };
+  "chat.panel.context_estimated_savings": { "count": number, "saved": string };
+  "chat.panel.context_fragment": { "after": string, "before": string, "count": number };
   "chat.panel.context_overflow": { "percent": string, "usage": string };
   "chat.panel.context_phases_cancelled": undefined;
   "chat.panel.context_phases_committed": undefined;
@@ -1132,18 +1134,18 @@ export type Args = {
   "chat.panel.context_reasons_unavailable": undefined;
   "chat.panel.context_recover": { "spans": string };
   "chat.panel.context_resumed": undefined;
-  "chat.panel.context_savings": { "saved": string };
+  "chat.panel.context_savings": { "count": number, "saved": string };
   "chat.panel.context_separator": undefined;
   "chat.panel.context_sheet_bytes_bytes": { "bytes": string };
   "chat.panel.context_sheet_close_context": undefined;
   "chat.panel.context_sheet_context_is_unavailable": undefined;
   "chat.panel.context_sheet_dynamic": undefined;
-  "chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens": { "turn_tokens": string };
+  "chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens": { "turn_tokens": number };
   "chat.panel.context_sheet_last_measured_request_turn_turn": { "turn": string };
   "chat.panel.context_sheet_loading_context": undefined;
   "chat.panel.context_sheet_no_request_measured_yet": undefined;
   "chat.panel.context_sheet_provider_input": undefined;
-  "chat.panel.context_sheet_provider_total_tokens": { "provider_total": string };
+  "chat.panel.context_sheet_provider_total_tokens": { "provider_total": number };
   "chat.panel.context_sheet_refresh_context": undefined;
   "chat.panel.context_sheet_schema_bytes_schema_bytes_description_bytes": { "description_bytes": string, "schema_bytes": string };
   "chat.panel.context_sheet_skill_skill_pre_trim_bytes_bytes": { "skill_pre_trim_bytes": string };
@@ -2002,7 +2004,6 @@ export type Args = {
   "extensions.panel.browse_marketplaces": undefined;
   "extensions.panel.built_in": undefined;
   "extensions.panel.calls": { "count": number };
-  "extensions.panel.calls_calls": { "calls": string };
   "extensions.panel.cancel_installation": undefined;
   "extensions.panel.cancel_removal": undefined;
   "extensions.panel.cancel_skill_removal": undefined;
@@ -2956,7 +2957,7 @@ export type Args = {
   "projects.panel.rename_project": undefined;
   "projects.panel.save_project_name": undefined;
   "projects.panel.save_workspace_folder": undefined;
-  "projects.panel.showing_the_first_length_tasks": { "length": string };
+  "projects.panel.showing_the_first_length_tasks": { "length": number };
   "projects.panel.status": undefined;
   "projects.panel.teams": undefined;
   "projects.panel.the_binding_changed_review_the_refreshed_channel_list": undefined;
@@ -3405,7 +3406,7 @@ export type Args = {
   "providers.panel.search_firecrawl_uses_the_endpoint_and_api_key_from": undefined;
   "providers.panel.search_hide_provider_catalog": undefined;
   "providers.panel.search_loading": undefined;
-  "providers.panel.search_max_results_results": { "max_results": string };
+  "providers.panel.search_max_results_results": { "max_results": number };
   "providers.panel.search_maximum_search_results": undefined;
   "providers.panel.search_maximum_search_results_range": undefined;
   "providers.panel.search_no_default": undefined;
@@ -4118,7 +4119,6 @@ export type Args = {
   "teams.panel.directory_team_goal": undefined;
   "teams.panel.directory_team_name_required": undefined;
   "teams.panel.directory_team_template": undefined;
-  "teams.panel.directory_template_roster_lead_leader_id_member_count": { "leader_id": string, "member_count": string, "task_count": string };
   "teams.panel.directory_unable_to_load_team_templates": undefined;
   "teams.panel.directory_unassigned": undefined;
   "teams.panel.history_artifact": undefined;
@@ -4220,6 +4220,7 @@ export type Args = {
   "teams.panel.task_activity_unable_to_confirm_the_comment_refresh_task": undefined;
   "teams.panel.task_activity_unable_to_read_task_activity": undefined;
   "teams.panel.task_activity_write_a_comment": undefined;
+  "teams.panel.task_count": { "count": number };
   "teams.panel.task_create_agent_id_optional": undefined;
   "teams.panel.task_create_back_to_tasks": undefined;
   "teams.panel.task_create_create_task": undefined;
@@ -4264,6 +4265,7 @@ export type Args = {
   "teams.panel.teams_unable_to_read_teams": undefined;
   "teams.panel.teams_unable_to_read_the_full_task_list": undefined;
   "teams.panel.teams_updating_task_status_subject": { "subject": string };
+  "teams.panel.template_roster": { "leader_id": string, "members": string, "tasks": string };
   "teams.panel.worker_busy": undefined;
   "teams.panel.worker_dormant": undefined;
   "teams.panel.worker_error": undefined;
@@ -4704,6 +4706,20 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "＋ New Agent";
           case "zh-Hans": return "＋ 新建智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.branch_agents":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " agent" : String(args["count"]) + " agents";
+          case "zh-Hans": return String(args["count"]) + " 个 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "agents.panel.branch_levels":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " level below" : String(args["count"]) + " levels below";
+          case "zh-Hans": return "向下 " + String(args["count"]) + " 层";
         }
         throw new RangeError("Unknown locale");
       case "agents.panel.category_all":
@@ -5756,18 +5772,18 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "返回子 Agent 列表";
         }
         throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_branch":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "agents") || typeof args["agents"] !== "string" || !Object.hasOwn(args, "levels") || typeof args["levels"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Branch · " + String(args["agents"]) + " · " + String(args["levels"]);
+          case "zh-Hans": return "分支 · " + String(args["agents"]) + " · " + String(args["levels"]);
+        }
+        throw new RangeError("Unknown locale");
       case "agents.panel.subagent_branch_activity_value1_tool_calls_s":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return "Branch activity · " + String(args["value1"]) + " tool calls/s";
           case "zh-Hans": return "分支活跃度 · " + String(args["value1"]) + " 次工具调用/秒";
-        }
-        throw new RangeError("Unknown locale");
-      case "agents.panel.subagent_branch_descendant_count_agents_max_depth":
-        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "descendant_count") || typeof args["descendant_count"] !== "string" || !Object.hasOwn(args, "max_depth_from_here") || typeof args["max_depth_from_here"] !== "string") throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Branch · " + String(args["descendant_count"]) + " agents · " + String(args["max_depth_from_here"]) + " levels below";
-          case "zh-Hans": return "分支 · " + String(args["descendant_count"]) + " 个 Agent · 向下 " + String(args["max_depth_from_here"]) + " 层";
         }
         throw new RangeError("Unknown locale");
       case "agents.panel.subagent_child_transcript":
@@ -5813,9 +5829,9 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "agents.panel.subagent_descendant_count_agents_in_branch":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "descendant_count") || typeof args["descendant_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "descendant_count") || typeof args["descendant_count"] !== "number" || !Number.isSafeInteger(args["descendant_count"]) || args["descendant_count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return String(args["descendant_count"]) + " agents in branch";
+          case "en": return (args["descendant_count"] === 1) ? String(args["descendant_count"]) + " agent in branch" : String(args["descendant_count"]) + " agents in branch";
           case "zh-Hans": return "分支共 " + String(args["descendant_count"]) + " 个 Agent";
         }
         throw new RangeError("Unknown locale");
@@ -6015,6 +6031,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "当前账号无权读取子会话记录。";
         }
         throw new RangeError("Unknown locale");
+      case "agents.panel.subagent_tokens":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0 || !Object.hasOwn(args, "formatted") || typeof args["formatted"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["formatted"]) + " token" : String(args["formatted"]) + " tokens";
+          case "zh-Hans": return String(args["formatted"]) + " 个 Token";
+        }
+        throw new RangeError("Unknown locale");
       case "agents.panel.subagent_tool_count_tool_calls":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "tool_count") || typeof args["tool_count"] !== "number" || !Number.isSafeInteger(args["tool_count"]) || args["tool_count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -6027,13 +6050,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Tool calls";
           case "zh-Hans": return "工具调用";
-        }
-        throw new RangeError("Unknown locale");
-      case "agents.panel.subagent_value1_tokens":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return String(args["value1"]) + " tokens";
-          case "zh-Hans": return String(args["value1"]) + " 个 Token";
         }
         throw new RangeError("Unknown locale");
       case "agents.panel.team_members":
@@ -12470,23 +12486,23 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.context_estimated_fragment":
-        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "after") || typeof args["after"] !== "string" || !Object.hasOwn(args, "before") || typeof args["before"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "after") || typeof args["after"] !== "string" || !Object.hasOwn(args, "before") || typeof args["before"] !== "string" || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Estimated fragment " + String(args["before"]) + " → " + String(args["after"]) + " tokens";
+          case "en": return (args["count"] === 1) ? "Estimated fragment " + String(args["before"]) + " → " + String(args["after"]) + " token" : "Estimated fragment " + String(args["before"]) + " → " + String(args["after"]) + " tokens";
           case "zh-Hans": return "估算片段 " + String(args["before"]) + " → " + String(args["after"]) + " token";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.context_estimated_savings":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "saved") || typeof args["saved"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0 || !Object.hasOwn(args, "saved") || typeof args["saved"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Estimated savings " + String(args["saved"]) + " tokens";
+          case "en": return (args["count"] === 1) ? "Estimated savings " + String(args["saved"]) + " token" : "Estimated savings " + String(args["saved"]) + " tokens";
           case "zh-Hans": return "估算节省 " + String(args["saved"]) + " token";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.context_fragment":
-        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "after") || typeof args["after"] !== "string" || !Object.hasOwn(args, "before") || typeof args["before"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "after") || typeof args["after"] !== "string" || !Object.hasOwn(args, "before") || typeof args["before"] !== "string" || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "fragment " + String(args["before"]) + " → " + String(args["after"]) + " tokens";
+          case "en": return (args["count"] === 1) ? "fragment " + String(args["before"]) + " → " + String(args["after"]) + " token" : "fragment " + String(args["before"]) + " → " + String(args["after"]) + " tokens";
           case "zh-Hans": return "片段 " + String(args["before"]) + " → " + String(args["after"]) + " token";
         }
         throw new RangeError("Unknown locale");
@@ -12610,9 +12626,9 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.context_savings":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "saved") || typeof args["saved"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0 || !Object.hasOwn(args, "saved") || typeof args["saved"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "savings " + String(args["saved"]) + " tokens";
+          case "en": return (args["count"] === 1) ? "savings " + String(args["saved"]) + " token" : "savings " + String(args["saved"]) + " tokens";
           case "zh-Hans": return "节省 " + String(args["saved"]) + " token";
         }
         throw new RangeError("Unknown locale");
@@ -12652,9 +12668,9 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "turn_tokens") || typeof args["turn_tokens"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "turn_tokens") || typeof args["turn_tokens"] !== "number" || !Number.isSafeInteger(args["turn_tokens"]) || args["turn_tokens"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Last completed turn · " + String(args["turn_tokens"]) + " tokens";
+          case "en": return (args["turn_tokens"] === 1) ? "Last completed turn · " + String(args["turn_tokens"]) + " token" : "Last completed turn · " + String(args["turn_tokens"]) + " tokens";
           case "zh-Hans": return "最近完成的回合累计 · " + String(args["turn_tokens"]) + " 个 token";
         }
         throw new RangeError("Unknown locale");
@@ -12687,9 +12703,9 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.context_sheet_provider_total_tokens":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "provider_total") || typeof args["provider_total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "provider_total") || typeof args["provider_total"] !== "number" || !Number.isSafeInteger(args["provider_total"]) || args["provider_total"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return String(args["provider_total"]) + " tokens";
+          case "en": return (args["provider_total"] === 1) ? String(args["provider_total"]) + " token" : String(args["provider_total"]) + " tokens";
           case "zh-Hans": return String(args["provider_total"]) + " 个 token";
         }
         throw new RangeError("Unknown locale");
@@ -18697,13 +18713,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return (args["count"] === 1) ? String(args["count"]) + " call" : String(args["count"]) + " calls";
           case "zh-Hans": return String(args["count"]) + " 次调用";
-        }
-        throw new RangeError("Unknown locale");
-      case "extensions.panel.calls_calls":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "calls") || typeof args["calls"] !== "string") throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return String(args["calls"]) + " calls";
-          case "zh-Hans": return "调用 " + String(args["calls"]) + " 次";
         }
         throw new RangeError("Unknown locale");
       case "extensions.panel.cancel_installation":
@@ -25378,9 +25387,9 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "projects.panel.showing_the_first_length_tasks":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "length") || typeof args["length"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "length") || typeof args["length"] !== "number" || !Number.isSafeInteger(args["length"]) || args["length"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Showing the first " + String(args["length"]) + " tasks.";
+          case "en": return (args["length"] === 1) ? "Showing the first " + String(args["length"]) + " task." : "Showing the first " + String(args["length"]) + " tasks.";
           case "zh-Hans": return "显示前 " + String(args["length"]) + " 项任务。";
         }
         throw new RangeError("Unknown locale");
@@ -28521,9 +28530,9 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "providers.panel.search_max_results_results":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "max_results") || typeof args["max_results"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "max_results") || typeof args["max_results"] !== "number" || !Number.isSafeInteger(args["max_results"]) || args["max_results"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return String(args["max_results"]) + " results";
+          case "en": return (args["max_results"] === 1) ? String(args["max_results"]) + " result" : String(args["max_results"]) + " results";
           case "zh-Hans": return String(args["max_results"]) + " 条结果";
         }
         throw new RangeError("Unknown locale");
@@ -33511,13 +33520,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "团队模板";
         }
         throw new RangeError("Unknown locale");
-      case "teams.panel.directory_template_roster_lead_leader_id_member_count":
-        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "leader_id") || typeof args["leader_id"] !== "string" || !Object.hasOwn(args, "member_count") || typeof args["member_count"] !== "string" || !Object.hasOwn(args, "task_count") || typeof args["task_count"] !== "string") throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Template roster · Lead " + String(args["leader_id"]) + " · " + String(args["member_count"]) + " members · " + String(args["task_count"]) + " tasks";
-          case "zh-Hans": return "模板配置 · 组长 " + String(args["leader_id"]) + " · " + String(args["member_count"]) + " 名成员 · " + String(args["task_count"]) + " 项任务";
-        }
-        throw new RangeError("Unknown locale");
       case "teams.panel.directory_unable_to_load_team_templates":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -34225,6 +34227,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "撰写评论";
         }
         throw new RangeError("Unknown locale");
+      case "teams.panel.task_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " task" : String(args["count"]) + " tasks";
+          case "zh-Hans": return String(args["count"]) + " 项任务";
+        }
+        throw new RangeError("Unknown locale");
       case "teams.panel.task_create_agent_id_optional":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -34531,6 +34540,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Updating task status · " + String(args["subject"]);
           case "zh-Hans": return "正在更新任务状态 · " + String(args["subject"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "teams.panel.template_roster":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "leader_id") || typeof args["leader_id"] !== "string" || !Object.hasOwn(args, "members") || typeof args["members"] !== "string" || !Object.hasOwn(args, "tasks") || typeof args["tasks"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Template roster · Lead " + String(args["leader_id"]) + " · " + String(args["members"]) + " · " + String(args["tasks"]);
+          case "zh-Hans": return "模板配置 · 组长 " + String(args["leader_id"]) + " · " + String(args["members"]) + " · " + String(args["tasks"]);
         }
         throw new RangeError("Unknown locale");
       case "teams.panel.worker_busy":

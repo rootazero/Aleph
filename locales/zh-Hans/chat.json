@@ -152,7 +152,10 @@
     "context_sheet_dynamic": "动态",
     "context_sheet_refresh_context": "刷新上下文",
     "context_sheet_close_context": "关闭上下文",
-    "context_sheet_last_completed_turn_turn_tokens_tokens": "最近完成的回合累计 · {turn_tokens} 个 token",
+    "context_sheet_last_completed_turn_turn_tokens_tokens": {
+      "$plural": "turn_tokens",
+      "other": "最近完成的回合累计 · {turn_tokens} 个 token"
+    },
     "context_sheet_loading_context": "正在加载上下文…",
     "context_sheet_no_request_measured_yet": "尚未测量任何请求。",
     "context_sheet_context_is_unavailable": "无法获取上下文。",
@@ -164,7 +167,10 @@
     "context_sheet_tool_results": "工具结果",
     "context_sheet_tool_result_tokens_estimated_tokens": "约 {tool_result_tokens} 个 token",
     "context_sheet_provider_input": "提供商输入",
-    "context_sheet_provider_total_tokens": "{provider_total} 个 token",
+    "context_sheet_provider_total_tokens": {
+      "$plural": "provider_total",
+      "other": "{provider_total} 个 token"
+    },
     "context_sheet_tool_schema_measurements": "工具定义测量",
     "context_sheet_schema_bytes_schema_bytes_description_bytes": "定义 {schema_bytes} 字节 · 描述 {description_bytes} 字节",
     "context_sheet_system_prompt_layers_before_trimming": "裁剪前的系统提示词分层",
@@ -393,10 +399,22 @@
     "context_reasons_cancelled": "压缩已取消",
     "context_continued": "已继续",
     "context_compaction": "上下文压缩 · {phase}",
-    "context_estimated_fragment": "估算片段 {before} → {after} token",
-    "context_fragment": "片段 {before} → {after} token",
-    "context_estimated_savings": "估算节省 {saved} token",
-    "context_savings": "节省 {saved} token",
+    "context_estimated_fragment": {
+      "$plural": "count",
+      "other": "估算片段 {before} → {after} token"
+    },
+    "context_fragment": {
+      "$plural": "count",
+      "other": "片段 {before} → {after} token"
+    },
+    "context_estimated_savings": {
+      "$plural": "count",
+      "other": "估算节省 {saved} token"
+    },
+    "context_savings": {
+      "$plural": "count",
+      "other": "节省 {saved} token"
+    },
     "context_resumed": "同一运行已继续",
     "context_unconfirmed": "尚未确认续跑",
     "context_separator": "、",

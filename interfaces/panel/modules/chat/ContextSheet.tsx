@@ -73,7 +73,7 @@ export function ContextSheet(props: {
         </View>
       </View>
       <If when={props.turnTokens() !== null}>
-        <Text>{props.t("chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens", { turn_tokens: String(props.turnTokens()) })}</Text>
+        <Text>{props.t("chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens", { turn_tokens: props.turnTokens()! })}</Text>
       </If>
       <If when={state().kind === "loading"}><Text>{props.t("chat.panel.context_sheet_loading_context")}</Text></If>
       <If when={state().kind === "unmeasured"}>
@@ -101,7 +101,7 @@ export function ContextSheet(props: {
               </Text>
               <Text>
                 {props.t("chat.panel.context_sheet_provider_input")} · {view().provider_total === null ? unknown() :
-                  props.t("chat.panel.context_sheet_provider_total_tokens", { provider_total: String(view().provider_total) })}
+                  props.t("chat.panel.context_sheet_provider_total_tokens", { provider_total: view().provider_total! })}
               </Text>
               <If when={view().tools.length > 0}>
                 <Text class="mt-2 text-muted-foreground">{props.t("chat.panel.context_sheet_tool_schema_measurements")}</Text>

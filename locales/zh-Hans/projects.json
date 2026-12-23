@@ -106,7 +106,10 @@
     "loading_team_tasks": "正在加载团队任务…",
     "could_not_load_this_teams_tasks": "无法加载此团队的任务。",
     "no_team_tasks": "没有团队任务。",
-    "showing_the_first_length_tasks": "显示前 {length} 项任务。",
+    "showing_the_first_length_tasks": {
+      "$plural": "length",
+      "other": "显示前 {length} 项任务。"
+    },
     "project_memory": "项目记忆",
     "refresh_project_memory": "刷新项目记忆",
     "loading_project_notes": "正在加载项目笔记…",

@@ -210,13 +210,13 @@ function SubagentBranch(props: { branch(): Branch; session: string; nested?: boo
           </View>
           <Text class="text-xs text-muted-foreground">{t("agents.panel.lifecycle_calls", { state: String(lifecycleLabel(node().lifecycle, t)), count: node().tool_count })}</Text>
           <Text class="font-mono text-xs text-muted-foreground">{[
-            node().model, node().total_tokens != null ? t("agents.panel.subagent_value1_tokens", { value1: String(formatTokens(node().total_tokens!)) }) : null,
+            node().model, node().total_tokens != null ? t("agents.panel.subagent_tokens", { count: node().total_tokens!, formatted: formatTokens(node().total_tokens!) }) : null,
             formatDuration(node().elapsed_ms),
           ].filter(Boolean).join(" · ")}</Text>
           <If when={activity(node(), t)}>{(value) => <Text class="text-xs text-muted-foreground">{value()}</Text>}</If>
           <Text class="text-xs text-muted-foreground">{t("agents.panel.subagent_branch_activity_value1_tool_calls_s", { value1: String(props.branch().rollup.hotness.toFixed(2)) })}</Text>
           <If when={props.branch().rollup.descendant_count > 1}>
-            <Text class="text-xs text-muted-foreground">{t("agents.panel.subagent_descendant_count_agents_in_branch", { descendant_count: String(props.branch().rollup.descendant_count) })}</Text>
+            <Text class="text-xs text-muted-foreground">{t("agents.panel.subagent_descendant_count_agents_in_branch", { descendant_count: props.branch().rollup.descendant_count })}</Text>
           </If>
           <If when={node().result_preview}>{(preview) => <Text class="truncate text-xs text-muted-foreground">→ {preview()}</Text>}</If>
         </View>
@@ -241,9 +241,12 @@ function SubagentDetail(props: { branch(): Branch; sdk: PanelSdk; t: Translator 
     <If when={node().model}>{(model) => <Text class="text-muted-foreground">{t("agents.panel.subagent_model_model", { model: String(model()) })}</Text>}</If>
     <Text class="text-muted-foreground">{t("agents.panel.subagent_tool_count_tool_calls", { tool_count: node().tool_count })}</Text>
     <Text class="text-muted-foreground">{t("agents.panel.subagent_elapsed_value1", { value1: String(formatDuration(node().elapsed_ms)) })}</Text>
-    <If when={node().total_tokens != null}><Text class="text-muted-foreground">{t("agents.panel.subagent_value1_tokens", { value1: String(formatTokens(node().total_tokens!)) })}</Text></If>
+    <If when={node().total_tokens != null}><Text class="text-muted-foreground">{t("agents.panel.subagent_tokens", { count: node().total_tokens!, formatted: formatTokens(node().total_tokens!) })}</Text></If>
     <If when={activity(node(), t)}>{(value) => <Text class="text-muted-foreground">{value()}</Text>}</If>
-    <Text class="text-muted-foreground">{t("agents.panel.subagent_branch_descendant_count_agents_max_depth", { descendant_count: String(props.branch().rollup.descendant_count), max_depth_from_here: String(props.branch().rollup.max_depth_from_here) })}</Text>
+    <Text class="text-muted-foreground">{t("agents.panel.subagent_branch", {
+      agents: t("agents.panel.branch_agents", { count: props.branch().rollup.descendant_count }),
+      levels: t("agents.panel.branch_levels", { count: props.branch().rollup.max_depth_from_here }),
+    })}</Text>
     <Text class="text-muted-foreground">{t("agents.panel.subagent_branch_activity_value1_tool_calls_s", { value1: String(props.branch().rollup.hotness.toFixed(2)) })}</Text>
     <If when={node().result_preview}>{(preview) => <Text class="text-foreground">{preview()}</Text>}</If>
     <If when={node().child_session} else={<PanelStatus message={t("agents.panel.subagent_no_child_session_was_recorded")} />}>

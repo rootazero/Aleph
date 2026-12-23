@@ -134,7 +134,6 @@
     "retry_capability_settings": "Retry capability settings",
     "project": "Project",
     "global": "Global",
-    "calls_calls": "{calls} calls",
     "last_used_last_used_at": "Last used {last_used_at}",
     "runtime": "Runtime",
     "enabled": "Enabled",

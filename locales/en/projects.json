@@ -106,7 +106,11 @@
     "loading_team_tasks": "Loading team tasks…",
     "could_not_load_this_teams_tasks": "Could not load this team’s tasks.",
     "no_team_tasks": "No team tasks.",
-    "showing_the_first_length_tasks": "Showing the first {length} tasks.",
+    "showing_the_first_length_tasks": {
+      "$plural": "length",
+      "one": "Showing the first {length} task.",
+      "other": "Showing the first {length} tasks."
+    },
     "project_memory": "Project memory",
     "refresh_project_memory": "Refresh project memory",
     "loading_project_notes": "Loading project notes…",

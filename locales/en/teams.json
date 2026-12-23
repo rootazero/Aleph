@@ -42,7 +42,6 @@
     "directory_no_team_templates": "No team templates",
     "directory_team_template": "Team template",
     "directory_select_a_template": "Select a template",
-    "directory_template_roster_lead_leader_id_member_count": "Template roster · Lead {leader_id} · {member_count} members · {task_count} tasks",
     "directory_default_goal_default_goal": "Default goal · {default_goal}",
     "directory_new_team_name": "New team name",
     "directory_team_name_required": "Team name (required)",
@@ -244,6 +243,12 @@
     "worker_dormant": "dormant",
     "worker_idle": "idle",
     "worker_busy": "busy",
-    "worker_error": "error"
+    "worker_error": "error",
+    "template_roster": "Template roster · Lead {leader_id} · {members} · {tasks}",
+    "task_count": {
+      "$plural": "count",
+      "one": "{count} task",
+      "other": "{count} tasks"
+    }
   }
 }

@@ -204,7 +204,7 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
     const state = config.enabled ? t("providers.panel.providers_enabled") : t("providers.panel.search_disabled");
     const row = config.backends.find(backend => backend.name === config.default_provider);
     const name = row ? label(row.name, row.provider_type) : config.default_provider;
-    return `${state} · ${name || t("providers.panel.search_no_default")} · ${t("providers.panel.search_max_results_results", { max_results: String(config.max_results) })} · ${config.timeout_seconds}s`;
+    return `${state} · ${name || t("providers.panel.search_no_default")} · ${t("providers.panel.search_max_results_results", { max_results: config.max_results })} · ${config.timeout_seconds}s`;
   }
 
   async function saveGlobal() {

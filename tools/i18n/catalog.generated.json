@@ -15,6 +15,12 @@
   ],
   "keys": {
     "agents.panel.add_new_agent": {},
+    "agents.panel.branch_agents": {
+      "count": "integer"
+    },
+    "agents.panel.branch_levels": {
+      "count": "integer"
+    },
     "agents.panel.category_all": {},
     "agents.panel.category_channel": {},
     "agents.panel.category_standalone": {},
@@ -194,12 +200,12 @@
     "agents.panel.subagent_all": {},
     "agents.panel.subagent_all_visible_sessions": {},
     "agents.panel.subagent_back_to_subagents": {},
+    "agents.panel.subagent_branch": {
+      "agents": "string",
+      "levels": "string"
+    },
     "agents.panel.subagent_branch_activity_value1_tool_calls_s": {
       "value1": "string"
-    },
-    "agents.panel.subagent_branch_descendant_count_agents_max_depth": {
-      "descendant_count": "string",
-      "max_depth_from_here": "string"
     },
     "agents.panel.subagent_child_transcript": {},
     "agents.panel.subagent_child_transcript_could_not_be_loaded": {},
@@ -213,7 +219,7 @@
       "depth": "string"
     },
     "agents.panel.subagent_descendant_count_agents_in_branch": {
-      "descendant_count": "string"
+      "descendant_count": "integer"
     },
     "agents.panel.subagent_elapsed_value1": {
       "value1": "string"
@@ -260,13 +266,14 @@
     "agents.panel.subagent_the_dashboard_session_directory_is_unavailable": {},
     "agents.panel.subagent_thinking": {},
     "agents.panel.subagent_this_account_cannot_read_the_child": {},
+    "agents.panel.subagent_tokens": {
+      "count": "integer",
+      "formatted": "string"
+    },
     "agents.panel.subagent_tool_count_tool_calls": {
       "tool_count": "integer"
     },
     "agents.panel.subagent_tools": {},
-    "agents.panel.subagent_value1_tokens": {
-      "value1": "string"
-    },
     "agents.panel.team_members": {
       "count": "integer",
       "leader": "string"
@@ -1349,14 +1356,17 @@
     "chat.panel.context_continued": {},
     "chat.panel.context_estimated_fragment": {
       "after": "string",
-      "before": "string"
+      "before": "string",
+      "count": "integer"
     },
     "chat.panel.context_estimated_savings": {
+      "count": "integer",
       "saved": "string"
     },
     "chat.panel.context_fragment": {
       "after": "string",
-      "before": "string"
+      "before": "string",
+      "count": "integer"
     },
     "chat.panel.context_overflow": {
       "percent": "string",
@@ -1381,6 +1391,7 @@
     },
     "chat.panel.context_resumed": {},
     "chat.panel.context_savings": {
+      "count": "integer",
       "saved": "string"
     },
     "chat.panel.context_separator": {},
@@ -1391,7 +1402,7 @@
     "chat.panel.context_sheet_context_is_unavailable": {},
     "chat.panel.context_sheet_dynamic": {},
     "chat.panel.context_sheet_last_completed_turn_turn_tokens_tokens": {
-      "turn_tokens": "string"
+      "turn_tokens": "integer"
     },
     "chat.panel.context_sheet_last_measured_request_turn_turn": {
       "turn": "string"
@@ -1400,7 +1411,7 @@
     "chat.panel.context_sheet_no_request_measured_yet": {},
     "chat.panel.context_sheet_provider_input": {},
     "chat.panel.context_sheet_provider_total_tokens": {
-      "provider_total": "string"
+      "provider_total": "integer"
     },
     "chat.panel.context_sheet_refresh_context": {},
     "chat.panel.context_sheet_schema_bytes_schema_bytes_description_bytes": {
@@ -2455,9 +2466,6 @@
     "extensions.panel.built_in": {},
     "extensions.panel.calls": {
       "count": "integer"
-    },
-    "extensions.panel.calls_calls": {
-      "calls": "string"
     },
     "extensions.panel.cancel_installation": {},
     "extensions.panel.cancel_removal": {},
@@ -3821,7 +3829,7 @@
     "projects.panel.save_project_name": {},
     "projects.panel.save_workspace_folder": {},
     "projects.panel.showing_the_first_length_tasks": {
-      "length": "string"
+      "length": "integer"
     },
     "projects.panel.status": {},
     "projects.panel.teams": {},
@@ -4320,7 +4328,7 @@
     "providers.panel.search_hide_provider_catalog": {},
     "providers.panel.search_loading": {},
     "providers.panel.search_max_results_results": {
-      "max_results": "string"
+      "max_results": "integer"
     },
     "providers.panel.search_maximum_search_results": {},
     "providers.panel.search_maximum_search_results_range": {},
@@ -5198,11 +5206,6 @@
     "teams.panel.directory_team_goal": {},
     "teams.panel.directory_team_name_required": {},
     "teams.panel.directory_team_template": {},
-    "teams.panel.directory_template_roster_lead_leader_id_member_count": {
-      "leader_id": "string",
-      "member_count": "string",
-      "task_count": "string"
-    },
     "teams.panel.directory_unable_to_load_team_templates": {},
     "teams.panel.directory_unassigned": {},
     "teams.panel.history_artifact": {},
@@ -5316,6 +5319,9 @@
     "teams.panel.task_activity_unable_to_confirm_the_comment_refresh_task": {},
     "teams.panel.task_activity_unable_to_read_task_activity": {},
     "teams.panel.task_activity_write_a_comment": {},
+    "teams.panel.task_count": {
+      "count": "integer"
+    },
     "teams.panel.task_create_agent_id_optional": {},
     "teams.panel.task_create_back_to_tasks": {},
     "teams.panel.task_create_create_task": {},
@@ -5361,6 +5367,11 @@
     "teams.panel.teams_unable_to_read_the_full_task_list": {},
     "teams.panel.teams_updating_task_status_subject": {
       "subject": "string"
+    },
+    "teams.panel.template_roster": {
+      "leader_id": "string",
+      "members": "string",
+      "tasks": "string"
     },
     "teams.panel.worker_busy": {},
     "teams.panel.worker_dormant": {},

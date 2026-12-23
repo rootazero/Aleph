@@ -42,7 +42,6 @@
     "directory_no_team_templates": "暂无团队模板",
     "directory_team_template": "团队模板",
     "directory_select_a_template": "选择模板",
-    "directory_template_roster_lead_leader_id_member_count": "模板配置 · 组长 {leader_id} · {member_count} 名成员 · {task_count} 项任务",
     "directory_default_goal_default_goal": "默认目标 · {default_goal}",
     "directory_new_team_name": "新团队名称",
     "directory_team_name_required": "团队名称（必填）",
@@ -243,6 +242,11 @@
     "worker_dormant": "休眠",
     "worker_idle": "空闲",
     "worker_busy": "运行中",
-    "worker_error": "错误"
+    "worker_error": "错误",
+    "template_roster": "模板配置 · 组长 {leader_id} · {members} · {tasks}",
+    "task_count": {
+      "$plural": "count",
+      "other": "{count} 项任务"
+    }
   }
 }

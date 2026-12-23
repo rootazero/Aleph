@@ -85,7 +85,11 @@ function TeamTemplateForm(props: { sdk: PanelSdk; t: Translator; onClose: () => 
         disabled={locked() || !templates().length} onChange={template.set} />
       <If when={picked()}>{(entry) => <View class="gap-1">
         <Text class="text-sm text-muted-foreground">{entry().description}</Text>
-        <Text class="text-sm text-muted-foreground">{props.t("teams.panel.directory_template_roster_lead_leader_id_member_count", { leader_id: String(entry().leader_id), member_count: String(entry().member_count), task_count: String(entry().task_count) })}</Text>
+        <Text class="text-sm text-muted-foreground">{props.t("teams.panel.template_roster", {
+          leader_id: entry().leader_id,
+          members: props.t("teams.panel.member_count", { count: entry().member_count }),
+          tasks: props.t("teams.panel.task_count", { count: entry().task_count }),
+        })}</Text>
         <If when={entry().default_goal}><Text class="text-sm text-muted-foreground">
           {props.t("teams.panel.directory_default_goal_default_goal", { default_goal: String(entry().default_goal) })}
         </Text></If>
