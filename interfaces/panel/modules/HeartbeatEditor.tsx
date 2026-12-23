@@ -1,12 +1,13 @@
+import { type Translator } from "../i18n";
 import { signal, Text, View } from "nsh";
 import { PanelAction, PanelInput, PanelSection, PanelSegmented } from "../ui";
 
 const TRIGGERS = [
-  { type: "Always", label: "Always", chinese: "总是" },
-  { type: "NonEmpty", label: "Non-empty result", chinese: "结果非空" },
-  { type: "Changed", label: "Result changed", chinese: "结果变化" },
-  { type: "Contains", label: "Result contains text", chinese: "结果包含文本" },
-  { type: "GreaterThan", label: "Result greater than a number", chinese: "结果大于指定数值" },
+  { type: "Always", label: (t: Translator) => t("tasks.panel.always") },
+  { type: "NonEmpty", label: (t: Translator) => t("tasks.panel.non_empty_result") },
+  { type: "Changed", label: (t: Translator) => t("tasks.panel.result_changed") },
+  { type: "Contains", label: (t: Translator) => t("tasks.panel.result_contains_text") },
+  { type: "GreaterThan", label: (t: Translator) => t("tasks.panel.result_greater_than_a_number") },
 ] as const;
 
 type TriggerType = typeof TRIGGERS[number]["type"];
@@ -35,13 +36,13 @@ export type HeartbeatTask = {
 
 export function HeartbeatEditor(props: {
   initial: HeartbeatTask | null;
-  chinese?: () => boolean;
+  t: Translator;
   pending(): boolean;
   onSave(payload: Record<string, unknown>): void;
   onCancel(): void;
 }) {
   const initial = props.initial;
-  const t = (english: string, zh: string) => props.chinese?.() ? zh : english;
+  const { t } = props;
   const name = signal(initial?.name ?? "");
   const agent = signal(initial?.agent_id ?? "main");
   const interval = signal(initial ? `${initial.interval_ms}ms` : "5m");
@@ -76,26 +77,26 @@ export function HeartbeatEditor(props: {
 
   return (
     <PanelSection>
-      <Text class="text-sm font-semibold text-foreground">{initial ? t("Edit Heartbeat task", "编辑心跳任务") : t("New Heartbeat task", "新建心跳任务")}</Text>
-      <PanelInput accessibilityLabel={t("Heartbeat task name", "心跳任务名称")} placeholder={t("Task name", "任务名称")} value={name()}
+      <Text class="text-sm font-semibold text-foreground">{initial ? t("tasks.panel.edit_heartbeat_task") : t("tasks.panel.new_heartbeat_task")}</Text>
+      <PanelInput accessibilityLabel={t("tasks.panel.heartbeat_task_name")} placeholder={t("tasks.panel.task_name")} value={name()}
         disabled={props.pending()} onChange={({ value }) => name.set(value)} />
-      <PanelInput accessibilityLabel={t("Heartbeat agent ID", "心跳任务 Agent ID")} placeholder="Agent ID" value={agent()}
+      <PanelInput accessibilityLabel={t("tasks.panel.heartbeat_agent_id")} placeholder={t("tasks.panel.agent_identifier")} value={agent()}
         disabled={props.pending()} onChange={({ value }) => agent.set(value)} />
-      <PanelInput accessibilityLabel={t("Heartbeat interval", "心跳间隔")} placeholder={t("Interval (for example, 5m)", "间隔，例如 5m")} value={interval()}
+      <PanelInput accessibilityLabel={t("tasks.panel.heartbeat_interval")} placeholder={t("tasks.panel.interval_for_example_5m")} value={interval()}
         disabled={props.pending()} onChange={({ value }) => interval.set(value)} />
-      <PanelInput accessibilityLabel={t("Heartbeat probe tool", "心跳探针工具")} placeholder={t("Probe tool name", "探针工具名称")} value={tool()}
+      <PanelInput accessibilityLabel={t("tasks.panel.heartbeat_probe_tool")} placeholder={t("tasks.panel.probe_tool_name")} value={tool()}
         disabled={props.pending()} onChange={({ value }) => tool.set(value)} />
       {/* The kit's segmented choice has no disabled state; a pending save ignores presses instead. */}
-      <PanelSegmented label="Heartbeat trigger condition" chineseLabel="心跳触发条件" chinese={props.chinese?.() ?? false}
-        choices={TRIGGERS.map((option) => ({ value: option.type, label: option.label, chinese: option.chinese }))}
+      <PanelSegmented testIDPrefix="Heartbeat trigger condition" label={t("tasks.panel.heartbeat_trigger_condition")}
+        choices={TRIGGERS.map((option) => ({ value: option.type, label: option.label(t) }))}
         selected={trigger()} change={(value) => { if (!props.pending()) trigger.set(value); }} />
       <If when={requiresValue()}>
-        <PanelInput accessibilityLabel={t("Heartbeat trigger value", "心跳触发值")} placeholder={trigger() === "Contains" ? t("Text", "文本") : t("Number", "数值")}
+        <PanelInput accessibilityLabel={t("tasks.panel.heartbeat_trigger_value")} placeholder={trigger() === "Contains" ? t("tasks.panel.text") : t("tasks.panel.number")}
           value={triggerValue()} disabled={props.pending()} onChange={({ value }) => triggerValue.set(value)} />
       </If>
       <View class="flex-row flex-wrap gap-2">
-        <PanelAction tone="primary" disabled={!canSave() || props.pending()} onPress={save} label={t("Save task", "保存任务")} />
-        <PanelAction tone="quiet" disabled={props.pending()} onPress={props.onCancel} label={t("Cancel", "取消")} />
+        <PanelAction tone="primary" disabled={!canSave() || props.pending()} onPress={save} label={t("tasks.panel.save_task")} />
+        <PanelAction tone="quiet" disabled={props.pending()} onPress={props.onCancel} label={t("common.cancel")} />
       </View>
     </PanelSection>
   );

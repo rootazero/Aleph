@@ -1,3 +1,4 @@
+import { type Translator } from "../i18n";
 import { horizontalSizeClass, Scroll, View, type JSX } from "nsh";
 import { PANEL_DIVIDER, PanelAction } from "../ui";
 
@@ -8,7 +9,7 @@ export function ScheduledTaskWorkspace(props: {
   detail: JSX.Element;
   feedback?: JSX.Element;
   editing?: boolean;
-  chinese?: boolean;
+  t: Translator;
 }) {
   const compact = () => horizontalSizeClass() === "compact";
   return <View class="min-h-0 flex-1">
@@ -23,7 +24,7 @@ export function ScheduledTaskWorkspace(props: {
         <If when={compact() && props.detailOpen && !props.editing}>
           <View class={`shrink-0 border-b ${PANEL_DIVIDER} px-3 py-1`}>
             <PanelAction tone="quiet" class="self-start" onPress={props.onBack}
-              label={props.chinese ? "返回任务列表" : "Back to task list"} />
+              label={props.t("tasks.panel.back_to_task_list")} />
           </View>
         </If>
         {props.detail}

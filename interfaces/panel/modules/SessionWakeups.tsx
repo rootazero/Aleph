@@ -32,7 +32,7 @@ function loadMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }) {
+export function SessionWakeups(props: { sdk: PanelSdk; t: import("../i18n").Translator }) {
   const { sdk } = props;
   const rows = signal<WakeupRow[] | null>(null);
   const sessions = signal<WakeupSession[] | null>(null);
@@ -182,7 +182,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
   void loadSessions();
 
   return (
-    <ScheduledTaskWorkspace detailOpen={detailOpen() && (!!openSession() || !!editor())} chinese={props.chinese?.()}
+    <ScheduledTaskWorkspace detailOpen={detailOpen() && (!!openSession() || !!editor())} t={props.t}
       editing={!!editor()} onBack={() => detailOpen.set(false)}
       feedback={<If when={loading() || error() || notice()}><View class="gap-1 px-4 py-2">
         <If when={loading()}><PanelStatus message="Checking session wakeups…" /></If>

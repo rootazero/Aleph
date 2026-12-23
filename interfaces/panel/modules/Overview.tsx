@@ -39,7 +39,7 @@ function scheduledSection(section: DashboardSection) {
 
 type TaskTab = "cron" | "wakeups" | "heartbeat";
 
-function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null; entry: () => DashboardSection }) {
+function Tasks(props: { t: import("../i18n").Translator; sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null; entry: () => DashboardSection }) {
   const entryTab = (): TaskTab => props.entry() === "heartbeat" ? "heartbeat" : "cron";
   const tab = signal<TaskTab>(entryTab());
   effect(() => { tab.set(entryTab()); });
@@ -59,9 +59,9 @@ function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: (
           { key: "heartbeat", label: props.chinese() ? "心跳" : "Heartbeat", accessibilityLabel: props.chinese() ? "心跳页签" : "Heartbeat tab" },
         ]} />
       </View>
-      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} chinese={props.chinese} initialAgentId={takeLandingAgent} /></If>
-      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} chinese={props.chinese} /></If>
-      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} chinese={props.chinese} /></If>
+      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} t={props.t} initialAgentId={takeLandingAgent} /></If>
+      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} t={props.t} /></If>
+      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} t={props.t} /></If>
     </View>
   );
 }
@@ -77,7 +77,7 @@ function OverviewHome(props: {
     <Scroll class="flex-1" scrollbar>
       <View class={PANEL_PAGE_BODY}>
         <DashboardMetrics sdk={props.sdk} t={props.t}
-          afterInitialRead={() => <DashboardScheduledActivity sdk={props.sdk} chinese={props.chinese} />} />
+          afterInitialRead={() => <DashboardScheduledActivity sdk={props.sdk} t={props.t} />} />
         <DashboardActivity sdk={props.sdk} chinese={props.chinese} openLogs={() => props.open("logs")} />
         <View class="flex-row flex-wrap items-start gap-2">
           <If when={platform.os === "web"}>
@@ -208,7 +208,7 @@ export function Overview(props: {
             landing={sessionLanding()} registerFilterFocus={props.registerFilterFocus} /></If>
           <If when={page() === "runtimes"}><Runtimes sdk={sdk} chinese={props.chinese} /></If>
           <If when={scheduledSection(page())}>
-            <Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />
+            <Tasks t={props.t} sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />
           </If>
           <If when={page() === "trace"}><AgentTrace sdk={sdk} t={props.t} contextAgentId={activeLandingAgent() ?? undefined} /></If>
           <If when={page() === "extensions"}><Extensions sdk={sdk} t={props.t}

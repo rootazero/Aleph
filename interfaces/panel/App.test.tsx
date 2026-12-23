@@ -874,7 +874,7 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
   expect(rpcCalls(app, "heartbeat.runs")).toBe(1);
 });
 
-test("Overview plots only actual scheduled runs from oldest to newest", async () => {
+test("i18n_tasks_switch Overview plots only actual scheduled runs from oldest to newest", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "cron.list": () => ({ jobs: [{ id: "review", name: "Review" }, { id: "empty", name: "Empty" }] }),
     "cron.runs": (params) => ({ runs: (params as { job_id: string }).job_id === "review" ? [
@@ -882,14 +882,14 @@ test("Overview plots only actual scheduled runs from oldest to newest", async ()
       { id: "older", status: "failed", started_at: 1 },
     ] : [] }),
   }) } });
-  await app.waitFor("label:Review, oldest to newest: failed, ok");
+  await app.waitFor("label:Review, oldest to newest: Failed, Succeeded");
   await app.waitFor("No recent runs");
   expect(rpcParams(app, "cron.runs")).toEqual([
     { job_id: "review", limit: 12 }, { job_id: "empty", limit: 12 },
   ]);
 });
 
-test("Dashboard Cron pulse keeps partial results and job state", async () => {
+test("i18n_tasks_switch Dashboard Cron pulse keeps partial results and job state", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "cron.list": () => ({ jobs: [
       { id: "nightly", name: "Nightly", enabled: true, consecutive_errors: 2 },
@@ -909,10 +909,10 @@ test("Dashboard Cron pulse keeps partial results and job state", async () => {
   await app.waitFor("Scheduled jobs require administrator permission.");
   await app.waitFor("Legacy");
   await app.waitFor("No recent runs");
-  await app.press("label:Nightly, oldest to newest: error");
+  await app.press("label:Nightly, oldest to newest: Failed");
   await app.waitFor("12 ms");
   await app.waitFor("Fixture Job Failure");
-  await app.press("label:Nightly, oldest to newest: error");
+  await app.press("label:Nightly, oldest to newest: Failed");
   expect(app.shows("Fixture Job Failure")).toBe(false);
 });
 
@@ -1106,7 +1106,7 @@ test("Scheduled job keeps a queue acknowledgement when readback fails", async ()
   expect(rpcCalls(app, "cron.run")).toBe(1);
 });
 
-test("Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
+test("i18n_tasks_switch Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
   const created = { id: "new-qa-job", parked: false } as Record<string, unknown>;
   const app = await openPanel({ host: { handlers: gateway({
     "cron.list": () => ({ jobs: "name" in created ? [created] : [] }),
@@ -1137,6 +1137,12 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.waitFor("No scheduled jobs.");
   await app.press("New scheduled job");
   await app.type("label:Job name", "One time QA");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:计划任务标签");
+  expect(app.value("label:任务名称")).toBe("One time QA");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Scheduled job tags");
+  expect(app.value("label:Job name")).toBe("One time QA");
   await app.press("label:One time");
   await app.type("label:Schedule value", "2030-01-12T10:30:00+01:00");
   await app.waitFor("2030-01-12 09:30:00 UTC");
