@@ -3062,7 +3062,7 @@ export function Chat(props: {
             draft.set(draft() ? `${draft()}\n${text}` : text);
             workbench.close();
           }} />,
-        files: () => <ConversationFiles openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
+        files: () => <ConversationFiles t={props.t} openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} t={props.t} run={researchRun}
           selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} capture={workbench.capture}

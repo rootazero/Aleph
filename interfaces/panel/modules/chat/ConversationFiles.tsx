@@ -105,6 +105,7 @@ export function ConversationFiles(props: {
   sheets?: () => void;
   openOffice?: (key: ResourceKey) => void;
   pin?: (id: string) => Promise<void>;
+  t: import("../../i18n").Translator;
   chinese: () => boolean;
 }) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
@@ -382,7 +383,7 @@ export function ConversationFiles(props: {
       </If>
       <If when={showWorkspace()}>
         {(id) => <Each of={[id()]} key={(projectId) => projectId}>
-          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} chinese={props.chinese} />}
+          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} t={props.t} />}
         </Each>}
       </If>
     </View>

@@ -1455,7 +1455,7 @@ function ModuleSlot(props: {
     case "aleph:teams":
       return workspace(<Teams sdk={sdk} t={props.t} setSidebarContent={props.setSidebarContent} />);
     case "aleph:projects":
-      return workspace(<Projects sdk={sdk} chinese={props.chinese} chatAvailable={props.chatAvailable}
+      return workspace(<Projects sdk={sdk} t={props.t} chatAvailable={props.chatAvailable}
         setSidebarContent={props.setSidebarContent}
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);

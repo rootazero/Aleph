@@ -7775,7 +7775,7 @@ test("Project board reads scoped goals, loops and team tasks and clears them on 
   expect(app.shows("Publish release")).toBe(false);
 });
 
-test("Projects follows Core management access and confirms a rename", async () => {
+test("i18n_projects_switch Projects follows Core management access and confirms a rename", async () => {
   let project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], manageable: false };
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
@@ -7805,6 +7805,12 @@ test("Projects follows Core management access and confirms a rename", async () =
   await app.type("label:Project name", " updated  ");
   await app.press("Save project name");
   await app.waitFor("Project name saved.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("项目名称已保存。");
+  await app.waitFor("label:打开工作区");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Project name saved.");
+  await app.waitFor("label:Open workspace");
   await app.waitFor("Release project updated");
   expect(rpcCalls(app, "projects.rename")).toBe(1);
 });
