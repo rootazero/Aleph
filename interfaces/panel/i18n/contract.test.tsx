@@ -1,3 +1,4 @@
+import { channelFieldHelp } from "../shell/channelFieldHelp";
 import { expect, test } from 'nsh/test';
 import { createTranslator, resolveLocale, type Locale, type MessageRef } from './index';
 import { createTranslator as fixtureTranslator, checkFixtures } from './fixtures.generated';
@@ -44,4 +45,20 @@ test('i18n_review_switch selects singular and plural character, event and tool c
     expect(t('agents.panel.trace_event_count_events', { event_count: count })).toBe(`${count} 个事件`);
     expect(t('agents.panel.lifecycle_calls', { state: 'ok', count })).toBe(`ok · ${count} 次工具调用`);
   }
+});
+
+test('i18n_channel_help_switch preserves quoted Feishu choices', () => {
+  let locale: Locale = 'en';
+  const t = createTranslator(() => locale);
+  const help = (field: string) => channelFieldHelp('feishu', field, '', t);
+  const english = () => {
+    expect(help('domain')).toBe('"feishu" for China, "lark" for international, or custom URL');
+    expect(help('render_mode')).toBe('"auto" (card for rich content), "card" (always card), "raw" (plain text)');
+  };
+  english();
+  locale = 'zh-Hans';
+  expect(help('domain')).toBe('中国版使用 feishu，国际版使用 lark，也可指定自定义 URL。');
+  expect(help('render_mode')).toBe('自动模式为富文本使用卡片。也可始终使用卡片或纯文本。');
+  locale = 'en';
+  english();
 });

@@ -6608,14 +6608,14 @@ export function createTranslator(current: () => Locale): Translator {
       case "channels.panel.help_feishu_domain":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "\\";
+          case "en": return "\"feishu\" for China, \"lark\" for international, or custom URL";
           case "zh-Hans": return "中国版使用 feishu，国际版使用 lark，也可指定自定义 URL。";
         }
         throw new RangeError("Unknown locale");
       case "channels.panel.help_feishu_render_mode":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "\\";
+          case "en": return "\"auto\" (card for rich content), \"card\" (always card), \"raw\" (plain text)";
           case "zh-Hans": return "自动模式为富文本使用卡片。也可始终使用卡片或纯文本。";
         }
         throw new RangeError("Unknown locale");
