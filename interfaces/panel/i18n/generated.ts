@@ -1457,6 +1457,92 @@ export type Args = {
   "memory.panel.write_loading": undefined;
   "memory.panel.zoom_in": undefined;
   "memory.panel.zoom_out": undefined;
+  "policies.panel.advanced_tool_permissions": undefined;
+  "policies.panel.allow": undefined;
+  "policies.panel.allow_all": undefined;
+  "policies.panel.always": undefined;
+  "policies.panel.apply_the_full_execution_tier": undefined;
+  "policies.panel.ask": undefined;
+  "policies.panel.ask_before_tools_change_files_or_perform_other_actions": undefined;
+  "policies.panel.auto": undefined;
+  "policies.panel.cancel_grant_revocation": undefined;
+  "policies.panel.cancel_tier_change": undefined;
+  "policies.panel.chat": undefined;
+  "policies.panel.choose_a_mode_for_each_turn_based_on_the": undefined;
+  "policies.panel.code": undefined;
+  "policies.panel.confirm_full_tier": undefined;
+  "policies.panel.confirm_grant_revocation": undefined;
+  "policies.panel.current_preset": { "title": string };
+  "policies.panel.default_agent_id": { "id": string };
+  "policies.panel.default_permission": { "permission": string };
+  "policies.panel.default_tool_permission": undefined;
+  "policies.panel.deny": undefined;
+  "policies.panel.deny_all": undefined;
+  "policies.panel.design": undefined;
+  "policies.panel.desktop_ipc": undefined;
+  "policies.panel.draft_reset_to_the_last_gateway_snapshot": undefined;
+  "policies.panel.effective_default": undefined;
+  "policies.panel.execution_tier": undefined;
+  "policies.panel.full_access": undefined;
+  "policies.panel.gateway_rejected_the_terminal_settings": undefined;
+  "policies.panel.global": undefined;
+  "policies.panel.global_and_ingress_policies_only": undefined;
+  "policies.panel.grant_was_revoked_but_the_gateway_did_not_confirm": undefined;
+  "policies.panel.granted_date": { "date": string };
+  "policies.panel.granted_date_by_user": { "date": string, "user": string };
+  "policies.panel.inherit_all": undefined;
+  "policies.panel.inherit_default": undefined;
+  "policies.panel.inherit_permissions": undefined;
+  "policies.panel.inherited": undefined;
+  "policies.panel.keep_canvas_browser_preview_and_artifact_tools_ready": undefined;
+  "policies.panel.keep_code_editing_inspection_and_verification_tools_ready": undefined;
+  "policies.panel.maximum_terminal_sessions": undefined;
+  "policies.panel.mode": undefined;
+  "policies.panel.no_standing_grants": undefined;
+  "policies.panel.numeric_range": { "label": string, "max": string, "min": string };
+  "policies.panel.only_administrators_can_change_policies": undefined;
+  "policies.panel.paired_web": undefined;
+  "policies.panel.policies": undefined;
+  "policies.panel.policies_saved": undefined;
+  "policies.panel.prioritize_conversation_tools_and_load_specialized_tools_on_demand": undefined;
+  "policies.panel.refresh_policies": undefined;
+  "policies.panel.refresh_standing_grants": undefined;
+  "policies.panel.reload_terminal_settings": undefined;
+  "policies.panel.reset_tool_permissions": undefined;
+  "policies.panel.revocation_unknown": undefined;
+  "policies.panel.revoke_grant_for_name": { "name": string };
+  "policies.panel.revoke_name": { "name": string };
+  "policies.panel.revoke_standing_grant": undefined;
+  "policies.panel.run_routine_actions_automatically_and_ask_before_destructive_actions": undefined;
+  "policies.panel.save_terminal_settings": undefined;
+  "policies.panel.save_tool_permissions": undefined;
+  "policies.panel.saved_policy_before_session_tiers_and_role_limits": undefined;
+  "policies.panel.set_the_idle_timeout_to_0_to_disable_automatic": undefined;
+  "policies.panel.skip_tier_level_approval_prompts_mandatory_confirmations_and_sandbox": undefined;
+  "policies.panel.source_configured": undefined;
+  "policies.panel.source_inherited": undefined;
+  "policies.panel.standing_execution_grants": undefined;
+  "policies.panel.standing_grant_revoked": undefined;
+  "policies.panel.terminal": undefined;
+  "policies.panel.terminal_access": undefined;
+  "policies.panel.terminal_font_family": undefined;
+  "policies.panel.terminal_font_size_px": undefined;
+  "policies.panel.terminal_idle_timeout_seconds": undefined;
+  "policies.panel.terminal_scrollback_lines": undefined;
+  "policies.panel.terminal_settings_are_unavailable": undefined;
+  "policies.panel.terminal_settings_saved": undefined;
+  "policies.panel.terminal_settings_saved_reload_to_read_the_current_values": undefined;
+  "policies.panel.the_gateway_did_not_confirm_grant_revocation": undefined;
+  "policies.panel.the_gateway_returned_an_unreadable_standing_grant_list": undefined;
+  "policies.panel.the_outcome_is_unknown_refresh_policies_before_making_another": undefined;
+  "policies.panel.this_session": undefined;
+  "policies.panel.tier": undefined;
+  "policies.panel.tier_level_approval_prompts_will_be_skipped_for_sessions": undefined;
+  "policies.panel.tool_inherit": { "tool": string };
+  "policies.panel.tool_permission": { "permission": string, "tool": string };
+  "policies.panel.usage_mode": undefined;
+  "policies.panel.use_the_standard_tool_set_for_general_tasks": undefined;
+  "policies.panel.work": undefined;
   "settings.automatic": undefined;
   "settings.chinese": undefined;
   "settings.english": undefined;
@@ -12116,6 +12202,608 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Zoom out";
           case "zh-Hans": return "缩小";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.advanced_tool_permissions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Advanced tool permissions";
+          case "zh-Hans": return "高级工具权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.allow":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow";
+          case "zh-Hans": return "允许";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.allow_all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow all";
+          case "zh-Hans": return "全组设为允许";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.always":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Always";
+          case "zh-Hans": return "始终";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.apply_the_full_execution_tier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Apply the Full execution tier?";
+          case "zh-Hans": return "应用完全访问档位？";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.ask":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ask";
+          case "zh-Hans": return "询问";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.ask_before_tools_change_files_or_perform_other_actions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ask before tools change files or perform other actions with side effects.";
+          case "zh-Hans": return "工具更改文件或执行其他有副作用的操作前先询问。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.auto":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Auto";
+          case "zh-Hans": return "自动";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.cancel_grant_revocation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel grant revocation";
+          case "zh-Hans": return "取消撤销授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.cancel_tier_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel tier change";
+          case "zh-Hans": return "取消切换档位";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat";
+          case "zh-Hans": return "聊天";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.choose_a_mode_for_each_turn_based_on_the":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a mode for each turn based on the task.";
+          case "zh-Hans": return "每轮根据任务选择模式。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Code";
+          case "zh-Hans": return "编程";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.confirm_full_tier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm Full tier";
+          case "zh-Hans": return "确认完全访问档位";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.confirm_grant_revocation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm grant revocation";
+          case "zh-Hans": return "确认撤销授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.current_preset":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["title"]) + " · Current";
+          case "zh-Hans": return String(args["title"]) + " · 当前";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.default_agent_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default agent: " + String(args["id"]);
+          case "zh-Hans": return "默认智能体：" + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.default_permission":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "permission") || typeof args["permission"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default " + String(args["permission"]);
+          case "zh-Hans": return "默认" + String(args["permission"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.default_tool_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default tool permission";
+          case "zh-Hans": return "默认工具权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.deny":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deny";
+          case "zh-Hans": return "拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.deny_all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deny all";
+          case "zh-Hans": return "全组设为拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.design":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Design";
+          case "zh-Hans": return "设计";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.desktop_ipc":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Desktop IPC";
+          case "zh-Hans": return "桌面 IPC";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.draft_reset_to_the_last_gateway_snapshot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Draft reset to the last Gateway snapshot.";
+          case "zh-Hans": return "已重置为最近一次 Gateway 快照。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.effective_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Effective default";
+          case "zh-Hans": return "有效默认值";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.execution_tier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution tier";
+          case "zh-Hans": return "执行档位";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.full_access":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Full access";
+          case "zh-Hans": return "完全访问";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.gateway_rejected_the_terminal_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway rejected the terminal settings.";
+          case "zh-Hans": return "Gateway 拒绝了终端设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.global":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Global";
+          case "zh-Hans": return "全局";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.global_and_ingress_policies_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Global and ingress policies only";
+          case "zh-Hans": return "仅全局和入口策略";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.grant_was_revoked_but_the_gateway_did_not_confirm":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Grant was revoked, but the Gateway did not confirm the updated list.";
+          case "zh-Hans": return "授权已撤销，但 Gateway 未确认更新后的列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.granted_date":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "date") || typeof args["date"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Granted " + String(args["date"]);
+          case "zh-Hans": return "授权于 " + String(args["date"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.granted_date_by_user":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "date") || typeof args["date"] !== "string" || !Object.hasOwn(args, "user") || typeof args["user"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Granted " + String(args["date"]) + " by " + String(args["user"]);
+          case "zh-Hans": return String(args["user"]) + " 于 " + String(args["date"]) + " 授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.inherit_all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inherit all";
+          case "zh-Hans": return "全组继承默认值";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.inherit_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inherit default";
+          case "zh-Hans": return "继承默认值";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.inherit_permissions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inherit permissions";
+          case "zh-Hans": return "继承权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.inherited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inherited";
+          case "zh-Hans": return "继承";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.keep_canvas_browser_preview_and_artifact_tools_ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Keep canvas, browser preview, and artifact tools ready.";
+          case "zh-Hans": return "随时可用画布、浏览器预览和产物工具。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.keep_code_editing_inspection_and_verification_tools_ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Keep code editing, inspection, and verification tools ready.";
+          case "zh-Hans": return "随时可用代码编辑、检查和验证工具。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.maximum_terminal_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum terminal sessions";
+          case "zh-Hans": return "终端会话上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mode";
+          case "zh-Hans": return "模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.no_standing_grants":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No standing grants.";
+          case "zh-Hans": return "暂无长期授权。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.numeric_range":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string" || !Object.hasOwn(args, "max") || typeof args["max"] !== "string" || !Object.hasOwn(args, "min") || typeof args["min"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " must be a whole number from " + String(args["min"]) + " to " + String(args["max"]) + ".";
+          case "zh-Hans": return String(args["label"]) + "须为 " + String(args["min"]) + " 至 " + String(args["max"]) + " 的整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.only_administrators_can_change_policies":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only administrators can change policies.";
+          case "zh-Hans": return "仅管理员可以修改策略。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.paired_web":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paired Web";
+          case "zh-Hans": return "已配对 Web";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.policies":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Policies";
+          case "zh-Hans": return "策略";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.policies_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Policies saved.";
+          case "zh-Hans": return "策略已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.prioritize_conversation_tools_and_load_specialized_tools_on_demand":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Prioritize conversation tools and load specialized tools on demand.";
+          case "zh-Hans": return "优先使用对话工具，按需加载专业工具。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.refresh_policies":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh policies";
+          case "zh-Hans": return "刷新策略";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.refresh_standing_grants":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh standing grants";
+          case "zh-Hans": return "刷新长期授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.reload_terminal_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload terminal settings";
+          case "zh-Hans": return "重新载入终端设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.reset_tool_permissions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reset tool permissions";
+          case "zh-Hans": return "重置工具权限草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.revocation_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm grant revocation. Refresh the list to check its state.";
+          case "zh-Hans": return "Gateway 未确认撤销授权。请刷新列表核对状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.revoke_grant_for_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoke grant for " + String(args["name"]);
+          case "zh-Hans": return "撤销 " + String(args["name"]) + " 的授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.revoke_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoke " + String(args["name"]) + "?";
+          case "zh-Hans": return "撤销 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.revoke_standing_grant":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoke standing grant";
+          case "zh-Hans": return "撤销长期授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.run_routine_actions_automatically_and_ask_before_destructive_actions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run routine actions automatically and ask before destructive actions.";
+          case "zh-Hans": return "自动执行常规操作，在执行破坏性操作前先询问。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.save_terminal_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save terminal settings";
+          case "zh-Hans": return "保存终端设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.save_tool_permissions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save tool permissions";
+          case "zh-Hans": return "保存工具权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.saved_policy_before_session_tiers_and_role_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved policy before session tiers and role limits.";
+          case "zh-Hans": return "已保存的策略，尚未计入会话档位与角色限制。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.set_the_idle_timeout_to_0_to_disable_automatic":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set the idle timeout to 0 to disable automatic unload.";
+          case "zh-Hans": return "空闲超时设为 0 可关闭自动卸载。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.skip_tier_level_approval_prompts_mandatory_confirmations_and_sandbox":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skip tier-level approval prompts. Mandatory confirmations and sandbox rules still apply.";
+          case "zh-Hans": return "跳过档位级审批提示。强制确认和沙箱规则仍然有效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.source_configured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source: Configured";
+          case "zh-Hans": return "来源：入口配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.source_inherited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source: Inherited";
+          case "zh-Hans": return "来源：继承";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.standing_execution_grants":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Standing execution grants";
+          case "zh-Hans": return "长期执行授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.standing_grant_revoked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Standing grant revoked.";
+          case "zh-Hans": return "已撤销长期授权。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal";
+          case "zh-Hans": return "终端";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal_access":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal access";
+          case "zh-Hans": return "终端访问";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal_font_family":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal font family";
+          case "zh-Hans": return "终端字体族";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal_font_size_px":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal font size (px)";
+          case "zh-Hans": return "终端字号（像素）";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal_idle_timeout_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal idle timeout (seconds)";
+          case "zh-Hans": return "终端空闲超时（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal_scrollback_lines":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal scrollback lines";
+          case "zh-Hans": return "终端回滚行数";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal_settings_are_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal settings are unavailable.";
+          case "zh-Hans": return "终端设置不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal_settings_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal settings saved.";
+          case "zh-Hans": return "终端设置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.terminal_settings_saved_reload_to_read_the_current_values":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal settings saved. Reload to read the current values.";
+          case "zh-Hans": return "终端设置已保存。请重新载入以读取当前值。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.the_gateway_did_not_confirm_grant_revocation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm grant revocation.";
+          case "zh-Hans": return "Gateway 未确认撤销授权。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.the_gateway_returned_an_unreadable_standing_grant_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway returned an unreadable standing grant list.";
+          case "zh-Hans": return "无法读取 Gateway 返回的长期授权列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.the_outcome_is_unknown_refresh_policies_before_making_another":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The outcome is unknown. Refresh policies before making another change.";
+          case "zh-Hans": return "结果未知。请先刷新策略再进行其他更改。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.this_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This session";
+          case "zh-Hans": return "本次会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.tier":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tier";
+          case "zh-Hans": return "档位";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.tier_level_approval_prompts_will_be_skipped_for_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tier-level approval prompts will be skipped for sessions that use this default.";
+          case "zh-Hans": return "使用此默认值的会话将跳过档位级审批提示。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.tool_inherit":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "tool") || typeof args["tool"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["tool"]) + " inherit";
+          case "zh-Hans": return String(args["tool"]) + " 继承默认值";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.tool_permission":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "permission") || typeof args["permission"] !== "string" || !Object.hasOwn(args, "tool") || typeof args["tool"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["tool"]) + " " + String(args["permission"]);
+          case "zh-Hans": return String(args["tool"]) + " " + String(args["permission"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.usage_mode":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Usage mode";
+          case "zh-Hans": return "使用模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.use_the_standard_tool_set_for_general_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use the standard tool set for general tasks.";
+          case "zh-Hans": return "常规任务使用标准工具集。";
+        }
+        throw new RangeError("Unknown locale");
+      case "policies.panel.work":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Work";
+          case "zh-Hans": return "工作";
         }
         throw new RangeError("Unknown locale");
       case "settings.automatic":

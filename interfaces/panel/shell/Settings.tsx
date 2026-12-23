@@ -175,7 +175,7 @@ export function Settings(props: FontStatusProps & {
           {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("policies")}>
-          {() => sdk && <GatewayPolicies sdk={sdk} chinese={props.chinese} />}
+          {() => sdk && <GatewayPolicies sdk={sdk} t={props.t} />}
         </If>
         <If when={sdk && shows("security")}>
           {() => sdk && <GatewaySecurity sdk={sdk} chinese={props.chinese} />}

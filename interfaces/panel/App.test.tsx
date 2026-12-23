@@ -3000,7 +3000,7 @@ test("Policies Full tier requires confirmation and members cannot change presets
   expect(rpcCalls(member, policyUpdate)).toBe(0);
 });
 
-test("Terminal settings patch only the changed terminal fields and preserve a refused draft", async () => {
+test("i18n_policies_switch Terminal settings patch only the changed terminal fields and preserve a refused draft", async () => {
   let terminal = {
     enabled: true, font_family: "monospace", font_size_px: 14, max_sessions: 64,
     scrollback_lines: 1000, idle_timeout_seconds: 60,
@@ -3031,6 +3031,11 @@ test("Terminal settings patch only the changed terminal fields and preserve a re
   await app.clear(size);
   await app.type(size, "5");
   await app.press(save);
+  await app.waitFor("Terminal font size (px) must be a whole number from 6 to 96.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("终端字号（像素）须为 6 至 96 的整数。");
+  expect(app.value("label:终端字号（像素）")).toBe("5");
+  await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("Terminal font size (px) must be a whole number from 6 to 96.");
   expect(rpcCalls(app, "config.patch")).toBe(0);
   await app.clear(size);
