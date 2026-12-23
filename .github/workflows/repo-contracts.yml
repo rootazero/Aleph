@@ -10,6 +10,21 @@ permissions:
   contents: read
 
 jobs:
+  git-history:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p test_git_history.py
+      - name: Check introduced history and tracked ignored files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/check_git_history.py "$BASE"
+
   repository-contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 5
