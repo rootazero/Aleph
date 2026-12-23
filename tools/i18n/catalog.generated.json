@@ -1498,6 +1498,378 @@
     "errors.terminate.stop_hook_halt": {},
     "errors.terminate.turn_timeout": {},
     "errors.terminate.verifier_veto": {},
+    "extensions.panel.accept_risk_and_install": {},
+    "extensions.panel.activation": {},
+    "extensions.panel.actual_revision_value": {
+      "value": "string"
+    },
+    "extensions.panel.add_environment_variable": {},
+    "extensions.panel.add_marketplace": {},
+    "extensions.panel.add_skill": {},
+    "extensions.panel.all": {},
+    "extensions.panel.already_on_the_latest_version": {},
+    "extensions.panel.api_key": {},
+    "extensions.panel.api_key_cannot_be_empty": {},
+    "extensions.panel.api_key_saved": {},
+    "extensions.panel.applied_live_items": {
+      "items": "string"
+    },
+    "extensions.panel.arguments": {},
+    "extensions.panel.automatic_discovery": {},
+    "extensions.panel.available_to_agents_label": {
+      "label": "string"
+    },
+    "extensions.panel.back_to_chat": {},
+    "extensions.panel.back_to_skills": {},
+    "extensions.panel.blocked": {},
+    "extensions.panel.browse_catalog": {},
+    "extensions.panel.browse_marketplaces": {},
+    "extensions.panel.built_in": {},
+    "extensions.panel.calls": {
+      "count": "integer"
+    },
+    "extensions.panel.calls_calls": {
+      "calls": "string"
+    },
+    "extensions.panel.cancel_installation": {},
+    "extensions.panel.cancel_removal": {},
+    "extensions.panel.cancel_skill_removal": {},
+    "extensions.panel.category_automation": {},
+    "extensions.panel.category_communication": {},
+    "extensions.panel.category_data": {},
+    "extensions.panel.category_design": {},
+    "extensions.panel.category_developer": {},
+    "extensions.panel.category_featured": {},
+    "extensions.panel.category_files": {},
+    "extensions.panel.category_finance": {},
+    "extensions.panel.category_knowledge": {},
+    "extensions.panel.category_other": {},
+    "extensions.panel.category_productivity": {},
+    "extensions.panel.category_search": {},
+    "extensions.panel.category_utilities": {},
+    "extensions.panel.category_writing": {},
+    "extensions.panel.close_editor": {},
+    "extensions.panel.command": {},
+    "extensions.panel.confirm_install_name_from_marketplace": {
+      "marketplace": "string",
+      "name": "string"
+    },
+    "extensions.panel.confirm_install_target": {
+      "target": "string"
+    },
+    "extensions.panel.confirm_plugin_change": {},
+    "extensions.panel.confirm_removal": {},
+    "extensions.panel.confirm_remove_entry": {
+      "name": "string"
+    },
+    "extensions.panel.confirm_remove_marketplace_name": {
+      "name": "string"
+    },
+    "extensions.panel.confirm_remove_name": {
+      "name": "string"
+    },
+    "extensions.panel.confirm_skill_removal": {},
+    "extensions.panel.confirm_update_name": {
+      "name": "string"
+    },
+    "extensions.panel.core_confirmed_the_change_but_the_latest_state_could": {},
+    "extensions.panel.core_confirmed_the_install_request_the_installed_instance_is": {},
+    "extensions.panel.core_did_not_confirm_the_change": {},
+    "extensions.panel.core_did_not_confirm_the_provider_configuration_change": {},
+    "extensions.panel.core_returned_an_invalid_extension_catalog": {},
+    "extensions.panel.core_returned_an_invalid_installed_extensions_response": {},
+    "extensions.panel.core_returned_an_invalid_mcp_provider_status": {},
+    "extensions.panel.core_returned_an_unrecognized_install_result": {},
+    "extensions.panel.core_returned_no_install_disclosure": {},
+    "extensions.panel.could_not_open_the_homepage": {},
+    "extensions.panel.create_mcp_server": {},
+    "extensions.panel.desired_revision_value": {
+      "value": "string"
+    },
+    "extensions.panel.disable": {},
+    "extensions.panel.disable_mcp_provider": {},
+    "extensions.panel.disable_name": {
+      "name": "string"
+    },
+    "extensions.panel.disable_provider": {},
+    "extensions.panel.disable_skill": {},
+    "extensions.panel.disabled": {},
+    "extensions.panel.discover_automatically": {},
+    "extensions.panel.edit": {},
+    "extensions.panel.edit_name": {
+      "name": "string"
+    },
+    "extensions.panel.enable": {},
+    "extensions.panel.enable_mcp_provider": {},
+    "extensions.panel.enable_name": {
+      "name": "string"
+    },
+    "extensions.panel.enable_plugin_name": {
+      "name": "string"
+    },
+    "extensions.panel.enable_plugin_name_scope": {
+      "name": "string",
+      "scope": "string"
+    },
+    "extensions.panel.enable_provider": {},
+    "extensions.panel.enable_skill": {},
+    "extensions.panel.enabled": {},
+    "extensions.panel.enter_a_distinct_name_for_each_environment_variable": {},
+    "extensions.panel.enter_api_key": {},
+    "extensions.panel.environment_key_index": {
+      "index": "string"
+    },
+    "extensions.panel.environment_value_index": {
+      "index": "string"
+    },
+    "extensions.panel.environment_variables": {},
+    "extensions.panel.error": {},
+    "extensions.panel.extension_catalog_navigation": {},
+    "extensions.panel.extension_catalog_unavailable_name": {
+      "name": "string"
+    },
+    "extensions.panel.extension_value_name": {
+      "name": "string"
+    },
+    "extensions.panel.extensions": {},
+    "extensions.panel.gateway_returned_an_unreadable_mcp_server": {},
+    "extensions.panel.gateway_returned_an_unreadable_mcp_server_list": {},
+    "extensions.panel.git_url_or_marketplace_name": {},
+    "extensions.panel.git_url_zip_url_or_local_path": {},
+    "extensions.panel.global": {},
+    "extensions.panel.heading_install_plugin": {},
+    "extensions.panel.idle_days": {
+      "days": "integer"
+    },
+    "extensions.panel.in_chat_use_id": {
+      "id": "string"
+    },
+    "extensions.panel.inactive": {},
+    "extensions.panel.install_dependency_label": {
+      "label": "string"
+    },
+    "extensions.panel.install_extension": {},
+    "extensions.panel.install_from_source": {},
+    "extensions.panel.install_plugin": {},
+    "extensions.panel.install_plugin_name_from_marketplace": {
+      "marketplace": "string",
+      "name": "string"
+    },
+    "extensions.panel.install_skills": {},
+    "extensions.panel.installed": {},
+    "extensions.panel.installed_but_verification_failed_detail": {
+      "detail": "string"
+    },
+    "extensions.panel.installed_extensions": {},
+    "extensions.panel.installed_extensions_unavailable_name": {
+      "name": "string"
+    },
+    "extensions.panel.installed_plugins": {},
+    "extensions.panel.installed_plugins_length": {
+      "length": "string"
+    },
+    "extensions.panel.key_saved_in_vault": {},
+    "extensions.panel.last_used_last_used_at": {
+      "last_used_at": "string"
+    },
+    "extensions.panel.leave_blank_to_keep_the_saved_value": {},
+    "extensions.panel.live_application_was_not_confirmed": {},
+    "extensions.panel.loading_capability_settings": {},
+    "extensions.panel.loading_installed_plugins": {},
+    "extensions.panel.loading_marketplace_catalog": {},
+    "extensions.panel.loading_marketplaces": {},
+    "extensions.panel.loading_mcp_servers": {},
+    "extensions.panel.loading_skill_status": {},
+    "extensions.panel.local": {},
+    "extensions.panel.manage_installed_plugins_and_discover_more_in_marketplaces": {},
+    "extensions.panel.manage_installed_skills_and_their_requirements": {},
+    "extensions.panel.manage_model_context_protocol_servers_and_choose_which_servers": {},
+    "extensions.panel.marketplace_added": {},
+    "extensions.panel.marketplace_added_initial_sync_failed_sync_error": {
+      "sync_error": "string"
+    },
+    "extensions.panel.marketplace_removed": {},
+    "extensions.panel.marketplace_source": {},
+    "extensions.panel.marketplace_synced": {},
+    "extensions.panel.marketplaces": {},
+    "extensions.panel.marketplaces_synced": {},
+    "extensions.panel.mcp_provider": {},
+    "extensions.panel.method_in_progress": {
+      "method": "string"
+    },
+    "extensions.panel.missing_commands": {},
+    "extensions.panel.missing_configuration": {},
+    "extensions.panel.missing_environment_variables": {},
+    "extensions.panel.name_installed": {
+      "name": "string"
+    },
+    "extensions.panel.needs_setup": {},
+    "extensions.panel.new_mcp_server": {},
+    "extensions.panel.no_catalog_matches": {},
+    "extensions.panel.no_installed_extensions": {},
+    "extensions.panel.no_key_saved": {},
+    "extensions.panel.no_marketplaces_registered": {},
+    "extensions.panel.no_matching_plugins": {},
+    "extensions.panel.no_mcp_servers": {},
+    "extensions.panel.no_plugins_installed": {},
+    "extensions.panel.no_skills_are_installed": {},
+    "extensions.panel.no_skills_match_this_filter": {},
+    "extensions.panel.official": {},
+    "extensions.panel.on_demand_discovery": {},
+    "extensions.panel.one_argument_per_line": {},
+    "extensions.panel.open_homepage": {},
+    "extensions.panel.open_mcp_server_id": {
+      "id": "string"
+    },
+    "extensions.panel.open_skill_id": {
+      "id": "string"
+    },
+    "extensions.panel.other_mcp_servers": {},
+    "extensions.panel.plugin_install_source": {},
+    "extensions.panel.plugin_installed": {},
+    "extensions.panel.plugin_name_or_description": {},
+    "extensions.panel.plugin_removed": {},
+    "extensions.panel.plugin_state_saved": {},
+    "extensions.panel.plugin_updated": {},
+    "extensions.panel.project": {},
+    "extensions.panel.provider_action_failed_detail": {
+      "detail": "string"
+    },
+    "extensions.panel.provider_configuration_failed_detail": {
+      "detail": "string"
+    },
+    "extensions.panel.provider_configuration_saved": {},
+    "extensions.panel.provider_error_value": {
+      "value": "string"
+    },
+    "extensions.panel.provider_start_completed": {},
+    "extensions.panel.provider_start_reported_an_error_error": {
+      "error": "string"
+    },
+    "extensions.panel.provider_start_returned_an_invalid_receipt": {},
+    "extensions.panel.provider_status_unavailable_name": {
+      "name": "string"
+    },
+    "extensions.panel.provider_stop_completed": {},
+    "extensions.panel.provider_stop_reported_an_error_error": {
+      "error": "string"
+    },
+    "extensions.panel.provider_stop_returned_an_invalid_receipt": {},
+    "extensions.panel.ready": {},
+    "extensions.panel.refresh": {},
+    "extensions.panel.refresh_extensions": {},
+    "extensions.panel.refresh_mcp_provider_status": {},
+    "extensions.panel.refresh_mcp_servers": {},
+    "extensions.panel.refresh_plugins": {},
+    "extensions.panel.refresh_provider_status": {},
+    "extensions.panel.refresh_skill_status": {},
+    "extensions.panel.remote_connection": {},
+    "extensions.panel.remove": {},
+    "extensions.panel.remove_entry": {
+      "name": "string"
+    },
+    "extensions.panel.remove_marketplace": {},
+    "extensions.panel.remove_marketplace_name": {
+      "name": "string"
+    },
+    "extensions.panel.remove_mcp_server": {},
+    "extensions.panel.remove_mcp_server_id": {
+      "id": "string"
+    },
+    "extensions.panel.remove_plugin_name": {
+      "name": "string"
+    },
+    "extensions.panel.remove_skill": {},
+    "extensions.panel.remove_variable": {},
+    "extensions.panel.repository_or_local_directory": {},
+    "extensions.panel.required_values_values": {
+      "values": "string"
+    },
+    "extensions.panel.requirements": {},
+    "extensions.panel.requirements_met": {},
+    "extensions.panel.retry_capability_settings": {},
+    "extensions.panel.review_extension_name": {
+      "name": "string"
+    },
+    "extensions.panel.review_installation": {},
+    "extensions.panel.runtime": {},
+    "extensions.panel.runtime_reason": {
+      "reason": "string"
+    },
+    "extensions.panel.save_api_key": {},
+    "extensions.panel.save_mcp_server": {},
+    "extensions.panel.scope_disabled": {},
+    "extensions.panel.scope_scope": {
+      "scope": "string"
+    },
+    "extensions.panel.scope_standalone": {},
+    "extensions.panel.scope_system": {},
+    "extensions.panel.scope_tool": {},
+    "extensions.panel.search_extension_catalog": {},
+    "extensions.panel.search_marketplace_plugins": {},
+    "extensions.panel.search_marketplaces": {},
+    "extensions.panel.server_name": {},
+    "extensions.panel.set_skill_scope_scope": {
+      "scope": "string"
+    },
+    "extensions.panel.sha_256_value": {
+      "value": "string"
+    },
+    "extensions.panel.skill_api_key": {},
+    "extensions.panel.skill_dependency_installed_and_status_refreshed": {},
+    "extensions.panel.skill_removed_and_refreshed": {},
+    "extensions.panel.skill_settings_confirmed": {},
+    "extensions.panel.skill_source_url_or_path": {},
+    "extensions.panel.skill_status_is_unavailable": {},
+    "extensions.panel.skills": {},
+    "extensions.panel.skills_installed_and_refreshed": {},
+    "extensions.panel.skills_require_administrator_permission": {},
+    "extensions.panel.start_mcp_provider": {},
+    "extensions.panel.start_provider": {},
+    "extensions.panel.starting": {},
+    "extensions.panel.state_value": {
+      "value": "string"
+    },
+    "extensions.panel.stop_mcp_provider": {},
+    "extensions.panel.stop_provider": {},
+    "extensions.panel.supported_operating_systems": {},
+    "extensions.panel.sync": {},
+    "extensions.panel.sync_all_marketplaces": {},
+    "extensions.panel.sync_marketplace_name": {
+      "name": "string"
+    },
+    "extensions.panel.the_configuration_outcome_is_unknown_refresh_provider_status_before": {},
+    "extensions.panel.the_gateway_did_not_confirm_an_installed_skill": {},
+    "extensions.panel.the_gateway_did_not_confirm_skill_removal": {},
+    "extensions.panel.the_gateway_did_not_confirm_the_dependency_installation": {},
+    "extensions.panel.the_gateway_did_not_confirm_the_requested_skill_setting": {},
+    "extensions.panel.the_mcp_change_may_have_reached_the_gateway_refresh": {},
+    "extensions.panel.the_outcome_is_unknown_refresh_installed_extensions_before_repeating": {},
+    "extensions.panel.the_outcome_is_unknown_refresh_plugins_before_repeating_the": {},
+    "extensions.panel.the_provider_action_outcome_is_unknown_refresh_provider_status": {},
+    "extensions.panel.the_skills_provider_is_disabled": {},
+    "extensions.panel.the_skills_provider_is_dormant_refresh_to_start_it": {},
+    "extensions.panel.the_skills_provider_is_unavailable_check_the_selected_provider": {},
+    "extensions.panel.this_removes_the_saved_mcp_server_definition_and_its": {},
+    "extensions.panel.this_setting_changed_review_its_current_value_and_try": {},
+    "extensions.panel.this_skill_has_no_editable_activation_setting": {},
+    "extensions.panel.update": {},
+    "extensions.panel.update_available": {},
+    "extensions.panel.update_plugin_name": {
+      "name": "string"
+    },
+    "extensions.panel.usage_unavailable": {},
+    "extensions.panel.value": {},
+    "extensions.panel.variable_name": {},
+    "extensions.panel.version_value": {
+      "value": "string"
+    },
+    "extensions.panel.waiting_for_dependencies": {},
+    "extensions.panel.warning_item": {
+      "item": "string"
+    },
+    "extensions.panel.working": {},
+    "extensions.panel.workspace": {},
     "memory.panel.all_notes": {},
     "memory.panel.available": {},
     "memory.panel.back": {},

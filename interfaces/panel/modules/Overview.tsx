@@ -211,7 +211,7 @@ export function Overview(props: {
             <Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />
           </If>
           <If when={page() === "trace"}><AgentTrace sdk={sdk} t={props.t} contextAgentId={activeLandingAgent() ?? undefined} /></If>
-          <If when={page() === "extensions"}><Extensions sdk={sdk} chinese={props.chinese}
+          <If when={page() === "extensions"}><Extensions sdk={sdk} t={props.t}
             setSidebarContent={props.setSidebarContent ? setExtensionSidebar : undefined}
             backToChat={() => { sdk.navigate("aleph:chat"); }} /></If>
           <If when={page() === "usage"}><UsageMetrics sdk={sdk} chinese={props.chinese} /></If>

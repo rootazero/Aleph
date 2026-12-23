@@ -172,7 +172,7 @@ export function Settings(props: FontStatusProps & {
           {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} chinese={props.chinese} density={() => props.prefs().density} />}
         </If>
         <If when={sdk && shows("mcp")}>
-          {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
+          {() => sdk && <GatewayMcp t={props.t} sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("policies")}>
           {() => sdk && <GatewayPolicies sdk={sdk} t={props.t} />}
@@ -219,9 +219,9 @@ export function Settings(props: FontStatusProps & {
         </If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} chinese={props.chinese} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
-        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} chinese={props.chinese} />}</If>
+        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} t={props.t} />}</If>
         <If when={sdk && shows("plugins")}>
-          {() => sdk && capabilities && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
+          {() => sdk && capabilities && <GatewayPlugins t={props.t} sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("memory")}>
           {() => sdk && <GatewayMemory t={props.t} sdk={sdk} chinese={props.chinese} fontFactor={() => props.prefs().fontFactor ?? 1}

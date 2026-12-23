@@ -3419,8 +3419,8 @@ test("Gateway Search creates and removes a custom service in Chinese", async () 
   await app.press("label:添加自定义搜索服务");
   await app.press("id:Provider type searxng");
   await app.type("label:服务名称", "office");
-  await app.clear("label:Base URL");
-  await app.type("label:Base URL", "https://office.example.org");
+  await app.clear("label:基础 URL");
+  await app.type("label:基础 URL", "https://office.example.org");
   await app.type("label:SearXNG 引擎", "bing");
   await app.press("label:保存");
   await app.waitFor("label:office · 已配置");
@@ -20172,4 +20172,24 @@ test("i18n_review_switch keeps agent category identifiers stable", async () => {
   await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("label:All");
   expect(app.shows("id:Agent category All")).toBe(true);
+});
+
+test("i18n_extensions_switch keeps MCP validation and the edited command", async () => {
+  const server = { id: "fixture", name: "Fixture MCP", command: "fixture", enabled: false };
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({ "mcp_config.list": () => ({ servers: [server] }), "mcp_config.get": () => ({ server }) }),
+    "aleph.initialRoute": () => ({ settings: "mcp" }),
+  } } });
+  await app.press("label:Open MCP server fixture");
+  await app.type("label:Command", "-edited");
+  await app.press("Add environment variable");
+  await app.press("Save MCP server");
+  await app.waitFor("Enter a distinct name for each environment variable.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("请为每个环境变量填写不同的名称。");
+  expect(app.value("label:命令")).toBe("fixture-edited");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Enter a distinct name for each environment variable.");
+  expect(app.value("label:Command")).toBe("fixture-edited");
+  expect(rpcCalls(app, "mcp_config.update")).toBe(0);
 });

@@ -1,3 +1,4 @@
+import { type Translator, messageSignal } from "../i18n";
 import { cleanup, computed, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { CapabilityStatus, CapabilityToggle, type CapabilitySettingsModel } from "./CapabilityActivation";
@@ -52,9 +53,8 @@ function errorMessage(error: unknown) {
 export function GatewayMcp(props: {
   sdk: PanelSdk;
   capabilities: CapabilitySettingsModel | null;
-  chinese: () => boolean;
+  t: Translator; chinese: () => boolean;
 }) {
-  const l = (english: string, chinese: string) => props.chinese() ? chinese : english;
   const servers = signal<McpServer[] | null>(null);
   const draft = signal(newDraft());
   // The editor must stay mounted as field values change.
@@ -63,7 +63,7 @@ export function GatewayMcp(props: {
   const busy = signal(false);
   const needsRefresh = signal(false);
   const readError = signal("");
-  const actionError = signal("");
+  const actionError = messageSignal(props.t);
   let fieldId = 0;
   let revision = 0;
   let pendingRefresh = false;
@@ -100,7 +100,7 @@ export function GatewayMcp(props: {
     void run(async () => {
       try {
         const result = await props.sdk.invoke("mcp_config.list") as { servers?: McpServer[] };
-        if (!Array.isArray(result?.servers)) throw new Error(l("Gateway returned an unreadable MCP server list.", "Gateway 返回了无法读取的 MCP 服务列表。"));
+        if (!Array.isArray(result?.servers)) throw new Error(props.t("extensions.panel.gateway_returned_an_unreadable_mcp_server_list"));
         if (disposed || request !== revision) return;
         servers.set(result.servers);
         if (needsRefresh()) close();
@@ -123,7 +123,7 @@ export function GatewayMcp(props: {
     actionError.set("");
     void run(async () => {
       const result = await props.sdk.invoke("mcp_config.get", { id }) as { server?: McpServer };
-      if (result?.server?.id !== id) throw new Error(l("Gateway returned an unreadable MCP server.", "Gateway 返回了无法读取的 MCP 服务。"));
+      if (result?.server?.id !== id) throw new Error(props.t("extensions.panel.gateway_returned_an_unreadable_mcp_server"));
       if (!disposed) edit(result.server);
     });
   }
@@ -144,7 +144,7 @@ export function GatewayMcp(props: {
       } catch (failure) {
         if (!disposed && unknownOutcome(failure)) {
           needsRefresh.set(true);
-          throw new Error(l("The MCP change may have reached the Gateway. Refresh to check the saved state.", "Gateway 可能已收到 MCP 变更。请刷新以确认保存状态。"));
+          throw new Error(props.t("extensions.panel.the_mcp_change_may_have_reached_the_gateway_refresh"));
         }
         throw failure;
       }
@@ -159,7 +159,7 @@ export function GatewayMcp(props: {
   function save(current: Draft) {
     const entries = current.env.map(({ key, value }) => [key.trim(), value] as const);
     if (entries.some(([key]) => !key) || new Set(entries.map(([key]) => key)).size !== entries.length) {
-      actionError.set(l("Enter a distinct name for each environment variable.", "请为每个环境变量填写不同的名称。"));
+      actionError.set(({ key: "extensions.panel.enter_a_distinct_name_for_each_environment_variable", args: undefined } as const));
       return;
     }
     const args = current.server?.args?.join("\n") === current.args
@@ -184,9 +184,9 @@ export function GatewayMcp(props: {
   const openDialog = () => editing() || removing() !== null;
   const dialogTitle = () => {
     const target = removing();
-    if (target) return l(`Remove ${target.name}?`, `移除 ${target.name}？`);
+    if (target) return props.t("extensions.panel.confirm_remove_name", { name: String(target.name) });
     const current = draft();
-    return current.server ? l(`Edit ${current.name}`, `编辑 ${current.name}`) : l("Create MCP server", "新增 MCP 服务");
+    return current.server ? props.t("extensions.panel.edit_name", { name: String(current.name) }) : props.t("extensions.panel.create_mcp_server");
   };
   const disabled = () => busy() || needsRefresh();
   const availability = computed(() => new Map(props.capabilities?.items().filter(item => item.kind === "mcp").map(item => [item.id, item])));
@@ -194,7 +194,7 @@ export function GatewayMcp(props: {
     const ids = new Set(servers()?.map(server => `mcp:${server.id}`));
     return [...availability().values()].filter(item => !ids.has(item.id));
   });
-  const availableLabel = (label: string) => l(`Available to agents: ${label}`, `允许智能体使用：${label}`);
+  const availableLabel = (label: string) => props.t("extensions.panel.available_to_agents_label", { label: String(label) });
   const unsubscribeConfig = props.sdk.on("config.changed", refresh);
   const unsubscribeStale = props.sdk.on("connection.stale", refresh);
   cleanup(() => {
@@ -206,26 +206,26 @@ export function GatewayMcp(props: {
 
   return (
     <View class="gap-3">
-      <Text class="text-muted-foreground">{l("Manage Model Context Protocol servers and choose which servers agents can use.", "管理 Model Context Protocol 服务，并选择智能体可以使用的服务。")}</Text>
+      <Text class="text-muted-foreground">{props.t("extensions.panel.manage_model_context_protocol_servers_and_choose_which_servers")}</Text>
       <PanelRow>
-        <PanelAction label={l("Refresh MCP servers", "刷新 MCP 服务")} disabled={busy()} onPress={refresh} />
-        <PanelAction tone="primary" label={l("New MCP server", "新增 MCP 服务")}
+        <PanelAction label={props.t("extensions.panel.refresh_mcp_servers")} disabled={busy()} onPress={refresh} />
+        <PanelAction tone="primary" label={props.t("extensions.panel.new_mcp_server")}
           disabled={disabled() || servers() === null || !!readError()} onPress={() => edit(null)} />
       </PanelRow>
       <If when={readError()}>{message => <PanelStatus error message={message()} />}</If>
       <If when={actionError() && !openDialog()}><PanelStatus error message={actionError()} /></If>
-      <If when={servers() === null && busy() && !readError()}><PanelStatus message={l("Loading MCP servers…", "正在加载 MCP 服务…")} /></If>
+      <If when={servers() === null && busy() && !readError()}><PanelStatus message={props.t("extensions.panel.loading_mcp_servers")} /></If>
       <If when={servers()?.length === 0 && !readError()}>
-        <PanelEmpty text={l("No MCP servers.", "暂无 MCP 服务。")} />
+        <PanelEmpty text={props.t("extensions.panel.no_mcp_servers")} />
       </If>
       <If when={props.capabilities}>{model => <CapabilityStatus model={model()} chinese={props.chinese()} />}</If>
       <Each of={servers() ?? []} key={server => server.id}>
         {server => (
           <PanelSection title={server().name}>
-            <Text class="text-sm text-muted-foreground">{server().command ? [server().command, ...(server().args ?? [])].join(" ") : l("Remote connection", "远程连接")}</Text>
+            <Text class="text-sm text-muted-foreground">{server().command ? [server().command, ...(server().args ?? [])].join(" ") : props.t("extensions.panel.remote_connection")}</Text>
             <PanelRow>
-              <Text class="text-sm text-muted-foreground">{server().enabled ? l("Automatic discovery", "自动发现") : l("On-demand discovery", "按需发现")}</Text>
-              <Text class="rounded-(--radius) bg-muted px-2 py-1 text-xs text-muted-foreground">{usageLabel(server().usage, props.chinese())}</Text>
+              <Text class="text-sm text-muted-foreground">{server().enabled ? props.t("extensions.panel.automatic_discovery") : props.t("extensions.panel.on_demand_discovery")}</Text>
+              <Text class="rounded-(--radius) bg-muted px-2 py-1 text-xs text-muted-foreground">{usageLabel(server().usage, props.t)}</Text>
             </PanelRow>
             <If when={props.capabilities}>{model => (
               <If when={availability().get(`mcp:${server().id}`)}>{item => (
@@ -233,9 +233,9 @@ export function GatewayMcp(props: {
               )}</If>
             )}</If>
             <PanelRow>
-              <PanelAction accessibilityLabel={l(`Open MCP server ${server().id}`, `打开 MCP 服务 ${server().id}`)} label={l("Edit", "编辑")}
+              <PanelAction accessibilityLabel={props.t("extensions.panel.open_mcp_server_id", { id: String(server().id) })} label={props.t("extensions.panel.edit")}
                 disabled={disabled()} onPress={() => open(server().id)} />
-              <PanelAction tone="danger" accessibilityLabel={l(`Remove MCP server ${server().id}`, `移除 MCP 服务 ${server().id}`)} label={l("Remove", "移除")}
+              <PanelAction tone="danger" accessibilityLabel={props.t("extensions.panel.remove_mcp_server_id", { id: String(server().id) })} label={props.t("extensions.panel.remove")}
                 disabled={disabled()} onPress={() => { actionError.set(""); removing.set(server()); }} />
             </PanelRow>
           </PanelSection>
@@ -243,7 +243,7 @@ export function GatewayMcp(props: {
       </Each>
       <If when={props.capabilities}>{model => (
         <If when={extra().length > 0}>
-          <PanelSection title={l("Other MCP servers", "其他 MCP 服务")}>
+          <PanelSection title={props.t("extensions.panel.other_mcp_servers")}>
             <Each of={extra()} key={item => item.id}>
               {item => <CapabilityToggle model={model()} item={item()} chinese={props.chinese()} />}
             </Each>
@@ -254,59 +254,59 @@ export function GatewayMcp(props: {
         <If when={editing()}>{() => (
           <PanelSheet title={dialogTitle()} busy={busy()} close={close} footer={
             <PanelRow>
-              <PanelAction tone="primary" label={l("Save MCP server", "保存 MCP 服务")}
+              <PanelAction tone="primary" label={props.t("extensions.panel.save_mcp_server")}
                 disabled={disabled() || !draft().name.trim() || (!draft().command.trim() && draft().server?.command !== "")} onPress={() => save(draft())} />
               <If when={draft().server}>{server => (
-                <PanelAction tone="danger" label={l("Remove MCP server", "移除 MCP 服务")} disabled={disabled()}
+                <PanelAction tone="danger" label={props.t("extensions.panel.remove_mcp_server")} disabled={disabled()}
                   onPress={() => { actionError.set(""); removing.set(server()); }} />
               )}</If>
-              <PanelAction tone="quiet" label={l("Close editor", "关闭编辑器")} disabled={busy()} onPress={close} />
+              <PanelAction tone="quiet" label={props.t("extensions.panel.close_editor")} disabled={busy()} onPress={close} />
             </PanelRow>
           }>
             <If when={actionError()}>{message => <PanelStatus error message={message()} />}</If>
             <If when={needsRefresh()}>
-              <PanelAction class="self-start" label={l("Refresh MCP servers", "刷新 MCP 服务")} disabled={busy()} onPress={refresh} />
+              <PanelAction class="self-start" label={props.t("extensions.panel.refresh_mcp_servers")} disabled={busy()} onPress={refresh} />
               <If when={readError()}>{message => <PanelStatus error message={message()} />}</If>
             </If>
             <If when={!draft().server}>
-              <PanelField label={l("Server name", "服务名称")}>
-                <PanelInput accessibilityLabel={l("Server name", "服务名称")} value={draft().name} disabled={disabled()} onChange={({ value }) => patch({ name: value })} />
+              <PanelField label={props.t("extensions.panel.server_name")}>
+                <PanelInput accessibilityLabel={props.t("extensions.panel.server_name")} value={draft().name} disabled={disabled()} onChange={({ value }) => patch({ name: value })} />
               </PanelField>
-              <PanelCheck label={l("Discover automatically", "自动发现")} checked={draft().enabled} disabled={disabled()}
+              <PanelCheck label={props.t("extensions.panel.discover_automatically")} checked={draft().enabled} disabled={disabled()}
                 change={(checked) => patch({ enabled: checked })} />
             </If>
             <If when={draft().server?.command !== ""}>
-              <PanelField label={l("Command", "命令")}>
-                <PanelInput accessibilityLabel={l("Command", "命令")} value={draft().command} autoCorrect={false} disabled={disabled()} onChange={({ value }) => patch({ command: value })} />
+              <PanelField label={props.t("extensions.panel.command")}>
+                <PanelInput accessibilityLabel={props.t("extensions.panel.command")} value={draft().command} autoCorrect={false} disabled={disabled()} onChange={({ value }) => patch({ command: value })} />
               </PanelField>
-              <PanelField label={l("Arguments", "参数")}>
-                <PanelInput accessibilityLabel={l("Arguments", "参数")} placeholder={l("One argument per line", "每行一个参数")} value={draft().args} multiline disabled={disabled()} onChange={({ value }) => patch({ args: value })} />
+              <PanelField label={props.t("extensions.panel.arguments")}>
+                <PanelInput accessibilityLabel={props.t("extensions.panel.arguments")} placeholder={props.t("extensions.panel.one_argument_per_line")} value={draft().args} multiline disabled={disabled()} onChange={({ value }) => patch({ args: value })} />
               </PanelField>
             </If>
-            <Text class="text-sm font-medium text-foreground">{l("Environment variables", "环境变量")}</Text>
+            <Text class="text-sm font-medium text-foreground">{props.t("extensions.panel.environment_variables")}</Text>
             <Each of={draft().env} key={field => field.id}>
               {(field, index) => (
                 <View class="gap-1">
-                  <PanelInput accessibilityLabel={l(`Environment key ${index() + 1}`, `环境变量名称 ${index() + 1}`)} placeholder={l("Variable name", "变量名称")} value={field().key} autoCorrect={false} disabled={disabled()} onChange={({ value }) => changeEnv(field().id, { key: value })} />
-                  <PanelInput accessibilityLabel={l(`Environment value ${index() + 1}`, `环境变量值 ${index() + 1}`)} placeholder={draft().server && secretField(field().key) ? l("Leave blank to keep the saved value", "留空以保留已保存的值") : l("Value", "值")} value={field().value} masked={secretField(field().key)} autoComplete="off" disabled={disabled()} onChange={({ value }) => changeEnv(field().id, { value })} />
-                  <PanelAction tone="quiet" class="self-start" label={l("Remove variable", "移除变量")} disabled={disabled()}
+                  <PanelInput accessibilityLabel={props.t("extensions.panel.environment_key_index", { index: String(index() + 1) })} placeholder={props.t("extensions.panel.variable_name")} value={field().key} autoCorrect={false} disabled={disabled()} onChange={({ value }) => changeEnv(field().id, { key: value })} />
+                  <PanelInput accessibilityLabel={props.t("extensions.panel.environment_value_index", { index: String(index() + 1) })} placeholder={draft().server && secretField(field().key) ? props.t("extensions.panel.leave_blank_to_keep_the_saved_value") : props.t("extensions.panel.value")} value={field().value} masked={secretField(field().key)} autoComplete="off" disabled={disabled()} onChange={({ value }) => changeEnv(field().id, { value })} />
+                  <PanelAction tone="quiet" class="self-start" label={props.t("extensions.panel.remove_variable")} disabled={disabled()}
                     onPress={() => patch({ env: draft().env.filter(entry => entry.id !== field().id) })} />
                 </View>
               )}
             </Each>
-            <PanelAction class="self-start" label={l("Add environment variable", "添加环境变量")} disabled={disabled()}
+            <PanelAction class="self-start" label={props.t("extensions.panel.add_environment_variable")} disabled={disabled()}
               onPress={() => patch({ env: [...draft().env, { id: ++fieldId, key: "", value: "" }] })} />
           </PanelSheet>
         )}</If>
       }>{server => (
         <PanelDialog title={dialogTitle()}
-          confirm={{ label: l("Confirm removal", "确认移除"), tone: "danger", disabled: disabled(),
+          confirm={{ label: props.t("extensions.panel.confirm_removal"), tone: "danger", disabled: disabled(),
             run: () => mutate("mcp_config.delete", { id: server().id }) }}
-          cancel={{ label: l("Cancel removal", "取消移除"), run: cancelRemoval }}>
-          <Text class="text-sm text-muted-foreground">{l("This removes the saved MCP server definition and its usage history.", "此操作会移除已保存的 MCP 服务定义及其用量记录。")}</Text>
+          cancel={{ label: props.t("extensions.panel.cancel_removal"), run: cancelRemoval }}>
+          <Text class="text-sm text-muted-foreground">{props.t("extensions.panel.this_removes_the_saved_mcp_server_definition_and_its")}</Text>
           <If when={actionError()}>{message => <PanelStatus error message={message()} />}</If>
           <If when={needsRefresh()}>
-            <PanelAction class="self-start" label={l("Refresh MCP servers", "刷新 MCP 服务")} disabled={busy()} onPress={refresh} />
+            <PanelAction class="self-start" label={props.t("extensions.panel.refresh_mcp_servers")} disabled={busy()} onPress={refresh} />
             <If when={readError()}>{message => <PanelStatus error message={message()} />}</If>
           </If>
         </PanelDialog>
@@ -315,11 +315,10 @@ export function GatewayMcp(props: {
   );
 }
 
-function usageLabel(usage: McpServer["usage"], chinese: boolean) {
+function usageLabel(usage: McpServer["usage"], t: Translator) {
   const calls = usage?.calls;
-  if (calls === undefined) return chinese ? "用量未知" : "Usage unavailable";
-  const count = chinese ? `${calls} 次调用` : `${calls} ${calls === 1 ? "call" : "calls"}`;
+  if (calls === undefined) return t("extensions.panel.usage_unavailable");
+  const count = t("extensions.panel.calls", { count: calls });
   const days = usage?.idle_days;
-  if (days == null) return count;
-  return `${count} · ${chinese ? `闲置 ${days} 天` : `${days} idle ${days === 1 ? "day" : "days"}`}`;
+  return days == null ? count : count + " · " + t("extensions.panel.idle_days", { days });
 }

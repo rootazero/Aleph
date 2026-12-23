@@ -1170,6 +1170,265 @@ export type Args = {
   "errors.terminate.stop_hook_halt": undefined;
   "errors.terminate.turn_timeout": undefined;
   "errors.terminate.verifier_veto": undefined;
+  "extensions.panel.accept_risk_and_install": undefined;
+  "extensions.panel.activation": undefined;
+  "extensions.panel.actual_revision_value": { "value": string };
+  "extensions.panel.add_environment_variable": undefined;
+  "extensions.panel.add_marketplace": undefined;
+  "extensions.panel.add_skill": undefined;
+  "extensions.panel.all": undefined;
+  "extensions.panel.already_on_the_latest_version": undefined;
+  "extensions.panel.api_key": undefined;
+  "extensions.panel.api_key_cannot_be_empty": undefined;
+  "extensions.panel.api_key_saved": undefined;
+  "extensions.panel.applied_live_items": { "items": string };
+  "extensions.panel.arguments": undefined;
+  "extensions.panel.automatic_discovery": undefined;
+  "extensions.panel.available_to_agents_label": { "label": string };
+  "extensions.panel.back_to_chat": undefined;
+  "extensions.panel.back_to_skills": undefined;
+  "extensions.panel.blocked": undefined;
+  "extensions.panel.browse_catalog": undefined;
+  "extensions.panel.browse_marketplaces": undefined;
+  "extensions.panel.built_in": undefined;
+  "extensions.panel.calls": { "count": number };
+  "extensions.panel.calls_calls": { "calls": string };
+  "extensions.panel.cancel_installation": undefined;
+  "extensions.panel.cancel_removal": undefined;
+  "extensions.panel.cancel_skill_removal": undefined;
+  "extensions.panel.category_automation": undefined;
+  "extensions.panel.category_communication": undefined;
+  "extensions.panel.category_data": undefined;
+  "extensions.panel.category_design": undefined;
+  "extensions.panel.category_developer": undefined;
+  "extensions.panel.category_featured": undefined;
+  "extensions.panel.category_files": undefined;
+  "extensions.panel.category_finance": undefined;
+  "extensions.panel.category_knowledge": undefined;
+  "extensions.panel.category_other": undefined;
+  "extensions.panel.category_productivity": undefined;
+  "extensions.panel.category_search": undefined;
+  "extensions.panel.category_utilities": undefined;
+  "extensions.panel.category_writing": undefined;
+  "extensions.panel.close_editor": undefined;
+  "extensions.panel.command": undefined;
+  "extensions.panel.confirm_install_name_from_marketplace": { "marketplace": string, "name": string };
+  "extensions.panel.confirm_install_target": { "target": string };
+  "extensions.panel.confirm_plugin_change": undefined;
+  "extensions.panel.confirm_removal": undefined;
+  "extensions.panel.confirm_remove_entry": { "name": string };
+  "extensions.panel.confirm_remove_marketplace_name": { "name": string };
+  "extensions.panel.confirm_remove_name": { "name": string };
+  "extensions.panel.confirm_skill_removal": undefined;
+  "extensions.panel.confirm_update_name": { "name": string };
+  "extensions.panel.core_confirmed_the_change_but_the_latest_state_could": undefined;
+  "extensions.panel.core_confirmed_the_install_request_the_installed_instance_is": undefined;
+  "extensions.panel.core_did_not_confirm_the_change": undefined;
+  "extensions.panel.core_did_not_confirm_the_provider_configuration_change": undefined;
+  "extensions.panel.core_returned_an_invalid_extension_catalog": undefined;
+  "extensions.panel.core_returned_an_invalid_installed_extensions_response": undefined;
+  "extensions.panel.core_returned_an_invalid_mcp_provider_status": undefined;
+  "extensions.panel.core_returned_an_unrecognized_install_result": undefined;
+  "extensions.panel.core_returned_no_install_disclosure": undefined;
+  "extensions.panel.could_not_open_the_homepage": undefined;
+  "extensions.panel.create_mcp_server": undefined;
+  "extensions.panel.desired_revision_value": { "value": string };
+  "extensions.panel.disable": undefined;
+  "extensions.panel.disable_mcp_provider": undefined;
+  "extensions.panel.disable_name": { "name": string };
+  "extensions.panel.disable_provider": undefined;
+  "extensions.panel.disable_skill": undefined;
+  "extensions.panel.disabled": undefined;
+  "extensions.panel.discover_automatically": undefined;
+  "extensions.panel.edit": undefined;
+  "extensions.panel.edit_name": { "name": string };
+  "extensions.panel.enable": undefined;
+  "extensions.panel.enable_mcp_provider": undefined;
+  "extensions.panel.enable_name": { "name": string };
+  "extensions.panel.enable_plugin_name": { "name": string };
+  "extensions.panel.enable_plugin_name_scope": { "name": string, "scope": string };
+  "extensions.panel.enable_provider": undefined;
+  "extensions.panel.enable_skill": undefined;
+  "extensions.panel.enabled": undefined;
+  "extensions.panel.enter_a_distinct_name_for_each_environment_variable": undefined;
+  "extensions.panel.enter_api_key": undefined;
+  "extensions.panel.environment_key_index": { "index": string };
+  "extensions.panel.environment_value_index": { "index": string };
+  "extensions.panel.environment_variables": undefined;
+  "extensions.panel.error": undefined;
+  "extensions.panel.extension_catalog_navigation": undefined;
+  "extensions.panel.extension_catalog_unavailable_name": { "name": string };
+  "extensions.panel.extension_value_name": { "name": string };
+  "extensions.panel.extensions": undefined;
+  "extensions.panel.gateway_returned_an_unreadable_mcp_server": undefined;
+  "extensions.panel.gateway_returned_an_unreadable_mcp_server_list": undefined;
+  "extensions.panel.git_url_or_marketplace_name": undefined;
+  "extensions.panel.git_url_zip_url_or_local_path": undefined;
+  "extensions.panel.global": undefined;
+  "extensions.panel.heading_install_plugin": undefined;
+  "extensions.panel.idle_days": { "days": number };
+  "extensions.panel.in_chat_use_id": { "id": string };
+  "extensions.panel.inactive": undefined;
+  "extensions.panel.install_dependency_label": { "label": string };
+  "extensions.panel.install_extension": undefined;
+  "extensions.panel.install_from_source": undefined;
+  "extensions.panel.install_plugin": undefined;
+  "extensions.panel.install_plugin_name_from_marketplace": { "marketplace": string, "name": string };
+  "extensions.panel.install_skills": undefined;
+  "extensions.panel.installed": undefined;
+  "extensions.panel.installed_but_verification_failed_detail": { "detail": string };
+  "extensions.panel.installed_extensions": undefined;
+  "extensions.panel.installed_extensions_unavailable_name": { "name": string };
+  "extensions.panel.installed_plugins": undefined;
+  "extensions.panel.installed_plugins_length": { "length": string };
+  "extensions.panel.key_saved_in_vault": undefined;
+  "extensions.panel.last_used_last_used_at": { "last_used_at": string };
+  "extensions.panel.leave_blank_to_keep_the_saved_value": undefined;
+  "extensions.panel.live_application_was_not_confirmed": undefined;
+  "extensions.panel.loading_capability_settings": undefined;
+  "extensions.panel.loading_installed_plugins": undefined;
+  "extensions.panel.loading_marketplace_catalog": undefined;
+  "extensions.panel.loading_marketplaces": undefined;
+  "extensions.panel.loading_mcp_servers": undefined;
+  "extensions.panel.loading_skill_status": undefined;
+  "extensions.panel.local": undefined;
+  "extensions.panel.manage_installed_plugins_and_discover_more_in_marketplaces": undefined;
+  "extensions.panel.manage_installed_skills_and_their_requirements": undefined;
+  "extensions.panel.manage_model_context_protocol_servers_and_choose_which_servers": undefined;
+  "extensions.panel.marketplace_added": undefined;
+  "extensions.panel.marketplace_added_initial_sync_failed_sync_error": { "sync_error": string };
+  "extensions.panel.marketplace_removed": undefined;
+  "extensions.panel.marketplace_source": undefined;
+  "extensions.panel.marketplace_synced": undefined;
+  "extensions.panel.marketplaces": undefined;
+  "extensions.panel.marketplaces_synced": undefined;
+  "extensions.panel.mcp_provider": undefined;
+  "extensions.panel.method_in_progress": { "method": string };
+  "extensions.panel.missing_commands": undefined;
+  "extensions.panel.missing_configuration": undefined;
+  "extensions.panel.missing_environment_variables": undefined;
+  "extensions.panel.name_installed": { "name": string };
+  "extensions.panel.needs_setup": undefined;
+  "extensions.panel.new_mcp_server": undefined;
+  "extensions.panel.no_catalog_matches": undefined;
+  "extensions.panel.no_installed_extensions": undefined;
+  "extensions.panel.no_key_saved": undefined;
+  "extensions.panel.no_marketplaces_registered": undefined;
+  "extensions.panel.no_matching_plugins": undefined;
+  "extensions.panel.no_mcp_servers": undefined;
+  "extensions.panel.no_plugins_installed": undefined;
+  "extensions.panel.no_skills_are_installed": undefined;
+  "extensions.panel.no_skills_match_this_filter": undefined;
+  "extensions.panel.official": undefined;
+  "extensions.panel.on_demand_discovery": undefined;
+  "extensions.panel.one_argument_per_line": undefined;
+  "extensions.panel.open_homepage": undefined;
+  "extensions.panel.open_mcp_server_id": { "id": string };
+  "extensions.panel.open_skill_id": { "id": string };
+  "extensions.panel.other_mcp_servers": undefined;
+  "extensions.panel.plugin_install_source": undefined;
+  "extensions.panel.plugin_installed": undefined;
+  "extensions.panel.plugin_name_or_description": undefined;
+  "extensions.panel.plugin_removed": undefined;
+  "extensions.panel.plugin_state_saved": undefined;
+  "extensions.panel.plugin_updated": undefined;
+  "extensions.panel.project": undefined;
+  "extensions.panel.provider_action_failed_detail": { "detail": string };
+  "extensions.panel.provider_configuration_failed_detail": { "detail": string };
+  "extensions.panel.provider_configuration_saved": undefined;
+  "extensions.panel.provider_error_value": { "value": string };
+  "extensions.panel.provider_start_completed": undefined;
+  "extensions.panel.provider_start_reported_an_error_error": { "error": string };
+  "extensions.panel.provider_start_returned_an_invalid_receipt": undefined;
+  "extensions.panel.provider_status_unavailable_name": { "name": string };
+  "extensions.panel.provider_stop_completed": undefined;
+  "extensions.panel.provider_stop_reported_an_error_error": { "error": string };
+  "extensions.panel.provider_stop_returned_an_invalid_receipt": undefined;
+  "extensions.panel.ready": undefined;
+  "extensions.panel.refresh": undefined;
+  "extensions.panel.refresh_extensions": undefined;
+  "extensions.panel.refresh_mcp_provider_status": undefined;
+  "extensions.panel.refresh_mcp_servers": undefined;
+  "extensions.panel.refresh_plugins": undefined;
+  "extensions.panel.refresh_provider_status": undefined;
+  "extensions.panel.refresh_skill_status": undefined;
+  "extensions.panel.remote_connection": undefined;
+  "extensions.panel.remove": undefined;
+  "extensions.panel.remove_entry": { "name": string };
+  "extensions.panel.remove_marketplace": undefined;
+  "extensions.panel.remove_marketplace_name": { "name": string };
+  "extensions.panel.remove_mcp_server": undefined;
+  "extensions.panel.remove_mcp_server_id": { "id": string };
+  "extensions.panel.remove_plugin_name": { "name": string };
+  "extensions.panel.remove_skill": undefined;
+  "extensions.panel.remove_variable": undefined;
+  "extensions.panel.repository_or_local_directory": undefined;
+  "extensions.panel.required_values_values": { "values": string };
+  "extensions.panel.requirements": undefined;
+  "extensions.panel.requirements_met": undefined;
+  "extensions.panel.retry_capability_settings": undefined;
+  "extensions.panel.review_extension_name": { "name": string };
+  "extensions.panel.review_installation": undefined;
+  "extensions.panel.runtime": undefined;
+  "extensions.panel.runtime_reason": { "reason": string };
+  "extensions.panel.save_api_key": undefined;
+  "extensions.panel.save_mcp_server": undefined;
+  "extensions.panel.scope_disabled": undefined;
+  "extensions.panel.scope_scope": { "scope": string };
+  "extensions.panel.scope_standalone": undefined;
+  "extensions.panel.scope_system": undefined;
+  "extensions.panel.scope_tool": undefined;
+  "extensions.panel.search_extension_catalog": undefined;
+  "extensions.panel.search_marketplace_plugins": undefined;
+  "extensions.panel.search_marketplaces": undefined;
+  "extensions.panel.server_name": undefined;
+  "extensions.panel.set_skill_scope_scope": { "scope": string };
+  "extensions.panel.sha_256_value": { "value": string };
+  "extensions.panel.skill_api_key": undefined;
+  "extensions.panel.skill_dependency_installed_and_status_refreshed": undefined;
+  "extensions.panel.skill_removed_and_refreshed": undefined;
+  "extensions.panel.skill_settings_confirmed": undefined;
+  "extensions.panel.skill_source_url_or_path": undefined;
+  "extensions.panel.skill_status_is_unavailable": undefined;
+  "extensions.panel.skills": undefined;
+  "extensions.panel.skills_installed_and_refreshed": undefined;
+  "extensions.panel.skills_require_administrator_permission": undefined;
+  "extensions.panel.start_mcp_provider": undefined;
+  "extensions.panel.start_provider": undefined;
+  "extensions.panel.starting": undefined;
+  "extensions.panel.state_value": { "value": string };
+  "extensions.panel.stop_mcp_provider": undefined;
+  "extensions.panel.stop_provider": undefined;
+  "extensions.panel.supported_operating_systems": undefined;
+  "extensions.panel.sync": undefined;
+  "extensions.panel.sync_all_marketplaces": undefined;
+  "extensions.panel.sync_marketplace_name": { "name": string };
+  "extensions.panel.the_configuration_outcome_is_unknown_refresh_provider_status_before": undefined;
+  "extensions.panel.the_gateway_did_not_confirm_an_installed_skill": undefined;
+  "extensions.panel.the_gateway_did_not_confirm_skill_removal": undefined;
+  "extensions.panel.the_gateway_did_not_confirm_the_dependency_installation": undefined;
+  "extensions.panel.the_gateway_did_not_confirm_the_requested_skill_setting": undefined;
+  "extensions.panel.the_mcp_change_may_have_reached_the_gateway_refresh": undefined;
+  "extensions.panel.the_outcome_is_unknown_refresh_installed_extensions_before_repeating": undefined;
+  "extensions.panel.the_outcome_is_unknown_refresh_plugins_before_repeating_the": undefined;
+  "extensions.panel.the_provider_action_outcome_is_unknown_refresh_provider_status": undefined;
+  "extensions.panel.the_skills_provider_is_disabled": undefined;
+  "extensions.panel.the_skills_provider_is_dormant_refresh_to_start_it": undefined;
+  "extensions.panel.the_skills_provider_is_unavailable_check_the_selected_provider": undefined;
+  "extensions.panel.this_removes_the_saved_mcp_server_definition_and_its": undefined;
+  "extensions.panel.this_setting_changed_review_its_current_value_and_try": undefined;
+  "extensions.panel.this_skill_has_no_editable_activation_setting": undefined;
+  "extensions.panel.update": undefined;
+  "extensions.panel.update_available": undefined;
+  "extensions.panel.update_plugin_name": { "name": string };
+  "extensions.panel.usage_unavailable": undefined;
+  "extensions.panel.value": undefined;
+  "extensions.panel.variable_name": undefined;
+  "extensions.panel.version_value": { "value": string };
+  "extensions.panel.waiting_for_dependencies": undefined;
+  "extensions.panel.warning_item": { "item": string };
+  "extensions.panel.working": undefined;
+  "extensions.panel.workspace": undefined;
   "memory.panel.all_notes": undefined;
   "memory.panel.available": undefined;
   "memory.panel.back": undefined;
@@ -10662,6 +10921,1819 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "verifier blocked";
           case "zh-Hans": return "被验证器否决";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.accept_risk_and_install":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Accept risk and install";
+          case "zh-Hans": return "接受风险并安装";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.activation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Activation";
+          case "zh-Hans": return "启用设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.actual_revision_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Actual revision · " + String(args["value"]);
+          case "zh-Hans": return "实际版本 · " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.add_environment_variable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add environment variable";
+          case "zh-Hans": return "添加环境变量";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.add_marketplace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add marketplace";
+          case "zh-Hans": return "添加市场";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.add_skill":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add Skill";
+          case "zh-Hans": return "添加技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All";
+          case "zh-Hans": return "全部";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.already_on_the_latest_version":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Already on the latest version.";
+          case "zh-Hans": return "已是最新版本。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "API key";
+          case "zh-Hans": return "API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.api_key_cannot_be_empty":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "API key cannot be empty.";
+          case "zh-Hans": return "API 密钥不能为空。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.api_key_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "API key saved.";
+          case "zh-Hans": return "已保存 API 密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.applied_live_items":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "items") || typeof args["items"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Applied live: " + String(args["items"]) + ".";
+          case "zh-Hans": return "已即时应用：" + String(args["items"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.arguments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Arguments";
+          case "zh-Hans": return "参数";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.automatic_discovery":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Automatic discovery";
+          case "zh-Hans": return "自动发现";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.available_to_agents_label":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Available to agents: " + String(args["label"]);
+          case "zh-Hans": return "允许智能体使用：" + String(args["label"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.back_to_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to Chat";
+          case "zh-Hans": return "返回聊天";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.back_to_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to skills";
+          case "zh-Hans": return "返回技能列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.blocked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Blocked";
+          case "zh-Hans": return "已阻止";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.browse_catalog":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browse catalog";
+          case "zh-Hans": return "浏览目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.browse_marketplaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browse marketplaces";
+          case "zh-Hans": return "浏览插件市场";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.built_in":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Built in";
+          case "zh-Hans": return "内置";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.calls":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " call" : String(args["count"]) + " calls";
+          case "zh-Hans": return String(args["count"]) + " 次调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.calls_calls":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "calls") || typeof args["calls"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["calls"]) + " calls";
+          case "zh-Hans": return "调用 " + String(args["calls"]) + " 次";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.cancel_installation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel installation";
+          case "zh-Hans": return "取消安装";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.cancel_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel removal";
+          case "zh-Hans": return "取消移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.cancel_skill_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel skill removal";
+          case "zh-Hans": return "取消移除技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_automation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Automation";
+          case "zh-Hans": return "自动化";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_communication":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Communication";
+          case "zh-Hans": return "沟通";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_data":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Data";
+          case "zh-Hans": return "数据";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_design":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Design";
+          case "zh-Hans": return "设计";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_developer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Developer";
+          case "zh-Hans": return "开发";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_featured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Featured";
+          case "zh-Hans": return "推荐";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Files";
+          case "zh-Hans": return "文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_finance":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Finance";
+          case "zh-Hans": return "金融";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_knowledge":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Knowledge";
+          case "zh-Hans": return "知识";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_other":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Other";
+          case "zh-Hans": return "其他";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_productivity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Productivity";
+          case "zh-Hans": return "效率";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search";
+          case "zh-Hans": return "搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_utilities":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Utilities";
+          case "zh-Hans": return "实用工具";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.category_writing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Writing";
+          case "zh-Hans": return "写作";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.close_editor":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close editor";
+          case "zh-Hans": return "关闭编辑器";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.command":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Command";
+          case "zh-Hans": return "命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_install_name_from_marketplace":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "marketplace") || typeof args["marketplace"] !== "string" || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install " + String(args["name"]) + " from " + String(args["marketplace"]) + "?";
+          case "zh-Hans": return "从 " + String(args["marketplace"]) + " 安装 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_install_target":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "target") || typeof args["target"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install " + String(args["target"]) + "?";
+          case "zh-Hans": return "安装 " + String(args["target"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_plugin_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm plugin change";
+          case "zh-Hans": return "确认插件变更";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm removal";
+          case "zh-Hans": return "确认移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_remove_entry":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["name"]) + "?";
+          case "zh-Hans": return "是否移除 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_remove_marketplace_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove marketplace " + String(args["name"]) + "?";
+          case "zh-Hans": return "移除市场 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_remove_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["name"]) + "?";
+          case "zh-Hans": return "移除 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_skill_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm skill removal";
+          case "zh-Hans": return "确认移除技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.confirm_update_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update " + String(args["name"]) + "?";
+          case "zh-Hans": return "更新 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_confirmed_the_change_but_the_latest_state_could":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core confirmed the change, but the latest state could not be read.";
+          case "zh-Hans": return "Core 已确认操作，暂时无法读取最新状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_confirmed_the_install_request_the_installed_instance_is":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core confirmed the install request. The installed instance is not yet visible. Refresh to check its state.";
+          case "zh-Hans": return "Core 已确认安装请求，清单尚未显示该实例。请刷新以核对状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_did_not_confirm_the_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core did not confirm the change.";
+          case "zh-Hans": return "Core 未确认更改。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_did_not_confirm_the_provider_configuration_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core did not confirm the provider configuration change.";
+          case "zh-Hans": return "Core 未确认提供商配置更改。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_returned_an_invalid_extension_catalog":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core returned an invalid extension catalog.";
+          case "zh-Hans": return "Core 返回的扩展目录无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_returned_an_invalid_installed_extensions_response":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core returned an invalid installed extensions response.";
+          case "zh-Hans": return "Core 返回的已安装扩展列表无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_returned_an_invalid_mcp_provider_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core returned an invalid MCP Provider status.";
+          case "zh-Hans": return "Core 返回的 MCP 提供商状态无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_returned_an_unrecognized_install_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core returned an unrecognized install result.";
+          case "zh-Hans": return "无法识别 Core 返回的安装结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.core_returned_no_install_disclosure":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Core returned no install disclosure.";
+          case "zh-Hans": return "Core 未返回安装说明。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.could_not_open_the_homepage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not open the homepage.";
+          case "zh-Hans": return "无法打开主页。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.create_mcp_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create MCP server";
+          case "zh-Hans": return "新增 MCP 服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.desired_revision_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Desired revision · " + String(args["value"]);
+          case "zh-Hans": return "目标版本 · " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.disable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable";
+          case "zh-Hans": return "禁用";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.disable_mcp_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable MCP Provider";
+          case "zh-Hans": return "禁用MCP 提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.disable_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable " + String(args["name"]);
+          case "zh-Hans": return "禁用" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.disable_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable Provider";
+          case "zh-Hans": return "禁用提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.disable_skill":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disable skill";
+          case "zh-Hans": return "禁用技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disabled";
+          case "zh-Hans": return "已禁用";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.discover_automatically":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discover automatically";
+          case "zh-Hans": return "自动发现";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.edit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit";
+          case "zh-Hans": return "编辑";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.edit_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit " + String(args["name"]);
+          case "zh-Hans": return "编辑 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable";
+          case "zh-Hans": return "启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enable_mcp_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable MCP Provider";
+          case "zh-Hans": return "启用MCP 提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enable_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable " + String(args["name"]);
+          case "zh-Hans": return "启用" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enable_plugin_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable plugin " + String(args["name"]);
+          case "zh-Hans": return "启用插件 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enable_plugin_name_scope":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string" || !Object.hasOwn(args, "scope") || typeof args["scope"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable plugin " + String(args["name"]) + " (" + String(args["scope"]) + ")";
+          case "zh-Hans": return "启用插件 " + String(args["name"]) + "（" + String(args["scope"]) + "）";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enable_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable Provider";
+          case "zh-Hans": return "启用提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enable_skill":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable skill";
+          case "zh-Hans": return "启用技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enabled";
+          case "zh-Hans": return "已启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enter_a_distinct_name_for_each_environment_variable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a distinct name for each environment variable.";
+          case "zh-Hans": return "请为每个环境变量填写不同的名称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.enter_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter API key";
+          case "zh-Hans": return "输入 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.environment_key_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Environment key " + String(args["index"]);
+          case "zh-Hans": return "环境变量名称 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.environment_value_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Environment value " + String(args["index"]);
+          case "zh-Hans": return "环境变量值 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.environment_variables":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Environment variables";
+          case "zh-Hans": return "环境变量";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.error":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Error";
+          case "zh-Hans": return "错误";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.extension_catalog_navigation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Extension catalog navigation";
+          case "zh-Hans": return "扩展目录导航";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.extension_catalog_unavailable_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Extension catalog unavailable · " + String(args["name"]);
+          case "zh-Hans": return "扩展目录不可用 · " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.extension_value_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Extension value " + String(args["name"]);
+          case "zh-Hans": return "扩展参数 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.extensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Extensions";
+          case "zh-Hans": return "扩展";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.gateway_returned_an_unreadable_mcp_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable MCP server.";
+          case "zh-Hans": return "Gateway 返回了无法读取的 MCP 服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.gateway_returned_an_unreadable_mcp_server_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned an unreadable MCP server list.";
+          case "zh-Hans": return "Gateway 返回了无法读取的 MCP 服务列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.git_url_or_marketplace_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Git URL or marketplace name";
+          case "zh-Hans": return "Git URL 或市场中的插件名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.git_url_zip_url_or_local_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Git URL, ZIP URL, or local path";
+          case "zh-Hans": return "Git 网址、ZIP 网址或本地路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.global":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Global";
+          case "zh-Hans": return "全局";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.heading_install_plugin":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install Plugin";
+          case "zh-Hans": return "安装插件";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.idle_days":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "days") || typeof args["days"] !== "number" || !Number.isSafeInteger(args["days"]) || args["days"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["days"] === 1) ? String(args["days"]) + " idle day" : String(args["days"]) + " idle days";
+          case "zh-Hans": return "闲置 " + String(args["days"]) + " 天";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.in_chat_use_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "In chat, use /" + String(args["id"]);
+          case "zh-Hans": return "在会话中使用 /" + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.inactive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Inactive";
+          case "zh-Hans": return "未激活";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.install_dependency_label":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install dependency: " + String(args["label"]);
+          case "zh-Hans": return "安装依赖：" + String(args["label"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.install_extension":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install extension";
+          case "zh-Hans": return "安装扩展";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.install_from_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install from source";
+          case "zh-Hans": return "从来源安装";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.install_plugin":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install plugin";
+          case "zh-Hans": return "安装插件";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.install_plugin_name_from_marketplace":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "marketplace") || typeof args["marketplace"] !== "string" || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install plugin " + String(args["name"]) + " from " + String(args["marketplace"]);
+          case "zh-Hans": return "从 " + String(args["marketplace"]) + " 安装插件 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.install_skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install skills";
+          case "zh-Hans": return "安装技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.installed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installed";
+          case "zh-Hans": return "已安装";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.installed_but_verification_failed_detail":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "detail") || typeof args["detail"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installed, but verification failed. " + String(args["detail"]);
+          case "zh-Hans": return "已安装，但验证失败。" + String(args["detail"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.installed_extensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installed extensions";
+          case "zh-Hans": return "已安装的扩展";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.installed_extensions_unavailable_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installed extensions unavailable · " + String(args["name"]);
+          case "zh-Hans": return "已安装的扩展不可用 · " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.installed_plugins":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installed plugins";
+          case "zh-Hans": return "已安装插件";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.installed_plugins_length":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "length") || typeof args["length"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installed plugins (" + String(args["length"]) + ")";
+          case "zh-Hans": return "已安装插件（" + String(args["length"]) + "）";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.key_saved_in_vault":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Key saved in Vault.";
+          case "zh-Hans": return "密钥已保存到 Vault。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.last_used_last_used_at":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "last_used_at") || typeof args["last_used_at"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last used " + String(args["last_used_at"]);
+          case "zh-Hans": return "上次使用 " + String(args["last_used_at"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.leave_blank_to_keep_the_saved_value":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Leave blank to keep the saved value";
+          case "zh-Hans": return "留空以保留已保存的值";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.live_application_was_not_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Live application was not confirmed.";
+          case "zh-Hans": return "尚未确认即时应用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.loading_capability_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading capability settings…";
+          case "zh-Hans": return "正在加载能力设置…";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.loading_installed_plugins":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading installed plugins…";
+          case "zh-Hans": return "正在加载已安装插件…";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.loading_marketplace_catalog":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading marketplace catalog…";
+          case "zh-Hans": return "正在加载市场目录…";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.loading_marketplaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading marketplaces…";
+          case "zh-Hans": return "正在加载插件市场…";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.loading_mcp_servers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading MCP servers…";
+          case "zh-Hans": return "正在加载 MCP 服务…";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.loading_skill_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading skill status…";
+          case "zh-Hans": return "正在读取技能状态…";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.local":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Local";
+          case "zh-Hans": return "本地";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.manage_installed_plugins_and_discover_more_in_marketplaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Manage installed plugins and discover more in marketplaces.";
+          case "zh-Hans": return "管理已安装插件，或从市场查找更多插件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.manage_installed_skills_and_their_requirements":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Manage installed skills and their requirements.";
+          case "zh-Hans": return "管理已安装的技能及其运行条件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.manage_model_context_protocol_servers_and_choose_which_servers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Manage Model Context Protocol servers and choose which servers agents can use.";
+          case "zh-Hans": return "管理 Model Context Protocol 服务，并选择智能体可以使用的服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.marketplace_added":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Marketplace added.";
+          case "zh-Hans": return "市场已添加。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.marketplace_added_initial_sync_failed_sync_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "sync_error") || typeof args["sync_error"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Marketplace added. Initial sync failed: " + String(args["sync_error"]);
+          case "zh-Hans": return "市场已添加，首次同步失败：" + String(args["sync_error"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.marketplace_removed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Marketplace removed.";
+          case "zh-Hans": return "市场已移除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.marketplace_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Marketplace source";
+          case "zh-Hans": return "市场来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.marketplace_synced":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Marketplace synced.";
+          case "zh-Hans": return "市场已同步。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.marketplaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Marketplaces";
+          case "zh-Hans": return "插件市场";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.marketplaces_synced":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Marketplaces synced.";
+          case "zh-Hans": return "市场已同步。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.mcp_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "MCP Provider";
+          case "zh-Hans": return "MCP 提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.method_in_progress":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "method") || typeof args["method"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["method"]) + " in progress.";
+          case "zh-Hans": return "正在执行 " + String(args["method"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.missing_commands":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Missing commands";
+          case "zh-Hans": return "缺少命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.missing_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Missing configuration";
+          case "zh-Hans": return "缺少配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.missing_environment_variables":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Missing environment variables";
+          case "zh-Hans": return "缺少环境变量";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.name_installed":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["name"]) + " installed.";
+          case "zh-Hans": return "已安装 " + String(args["name"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.needs_setup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Needs Setup";
+          case "zh-Hans": return "待设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.new_mcp_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New MCP server";
+          case "zh-Hans": return "新增 MCP 服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_catalog_matches":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No catalog matches";
+          case "zh-Hans": return "没有匹配的扩展";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_installed_extensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No installed extensions";
+          case "zh-Hans": return "没有已安装的扩展";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_key_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No key saved.";
+          case "zh-Hans": return "尚未保存密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_marketplaces_registered":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No marketplaces registered.";
+          case "zh-Hans": return "尚未添加插件市场。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_matching_plugins":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching plugins.";
+          case "zh-Hans": return "没有匹配的插件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_mcp_servers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No MCP servers.";
+          case "zh-Hans": return "暂无 MCP 服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_plugins_installed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No plugins installed.";
+          case "zh-Hans": return "尚未安装插件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_skills_are_installed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No skills are installed.";
+          case "zh-Hans": return "尚未安装技能。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.no_skills_match_this_filter":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No skills match this filter.";
+          case "zh-Hans": return "没有符合此筛选条件的技能。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.official":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Official";
+          case "zh-Hans": return "官方";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.on_demand_discovery":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "On-demand discovery";
+          case "zh-Hans": return "按需发现";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.one_argument_per_line":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "One argument per line";
+          case "zh-Hans": return "每行一个参数";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.open_homepage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open homepage";
+          case "zh-Hans": return "打开主页";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.open_mcp_server_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open MCP server " + String(args["id"]);
+          case "zh-Hans": return "打开 MCP 服务 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.open_skill_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open skill " + String(args["id"]);
+          case "zh-Hans": return "打开技能 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.other_mcp_servers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Other MCP servers";
+          case "zh-Hans": return "其他 MCP 服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.plugin_install_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plugin install source";
+          case "zh-Hans": return "插件安装来源";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.plugin_installed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plugin installed.";
+          case "zh-Hans": return "插件已安装。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.plugin_name_or_description":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plugin name or description";
+          case "zh-Hans": return "插件名称或说明";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.plugin_removed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plugin removed.";
+          case "zh-Hans": return "插件已移除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.plugin_state_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plugin state saved.";
+          case "zh-Hans": return "插件状态已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.plugin_updated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Plugin updated.";
+          case "zh-Hans": return "插件已更新。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.project":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Project";
+          case "zh-Hans": return "项目";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_action_failed_detail":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "detail") || typeof args["detail"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider action failed: " + String(args["detail"]);
+          case "zh-Hans": return "提供商操作失败：" + String(args["detail"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_configuration_failed_detail":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "detail") || typeof args["detail"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider configuration failed: " + String(args["detail"]);
+          case "zh-Hans": return "提供商配置失败：" + String(args["detail"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_configuration_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider configuration saved.";
+          case "zh-Hans": return "提供商配置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_error_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider error · " + String(args["value"]);
+          case "zh-Hans": return "提供商错误 · " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_start_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider start completed.";
+          case "zh-Hans": return "启动提供商已完成。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_start_reported_an_error_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "error") || typeof args["error"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider start reported an error: " + String(args["error"]);
+          case "zh-Hans": return "启动提供商时出错：" + String(args["error"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_start_returned_an_invalid_receipt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider start returned an invalid receipt.";
+          case "zh-Hans": return "启动提供商返回了无效回执。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_status_unavailable_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider status unavailable · " + String(args["name"]);
+          case "zh-Hans": return "提供商状态不可用 · " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_stop_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider stop completed.";
+          case "zh-Hans": return "停止提供商已完成。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_stop_reported_an_error_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "error") || typeof args["error"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider stop reported an error: " + String(args["error"]);
+          case "zh-Hans": return "停止提供商时出错：" + String(args["error"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.provider_stop_returned_an_invalid_receipt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider stop returned an invalid receipt.";
+          case "zh-Hans": return "停止提供商返回了无效回执。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ready";
+          case "zh-Hans": return "就绪";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh";
+          case "zh-Hans": return "刷新";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.refresh_extensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh extensions";
+          case "zh-Hans": return "刷新扩展";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.refresh_mcp_provider_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh MCP Provider status";
+          case "zh-Hans": return "刷新 MCP 提供商状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.refresh_mcp_servers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh MCP servers";
+          case "zh-Hans": return "刷新 MCP 服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.refresh_plugins":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh plugins";
+          case "zh-Hans": return "刷新插件";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.refresh_provider_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh Provider status";
+          case "zh-Hans": return "刷新提供商状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.refresh_skill_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh skill status";
+          case "zh-Hans": return "刷新技能状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remote_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remote connection";
+          case "zh-Hans": return "远程连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove";
+          case "zh-Hans": return "移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove_entry":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["name"]);
+          case "zh-Hans": return "移除 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove_marketplace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove marketplace";
+          case "zh-Hans": return "移除市场";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove_marketplace_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove marketplace " + String(args["name"]);
+          case "zh-Hans": return "移除市场 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove_mcp_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove MCP server";
+          case "zh-Hans": return "移除 MCP 服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove_mcp_server_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove MCP server " + String(args["id"]);
+          case "zh-Hans": return "移除 MCP 服务 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove_plugin_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove plugin " + String(args["name"]);
+          case "zh-Hans": return "移除插件 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove_skill":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove skill";
+          case "zh-Hans": return "移除技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.remove_variable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove variable";
+          case "zh-Hans": return "移除变量";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.repository_or_local_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Repository or local directory";
+          case "zh-Hans": return "仓库或本地目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.required_values_values":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "values") || typeof args["values"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Required values: " + String(args["values"]) + ".";
+          case "zh-Hans": return "必填项：" + String(args["values"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.requirements":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Requirements";
+          case "zh-Hans": return "运行条件";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.requirements_met":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Requirements met.";
+          case "zh-Hans": return "已满足运行条件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.retry_capability_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry capability settings";
+          case "zh-Hans": return "重试加载能力设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.review_extension_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review extension " + String(args["name"]);
+          case "zh-Hans": return "查看扩展 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.review_installation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review installation";
+          case "zh-Hans": return "查看安装信息";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.runtime":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Runtime";
+          case "zh-Hans": return "运行状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.runtime_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Runtime: " + String(args["reason"]);
+          case "zh-Hans": return "运行状态：" + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.save_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save API key";
+          case "zh-Hans": return "保存 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.save_mcp_server":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save MCP server";
+          case "zh-Hans": return "保存 MCP 服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.scope_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "disabled";
+          case "zh-Hans": return "禁用";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.scope_scope":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "scope") || typeof args["scope"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Scope: " + String(args["scope"]);
+          case "zh-Hans": return "作用域：" + String(args["scope"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.scope_standalone":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "standalone";
+          case "zh-Hans": return "独立";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.scope_system":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "system";
+          case "zh-Hans": return "系统";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.scope_tool":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "tool";
+          case "zh-Hans": return "工具";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.search_extension_catalog":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search extension catalog";
+          case "zh-Hans": return "搜索扩展目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.search_marketplace_plugins":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search marketplace plugins";
+          case "zh-Hans": return "搜索市场插件";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.search_marketplaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search marketplaces";
+          case "zh-Hans": return "搜索市场";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.server_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Server name";
+          case "zh-Hans": return "服务名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.set_skill_scope_scope":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "scope") || typeof args["scope"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set skill scope " + String(args["scope"]);
+          case "zh-Hans": return "设置技能作用域：" + String(args["scope"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.sha_256_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "SHA-256 " + String(args["value"]);
+          case "zh-Hans": return "SHA-256 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skill_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skill API key";
+          case "zh-Hans": return "技能 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skill_dependency_installed_and_status_refreshed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skill dependency installed and status refreshed.";
+          case "zh-Hans": return "已安装依赖并确认技能状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skill_removed_and_refreshed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skill removed and refreshed.";
+          case "zh-Hans": return "已移除技能并刷新目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skill_settings_confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skill settings confirmed.";
+          case "zh-Hans": return "已确认技能设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skill_source_url_or_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skill source URL or path";
+          case "zh-Hans": return "技能来源网址或路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skill_status_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skill status is unavailable.";
+          case "zh-Hans": return "无法读取技能状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skills":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skills";
+          case "zh-Hans": return "技能";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skills_installed_and_refreshed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skills installed and refreshed.";
+          case "zh-Hans": return "已安装技能并刷新目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.skills_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Skills require administrator permission.";
+          case "zh-Hans": return "管理技能需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.start_mcp_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start MCP Provider";
+          case "zh-Hans": return "启动 MCP 提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.start_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start Provider";
+          case "zh-Hans": return "启动提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.starting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Starting";
+          case "zh-Hans": return "正在启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.state_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "State · " + String(args["value"]);
+          case "zh-Hans": return "状态 · " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.stop_mcp_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop MCP Provider";
+          case "zh-Hans": return "停止 MCP 提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.stop_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop Provider";
+          case "zh-Hans": return "停止提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.supported_operating_systems":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Supported operating systems";
+          case "zh-Hans": return "支持的系统";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.sync":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sync";
+          case "zh-Hans": return "同步";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.sync_all_marketplaces":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sync all marketplaces";
+          case "zh-Hans": return "同步所有市场";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.sync_marketplace_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sync marketplace " + String(args["name"]);
+          case "zh-Hans": return "同步市场 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_configuration_outcome_is_unknown_refresh_provider_status_before":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The configuration outcome is unknown. Refresh provider status before retrying.";
+          case "zh-Hans": return "配置结果未知。请刷新提供商状态后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_gateway_did_not_confirm_an_installed_skill":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm an installed skill.";
+          case "zh-Hans": return "Gateway 未确认技能已安装。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_gateway_did_not_confirm_skill_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm skill removal.";
+          case "zh-Hans": return "Gateway 未确认技能已移除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_gateway_did_not_confirm_the_dependency_installation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm the dependency installation.";
+          case "zh-Hans": return "Gateway 未确认依赖已安装。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_gateway_did_not_confirm_the_requested_skill_setting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm the requested skill setting.";
+          case "zh-Hans": return "Gateway 未确认所请求的技能设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_mcp_change_may_have_reached_the_gateway_refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The MCP change may have reached the Gateway. Refresh to check the saved state.";
+          case "zh-Hans": return "Gateway 可能已收到 MCP 变更。请刷新以确认保存状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_outcome_is_unknown_refresh_installed_extensions_before_repeating":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The outcome is unknown. Refresh installed extensions before repeating the action.";
+          case "zh-Hans": return "操作结果未知。请刷新已安装的扩展后再试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_outcome_is_unknown_refresh_plugins_before_repeating_the":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The outcome is unknown. Refresh plugins before repeating the change.";
+          case "zh-Hans": return "操作结果未知。请先刷新插件再重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_provider_action_outcome_is_unknown_refresh_provider_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The provider action outcome is unknown. Refresh provider status before retrying.";
+          case "zh-Hans": return "提供商操作结果未知。请刷新提供商状态后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_skills_provider_is_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Skills provider is disabled.";
+          case "zh-Hans": return "技能提供程序已禁用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_skills_provider_is_dormant_refresh_to_start_it":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Skills provider is dormant. Refresh to start it.";
+          case "zh-Hans": return "技能提供程序处于休眠状态。刷新即可启动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.the_skills_provider_is_unavailable_check_the_selected_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Skills provider is unavailable. Check the selected provider revision and try refreshing.";
+          case "zh-Hans": return "技能提供程序不可用。请检查所选版本，然后重试刷新。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.this_removes_the_saved_mcp_server_definition_and_its":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This removes the saved MCP server definition and its usage history.";
+          case "zh-Hans": return "此操作会移除已保存的 MCP 服务定义及其用量记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.this_setting_changed_review_its_current_value_and_try":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This setting changed. Review its current value and try again.";
+          case "zh-Hans": return "此设置已变更。请确认当前值后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.this_skill_has_no_editable_activation_setting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This skill has no editable activation setting.";
+          case "zh-Hans": return "此技能的启用状态不可编辑。";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.update":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update";
+          case "zh-Hans": return "更新";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.update_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update available";
+          case "zh-Hans": return "有可用更新";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.update_plugin_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update plugin " + String(args["name"]);
+          case "zh-Hans": return "更新插件 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.usage_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Usage unavailable";
+          case "zh-Hans": return "用量未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.value":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Value";
+          case "zh-Hans": return "值";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.variable_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Variable name";
+          case "zh-Hans": return "变量名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.version_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Version " + String(args["value"]);
+          case "zh-Hans": return "版本 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.waiting_for_dependencies":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for dependencies";
+          case "zh-Hans": return "等待依赖";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.warning_item":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "item") || typeof args["item"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Warning: " + String(args["item"]);
+          case "zh-Hans": return "警告：" + String(args["item"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.working":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Working…";
+          case "zh-Hans": return "处理中…";
+        }
+        throw new RangeError("Unknown locale");
+      case "extensions.panel.workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workspace";
+          case "zh-Hans": return "工作区";
         }
         throw new RangeError("Unknown locale");
       case "memory.panel.all_notes":

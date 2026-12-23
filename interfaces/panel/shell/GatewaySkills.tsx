@@ -1,3 +1,4 @@
+import { type MessageRef, type Translator, messageSignal } from "../i18n";
 import { cleanup, computed, effect, openUrl, signal, Text, View } from "nsh";
 import {
   PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelRow, PanelSection, PanelStatus,
@@ -9,33 +10,19 @@ import {
 } from "./skillSettings";
 
 const scopes: readonly SkillScope[] = ["system", "tool", "standalone", "disabled"];
-const scopeNames = { system: "系统", tool: "工具", standalone: "独立", disabled: "禁用" };
+const scopeNames = { system: (t: Translator) => t("extensions.panel.scope_system"), tool: (t: Translator) => t("extensions.panel.scope_tool"), standalone: (t: Translator) => t("extensions.panel.scope_standalone"), disabled: (t: Translator) => t("extensions.panel.scope_disabled") };
 const tabNames = {
-  all: ["All", "全部"], ready: ["Ready", "就绪"], setup: ["Needs Setup", "待设置"], disabled: ["Disabled", "已禁用"],
+  all: ({ key: "extensions.panel.all", args: undefined } as const), ready: ({ key: "extensions.panel.ready", args: undefined } as const), setup: ({ key: "extensions.panel.needs_setup", args: undefined } as const), disabled: ({ key: "extensions.panel.disabled", args: undefined } as const),
 } as const;
-const sourceNames: Record<string, string> = { Official: "官方", Workspace: "工作区" };
+const sourceNames: Record<string, (t: Translator) => string> = { Official: t => t("extensions.panel.official"), Workspace: t => t("extensions.panel.workspace") };
 const requirementNames = {
-  bins: ["Missing commands", "缺少命令"], env: ["Missing environment variables", "缺少环境变量"],
-  config: ["Missing configuration", "缺少配置"], os: ["Supported operating systems", "支持的系统"],
+  bins: ({ key: "extensions.panel.missing_commands", args: undefined } as const), env: ({ key: "extensions.panel.missing_environment_variables", args: undefined } as const),
+  config: ({ key: "extensions.panel.missing_configuration", args: undefined } as const), os: ({ key: "extensions.panel.supported_operating_systems", args: undefined } as const),
 } as const;
-const catalogNotices: Record<string, readonly [string, string]> = {
-  dormant: ["The Skills provider is dormant. Refresh to start it.", "技能提供程序处于休眠状态。刷新即可启动。"],
-  disabled: ["The Skills provider is disabled.", "技能提供程序已禁用。"],
-  unavailable: ["The Skills provider is unavailable. Check the selected provider revision and try refreshing.", "技能提供程序不可用。请检查所选版本，然后重试刷新。"],
-};
-const knownErrors: Record<string, string> = {
-  "Skills require administrator permission.": "管理技能需要管理员权限。",
-  "Skill status is unavailable.": "无法读取技能状态。",
-  "This setting changed. Review its current value and try again.": "此设置已变更。请确认当前值后重试。",
-  "This skill has no editable activation setting.": "此技能的启用状态不可编辑。",
-  "The Gateway did not confirm the requested skill setting.": "Gateway 未确认所请求的技能设置。",
-  "The Gateway did not confirm an installed skill.": "Gateway 未确认技能已安装。",
-  "The Gateway did not confirm skill removal.": "Gateway 未确认技能已移除。",
-  "The Gateway did not confirm the dependency installation.": "Gateway 未确认依赖已安装。",
-  "API key cannot be empty.": "API 密钥不能为空。",
-  "Gateway returned an unreadable capability receipt.": "Gateway 返回了无法读取的能力设置回执。",
-  "Saved. Restart the Gateway to apply this change.": "已保存。重启 Gateway 后生效。",
-  "Saved. The Gateway could not apply this change.": "已保存。Gateway 无法应用此更改。",
+const catalogNotices: Record<string, MessageRef> = {
+  dormant: ({ key: "extensions.panel.the_skills_provider_is_dormant_refresh_to_start_it", args: undefined } as const),
+  disabled: ({ key: "extensions.panel.the_skills_provider_is_disabled", args: undefined } as const),
+  unavailable: ({ key: "extensions.panel.the_skills_provider_is_unavailable_check_the_selected_provider", args: undefined } as const),
 };
 
 function Readiness(props: { state: SkillReadiness; label: string }) {
@@ -43,8 +30,8 @@ function Readiness(props: { state: SkillReadiness; label: string }) {
     ? "bg-accent text-accent-foreground" : "bg-muted text-muted-foreground"}`}>{props.label}</Text>;
 }
 
-export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) {
-  const model = createSkillSettings(props.sdk);
+export function GatewaySkills(props: { sdk: PanelSdk; t: Translator }) {
+  const model = createSkillSettings(props.sdk, props.t);
   cleanup(() => model.dispose());
   const tab = signal<SkillTab>("all");
   const selectedId = signal<string | null>(null);
@@ -52,12 +39,10 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
   const source = signal("");
   const credential = signal("");
   const removePending = signal(false);
-  const confirmation = signal("");
+  const confirmation = messageSignal(props.t);
   const linkFailed = signal(false);
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
-  const translated = (copy: readonly [string, string]) => copy[props.chinese() ? 1 : 0];
-  const scopeName = (scope: SkillScope) => t(scope, scopeNames[scope]);
-  const sourceName = (label: string) => t(label, sourceNames[label] ?? label);
+  const scopeName = (scope: SkillScope) => scopeNames[scope](props.t);
+  const sourceName = (label: string) => Object.hasOwn(sourceNames, label) ? sourceNames[label](props.t) : label;
   const projection = computed(() => projectSkills(model.skills()));
   const groups = computed(() => {
     const filter = tab();
@@ -89,10 +74,10 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
     if (selectedId() && !selected()) clearDetail();
   });
 
-  async function perform(action: () => Promise<boolean>, message: readonly [string, string]) {
+  async function perform(action: () => Promise<boolean>, message: MessageRef) {
     confirmation.set("");
     if (!await action()) return false;
-    confirmation.set(translated(message));
+    confirmation.set(message);
     return true;
   }
 
@@ -105,31 +90,31 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
   function activationControl(skill: () => SkillStatus, detail = false) {
     const enabled = () => activation(skill())?.configured_enabled ?? !skill().disabled;
     const editable = () => model.activation.unsupported() || activation(skill())?.editable === true;
-    const caption = () => enabled() ? t("Disable skill", "禁用技能") : t("Enable skill", "启用技能");
+    const caption = () => enabled() ? props.t("extensions.panel.disable_skill") : props.t("extensions.panel.enable_skill");
     return <If when={editable()} else={detail && !model.activation.loading() &&
-      <Text class="text-sm text-muted-foreground">{t("This skill has no editable activation setting.", "此技能的启用状态不可编辑。")}</Text>}>
+      <Text class="text-sm text-muted-foreground">{props.t("extensions.panel.this_skill_has_no_editable_activation_setting")}</Text>}>
       <PanelAction label={caption()} accessibilityLabel={detail ? caption() : `${caption()}: ${skill().name}`}
         disabled={model.busy() || model.activation.writing() !== null}
-        onPress={() => void perform(() => model.setEnabled(skill(), !enabled()), ["Skill settings confirmed.", "已确认技能设置。"])} />
+        onPress={() => void perform(() => model.setEnabled(skill(), !enabled()), ({ key: "extensions.panel.skill_settings_confirmed", args: undefined } as const))} />
     </If>;
   }
 
   return <View class="w-full max-w-3xl gap-4">
     <View class="flex-row flex-wrap items-start justify-between gap-3">
       <View class="min-w-0 gap-1">
-        <PanelHeading level={1}>{t("Skills", "技能")}</PanelHeading>
-        <Text class="text-sm text-muted-foreground">{t("Manage installed skills and their requirements.", "管理已安装的技能及其运行条件。")}</Text>
+        <PanelHeading level={1}>{props.t("extensions.panel.skills")}</PanelHeading>
+        <Text class="text-sm text-muted-foreground">{props.t("extensions.panel.manage_installed_skills_and_their_requirements")}</Text>
       </View>
       <PanelRow>
-        <PanelAction label={t("Refresh", "刷新")} accessibilityLabel={t("Refresh skill status", "刷新技能状态")} disabled={model.busy()}
+        <PanelAction label={props.t("extensions.panel.refresh")} accessibilityLabel={props.t("extensions.panel.refresh_skill_status")} disabled={model.busy()}
           onPress={() => { confirmation.set(""); void model.refresh(); }} />
-        <PanelAction tone="primary" label={t("Add Skill", "添加技能")} disabled={model.busy()} onPress={() => {
+        <PanelAction tone="primary" label={props.t("extensions.panel.add_skill")} disabled={model.busy()} onPress={() => {
           clearDetail(); confirmation.set(""); source.set(""); adding.set(true);
         }} />
       </PanelRow>
     </View>
-    <If when={model.busy()}><PanelStatus message={t("Loading skill status…", "正在读取技能状态…")} /></If>
-    <If when={failure()}>{(error) => <PanelStatus error message={t(error(), knownErrors[error()] ?? error())} />}</If>
+    <If when={model.busy()}><PanelStatus message={props.t("extensions.panel.loading_skill_status")} /></If>
+    <If when={failure()}>{(error) => <PanelStatus error message={error()} />}</If>
     <If when={confirmation() && !failure()}><PanelStatus message={confirmation()} /></If>
     <If when={adding()} else={
       <If when={selected()} else={
@@ -138,16 +123,16 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
             <Each of={skillTabs} key={(value) => value}>{(value) => (
               <PanelAction tone="quiet" selected={tab() === value()} accessibilityState={{ selected: tab() === value() }}
                 class="border-border selected:border-primary selected:bg-(--pane-raised)"
-                label={`${translated(tabNames[value()])} (${projection().counts[value()]})`} onPress={() => tab.set(value())} />
+                label={`${props.t(tabNames[value()])} (${projection().counts[value()]})`} onPress={() => tab.set(value())} />
             )}</Each>
           </PanelRow>
           <If when={catalogNotice()}>{(notice) => <PanelSection>
-            <Text class="text-sm text-muted-foreground">{translated(notice())}</Text>
+            <Text class="text-sm text-muted-foreground">{props.t(notice())}</Text>
           </PanelSection>}</If>
           <If when={model.catalog() === "ready" && !groups().length}>
             <PanelEmpty text={projection().counts.all
-              ? t("No skills match this filter.", "没有符合此筛选条件的技能。")
-              : t("No skills are installed.", "尚未安装技能。")} />
+              ? props.t("extensions.panel.no_skills_match_this_filter")
+              : props.t("extensions.panel.no_skills_are_installed")} />
           </If>
           <Each of={groups()} key={(group) => group.source}>{(group) => <View class="gap-2">
             <PanelHeading level={2}>{sourceName(group().source)}</PanelHeading>
@@ -155,7 +140,7 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
               <PanelSection>
                 <View class="flex-row flex-wrap items-center justify-between gap-3">
                   <PanelAction tone="quiet" class="min-w-0 flex-1 flex-col items-start justify-start gap-1 p-1"
-                    accessibilityLabel={t(`Open skill ${row().skill.id}`, `打开技能 ${row().skill.id}`)} disabled={model.busy()}
+                    accessibilityLabel={props.t("extensions.panel.open_skill_id", { id: String(row().skill.id) })} disabled={model.busy()}
                     onPress={() => showSkill(row().skill)}>
                     <View class="flex-row items-center gap-2">
                       <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>{row().skill.emoji || "◇"}</Text>
@@ -163,7 +148,7 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
                     </View>
                     <If when={row().skill.description}><Text class="text-sm text-muted-foreground">{row().skill.description}</Text></If>
                   </PanelAction>
-                  <Readiness state={row().readiness} label={translated(tabNames[row().readiness])} />
+                  <Readiness state={row().readiness} label={props.t(tabNames[row().readiness])} />
                   {activationControl(() => row().skill)}
                 </View>
               </PanelSection>
@@ -171,66 +156,66 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
           </View>}</Each>
         </View>
       }>{(skill) => <View class="gap-3">
-        <PanelAction class="self-start" label={t("Back to skills", "返回技能列表")} onPress={() => { clearDetail(); confirmation.set(""); }} />
+        <PanelAction class="self-start" label={props.t("extensions.panel.back_to_skills")} onPress={() => { clearDetail(); confirmation.set(""); }} />
         <PanelSection gap="gap-3">
           <Text class="text-xl font-semibold text-foreground">{skill().name}</Text>
           <View class="flex-row flex-wrap items-center gap-2">
             <Text class="text-sm text-muted-foreground">{sourceName(skill().source_label)}</Text>
-            <Readiness state={selectedState()} label={translated(tabNames[selectedState()])} />
+            <Readiness state={selectedState()} label={props.t(tabNames[selectedState()])} />
           </View>
           <If when={skill().description}><Text class="text-sm text-foreground">{skill().description}</Text></If>
           <If when={skill().user_invocable && !skill().disabled && skill().scope !== "disabled"}>
-            <Text class="text-sm text-muted-foreground">{t(`In chat, use /${skill().id}`, `在会话中使用 /${skill().id}`)}</Text>
+            <Text class="text-sm text-muted-foreground">{props.t("extensions.panel.in_chat_use_id", { id: String(skill().id) })}</Text>
           </If>
-          <If when={homepage()}>{(url) => <PanelAction class="self-start" label={t("Open homepage", "打开主页")}
+          <If when={homepage()}>{(url) => <PanelAction class="self-start" label={props.t("extensions.panel.open_homepage")}
             onPress={() => void openUrl(url()).then((result) => linkFailed.set(!result.opened), () => linkFailed.set(true))} />}</If>
-          <If when={linkFailed()}><PanelStatus error message={t("Could not open the homepage.", "无法打开主页。")} /></If>
+          <If when={linkFailed()}><PanelStatus error message={props.t("extensions.panel.could_not_open_the_homepage")} /></If>
         </PanelSection>
-        <PanelSection gap="gap-3" title={t("Requirements", "运行条件")}>
+        <PanelSection gap="gap-3" title={props.t("extensions.panel.requirements")}>
           <Each of={skillRequirements} key={(key) => key}>{(key) => <If when={skill().missing?.[key()]?.length}>
-            <Text class="text-sm text-muted-foreground">{`${translated(requirementNames[key()])}: ${skill().missing?.[key()]?.join(", ")}`}</Text>
+            <Text class="text-sm text-muted-foreground">{`${props.t(requirementNames[key()])}: ${skill().missing?.[key()]?.join(", ")}`}</Text>
           </If>}</Each>
           <If when={skill().eligible && !skillRequirements.some((key) => skill().missing?.[key]?.length)}>
-            <Text class="text-sm text-muted-foreground">{t("Requirements met.", "已满足运行条件。")}</Text>
+            <Text class="text-sm text-muted-foreground">{props.t("extensions.panel.requirements_met")}</Text>
           </If>
           <Each of={(skill().install_options ?? []).filter((option) => !option.bins?.length ||
             option.bins.some((bin) => skill().missing?.bins?.includes(bin)))} key={(option) => option.id}>{(option) => (
-            <PanelAction class="self-start" label={t(`Install dependency: ${option().label}`, `安装依赖：${option().label}`)}
+            <PanelAction class="self-start" label={props.t("extensions.panel.install_dependency_label", { label: String(option().label) })}
               disabled={model.busy()} onPress={() => void perform(
-                () => model.installDependency(skill().id, option().id), ["Skill dependency installed and status refreshed.", "已安装依赖并确认技能状态。"],
+                () => model.installDependency(skill().id, option().id), ({ key: "extensions.panel.skill_dependency_installed_and_status_refreshed", args: undefined } as const),
               )} />
           )}</Each>
         </PanelSection>
-        <If when={skill().primary_env}>{(env) => <PanelSection gap="gap-3" title={`${t("API key", "API 密钥")} · ${env()}`}>
-          <Text class="text-sm text-muted-foreground">{skill().api_key_set ? t("Key saved in Vault.", "密钥已保存到 Vault。") : t("No key saved.", "尚未保存密钥。")}</Text>
-          <PanelInput accessibilityLabel={t("Skill API key", "技能 API 密钥")} placeholder={t("Enter API key", "输入 API 密钥")}
+        <If when={skill().primary_env}>{(env) => <PanelSection gap="gap-3" title={`${props.t("extensions.panel.api_key")} · ${env()}`}>
+          <Text class="text-sm text-muted-foreground">{skill().api_key_set ? props.t("extensions.panel.key_saved_in_vault") : props.t("extensions.panel.no_key_saved")}</Text>
+          <PanelInput accessibilityLabel={props.t("extensions.panel.skill_api_key")} placeholder={props.t("extensions.panel.enter_api_key")}
             value={credential()} masked autoCorrect={false} disabled={model.busy()} onChange={({ value }) => credential.set(value)} />
-          <PanelAction class="self-start" label={t("Save API key", "保存 API 密钥")} disabled={model.busy() || !credential().trim()}
+          <PanelAction class="self-start" label={props.t("extensions.panel.save_api_key")} disabled={model.busy() || !credential().trim()}
             onPress={() => void (async () => {
-              if (await perform(() => model.saveApiKey(skill().id, credential().trim()), ["API key saved.", "已保存 API 密钥。"])) credential.set("");
+              if (await perform(() => model.saveApiKey(skill().id, credential().trim()), ({ key: "extensions.panel.api_key_saved", args: undefined } as const))) credential.set("");
             })()} />
         </PanelSection>}</If>
-        <PanelSection gap="gap-3" title={t("Activation", "启用设置")}>
+        <PanelSection gap="gap-3" title={props.t("extensions.panel.activation")}>
           <PanelRow>{activationControl(skill, true)}</PanelRow>
-          <Text class="text-sm text-muted-foreground">{t(`Scope: ${skill().scope}`, `作用域：${scopeName(skill().scope)}`)}</Text>
+          <Text class="text-sm text-muted-foreground">{props.t("extensions.panel.scope_scope", { scope: String(scopeName(skill().scope)) })}</Text>
           <PanelRow>
             <Each of={scopes} key={(scope) => scope}>{(scope) => (
-              <PanelAction label={scopeName(scope())} accessibilityLabel={t(`Set skill scope ${scope()}`, `设置技能作用域：${scopeName(scope())}`)}
+              <PanelAction label={scopeName(scope())} accessibilityLabel={props.t("extensions.panel.set_skill_scope_scope", { scope: String(scopeName(scope())) })}
                 disabled={model.busy() || skill().scope === scope()} onPress={() => void perform(
-                  () => model.setScope(skill().id, scope()), ["Skill settings confirmed.", "已确认技能设置。"],
+                  () => model.setScope(skill().id, scope()), ({ key: "extensions.panel.skill_settings_confirmed", args: undefined } as const),
                 )} />
             )}</Each>
           </PanelRow>
         </PanelSection>
         <If when={removable()}>
-          <PanelAction tone="danger" class="self-start" label={t("Remove skill", "移除技能")} disabled={model.busy()}
+          <PanelAction tone="danger" class="self-start" label={props.t("extensions.panel.remove_skill")} disabled={model.busy()}
             onPress={() => removePending.set(true)} />
           <If when={removePending()}>
             {/* A refused removal closes the dialog, so its error line is not hidden behind it. */}
-            <PanelDialog title={t(`Remove ${skill().name}?`, `移除 ${skill().name}？`)}
-              cancel={{ label: t("Cancel skill removal", "取消移除技能"), run: () => removePending.set(false) }}
-              confirm={{ label: t("Confirm skill removal", "确认移除技能"), tone: "danger", disabled: model.busy(), run: async () => {
-                const removed = await perform(() => model.remove(skill().id), ["Skill removed and refreshed.", "已移除技能并刷新目录。"]);
+            <PanelDialog title={props.t("extensions.panel.confirm_remove_name", { name: String(skill().name) })}
+              cancel={{ label: props.t("extensions.panel.cancel_skill_removal"), run: () => removePending.set(false) }}
+              confirm={{ label: props.t("extensions.panel.confirm_skill_removal"), tone: "danger", disabled: model.busy(), run: async () => {
+                const removed = await perform(() => model.remove(skill().id), ({ key: "extensions.panel.skill_removed_and_refreshed", args: undefined } as const));
                 removePending.set(false);
                 if (removed) clearDetail();
               } }} />
@@ -238,18 +223,18 @@ export function GatewaySkills(props: { sdk: PanelSdk; chinese: () => boolean }) 
         </If>
       </View>}</If>
     }>
-      <PanelSection gap="gap-3" title={t("Add Skill", "添加技能")}>
-        <PanelInput accessibilityLabel={t("Skill source URL or path", "技能来源网址或路径")}
-          placeholder={t("Git URL, ZIP URL, or local path", "Git 网址、ZIP 网址或本地路径")}
+      <PanelSection gap="gap-3" title={props.t("extensions.panel.add_skill")}>
+        <PanelInput accessibilityLabel={props.t("extensions.panel.skill_source_url_or_path")}
+          placeholder={props.t("extensions.panel.git_url_zip_url_or_local_path")}
           value={source()} disabled={model.busy()} autoCorrect={false} onChange={({ value }) => source.set(value)} />
         <PanelRow>
-          <PanelAction tone="primary" label={t("Install skills", "安装技能")} disabled={model.busy() || !source().trim()}
+          <PanelAction tone="primary" label={props.t("extensions.panel.install_skills")} disabled={model.busy() || !source().trim()}
             onPress={() => void (async () => {
-              if (await perform(() => model.install(source().trim()), ["Skills installed and refreshed.", "已安装技能并刷新目录。"])) {
+              if (await perform(() => model.install(source().trim()), ({ key: "extensions.panel.skills_installed_and_refreshed", args: undefined } as const))) {
                 source.set(""); adding.set(false); tab.set("all");
               }
             })()} />
-          <PanelAction label={t("Cancel", "取消")} disabled={model.busy()} onPress={() => { source.set(""); adding.set(false); }} />
+          <PanelAction label={props.t("common.cancel")} disabled={model.busy()} onPress={() => { source.set(""); adding.set(false); }} />
         </PanelRow>
       </PanelSection>
     </If>

@@ -1,3 +1,5 @@
+import { type Translator } from "../i18n";
+import { createTranslator } from "../i18n";
 import { expect, test } from "nsh/test";
 import { RpcError, type PanelSdk } from "./sdk";
 import { createSkillSettings, type SkillStatus } from "./skillSettings";
@@ -40,7 +42,7 @@ function modelFixture(answers: Record<string, (params: Record<string, unknown>) 
       return () => listeners.delete(listener);
     },
   } as unknown as PanelSdk;
-  const model = createSkillSettings(sdk);
+  const model = createSkillSettings(sdk, createTranslator(() => "en"));
   return {
     model, calls,
     emit(topic: string, data: unknown = {}) {
