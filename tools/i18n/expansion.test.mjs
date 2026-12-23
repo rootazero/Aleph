@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { cpSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
+import { mirror } from './test-mirror.mjs';
 
 // Run the production settings controller without a renderer or live Gateway.
 function loadPanel(read) {
@@ -71,12 +72,26 @@ fn main() {
   execFileSync('cargo', ['run', '--quiet', '--manifest-path', join(probe, 'Cargo.toml'), '--target-dir', join(probe, 'target'), '--', saved]);
 }
 
+test('the expansion baseline excludes an existing French catalog', context => {
+  const source = join(mirror(context), 'locales');
+  const file = join(source, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  manifest.locales.push({tag:'fr', aliases:[], configValue:'fr', nativeName:'Français', pluralRule:'fr', published:false});
+  writeFileSync(file, JSON.stringify(manifest));
+  mkdirSync(join(source, 'fr'), {recursive:true});
+  writeFileSync(join(source, 'fr/chat.json'), JSON.stringify({send:'Envoyer'}));
+  const root = mirror(context, source);
+  const baseline = JSON.parse(readFileSync(join(root, 'locales/manifest.json'), 'utf8'));
+  assert.deepEqual(baseline.locales.map(locale => locale.tag), ['en', 'zh-Hans']);
+  assert.doesNotThrow(() => mkdirSync(join(root, 'locales/fr')));
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), manifest);
+});
+
 test('third_language_round_trip', async context => {
-  const root = mkdtempSync(resolve('tools/i18n/expansion-'));
-  context.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const root = mirror(context);
   const read = path => readFileSync(join(root, path), 'utf8');
   const write = (path, data) => writeFileSync(join(root, path), JSON.stringify(data));
-  for (const path of ['locales', 'tools/i18n/cldr', 'interfaces/panel/web/host.js', 'interfaces/panel/i18n/index.ts',
+  for (const path of ['interfaces/panel/web/host.js', 'interfaces/panel/i18n/index.ts',
     'interfaces/panel/modules/chatIdempotency.ts', 'interfaces/panel/shell/GatewayGeneral.tsx', 'shared/i18n/src/lib.rs',
     'src/gateway/i18n.rs', 'shared/protocol/src/receipt.rs', 'interfaces/tui/src/tui/app/events.rs']) {
     cpSync(path, join(root, path), { recursive: true });

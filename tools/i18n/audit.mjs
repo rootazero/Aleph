@@ -28,13 +28,39 @@ function domainOf(path) {
     : /canvas/i.test(path) ? 'canvas' : /\/ui\//.test(path) ? 'common' : 'shell';
 }
 
+// Follow only the value branches, never a conditional's predicate or an RPC identifier.
+function isTranslationKey(path, node) {
+  let value = node;
+  while (ts.isParenthesizedExpression(value.parent) ||
+    (ts.isConditionalExpression(value.parent) && value.parent.condition !== value)) value = value.parent;
+  const parent = value.parent;
+  if (ts.isCallExpression(parent) && parent.arguments[0] === value) {
+    const callee = parent.expression.getText();
+    if (callee === 't' || callee.endsWith('.t')) return true;
+    // Local translator alias and state setters consumed by a translator on render.
+    return (path === 'interfaces/panel/shell/GatewayEmbeddingProviders.tsx' && callee === 'label') ||
+      (path === 'interfaces/panel/shell/GatewayGeneral.tsx' && callee === 'notice.set') ||
+      (path === 'interfaces/panel/shell/FirstAIWizard.tsx' && callee === 'error.set');
+  }
+  if (ts.isPropertyAssignment(parent) && parent.initializer === value && parent.name.text === 'key') {
+    return parent.parent.properties.some(field => field.name?.text === 'args') ||
+      path === 'interfaces/panel/shell/GatewayGeneral.tsx';
+  }
+  if (path === 'interfaces/panel/shell/FirstAIWizard.tsx' && ts.isReturnStatement(parent)) {
+    return ts.findAncestor(parent, ts.isFunctionDeclaration)?.name?.text === 'explain';
+  }
+  return path === 'interfaces/panel/i18n/index.ts' && ts.isBinaryExpression(parent) &&
+    parent.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken && parent.left.getText() === 'id' &&
+    ts.findAncestor(parent, ts.isFunctionDeclaration)?.name?.text === 'receiptMessage';
+}
+
 // Record literal positions inside language choices, never their JSX siblings.
 function localeLiterals(path, source, references) {
   const positions = new Set();
   if (!/\.[cm]?[jt]sx?$/.test(path)) return positions;
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   function visit(node, inChoice) {
-    if (references && ts.isStringLiteralLike(node)) references.add(node.text);
+    if (references && ts.isStringLiteralLike(node) && isTranslationKey(path, node)) references.add(node.text);
     if (ts.isJsxAttribute(node) && /^(class|style|key|id|name|color)$/.test(node.name.getText(file))) inChoice = false;
     if (ts.isConditionalExpression(node)) {
       const locale = /chinese|isZh|\bzh\b|\bzhHans\b/i.test(node.condition.getText(file));
@@ -246,20 +272,23 @@ const exceptions = [
 export function auditSources(keys, sources) {
   const findings = [];
   const used = new Set();
+  const terminationKeys = new Set();
   for (const [path, source] of sources) {
     if (excluded.test(path)) continue;
     if (path === 'src/orchestrator/dispatch.rs') {
       const tokens = source.match(/pub const fn as_static_str\(&self\)[^{]*\{\s*match self\s*\{([\s\S]*?)\}\s*\}/)?.[1] ?? '';
-      for (const [, token] of tokens.matchAll(/=>\s*"(\w+)"/g)) used.add(`errors.terminate.${token}`);
+      for (const [, token] of tokens.matchAll(/=>\s*"(\w+)"/g)) terminationKeys.add(`errors.terminate.${token}`);
       continue;
     }
     if (/\.m?js$/.test(path)) checkCalls(source, keys);
     findings.push(...scan(path, source, used));
   }
   // The plural fixture is part of the shared Rust, TS and JS contract only.
-  const orphan = Object.keys(keys).filter(key => !used.has(key) && key !== 'chat.message_count');
+  const orphan = Object.keys(keys).filter(key => key.startsWith('errors.terminate.')
+    ? !terminationKeys.has(key) : !used.has(key) && key !== 'chat.message_count');
+  const missing = [...terminationKeys].filter(key => !Object.hasOwn(keys, key));
   const registered = exceptions.map(item => ({ ...item, fingerprint: fingerprint(item.path, item.position, item.copy) }));
-  return {findings: additions(findings, registered), stale: additions(registered, findings), orphan};
+  return {findings: additions(findings, registered), stale: additions(registered, findings), orphan, missing};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -276,11 +305,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     try { source = readFileSync(path, 'utf8'); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
     sources.set(path, source);
   }
-  const {findings: extra, stale, orphan} = auditSources(keys, sources);
+  const {findings: extra, stale, orphan, missing} = auditSources(keys, sources);
   if (process.argv.includes('--inventory')) console.log(JSON.stringify(extra, null, 2));
-  else console.log(`${extra.length} findings, ${stale.length} stale exceptions, ${orphan.length} orphan keys`);
+  else console.log(`${extra.length} findings, ${stale.length} stale exceptions, ${orphan.length} orphan keys, ${missing.length} missing termination keys`);
   for (const item of extra) console.error(JSON.stringify(item));
   for (const item of stale) console.error(`Stale exception: ${item.path} ${item.copy} (${item.reason})`);
   for (const key of orphan) console.error(`Orphan key: ${key}`);
-  if (extra.length || stale.length || orphan.length) process.exitCode = 1;
+  for (const key of missing) console.error(`Missing termination key: ${key}`);
+  if (extra.length || stale.length || orphan.length || missing.length) process.exitCode = 1;
 }

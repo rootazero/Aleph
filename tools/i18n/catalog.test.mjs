@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readCatalog } from './catalog.mjs';
-
-function mirror(t) {
-  const root = mkdtempSync('tools/i18n/test-');
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  cpSync('locales', join(root, 'locales'), { recursive: true });
-  cpSync('tools/i18n/cldr', join(root, 'tools/i18n/cldr'), { recursive: true });
-  return root;
-}
+import { mirror } from './test-mirror.mjs';
 
 function change(root, path, mutate) {
   const file = join(root, 'locales', path);

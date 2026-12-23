@@ -147,9 +147,34 @@ test('only one copy of each English TUI context label is exempt', () => {
   const path = 'shared/ui_logic/src/transcript/context.rs';
   const source = 'label: format!("Tools ({} schema{})", count, suffix),\nlabel: "Other".into(),';
   const run = text => auditSources({}, new Map([[path, text]]));
-  assert.deepEqual(run(source), {findings:[], stale:[], orphan:[]});
+  assert.deepEqual(run(source), {findings:[], stale:[], orphan:[], missing:[]});
   assert.deepEqual(run(`${source}\nlabel: "Other".into(),`).findings.map(item => item.copy), ['Other']);
   const changed = run(source.replace('Other', 'Unclassified'));
   assert.deepEqual(changed.findings.map(item => item.copy), ['Unclassified']);
   assert.deepEqual(changed.stale.map(item => item.copy), ['Other']);
+});
+
+test('termination wire tokens and translations must match in both directions', () => {
+  const keys = {'errors.terminate.failed': {}, 'errors.terminate.retired': {}};
+  const sources = new Map([['src/orchestrator/dispatch.rs', `
+    pub const fn as_static_str(&self) -> &'static str {
+      match self {
+        Self::Failed => "failed",
+        Self::NewStop { .. } => "new_stop",
+      }
+    }`], [panel, 't("errors.terminate.retired")']]);
+  const result = auditSources(keys, sources);
+  assert.deepEqual(result.missing, ['errors.terminate.new_stop']);
+  assert.deepEqual(result.orphan, ['errors.terminate.retired']);
+});
+
+test('unrelated string literals cannot keep translations alive', () => {
+  const keys = {'chat.orphan': {}, 'chat.send': {}, 'chat.retry': {}};
+  const sources = new Map([[panel, `
+    const id = "chat.orphan";
+    sdk.invoke("chat.orphan");
+    const text = props.t("chat.send");
+    const message = { key: "chat.retry", args: undefined };
+  `]]);
+  assert.deepEqual(auditSources(keys, sources).orphan, ['chat.orphan']);
 });
