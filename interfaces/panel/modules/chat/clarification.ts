@@ -1,4 +1,5 @@
-import { messageSignal, type Translator, type MessageRef } from "../../i18n";
+import type { AppearanceReceipt } from "../../shell/appearance";
+import { messageSignal, type Translator } from "../../i18n";
 import { batch, cleanup, effect, signal, untracked } from "nsh";
 import { dispatchAppearanceCommand } from "./appearanceCommand";
 import type { PanelSdk } from "../../shell/sdk";
@@ -19,7 +20,7 @@ type Answer = { kind: "choices"; indices: number[] } | { kind: "text"; text: str
 type Draft = { answer: Answer; accepted: boolean };
 type Action = { kind: "submit"; answers: { question_id: string; answer: Answer }[] } | { kind: "cancel" };
 
-export function useClarification(sdk: PanelSdk, session: () => string | null, t: Translator, notify: (result: string | MessageRef) => void) {
+export function useClarification(sdk: PanelSdk, session: () => string | null, t: Translator, notify: (result: AppearanceReceipt) => void) {
   const pending = signal<Pending | undefined>(undefined);
   const drafts = signal(new Map<string, Draft>());
   const cursor = signal(0);

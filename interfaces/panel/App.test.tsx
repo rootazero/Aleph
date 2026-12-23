@@ -985,7 +985,7 @@ test("Overview localizes system metrics and scheduled activity", async () => {
   await app.waitFor("定时任务活动");
   await app.waitFor("label:Review，从旧到新：成功");
   await app.press("label:计划任务");
-  await app.waitFor("label:Session wakeups tab");
+  await app.waitFor("label:会话唤醒页签");
 });
 
 test("Overview shows recent Gateway activity only for the current visit", async () => {
@@ -2542,10 +2542,10 @@ test("band buttons keep their accessible names", async () => {
   const label = "label:Alerts";
   await app.host.send("aleph.event", { topic: "alerts.system.health", data: { severity: "warning", message: "Fixture warning" } });
   expect(app.shows(`id:desktop-chat-sidebar >> ${label}`)).toBe(false);
-  expect(app.accessibility(label)?.description).toBe("0 pending approvals, 1 alerts");
+  expect(app.accessibility(label)?.description).toBe("0 pending approvals, 1 alert");
   await app.press(label);
   await app.waitFor("Fixture action");
-  expect(app.accessibility(label)?.description).toBe("1 pending approvals, 1 alerts");
+  expect(app.accessibility(label)?.description).toBe("1 pending approval, 1 alert");
   await app.press("label:Close alerts");
   expect(app.shows("Fixture action")).toBe(false);
   await app.keyboard.press("enter");
@@ -3704,6 +3704,56 @@ async function createPairingTicket(app: Awaited<ReturnType<typeof openSecurity>>
   await app.press("label:Create pairing ticket");
   await app.waitFor("label:Copy pairing code");
 }
+
+test("i18n_receipt_review i18n_devices_switch keeps pairing data, dialog and receipt across locales", async () => {
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    "gateway.token.rotate": () => ({ rotated: true }),
+    [ticketCreate]: () => ({ ticket: "fixture-{code}", urls: [pairingUrl], expires_at: ticketTime + 60_000 }),
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:配对二维码");
+  expect(app.value("label:配对用户 ID")).toBe("fixture-user");
+  expect(app.shows("fixture-{code}")).toBe(true);
+  await app.press("label:复制配对链接");
+  expect(app.clipboard()).toBe(pairingUrl);
+  await app.press("label:轮换网关令牌");
+  await app.waitFor("label:取消凭据更改");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Confirm credential change");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:确认凭据更改");
+  expect(rpcCalls(app, "gateway.token.rotate")).toBe(0);
+  await app.press("label:确认凭据更改");
+  await app.waitFor("已轮换网关令牌。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Gateway token rotated.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("已轮换网关令牌。");
+  expect(rpcCalls(app, "gateway.token.rotate")).toBe(1);
+  expect(rpcCalls(app, ticketCreate)).toBe(1);
+  expect(rpcParams(app, ticketCreate)[0].user_id).toBe("fixture-user");
+});
+
+test("i18n_receipt_review appearance_config re-renders saved settings without replaying a command", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "/config font desktop size 19");
+  await app.submit("label:Message");
+  const receipt = (prefix: string, theme: string) => app.texts().some(text =>
+    text.includes(prefix) && text.includes("19 pt") && text.includes(theme));
+  await app.waitUntil(() => receipt("desktop · font", "theme"));
+  const saved = (await app.storage())[PREFS_KEY];
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitUntil(() => receipt("桌面 · 字体", "主题"));
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitUntil(() => receipt("desktop · font", "theme"));
+  expect((await app.storage())[PREFS_KEY]).toBe(saved);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
 
 test("Security pairing QR uses the selected copyable URL", async () => {
   const longUrl = `https://second.example/v1/panel/?ticket=${"x".repeat(4000)}`;

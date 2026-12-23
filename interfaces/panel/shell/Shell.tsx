@@ -762,7 +762,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   };
 
   const appearance = appearanceController(NATIVE_DESKTOP, prefs, (next) => prefs.set(next),
-    (value) => prefsSaveFailed.set(value), (message) => notice.set(message), generation, i18n.t);
+    (value) => prefsSaveFailed.set(value), (message) => notice.set(message), generation);
   const keepPrefs = appearance.keep;
   const changeAppearance = appearance.change;
   const resetAppearance = () => changeAppearance();

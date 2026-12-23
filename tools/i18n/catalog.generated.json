@@ -4712,6 +4712,10 @@
       "title": "string"
     },
     "shell.panel.close_more": {},
+    "shell.panel.config_usage": {
+      "settings": "string",
+      "usage": "string"
+    },
     "shell.panel.confirm_gateway_restart": {},
     "shell.panel.confirm_restart_gateway": {},
     "shell.panel.confirm_update_to_aleph_version": {
@@ -4738,6 +4742,15 @@
     "shell.panel.count_pending": {
       "count": "string"
     },
+    "shell.panel.desktop_receipt": {
+      "dark": "string",
+      "family": "string",
+      "family_status": "string",
+      "light": "string",
+      "scheme": "string",
+      "size": "string",
+      "size_status": "string"
+    },
     "shell.panel.disabled": {},
     "shell.panel.disconnected": {},
     "shell.panel.dismiss": {},
@@ -4747,6 +4760,11 @@
     },
     "shell.panel.failed": {},
     "shell.panel.focus_filter": {},
+    "shell.panel.font_applied": {},
+    "shell.panel.font_inherited": {},
+    "shell.panel.font_missing": {},
+    "shell.panel.font_unsupported": {},
+    "shell.panel.font_unverified": {},
     "shell.panel.gateway_restart_failed": {},
     "shell.panel.gateway_restarted": {},
     "shell.panel.gateway_web": {},
@@ -4816,10 +4834,11 @@
     "shell.panel.save_shortcut_for_title": {
       "title": "string"
     },
-    "shell.panel.saved_settings_check_tui_for_active_values": {},
     "shell.panel.saving_tab_layout": {},
     "shell.panel.search_tabs": {},
-    "shell.panel.session_only": {},
+    "shell.panel.session_only": {
+      "settings": "string"
+    },
     "shell.panel.settings": {},
     "shell.panel.shortcut_for_title": {
       "title": "string"
@@ -4846,6 +4865,11 @@
     "shell.panel.the_device_could_not_save_the_tab_layout": {},
     "shell.panel.the_local_connection_will_be_interrupted_while_gateway_restarts": {},
     "shell.panel.toggle_light_and_dark": {},
+    "shell.panel.tui_receipt": {
+      "family": "string",
+      "size": "string",
+      "theme": "string"
+    },
     "shell.panel.tui_requires_a_local_desktop_connection": {},
     "shell.panel.unavailable": {},
     "shell.panel.update": {},

@@ -110,8 +110,6 @@
     "reopen_from_the_local_tui": "Reopen from the local TUI",
     "tui_requires_a_local_desktop_connection": "TUI requires a local Desktop connection",
     "connection_changed": "Connection changed",
-    "saved_settings_check_tui_for_active_values": "saved settings, check TUI for active values",
-    "session_only": " · session only",
     "lm_studio": "LM Studio ↗",
     "ollama": "Ollama ↗",
     "enabled": "enabled",
@@ -128,6 +126,15 @@
     "could_not_disconnect_from_gateway_reason": "Could not disconnect from Gateway · {reason}",
     "could_not_disconnect_from_gateway": "Could not disconnect from Gateway",
     "hide_sidebar": "Hide sidebar",
-    "show_sidebar": "Show sidebar"
+    "show_sidebar": "Show sidebar",
+    "desktop_receipt": "desktop · font {family} ({family_status}) · {size} ({size_status}) · theme {scheme} ({light} / {dark})",
+    "tui_receipt": "tui · font {family} · {size} · theme {theme} · saved settings, check TUI for active values",
+    "session_only": "{settings} · session only",
+    "config_usage": "{usage} · {settings}",
+    "font_applied": "applied",
+    "font_missing": "missing",
+    "font_inherited": "inherited",
+    "font_unverified": "unverified",
+    "font_unsupported": "unsupported"
   }
 }

@@ -62,7 +62,7 @@ import { ResearchPane } from "./chat/ResearchPane";
 import { listResearch } from "./chat/research";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
-import { dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
+import { appearanceReceiptSignal, dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
 import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
@@ -314,7 +314,7 @@ export function Chat(props: {
     return scope && scope.key === sessionKey() ? scope.id : null;
   };
   const projectConversation = () => roomProjectId() !== null || activeProjectId() !== null;
-  const appearanceReceipt = messageSignal(props.t);
+  const appearanceReceipt = appearanceReceiptSignal(props.t);
   const appearanceMenu = signal("");
   const clarification = useClarification(sdk, sessionKey, props.t, result => appearanceReceipt.set(result));
   model.reset(sessionKey() ?? "");

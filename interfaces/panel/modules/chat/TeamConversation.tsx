@@ -1,4 +1,4 @@
-import { messageSignal, type Translator } from "../../i18n";
+import type { Translator } from "../../i18n";
 import { cleanup, computed, effect, keymap, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -7,7 +7,7 @@ import { Teams } from "../Teams";
 import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
 import { claimBandWorkspace, PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../../ui";
 import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
-import { dispatchAppearanceCommand, isAppearanceCommand } from "./appearanceCommand";
+import { appearanceReceiptSignal, dispatchAppearanceCommand, isAppearanceCommand } from "./appearanceCommand";
 import { TeamDeliverables } from "./TeamDeliverables";
 
 export type TeamConversation = { id: string; name: string; description?: string; status?: string; created_at?: number };
@@ -197,7 +197,7 @@ export function TeamConversationView(props: {
   const pending = signal(false);
   const run = signal<string | null>(null);
   const historyError = signal<string | null>(null);
-  const notice = messageSignal(props.t);
+  const notice = appearanceReceiptSignal(props.t);
   const unknown = signal(false);
   let teamId = "";
   let generation = 0;

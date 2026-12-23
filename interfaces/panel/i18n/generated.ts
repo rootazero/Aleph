@@ -3727,6 +3727,7 @@ export type Args = {
   "shell.panel.clear": undefined;
   "shell.panel.clear_shortcut_for_title": { "title": string };
   "shell.panel.close_more": undefined;
+  "shell.panel.config_usage": { "settings": string, "usage": string };
   "shell.panel.confirm_gateway_restart": undefined;
   "shell.panel.confirm_restart_gateway": undefined;
   "shell.panel.confirm_update_to_aleph_version": { "version": string };
@@ -3741,6 +3742,7 @@ export type Args = {
   "shell.panel.could_not_read_preferences_restore_them_and_reopen_the_panel": undefined;
   "shell.panel.count_active": { "count": string };
   "shell.panel.count_pending": { "count": string };
+  "shell.panel.desktop_receipt": { "dark": string, "family": string, "family_status": string, "light": string, "scheme": string, "size": string, "size_status": string };
   "shell.panel.disabled": undefined;
   "shell.panel.disconnected": undefined;
   "shell.panel.dismiss": undefined;
@@ -3748,6 +3750,11 @@ export type Args = {
   "shell.panel.execution_pending": { "count": number };
   "shell.panel.failed": undefined;
   "shell.panel.focus_filter": undefined;
+  "shell.panel.font_applied": undefined;
+  "shell.panel.font_inherited": undefined;
+  "shell.panel.font_missing": undefined;
+  "shell.panel.font_unsupported": undefined;
+  "shell.panel.font_unverified": undefined;
   "shell.panel.gateway_restart_failed": undefined;
   "shell.panel.gateway_restarted": undefined;
   "shell.panel.gateway_web": undefined;
@@ -3792,10 +3799,9 @@ export type Args = {
   "shell.panel.save_or_clear_drafts_before_disconnecting": undefined;
   "shell.panel.save_shortcut": undefined;
   "shell.panel.save_shortcut_for_title": { "title": string };
-  "shell.panel.saved_settings_check_tui_for_active_values": undefined;
   "shell.panel.saving_tab_layout": undefined;
   "shell.panel.search_tabs": undefined;
-  "shell.panel.session_only": undefined;
+  "shell.panel.session_only": { "settings": string };
   "shell.panel.settings": undefined;
   "shell.panel.shortcut_for_title": { "title": string };
   "shell.panel.shortcut_recording_for_title": { "title": string };
@@ -3816,6 +3822,7 @@ export type Args = {
   "shell.panel.the_device_could_not_save_the_tab_layout": undefined;
   "shell.panel.the_local_connection_will_be_interrupted_while_gateway_restarts": undefined;
   "shell.panel.toggle_light_and_dark": undefined;
+  "shell.panel.tui_receipt": { "family": string, "size": string, "theme": string };
   "shell.panel.tui_requires_a_local_desktop_connection": undefined;
   "shell.panel.unavailable": undefined;
   "shell.panel.update": undefined;
@@ -30776,6 +30783,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "关闭更多";
         }
         throw new RangeError("Unknown locale");
+      case "shell.panel.config_usage":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "settings") || typeof args["settings"] !== "string" || !Object.hasOwn(args, "usage") || typeof args["usage"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["usage"]) + " · " + String(args["settings"]);
+          case "zh-Hans": return String(args["usage"]) + " · " + String(args["settings"]);
+        }
+        throw new RangeError("Unknown locale");
       case "shell.panel.confirm_gateway_restart":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -30874,6 +30888,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return String(args["count"]) + " 项待批准";
         }
         throw new RangeError("Unknown locale");
+      case "shell.panel.desktop_receipt":
+        if (!args || Object.keys(args).length !== 7 || !Object.hasOwn(args, "dark") || typeof args["dark"] !== "string" || !Object.hasOwn(args, "family") || typeof args["family"] !== "string" || !Object.hasOwn(args, "family_status") || typeof args["family_status"] !== "string" || !Object.hasOwn(args, "light") || typeof args["light"] !== "string" || !Object.hasOwn(args, "scheme") || typeof args["scheme"] !== "string" || !Object.hasOwn(args, "size") || typeof args["size"] !== "string" || !Object.hasOwn(args, "size_status") || typeof args["size_status"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "desktop · font " + String(args["family"]) + " (" + String(args["family_status"]) + ") · " + String(args["size"]) + " (" + String(args["size_status"]) + ") · theme " + String(args["scheme"]) + " (" + String(args["light"]) + " / " + String(args["dark"]) + ")";
+          case "zh-Hans": return "桌面 · 字体 " + String(args["family"]) + "（" + String(args["family_status"]) + "）· " + String(args["size"]) + "（" + String(args["size_status"]) + "）· 主题 " + String(args["scheme"]) + "（" + String(args["light"]) + " / " + String(args["dark"]) + "）";
+        }
+        throw new RangeError("Unknown locale");
       case "shell.panel.disabled":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -30921,6 +30942,41 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Focus filter";
           case "zh-Hans": return "聚焦过滤框";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.font_applied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "applied";
+          case "zh-Hans": return "已应用";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.font_inherited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "inherited";
+          case "zh-Hans": return "继承系统设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.font_missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "missing";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.font_unsupported":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unsupported";
+          case "zh-Hans": return "不支持";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.font_unverified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unverified";
+          case "zh-Hans": return "未验证";
         }
         throw new RangeError("Unknown locale");
       case "shell.panel.gateway_restart_failed":
@@ -31231,13 +31287,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "保存 " + String(args["title"]) + " 的快捷键";
         }
         throw new RangeError("Unknown locale");
-      case "shell.panel.saved_settings_check_tui_for_active_values":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "saved settings, check TUI for active values";
-          case "zh-Hans": return "保存值，生效情况请在 TUI 查看";
-        }
-        throw new RangeError("Unknown locale");
       case "shell.panel.saving_tab_layout":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -31253,10 +31302,10 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "shell.panel.session_only":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "settings") || typeof args["settings"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return " · session only";
-          case "zh-Hans": return " · 仅本次生效";
+          case "en": return String(args["settings"]) + " · session only";
+          case "zh-Hans": return String(args["settings"]) + " · 仅本次生效";
         }
         throw new RangeError("Unknown locale");
       case "shell.panel.settings":
@@ -31397,6 +31446,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Toggle light and dark";
           case "zh-Hans": return "切换浅色和深色模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tui_receipt":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "family") || typeof args["family"] !== "string" || !Object.hasOwn(args, "size") || typeof args["size"] !== "string" || !Object.hasOwn(args, "theme") || typeof args["theme"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "tui · font " + String(args["family"]) + " · " + String(args["size"]) + " · theme " + String(args["theme"]) + " · saved settings, check TUI for active values";
+          case "zh-Hans": return "TUI · 字体 " + String(args["family"]) + " · " + String(args["size"]) + " · 主题 " + String(args["theme"]) + " · 以上为保存值，生效情况请在 TUI 查看";
         }
         throw new RangeError("Unknown locale");
       case "shell.panel.tui_requires_a_local_desktop_connection":

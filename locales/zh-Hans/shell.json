@@ -106,8 +106,6 @@
     "reopen_from_the_local_tui": "请在本机 TUI 中执行重开命令",
     "tui_requires_a_local_desktop_connection": "仅本机 Desktop 连接可访问 TUI 外观",
     "connection_changed": "连接已切换",
-    "saved_settings_check_tui_for_active_values": "保存值，生效情况请在 TUI 查看",
-    "session_only": " · 仅本次生效",
     "lm_studio": "LM Studio ↗",
     "ollama": "Ollama ↗",
     "enabled": "已启用",
@@ -124,6 +122,15 @@
     "could_not_disconnect_from_gateway_reason": "无法断开 Gateway 连接 · {reason}",
     "could_not_disconnect_from_gateway": "无法断开 Gateway 连接",
     "hide_sidebar": "隐藏侧栏",
-    "show_sidebar": "显示侧栏"
+    "show_sidebar": "显示侧栏",
+    "desktop_receipt": "桌面 · 字体 {family}（{family_status}）· {size}（{size_status}）· 主题 {scheme}（{light} / {dark}）",
+    "tui_receipt": "TUI · 字体 {family} · {size} · 主题 {theme} · 以上为保存值，生效情况请在 TUI 查看",
+    "session_only": "{settings} · 仅本次生效",
+    "config_usage": "{usage} · {settings}",
+    "font_applied": "已应用",
+    "font_missing": "不可用",
+    "font_inherited": "继承系统设置",
+    "font_unverified": "未验证",
+    "font_unsupported": "不支持"
   }
 }

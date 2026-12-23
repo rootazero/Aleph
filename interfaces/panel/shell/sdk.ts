@@ -1,3 +1,4 @@
+import type { AppearanceReceipt } from "./appearance";
 import type { TradeMemory } from "../modules/chat/TradePanel";
 import type { SheetMemory } from "../modules/chat/workbenchDraft";
 import type { WorkspaceViewSpec } from "./view";
@@ -207,7 +208,7 @@ export type ShellAccess = {
   workspaceViews?(): readonly WorkspaceViewSpec[];
   chatForeground?(): boolean;
   hasBoundChatCommands?(): boolean;
-  runAppearanceCommand?(input: string): Promise<string>;
+  runAppearanceCommand?(input: string): Promise<AppearanceReceipt>;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent, fromWebRoute?: boolean): boolean;
   /** `from` is the module key that asked; an in-place Overview action queues no landing intent. */
@@ -320,7 +321,7 @@ export type PanelSdk = {
   hasBoundChatCommands(): boolean;
   revokeViewerGrant(id: string): Promise<void>;
   /** Local notice for a directly submitted /config command. */
-  runAppearanceCommand?(input: string): Promise<string>;
+  runAppearanceCommand?(input: string): Promise<AppearanceReceipt>;
   active(): boolean;
   workspaceGeneration(): number;
   workspaceViews(): readonly WorkspaceViewSpec[];
