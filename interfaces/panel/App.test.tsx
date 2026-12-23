@@ -20610,7 +20610,8 @@ test("desktop light anchored while dock grows during a streamed tool", async () 
 });
 
 test("manual reading counts live arrivals, preserves the anchor and supports Ctrl+End", async () => {
-  const earlier = Array.from({ length: 80 }, (_, index) => ({
+  // Headless scroll advances 10 points per frame. Keep enough rows for both drags and paging.
+  const earlier = Array.from({ length: 36 }, (_, index) => ({
     message_id: `history-${index}`, role: "assistant", content: `History item ${index}`, timestamp: `t${index}`,
   }));
   const { handlers } = chatGateway({
@@ -20635,9 +20636,12 @@ test("manual reading counts live arrivals, preserves the anchor and supports Ctr
   await app.press("Load older messages");
   await app.scroll("id:chat-transcript", -100000);
   await app.waitFor("No earlier messages");
+  const anchorY = app.layout("text:History item 0")?.y;
+  expect(typeof anchorY).toBe("number");
   expect(app.shows("1 new")).toBe(false);
   await app.host.send("aleph.event", toolEvent(toolStart, 3));
   await app.waitFor("1 new");
+  expect(app.layout("text:History item 0")?.y).toBe(anchorY);
   expect(app.shows("Live tail while reading")).toBe(false);
   await app.keyboard.press("ctrl+end");
   await app.waitFor("Live tail while reading");
