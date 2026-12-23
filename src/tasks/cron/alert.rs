@@ -1,5 +1,5 @@
 use crate::gateway::i18n::Locale;
-use crate::tasks::cron::config::{CronJob, FailureAlertConfig};
+use crate::tasks::cron::config::{CronJob, DeliveryTargetConfig, FailureAlertConfig};
 use crate::tasks::shared::alert::FailureStreak;
 use aleph_i18n::notifications;
 
@@ -29,6 +29,10 @@ pub(super) fn failure_message(
     if !permanent && !streak.is_due(alert_config, now_ms) {
         return None;
     }
+    // Memory is model input. Keep the diagnostic independent of UI settings.
+    if matches!(alert_config.target, DeliveryTargetConfig::Memory { .. }) {
+        return Some(streak.last_error.unwrap_or("unknown").to_owned());
+    }
     let error = streak.last_error.map_or_else(
         || notifications::cron_error_unknown(locale.0),
         str::to_owned,
@@ -49,7 +53,7 @@ pub(super) fn failure_message(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tasks::cron::config::{DeliveryTargetConfig, FailureAlertConfig, ScheduleKind};
+    use crate::tasks::cron::config::ScheduleKind;
 
     fn make_test_job(id: &str) -> CronJob {
         let mut job = CronJob::new(
@@ -74,6 +78,33 @@ mod tests {
                 method: None,
                 headers: None,
             },
+        }
+    }
+
+    #[test]
+    fn i18n_cron_memory_keeps_raw_diagnostic_in_both_languages() {
+        let mut job = make_test_job("memory-job");
+        job.state.consecutive_errors = 3;
+        job.state.last_error = Some("upstream {name} <error>".into());
+        let mut config = make_alert_config();
+        config.target = DeliveryTargetConfig::Memory {
+            tags: vec![],
+            importance: None,
+        };
+        for permanent in [false, true] {
+            let content = [Locale::Zh, Locale::En].map(|locale| {
+                let message = failure_message(&job, &config, 0, permanent, locale).unwrap();
+                let payload = crate::tasks::shared::alert::failure_alert_payload(
+                    "cron",
+                    &job.name,
+                    &job.id,
+                    &message,
+                    Some(locale.tag().into()),
+                );
+                crate::tasks::shared::targets::memory_content(&payload)
+            });
+            assert_eq!(content[0], content[1]);
+            assert!(content[0].ends_with(": upstream {name} <error>"));
         }
     }
 

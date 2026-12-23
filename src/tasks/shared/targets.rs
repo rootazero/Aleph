@@ -91,6 +91,13 @@ impl DeliveryTarget for GatewayDeliveryTarget {
 
 // ── MemoryDeliveryTarget ─────────────────────────────────────────────
 
+pub(crate) fn memory_content(payload: &DeliveryPayload) -> String {
+    format!(
+        "[{} task '{}'] {}",
+        payload.source_type, payload.task_name, payload.output
+    )
+}
+
 /// Records task results into raw memory.
 pub struct MemoryDeliveryTarget {
     store: Arc<dyn RawMemoryStore>,
@@ -122,10 +129,7 @@ impl DeliveryTarget for MemoryDeliveryTarget {
         // The raw-memory layer carries no tags/importance — those are
         // assigned downstream by the compression pipeline. We fold the task
         // identity into the content so the result is self-describing.
-        let content = format!(
-            "[{} task '{}'] {}",
-            payload.source_type, payload.task_name, payload.output
-        );
+        let content = memory_content(payload);
         let raw = RawMemory::new(content, RawMemorySource::ToolOutput)
             .with_agent(payload.agent_id.clone());
 
